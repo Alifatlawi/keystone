@@ -1,7 +1,11 @@
 //! Combined forces (AISC 360-16 H1) and the lateral-torsional buckling
 //! modification factor Cb (F1).
 
+use crate::strength::Tr;
+use crate::trace::{TraceSection, TraceUnit};
 use serde::Serialize;
+
+use TraceUnit as U;
 
 /// Result of the H1.1 interaction check.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -33,13 +37,100 @@ fn quotient(demand: f64, capacity: f64) -> f64 {
 /// full and the flexural terms are scaled by 8/9 (H1-1a); below it, half the
 /// axial term is added to the full flexural terms (H1-1b).
 pub fn h1_interaction(pr: f64, pc: f64, mr33: f64, mc33: f64, mr22: f64, mc22: f64) -> Interaction {
-    let axial = quotient(pr.abs(), pc);
-    let flexure_33 = quotient(mr33.abs(), mc33);
-    let flexure_22 = quotient(mr22.abs(), mc22);
+    h1_interaction_with(pr, pc, mr33, mc33, mr22, mc22, &mut Tr::off())
+}
+
+/// [`h1_interaction`] that also records the calculation in `trace` (the
+/// demand ratios, the equation chosen and the interaction value).
+#[allow(clippy::too_many_arguments)]
+pub fn h1_interaction_traced(
+    pr: f64,
+    pc: f64,
+    mr33: f64,
+    mc33: f64,
+    mr22: f64,
+    mc22: f64,
+    trace: &mut TraceSection,
+) -> Interaction {
+    h1_interaction_with(pr, pc, mr33, mc33, mr22, mc22, &mut Tr::on(trace))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn h1_interaction_with(
+    pr: f64,
+    pc: f64,
+    mr33: f64,
+    mc33: f64,
+    mr22: f64,
+    mc22: f64,
+    tr: &mut Tr,
+) -> Interaction {
+    let axial = tr.value(
+        "H1.1",
+        "Axial demand ratio",
+        "Pr/Pc",
+        "|{Pr}|/{Pc}",
+        &[("Pr", pr, U::Force), ("Pc", pc, U::Force)],
+        quotient(pr.abs(), pc),
+        U::Dimensionless,
+    );
+    let flexure_33 = tr.value(
+        "H1.1",
+        "Flexural demand ratio about axis 3",
+        "Mr33/Mc33",
+        "|{Mr33}|/{Mc33}",
+        &[("Mr33", mr33, U::Moment), ("Mc33", mc33, U::Moment)],
+        quotient(mr33.abs(), mc33),
+        U::Dimensionless,
+    );
+    let flexure_22 = tr.value(
+        "H1.1",
+        "Flexural demand ratio about axis 2",
+        "Mr22/Mc22",
+        "|{Mr22}|/{Mc22}",
+        &[("Mr22", mr22, U::Moment), ("Mc22", mc22, U::Moment)],
+        quotient(mr22.abs(), mc22),
+        U::Dimensionless,
+    );
+    let inputs = [
+        ("Pr/Pc", axial, U::Dimensionless),
+        ("Mr33/Mc33", flexure_33, U::Dimensionless),
+        ("Mr22/Mc22", flexure_22, U::Dimensionless),
+    ];
     let (ratio, equation) = if axial >= 0.2 {
-        (axial + 8.0 / 9.0 * (flexure_33 + flexure_22), "H1-1a")
+        tr.note(|| {
+            format!(
+                "Pr/Pc = {axial:.3} is at least 0.2: equation H1-1a applies (full axial term, \
+                 flexural terms scaled by 8/9)."
+            )
+        });
+        let ratio = tr.value(
+            "H1-1a",
+            "Interaction of axial force and flexure",
+            "ratio(H1)",
+            "{Pr/Pc} + 8/9·({Mr33/Mc33} + {Mr22/Mc22})",
+            &inputs,
+            axial + 8.0 / 9.0 * (flexure_33 + flexure_22),
+            U::Dimensionless,
+        );
+        (ratio, "H1-1a")
     } else {
-        (axial / 2.0 + flexure_33 + flexure_22, "H1-1b")
+        tr.note(|| {
+            format!(
+                "Pr/Pc = {axial:.3} is below 0.2: equation H1-1b applies (half the axial term \
+                 plus the full flexural terms)."
+            )
+        });
+        let ratio = tr.value(
+            "H1-1b",
+            "Interaction of axial force and flexure",
+            "ratio(H1)",
+            "{Pr/Pc}/2 + {Mr33/Mc33} + {Mr22/Mc22}",
+            &inputs,
+            axial / 2.0 + flexure_33 + flexure_22,
+            U::Dimensionless,
+        );
+        (ratio, "H1-1b")
     };
     Interaction {
         axial,
@@ -54,12 +145,38 @@ pub fn h1_interaction(pr: f64, pc: f64, mr33: f64, mc33: f64, mr22: f64, mc22: f
 /// absolute values in the unbraced segment (MA, MB, MC at its quarter,
 /// centre and three-quarter points). Returns 1.0 for a segment without moment.
 pub fn cb_from_moments(m_max: f64, m_a: f64, m_b: f64, m_c: f64) -> f64 {
+    cb_from_moments_with(m_max, m_a, m_b, m_c, &mut Tr::off())
+}
+
+fn cb_from_moments_with(m_max: f64, m_a: f64, m_b: f64, m_c: f64, tr: &mut Tr) -> f64 {
     let (m_max, m_a, m_b, m_c) = (m_max.abs(), m_a.abs(), m_b.abs(), m_c.abs());
     let denom = 2.5 * m_max + 3.0 * m_a + 4.0 * m_b + 3.0 * m_c;
     if m_max <= 0.0 || denom <= 0.0 {
-        1.0
+        tr.note(|| "The segment carries no moment: Cb = 1.".into());
+        tr.value(
+            "F1-1",
+            "Lateral-torsional buckling modification factor",
+            "Cb",
+            "1",
+            &[],
+            1.0,
+            U::Dimensionless,
+        )
     } else {
-        12.5 * m_max / denom
+        tr.value(
+            "F1-1",
+            "Lateral-torsional buckling modification factor",
+            "Cb",
+            "12.5·{Mmax}/(2.5·{Mmax} + 3·{MA} + 4·{MB} + 3·{MC})",
+            &[
+                ("Mmax", m_max, U::Moment),
+                ("MA", m_a, U::Moment),
+                ("MB", m_b, U::Moment),
+                ("MC", m_c, U::Moment),
+            ],
+            12.5 * m_max / denom,
+            U::Dimensionless,
+        )
     }
 }
 
@@ -89,9 +206,39 @@ pub fn interpolate(stations: &[f64], values: &[f64], x: f64) -> f64 {
 /// `stations`. Mmax includes the interpolated segment ends and all stations
 /// inside the segment.
 pub fn cb_for_segment(stations: &[f64], moments: &[f64], a: f64, b: f64) -> f64 {
+    cb_for_segment_with(stations, moments, a, b, &mut Tr::off())
+}
+
+/// [`cb_for_segment`] that also records the four moments and Cb in `trace`.
+pub fn cb_for_segment_traced(
+    stations: &[f64],
+    moments: &[f64],
+    a: f64,
+    b: f64,
+    trace: &mut TraceSection,
+) -> f64 {
+    cb_for_segment_with(stations, moments, a, b, &mut Tr::on(trace))
+}
+
+pub(crate) fn cb_for_segment_with(
+    stations: &[f64],
+    moments: &[f64],
+    a: f64,
+    b: f64,
+    tr: &mut Tr,
+) -> f64 {
     let len = b - a;
     if len <= 0.0 {
-        return 1.0;
+        tr.note(|| "Zero-length segment: Cb = 1.".into());
+        return tr.value(
+            "F1-1",
+            "Lateral-torsional buckling modification factor",
+            "Cb",
+            "1",
+            &[],
+            1.0,
+            U::Dimensionless,
+        );
     }
     let at = |x: f64| interpolate(stations, moments, x).abs();
     let m_max = stations
@@ -100,12 +247,32 @@ pub fn cb_for_segment(stations: &[f64], moments: &[f64], a: f64, b: f64) -> f64 
         .filter(|(x, _)| **x > a && **x < b)
         .map(|(_, m)| m.abs())
         .fold(at(a).max(at(b)), f64::max);
-    cb_from_moments(
+    let (m_a, m_b, m_c) = (at(a + 0.25 * len), at(a + 0.5 * len), at(a + 0.75 * len));
+    tr.note(|| {
+        "Moment magnitudes are read from the analysis diagram of the segment (interpolated \
+         between output stations)."
+            .into()
+    });
+    tr.given(
+        "Largest moment magnitude in the segment",
+        "Mmax",
         m_max,
-        at(a + 0.25 * len),
-        at(a + 0.5 * len),
-        at(a + 0.75 * len),
-    )
+        U::Moment,
+    );
+    tr.given(
+        "Moment magnitude at the quarter point",
+        "MA",
+        m_a,
+        U::Moment,
+    );
+    tr.given("Moment magnitude at the centre", "MB", m_b, U::Moment);
+    tr.given(
+        "Moment magnitude at the three-quarter point",
+        "MC",
+        m_c,
+        U::Moment,
+    );
+    cb_from_moments_with(m_max, m_a, m_b, m_c, tr)
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@
 //! All quantities are stored in SI units (N, m, s, kg, °C). Display units are a
 //! presentation concern handled by [`units::UnitSystem`].
 
+pub mod combo_gen;
 pub mod edit_ops;
 pub mod ids;
 pub mod loads;
