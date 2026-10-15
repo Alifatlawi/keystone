@@ -1,6 +1,6 @@
 //! Analysis result containers.
 
-use keystone_core::{CaseId, ComboId, FrameId, JointId, ResultSource};
+use keystone_core::{AreaId, CaseId, ComboId, FrameId, JointId, ResultSource};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -16,6 +16,13 @@ pub struct FrameResult {
     pub deflections: Vec<[f64; 3]>,
 }
 
+/// Shell stress resultants per unit length at each joint of an area, local axes:
+/// [F11, F22, F12, M11, M22, M12, V13, V23].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AreaResult {
+    pub forces: Vec<[f64; 8]>,
+}
+
 /// Results of one static load case, one mode shape, or one side of a combination envelope.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StaticResult {
@@ -23,6 +30,7 @@ pub struct StaticResult {
     /// Support reactions (restraints and springs), global axes.
     pub reactions: BTreeMap<JointId, [f64; 6]>,
     pub frames: BTreeMap<FrameId, FrameResult>,
+    pub areas: BTreeMap<AreaId, AreaResult>,
     /// Sum of reactions [Fx, Fy, Fz, Mx, My, Mz] about the global origin.
     pub base_reaction: [f64; 6],
 }
@@ -43,6 +51,11 @@ impl StaticResult {
             }
             for d in &f.deflections {
                 v.extend_from_slice(d);
+            }
+        }
+        for a in self.areas.values() {
+            for f in &a.forces {
+                v.extend_from_slice(f);
             }
         }
         v.extend_from_slice(&self.base_reaction);
@@ -72,6 +85,11 @@ impl StaticResult {
                 fill(d);
             }
         }
+        for a in out.areas.values_mut() {
+            for f in &mut a.forces {
+                fill(f);
+            }
+        }
         fill(&mut out.base_reaction);
         out
     }
@@ -95,6 +113,9 @@ impl StaticResult {
         chop(&mut self.frames.values_mut().flat_map(|f| f.forces.iter_mut().flat_map(|s| s[..3].iter_mut())));
         chop(&mut self.frames.values_mut().flat_map(|f| f.forces.iter_mut().flat_map(|s| s[3..].iter_mut())));
         chop(&mut self.frames.values_mut().flat_map(|f| f.deflections.iter_mut().flat_map(|d| d.iter_mut())));
+        chop(&mut self.areas.values_mut().flat_map(|a| a.forces.iter_mut().flat_map(|f| f[..3].iter_mut())));
+        chop(&mut self.areas.values_mut().flat_map(|a| a.forces.iter_mut().flat_map(|f| f[3..6].iter_mut())));
+        chop(&mut self.areas.values_mut().flat_map(|a| a.forces.iter_mut().flat_map(|f| f[6..].iter_mut())));
     }
 
     /// Largest absolute joint translation, useful for scaling plots.
@@ -157,6 +178,7 @@ pub struct ComboResult {
 pub struct AnalysisStats {
     pub joints: usize,
     pub frames: usize,
+    pub areas: usize,
     pub equations: usize,
     pub profile: usize,
     pub pdelta_iterations: Option<usize>,

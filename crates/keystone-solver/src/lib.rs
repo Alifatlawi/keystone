@@ -7,6 +7,7 @@ mod error;
 mod modal;
 mod ordering;
 pub mod results;
+pub mod shell;
 pub mod skyline;
 pub mod spectrum;
 

@@ -4,6 +4,7 @@ use crate::ids::*;
 use crate::loads::*;
 use crate::material::Material;
 use crate::section::FrameSection;
+use crate::shell::{Area, AreaLoad, Diaphragm, ShellSection};
 use crate::spectrum::SpectrumFunction;
 use crate::units::UnitSystem;
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,9 @@ pub struct Joint {
     /// Additional lumped mass per global DOF (kg, kg·m²).
     #[serde(default)]
     pub mass: [f64; 6],
+    /// Rigid floor diaphragm this joint belongs to.
+    #[serde(default)]
+    pub diaphragm: Option<DiaphragmId>,
 }
 
 impl Named for Joint {
@@ -40,7 +44,7 @@ impl Named for Joint {
 
 impl Joint {
     pub fn new(name: impl Into<String>, position: [f64; 3]) -> Self {
-        Self { name: name.into(), position, restraint: [false; 6], spring: [0.0; 6], mass: [0.0; 6] }
+        Self { name: name.into(), position, restraint: [false; 6], spring: [0.0; 6], mass: [0.0; 6], diaphragm: None }
     }
 
     pub fn is_supported(&self) -> bool {
@@ -195,6 +199,12 @@ pub struct Model {
     pub sections: Arena<SectionId, FrameSection>,
     pub joints: Arena<JointId, Joint>,
     pub frames: Arena<FrameId, Frame>,
+    #[serde(default)]
+    pub shell_sections: Arena<ShellSectionId, ShellSection>,
+    #[serde(default)]
+    pub areas: Arena<AreaId, Area>,
+    #[serde(default)]
+    pub diaphragms: Arena<DiaphragmId, Diaphragm>,
     pub patterns: Arena<PatternId, LoadPattern>,
     #[serde(default)]
     pub spectra: Arena<SpectrumId, SpectrumFunction>,
@@ -204,6 +214,8 @@ pub struct Model {
     pub joint_displacements: Vec<JointDisplacement>,
     #[serde(default)]
     pub frame_loads: Vec<FrameLoad>,
+    #[serde(default)]
+    pub area_loads: Vec<AreaLoad>,
     pub cases: Arena<CaseId, LoadCase>,
     pub combos: Arena<ComboId, Combination>,
     #[serde(default)]
@@ -238,11 +250,15 @@ impl Model {
             sections: Arena::new(),
             joints: Arena::new(),
             frames: Arena::new(),
+            shell_sections: Arena::new(),
+            areas: Arena::new(),
+            diaphragms: Arena::new(),
             patterns: Arena::new(),
             spectra: Arena::new(),
             joint_loads: Vec::new(),
             joint_displacements: Vec::new(),
             frame_loads: Vec::new(),
+            area_loads: Vec::new(),
             cases: Arena::new(),
             combos: Arena::new(),
             options: AnalysisOptions::default(),
@@ -338,7 +354,14 @@ impl Model {
         self.frame_loads.retain(|l| !ids.contains(&l.frame));
     }
 
-    /// Deletes joints and every frame connected to them.
+    pub fn delete_areas(&mut self, ids: &BTreeSet<AreaId>) {
+        for id in ids {
+            self.areas.remove(*id);
+        }
+        self.area_loads.retain(|l| !ids.contains(&l.area));
+    }
+
+    /// Deletes joints and every frame and area connected to them.
     pub fn delete_joints(&mut self, ids: &BTreeSet<JointId>) {
         let frames: BTreeSet<FrameId> = self
             .frames
@@ -347,6 +370,9 @@ impl Model {
             .map(|(id, _)| id)
             .collect();
         self.delete_frames(&frames);
+        let areas: BTreeSet<AreaId> =
+            self.areas.iter().filter(|(_, a)| a.joints.iter().any(|j| ids.contains(j))).map(|(id, _)| id).collect();
+        self.delete_areas(&areas);
         for id in ids {
             self.joints.remove(*id);
         }
@@ -356,8 +382,12 @@ impl Model {
 
     /// Removes joints that are not connected to any frame and carry no restraint or load.
     pub fn delete_orphan_joints(&mut self) {
-        let used: BTreeSet<JointId> =
-            self.frames.values().flat_map(|f| [f.joint_i, f.joint_j]).collect();
+        let used: BTreeSet<JointId> = self
+            .frames
+            .values()
+            .flat_map(|f| [f.joint_i, f.joint_j])
+            .chain(self.areas.values().flat_map(|a| a.joints.iter().copied()))
+            .collect();
         let loaded: BTreeSet<JointId> = self.joint_loads.iter().map(|l| l.joint).collect();
         let orphans: BTreeSet<JointId> = self
             .joints
@@ -373,6 +403,7 @@ impl Model {
         self.joint_loads.retain(|l| l.pattern != id);
         self.joint_displacements.retain(|l| l.pattern != id);
         self.frame_loads.retain(|l| l.pattern != id);
+        self.area_loads.retain(|l| l.pattern != id);
         for (_, case) in self.cases.iter_mut() {
             if let LoadCaseKind::LinearStatic { loads, .. } = &mut case.kind {
                 loads.retain(|pf| pf.pattern != id);
@@ -420,7 +451,33 @@ impl Model {
     }
 
     pub fn material_in_use(&self, id: MaterialId) -> bool {
-        self.sections.values().any(|s| s.material == id)
+        self.sections.values().any(|s| s.material == id) || self.shell_sections.values().any(|s| s.material == id)
+    }
+
+    pub fn shell_section_in_use(&self, id: ShellSectionId) -> bool {
+        self.areas.values().any(|a| a.section == id)
+    }
+
+    pub fn delete_diaphragm(&mut self, id: DiaphragmId) {
+        self.diaphragms.remove(id);
+        for (_, j) in self.joints.iter_mut() {
+            if j.diaphragm == Some(id) {
+                j.diaphragm = None;
+            }
+        }
+    }
+
+    pub fn add_area(&mut self, joints: Vec<JointId>, section: ShellSectionId) -> AreaId {
+        let name = self.areas.next_numeric_name();
+        self.areas.insert(Area { name, joints, section })
+    }
+
+    pub fn add_area_load(&mut self, pattern: PatternId, area: AreaId, kind: crate::shell::AreaLoadKind) {
+        self.area_loads.push(AreaLoad { pattern, area, kind });
+    }
+
+    pub fn area_points(&self, id: AreaId) -> Vec<[f64; 3]> {
+        self.areas[id].joints.iter().map(|&j| self.joints[j].position).collect()
     }
 
     pub fn source_name(&self, src: ResultSource) -> &str {
@@ -499,6 +556,42 @@ impl Model {
                 err(format!("frame '{}': end offsets exceed the member length", f.name));
             }
         }
+        for (_, s) in self.shell_sections.iter() {
+            if !self.materials.contains(s.material) {
+                err(format!("shell section '{}' references a missing material", s.name));
+            }
+            if !(s.thickness > 0.0) {
+                err(format!("shell section '{}': thickness must be positive", s.name));
+            }
+        }
+        for (_, a) in self.areas.iter() {
+            if !(3..=4).contains(&a.joints.len()) {
+                err(format!("area '{}' must have 3 or 4 joints", a.name));
+                continue;
+            }
+            if a.joints.iter().any(|&j| !self.joints.contains(j)) {
+                err(format!("area '{}' references a missing joint", a.name));
+                continue;
+            }
+            if !self.shell_sections.contains(a.section) {
+                err(format!("area '{}' references a missing shell section", a.name));
+            }
+            let pts: Vec<[f64; 3]> = a.joints.iter().map(|&j| self.joints[j].position).collect();
+            let distinct: BTreeSet<JointId> = a.joints.iter().copied().collect();
+            if distinct.len() != a.joints.len() || polygon_area(&pts) <= tol * tol {
+                err(format!("area '{}' is degenerate (repeated joints or zero area)", a.name));
+            }
+        }
+        for l in &self.area_loads {
+            if !self.areas.contains(l.area) || !self.patterns.contains(l.pattern) {
+                err("an area load references a missing area or pattern".into());
+            }
+        }
+        for (_, j) in self.joints.iter() {
+            if j.diaphragm.is_some_and(|d| !self.diaphragms.contains(d)) {
+                err(format!("joint '{}' references a missing diaphragm", j.name));
+            }
+        }
         for l in &self.joint_loads {
             if !self.joints.contains(l.joint) || !self.patterns.contains(l.pattern) {
                 err("a joint load references a missing joint or pattern".into());
@@ -567,14 +660,28 @@ impl Model {
                 }
             }
         }
-        if self.frames.is_empty() {
-            issues.push(Issue { severity: Severity::Warning, message: "the model has no frame members".into() });
+        if self.frames.is_empty() && self.areas.is_empty() {
+            issues.push(Issue { severity: Severity::Warning, message: "the model has no frame or area elements".into() });
         }
         if !self.joints.values().any(Joint::is_supported) {
             issues.push(Issue { severity: Severity::Warning, message: "no joint is restrained or supported by a spring".into() });
         }
         issues
     }
+}
+
+/// Area of a planar (or nearly planar) polygon in 3D.
+pub fn polygon_area(points: &[[f64; 3]]) -> f64 {
+    let n = points.len();
+    let mut s = [0.0; 3];
+    for k in 0..n {
+        let a = points[k];
+        let b = points[(k + 1) % n];
+        s[0] += a[1] * b[2] - a[2] * b[1];
+        s[1] += a[2] * b[0] - a[0] * b[2];
+        s[2] += a[0] * b[1] - a[1] * b[0];
+    }
+    0.5 * (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt()
 }
 
 pub fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {

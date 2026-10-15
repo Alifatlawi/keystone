@@ -169,6 +169,40 @@ pub fn frame_forces(model: &Model, results: &AnalysisResults, sources: &[(Result
     Table { name: "Frame forces", headers, rows }
 }
 
+pub fn area_forces(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: &UnitSystem) -> Table {
+    let fl = u.label(Quantity::ForcePerLength);
+    let ml = format!("{}-{}/{}", u.force.label(), u.length.label(), u.length.label());
+    let mut headers = vec!["Area".to_string(), "Joint".into(), "Output case".into(), "Step".into()];
+    headers.extend(["F11", "F22", "F12"].map(|h| format!("{h} ({fl})")));
+    headers.extend(["M11", "M22", "M12"].map(|h| format!("{h} ({ml})")));
+    headers.extend(["V13", "V23"].map(|h| format!("{h} ({fl})")));
+    let q = [
+        Quantity::ForcePerLength,
+        Quantity::ForcePerLength,
+        Quantity::ForcePerLength,
+        Quantity::Force,
+        Quantity::Force,
+        Quantity::Force,
+        Quantity::ForcePerLength,
+        Quantity::ForcePerLength,
+    ];
+    let mut rows = Vec::new();
+    for (src, name) in sources {
+        for (step, r) in sides(results, *src) {
+            for (aid, ar) in &r.areas {
+                let area = &model.areas[*aid];
+                for (k, f) in ar.forces.iter().enumerate() {
+                    let joint = area.joints.get(k).map(|&j| model.joints.name_of(j)).unwrap_or("?");
+                    let mut row = vec![area.name.clone(), joint.to_string(), name.clone(), step.to_string()];
+                    row.extend(convert(u, f, &q));
+                    rows.push(row);
+                }
+            }
+        }
+    }
+    Table { name: "Area forces", headers, rows }
+}
+
 pub fn modal_periods(model: &Model, results: &AnalysisResults) -> Table {
     let headers = ["Case", "Mode", "Period (s)", "Frequency (Hz)", "Circ. freq. (rad/s)", "Eigenvalue (rad²/s²)"]
         .map(String::from)
@@ -233,6 +267,7 @@ pub fn all_tables(model: &Model, results: &AnalysisResults, u: &UnitSystem) -> V
         joint_reactions(model, results, &sources, u),
         base_reactions(results, &sources, u),
         frame_forces(model, results, &sources, u),
+        area_forces(model, results, &sources, u),
         modal_periods(model, results),
         modal_participation(model, results),
         spectrum_modes(model, results),
