@@ -3,6 +3,7 @@
 pub mod app;
 mod camera;
 mod dialogs;
+pub mod layout;
 mod panels;
 pub mod state;
 mod tables_view;
