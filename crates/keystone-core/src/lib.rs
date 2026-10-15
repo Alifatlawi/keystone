@@ -12,6 +12,7 @@ pub mod section;
 pub mod shell;
 pub mod spectrum;
 pub mod templates;
+pub mod time_function;
 pub mod units;
 
 pub use ids::*;
@@ -21,4 +22,5 @@ pub use model::*;
 pub use section::{FrameSection, PropertyModifiers, SectionProperties, SectionShape};
 pub use shell::{Area, AreaLoad, AreaLoadKind, Diaphragm, ShellKind, ShellSection};
 pub use spectrum::{SoilClass, SpectrumFunction, SpectrumKind};
+pub use time_function::{SeriesLayout, TimeFunction, TimeFunctionKind, parse_time_series};
 pub use units::{Quantity, UnitSystem};

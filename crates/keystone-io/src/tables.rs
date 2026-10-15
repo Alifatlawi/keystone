@@ -64,12 +64,12 @@ pub fn static_sources(model: &Model, results: &AnalysisResults) -> Vec<(ResultSo
 }
 
 /// (label, result) rows for a source: one row for a static case, Max and Min rows
-/// for combinations and response spectrum cases.
+/// for combinations, response spectrum and time history cases.
 fn sides(results: &AnalysisResults, src: ResultSource) -> Vec<(&'static str, &StaticResult)> {
-    match (src, results.envelope(src)) {
-        (ResultSource::Case(id), Some((r, _))) if results.spectrum(id).is_none() => vec![("", r)],
-        (_, Some((max, min))) => vec![("Max", max), ("Min", min)],
-        _ => Vec::new(),
+    match results.envelope(src) {
+        Some((max, min)) if results.is_envelope(src) => vec![("Max", max), ("Min", min)],
+        Some((r, _)) => vec![("", r)],
+        None => Vec::new(),
     }
 }
 
@@ -260,6 +260,73 @@ pub fn spectrum_modes(model: &Model, results: &AnalysisResults) -> Table {
     Table { name: "Response spectrum accelerations", headers, rows }
 }
 
+/// Most joints listed per case by default in the joint time history table.
+pub const DEFAULT_HISTORY_JOINTS: usize = 20;
+
+/// Joints shown by default for a time history case: free joints with assigned
+/// joint mass or with joint loads from the case's patterns (at most
+/// [`DEFAULT_HISTORY_JOINTS`]); if there are none, the joint with the largest
+/// peak translation.
+pub fn default_history_joints(model: &Model, results: &AnalysisResults, case: CaseId) -> Vec<JointId> {
+    let Some(th) = results.time_history(case) else { return Vec::new() };
+    let patterns: Vec<PatternId> = match &model.cases.get(case).map(|c| &c.kind) {
+        Some(LoadCaseKind::LinearTimeHistory { loads, .. }) => loads
+            .iter()
+            .filter_map(|l| match l.source {
+                TimeHistorySource::Pattern(p) => Some(p),
+                TimeHistorySource::GroundAcceleration { .. } => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut joints: Vec<JointId> = th
+        .joint_histories
+        .keys()
+        .copied()
+        .filter(|&j| {
+            let Some(joint) = model.joints.get(j) else { return false };
+            let free = !joint.restraint.iter().all(|&r| r);
+            let loaded = model.joint_loads.iter().any(|l| l.joint == j && patterns.contains(&l.pattern));
+            free && (loaded || joint.mass.iter().any(|&m| m > 0.0))
+        })
+        .take(DEFAULT_HISTORY_JOINTS)
+        .collect();
+    if joints.is_empty() {
+        let peak = |h: &Vec<[f64; 6]>| h.iter().map(|d| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()).fold(0.0, f64::max);
+        if let Some((&j, _)) = th.joint_histories.iter().max_by(|a, b| peak(a.1).total_cmp(&peak(b.1))) {
+            joints.push(j);
+        }
+    }
+    joints
+}
+
+/// Displacement histories of time history cases. `joints = None` uses
+/// [`default_history_joints`] for each case.
+pub fn joint_time_histories(model: &Model, results: &AnalysisResults, joints: Option<&[JointId]>, u: &UnitSystem) -> Table {
+    let l = u.label(Quantity::Length);
+    let mut headers = vec!["Output case".to_string(), "Time (s)".into(), "Joint".into()];
+    headers.extend(["U1", "U2", "U3"].map(|h| format!("{h} ({l})")));
+    headers.extend(["R1", "R2", "R3"].map(|h| format!("{h} (rad)")));
+    let mut rows = Vec::new();
+    for (id, case) in model.cases.iter() {
+        let Some(th) = results.time_history(id) else { continue };
+        let chosen = match joints {
+            Some(js) => js.to_vec(),
+            None => default_history_joints(model, results, id),
+        };
+        let series: Vec<(&str, &Vec<[f64; 6]>)> =
+            chosen.iter().filter_map(|j| th.joint_histories.get(j).map(|h| (model.joints.name_of(*j), h))).collect();
+        for (n, &t) in th.times.iter().enumerate() {
+            for (name, h) in &series {
+                let mut row = vec![case.name.clone(), fmt_num(t), name.to_string()];
+                row.extend(convert(u, &h[n], &DISP_Q));
+                rows.push(row);
+            }
+        }
+    }
+    Table { name: "Joint time histories", headers, rows }
+}
+
 pub fn all_tables(model: &Model, results: &AnalysisResults, u: &UnitSystem) -> Vec<Table> {
     let sources = static_sources(model, results);
     vec![
@@ -271,6 +338,7 @@ pub fn all_tables(model: &Model, results: &AnalysisResults, u: &UnitSystem) -> V
         modal_periods(model, results),
         modal_participation(model, results),
         spectrum_modes(model, results),
+        joint_time_histories(model, results, None, u),
     ]
 }
 
@@ -310,5 +378,37 @@ mod tests {
         let reactions = tables.iter().find(|t| t.name == "Joint reactions").unwrap();
         assert!(!reactions.rows.is_empty());
         assert!(reactions.to_csv().starts_with("Joint,Output case,Step,F1 (kN)"));
+    }
+
+    #[test]
+    fn time_history_tables() {
+        let mut m = templates::portal_frame_2d(1, 6.0, 1, 3.5);
+        let modal = m.cases.find("MODAL").unwrap();
+        let f = m.time_functions.insert(TimeFunction {
+            name: "PULSE".into(),
+            kind: TimeFunctionKind::Sine { period: 0.2, amplitude: 1.0, cycles: 1.0 },
+        });
+        let case = m.cases.insert(LoadCase {
+            name: "TH".into(),
+            kind: LoadCaseKind::LinearTimeHistory {
+                method: TimeHistoryMethod::ModalSuperposition { modal_case: modal, damping: 0.05 },
+                loads: vec![TimeHistoryLoad { source: TimeHistorySource::GroundAcceleration { direction: 0 }, function: f, scale: 0.3 }],
+                steps: 50,
+                dt: 0.01,
+            },
+        });
+        let r = analyze(&m).unwrap();
+        let tables = all_tables(&m, &r, &UnitSystem::KN_M_C);
+        let disp = tables.iter().find(|t| t.name == "Joint displacements").unwrap();
+        assert_eq!(disp.rows.iter().filter(|row| row[1] == "TH").count(), 2 * m.joints.len());
+        let hist = tables.iter().find(|t| t.name == "Joint time histories").unwrap();
+        // No joint masses or loads: the joint with the largest motion, at every time.
+        assert_eq!(hist.rows.len(), 51);
+        assert!(hist.to_csv().starts_with("Output case,Time (s),Joint,U1 (m)"));
+        let all: Vec<JointId> = m.joints.ids().collect();
+        assert_eq!(joint_time_histories(&m, &r, Some(&all), &UnitSystem::KN_M_C).rows.len(), 51 * all.len());
+        assert!(r.time_history(case).is_some());
+        // The model with a time history case survives a save/load round trip.
+        assert_eq!(crate::from_str(&crate::to_string(&m).unwrap()).unwrap(), m);
     }
 }

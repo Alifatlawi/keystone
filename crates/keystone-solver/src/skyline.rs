@@ -67,6 +67,11 @@ impl Skyline {
         self.data[self.index(j, j)]
     }
 
+    /// Multiplies every stored entry by `s` (unfactorised matrices only).
+    pub fn scale(&mut self, s: f64) {
+        self.data.iter_mut().for_each(|v| *v *= s);
+    }
+
     /// In-place LDLᵀ factorisation.
     pub fn factor(&mut self) -> Result<Vec<ConditionWarning>, PivotProblem> {
         let n = self.size();

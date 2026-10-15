@@ -6,9 +6,13 @@ use crate::material::Material;
 use crate::section::FrameSection;
 use crate::shell::{Area, AreaLoad, Diaphragm, ShellSection};
 use crate::spectrum::SpectrumFunction;
+use crate::time_function::TimeFunction;
 use crate::units::UnitSystem;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+
+/// Upper limit on the number of steps of a time history case.
+pub const MAX_TIME_STEPS: usize = 1_000_000;
 
 pub const DOF_LABELS: [&str; 6] = ["UX", "UY", "UZ", "RX", "RY", "RZ"];
 
@@ -209,6 +213,8 @@ pub struct Model {
     #[serde(default)]
     pub spectra: Arena<SpectrumId, SpectrumFunction>,
     #[serde(default)]
+    pub time_functions: Arena<TimeFunctionId, TimeFunction>,
+    #[serde(default)]
     pub joint_loads: Vec<JointLoad>,
     #[serde(default)]
     pub joint_displacements: Vec<JointDisplacement>,
@@ -255,6 +261,7 @@ impl Model {
             diaphragms: Arena::new(),
             patterns: Arena::new(),
             spectra: Arena::new(),
+            time_functions: Arena::new(),
             joint_loads: Vec::new(),
             joint_displacements: Vec::new(),
             frame_loads: Vec::new(),
@@ -405,8 +412,12 @@ impl Model {
         self.frame_loads.retain(|l| l.pattern != id);
         self.area_loads.retain(|l| l.pattern != id);
         for (_, case) in self.cases.iter_mut() {
-            if let LoadCaseKind::LinearStatic { loads, .. } = &mut case.kind {
-                loads.retain(|pf| pf.pattern != id);
+            match &mut case.kind {
+                LoadCaseKind::LinearStatic { loads, .. } => loads.retain(|pf| pf.pattern != id),
+                LoadCaseKind::LinearTimeHistory { loads, .. } => {
+                    loads.retain(|l| l.source != TimeHistorySource::Pattern(id));
+                }
+                LoadCaseKind::Modal { .. } | LoadCaseKind::ResponseSpectrum { .. } => {}
             }
         }
         if let Some(pd) = &mut self.options.p_delta {
@@ -417,13 +428,10 @@ impl Model {
 
     pub fn delete_case(&mut self, id: CaseId) {
         self.cases.remove(id);
-        // Response spectrum cases that used this modal case are removed too.
-        let dependents: Vec<CaseId> = self
-            .cases
-            .iter()
-            .filter(|(_, c)| matches!(c.kind, LoadCaseKind::ResponseSpectrum { modal_case, .. } if modal_case == id))
-            .map(|(cid, _)| cid)
-            .collect();
+        // Response spectrum and modal time history cases that used this modal
+        // case are removed too.
+        let dependents: Vec<CaseId> =
+            self.cases.iter().filter(|(_, c)| c.modal_dependency() == Some(id)).map(|(cid, _)| cid).collect();
         for d in dependents {
             self.delete_case(d);
         }
@@ -442,6 +450,13 @@ impl Model {
     pub fn spectrum_in_use(&self, id: SpectrumId) -> bool {
         self.cases.values().any(|c| match &c.kind {
             LoadCaseKind::ResponseSpectrum { loads, .. } => loads.iter().any(|l| l.function == id),
+            _ => false,
+        })
+    }
+
+    pub fn time_function_in_use(&self, id: TimeFunctionId) -> bool {
+        self.cases.values().any(|c| match &c.kind {
+            LoadCaseKind::LinearTimeHistory { loads, .. } => loads.iter().any(|l| l.function == id),
             _ => false,
         })
     }
@@ -607,6 +622,11 @@ impl Model {
                 err(format!("spectrum function '{}': {e}", f.name));
             }
         }
+        for (_, f) in self.time_functions.iter() {
+            if let Err(e) = f.kind.validate() {
+                err(format!("time function '{}': {e}", f.name));
+            }
+        }
         for (_, c) in self.cases.iter() {
             match &c.kind {
                 LoadCaseKind::LinearStatic { loads, use_pdelta } => {
@@ -642,6 +662,56 @@ impl Model {
                     }
                     if !(*damping >= 0.0 && *damping < 1.0) {
                         err(format!("response spectrum case '{}': damping must be between 0 and 1", c.name));
+                    }
+                }
+                LoadCaseKind::LinearTimeHistory { method, loads, steps, dt } => {
+                    let name = &c.name;
+                    if *steps == 0 || *steps > MAX_TIME_STEPS {
+                        err(format!("time history case '{name}': the number of steps must be between 1 and {MAX_TIME_STEPS}"));
+                    }
+                    if !(*dt > 0.0) || !dt.is_finite() {
+                        err(format!("time history case '{name}': the time step must be positive"));
+                    }
+                    if loads.is_empty() {
+                        err(format!("time history case '{name}' has no loads"));
+                    }
+                    for l in loads {
+                        if !self.time_functions.contains(l.function) {
+                            err(format!("time history case '{name}' references a missing time function"));
+                        }
+                        match l.source {
+                            TimeHistorySource::GroundAcceleration { direction } if direction > 2 => {
+                                err(format!("time history case '{name}': direction must be X, Y or Z"));
+                            }
+                            TimeHistorySource::Pattern(p) if !self.patterns.contains(p) => {
+                                err(format!("time history case '{name}' references a missing pattern"));
+                            }
+                            _ => {}
+                        }
+                        if !l.scale.is_finite() {
+                            err(format!("time history case '{name}': scale factors must be finite"));
+                        }
+                    }
+                    match *method {
+                        TimeHistoryMethod::ModalSuperposition { modal_case, damping } => {
+                            if !self.cases.get(modal_case).is_some_and(|m| matches!(m.kind, LoadCaseKind::Modal { .. })) {
+                                err(format!("time history case '{name}' must refer to a modal case"));
+                            }
+                            if !(0.0..1.0).contains(&damping) {
+                                err(format!("time history case '{name}': damping must be between 0 and 1"));
+                            }
+                        }
+                        TimeHistoryMethod::DirectIntegration { damping, gamma, beta, alpha } => {
+                            if !(damping.mass_coeff >= 0.0 && damping.stiffness_coeff >= 0.0) {
+                                err(format!("time history case '{name}': Rayleigh coefficients must not be negative"));
+                            }
+                            if !(gamma >= 0.5) || !(beta > 0.0) {
+                                err(format!("time history case '{name}': Newmark parameters need gamma >= 0.5 and beta > 0"));
+                            }
+                            if !(-1.0 / 3.0 - 1e-12..=0.0).contains(&alpha) {
+                                err(format!("time history case '{name}': HHT alpha must be between -1/3 and 0"));
+                            }
+                        }
                     }
                 }
             }

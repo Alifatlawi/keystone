@@ -18,6 +18,8 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
+mod time_history;
+
 /// Runs every load case and combination in the model.
 pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
     let start = Instant::now();
@@ -34,7 +36,8 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
     };
 
     let zero_axial = vec![0.0; prepared.elements.len()];
-    let solved = |c: &&LoadCase| !matches!(c.kind, LoadCaseKind::ResponseSpectrum { .. });
+    // Response spectrum and time history cases are evaluated after the others.
+    let solved = |c: &&LoadCase| !matches!(c.kind, LoadCaseKind::ResponseSpectrum { .. } | LoadCaseKind::LinearTimeHistory { .. });
     let needs_pdelta = model.cases.values().filter(solved).any(|c| c.uses_pdelta());
     let needs_base = model.cases.values().filter(solved).any(|c| !c.uses_pdelta());
 
@@ -68,7 +71,7 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
                 let state = pick(*use_pdelta);
                 CaseResult::Modal(prepared.modal(state, *modes, &mut warnings, &case.name)?)
             }
-            LoadCaseKind::ResponseSpectrum { .. } => continue,
+            LoadCaseKind::ResponseSpectrum { .. } | LoadCaseKind::LinearTimeHistory { .. } => continue,
         };
         cases.insert(id, result);
     }
@@ -90,6 +93,27 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
             )?;
             cases.insert(id, CaseResult::Spectrum(r));
         }
+    }
+
+    // Time history cases (modal superposition uses the modal results above).
+    for (id, case) in model.cases.iter() {
+        let LoadCaseKind::LinearTimeHistory { method, loads, steps, dt } = &case.kind else { continue };
+        let r = match *method {
+            TimeHistoryMethod::ModalSuperposition { modal_case, damping } => {
+                let Some(CaseResult::Modal(modal)) = cases.get(&modal_case) else {
+                    return Err(AnalysisError::TimeHistory(format!("case '{}': its modal case has no results", case.name)));
+                };
+                let modal_pdelta = model.cases.get(modal_case).is_some_and(|c| c.uses_pdelta());
+                let state = if modal_pdelta { pdelta.as_ref() } else { base.as_ref() };
+                let axial = state.map_or(zero_axial.as_slice(), |s| s.axial.as_slice());
+                prepared.time_history_modal(&case.name, modal, axial, loads, damping, *steps, *dt, &mut warnings)?
+            }
+            TimeHistoryMethod::DirectIntegration { damping, gamma, beta, alpha } => {
+                let params = time_history::Newmark { gamma, beta, alpha, damping };
+                prepared.time_history_direct(&case.name, loads, params, *steps, *dt, &mut warnings)?
+            }
+        };
+        cases.insert(id, CaseResult::TimeHistory(r));
     }
 
     let combos = evaluate_combinations(model, &cases)?;
@@ -547,7 +571,8 @@ impl<'a> Prepared<'a> {
         }
     }
 
-    fn factorize(&self, axial: &[f64], warnings: &mut Vec<String>, pdelta: bool) -> Result<StiffnessState, AnalysisError> {
+    /// Assembled (unfactorised) stiffness matrix.
+    fn assemble_stiffness(&self, axial: &[f64]) -> Skyline {
         let frame_k: Vec<Mat12> =
             self.elements.par_iter().zip(axial.par_iter()).map(|(e, &p)| e.global_stiffness(p)).collect();
         let shell_k: Vec<DMatrix<f64>> = self.shells.par_iter().map(|s| s.global_stiffness()).collect();
@@ -563,7 +588,18 @@ impl<'a> Prepared<'a> {
             let maps = self.dof[j];
             assemble(&mut k, &maps, |a, b| if a == b { spring[a] } else { 0.0 });
         }
+        k
+    }
+
+    fn factorize(&self, axial: &[f64], warnings: &mut Vec<String>, pdelta: bool) -> Result<StiffnessState, AnalysisError> {
+        let mut k = self.assemble_stiffness(axial);
         let diag: Vec<f64> = (0..self.neq).map(|i| k.diag(i)).collect();
+        self.factor_checked(&mut k, warnings, pdelta)?;
+        Ok(StiffnessState { matrix: k, diag, axial: axial.to_vec() })
+    }
+
+    /// Factorises `k` in place, reporting ill-conditioning and mechanisms by joint.
+    fn factor_checked(&self, k: &mut Skyline, warnings: &mut Vec<String>, pdelta: bool) -> Result<(), AnalysisError> {
         match k.factor() {
             Ok(conditioning) => {
                 for w in conditioning {
@@ -583,7 +619,7 @@ impl<'a> Prepared<'a> {
                 });
             }
         }
-        Ok(StiffnessState { matrix: k, diag, axial: axial.to_vec() })
+        Ok(())
     }
 
     fn empty_loads(&self) -> CaseLoads {
@@ -781,6 +817,14 @@ impl<'a> Prepared<'a> {
     }
 
     fn recover(&self, displacements: &[[f64; 6]], end_forces: &[Vec12], shell_forces: &[DVector<f64>], loads: &CaseLoads) -> StaticResult {
+        let mut result = self.recover_raw(displacements, end_forces, shell_forces, loads);
+        result.clean_roundoff(1e-11);
+        result
+    }
+
+    /// Like [`Self::recover`] without removing round-off. Every value is linear in
+    /// (displacements, end forces, loads), which time history recovery relies on.
+    fn recover_raw(&self, displacements: &[[f64; 6]], end_forces: &[Vec12], shell_forces: &[DVector<f64>], loads: &CaseLoads) -> StaticResult {
         let nj = self.joint_ids.len();
         // Reactions: forces the elements need from the joint, minus applied joint loads.
         let mut nodal = vec![[0.0; 6]; nj];
@@ -845,15 +889,13 @@ impl<'a> Prepared<'a> {
             })
             .collect();
 
-        let mut result = StaticResult {
+        StaticResult {
             displacements: self.joint_ids.iter().copied().zip(displacements.iter().copied()).collect(),
             reactions,
             frames,
             areas,
             base_reaction: base,
-        };
-        result.clean_roundoff(1e-11);
-        result
+        }
     }
 
     fn pdelta_axial_forces(&self, opts: &PDeltaOptions, warnings: &mut Vec<String>) -> Result<(Vec<f64>, usize), AnalysisError> {
@@ -980,33 +1022,7 @@ impl<'a> Prepared<'a> {
             ));
         }
 
-        // Rigid-body influence vectors (unit translation / rotation about the origin).
-        let influence: Vec<Vec<f64>> = (0..6)
-            .map(|dir| {
-                self.owners
-                    .iter()
-                    .map(|owner| {
-                        let (d, [x, y, z]) = match *owner {
-                            Owner::Joint(j, d) => (d, self.positions[j]),
-                            Owner::Master(m, d) => (d, self.masters[m].position),
-                        };
-                        match (dir, d) {
-                            (0..=2, _) if d == dir => 1.0,
-                            (3, 1) => -z,
-                            (3, 2) => y,
-                            (3, 3) => 1.0,
-                            (4, 0) => z,
-                            (4, 2) => -x,
-                            (4, 4) => 1.0,
-                            (5, 0) => -y,
-                            (5, 1) => x,
-                            (5, 5) => 1.0,
-                            _ => 0.0,
-                        }
-                    })
-                    .collect()
-            })
-            .collect();
+        let influence = self.influence();
         let mut total_mass = [0.0; 6];
         for d in 0..6 {
             total_mass[d] = influence[d].iter().zip(&mass).map(|(r, m)| r * r * m).sum();
@@ -1052,6 +1068,37 @@ impl<'a> Prepared<'a> {
             });
         }
         Ok(ModalResult { modes: out, total_mass })
+    }
+
+    /// Rigid-body influence vectors per equation (unit translation / rotation
+    /// about the origin) for [UX, UY, UZ, RX, RY, RZ].
+    fn influence(&self) -> Vec<Vec<f64>> {
+        (0..6)
+            .map(|dir| {
+                self.owners
+                    .iter()
+                    .map(|owner| {
+                        let (d, [x, y, z]) = match *owner {
+                            Owner::Joint(j, d) => (d, self.positions[j]),
+                            Owner::Master(m, d) => (d, self.masters[m].position),
+                        };
+                        match (dir, d) {
+                            (0..=2, _) if d == dir => 1.0,
+                            (3, 1) => -z,
+                            (3, 2) => y,
+                            (3, 3) => 1.0,
+                            (4, 0) => z,
+                            (4, 2) => -x,
+                            (4, 4) => 1.0,
+                            (5, 0) => -y,
+                            (5, 1) => x,
+                            (5, 5) => 1.0,
+                            _ => 0.0,
+                        }
+                    })
+                    .collect()
+            })
+            .collect()
     }
 }
 

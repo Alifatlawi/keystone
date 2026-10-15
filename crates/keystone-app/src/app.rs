@@ -273,6 +273,10 @@ impl KeystoneApp {
                     self.dialogs.spectra.open = true;
                     ui.close();
                 }
+                if ui.button("Time functions…").clicked() {
+                    self.dialogs.time_functions.open();
+                    ui.close();
+                }
             });
             ui.menu_button("Draw", |ui| {
                 for (label, tool) in [
@@ -314,6 +318,11 @@ impl KeystoneApp {
             ui.menu_button("Display", |ui| {
                 if ui.add_enabled(self.state.results.is_some(), egui::Button::new("Results tables…")).clicked() {
                     self.tables.open = true;
+                    ui.close();
+                }
+                let has_th = self.state.results.as_ref().is_some_and(|r| r.cases.values().any(|c| matches!(c, keystone_solver::CaseResult::TimeHistory(_))));
+                if ui.add_enabled(has_th, egui::Button::new("Time history plot…")).clicked() {
+                    self.dialogs.time_history_plot.open = true;
                     ui.close();
                 }
                 ui.checkbox(&mut self.state.display.joint_labels, "Joint labels");
