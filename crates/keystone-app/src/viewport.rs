@@ -33,7 +33,7 @@ pub struct TileEvents {
 
 /// What the picking geometry was built for: model revision, view plane, and the
 /// visibility and clipping keys of the window.
-type PickKey = (u64, ViewPlane, (u64, u64));
+type PickKey = (u64, ViewPlane, (u64, u64), u64);
 
 #[derive(Default)]
 pub struct Viewport {
@@ -53,7 +53,7 @@ impl Viewport {
     /// and objects wholly outside the clip region are left out).
     fn pick_scene(&mut self, state: &State) -> &PickScene {
         let filter = ViewFilter::of(state);
-        let key = (state.model_rev, state.view, filter.key());
+        let key = (state.model_rev, state.view, filter.key(), scene_style(state).key());
         if self.pick.as_ref().is_none_or(|(k, _)| *k != key) {
             let model = &state.model;
             let (view, tol) = (state.view, model.merge_tolerance());
@@ -61,17 +61,23 @@ impl Viewport {
             let scene = PickScene::from_model_where(model, |o| match o {
                 ObjectRef::Frame(f) => {
                     let (a, b) = model.frame_endpoints(f);
-                    inside(a) && inside(b) && filter.frame(f, a, b)
+                    state.display.show_frames && inside(a) && inside(b) && filter.frame(f, a, b)
                 }
                 ObjectRef::Area(a) => {
                     let pts = model.area_points(a);
-                    pts.iter().all(|p| inside(*p)) && filter.area(a, &pts)
+                    state.display.show_areas && pts.iter().all(|p| inside(*p)) && filter.area(a, &pts)
                 }
             });
             self.pick = Some((key, scene));
         }
         &self.pick.as_ref().expect("pick scene").1
     }
+}
+
+/// The classes shown and the colour mode (Display options), for the GPU scene.
+fn scene_style(state: &State) -> render::mesh_builder::SceneStyle {
+    let d = &state.display;
+    render::mesh_builder::SceneStyle { colors: d.color_mode, frames: d.show_frames, areas: d.show_areas }
 }
 
 /// Frame or area under the pointer ray. Solid views pick the nearest visible
@@ -168,7 +174,7 @@ const SECTION_COLORS: [Color32; 8] = [
     Color32::from_rgb(200, 190, 100),
 ];
 
-fn section_color(id: SectionId) -> Color32 {
+pub(crate) fn section_color(id: SectionId) -> Color32 {
     SECTION_COLORS[id.0 as usize % SECTION_COLORS.len()]
 }
 
@@ -181,8 +187,29 @@ const SHELL_COLORS: [Color32; 6] = [
     Color32::from_rgb(175, 130, 115),
 ];
 
-fn shell_color(id: ShellSectionId) -> Color32 {
+pub(crate) fn shell_color(id: ShellSectionId) -> Color32 {
     SHELL_COLORS[id.0 as usize % SHELL_COLORS.len()]
+}
+
+fn unpack(c: u32) -> Color32 {
+    let [r, g, b, _] = c.to_le_bytes();
+    Color32::from_rgb(r, g, b)
+}
+
+/// Wireframe colour of a frame in the current colour mode.
+fn frame_color(state: &State, id: FrameId) -> Color32 {
+    match state.display.color_mode {
+        ColorMode::Section => section_color(state.model.frames[id].section),
+        mode => render::mesh_builder::frame_color(&state.model, id, mode).map_or(Color32::GRAY, unpack),
+    }
+}
+
+/// Wireframe colour of an area in the current colour mode.
+fn area_color(state: &State, id: AreaId) -> Color32 {
+    match state.display.color_mode {
+        ColorMode::Section => shell_color(state.model.areas[id].section),
+        mode => render::mesh_builder::area_color(&state.model, id, mode).map_or(Color32::GRAY, unpack),
+    }
 }
 
 struct AreaGeom {
@@ -318,6 +345,9 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         .frames
         .iter()
         .filter_map(|(id, _)| {
+            if !state.display.show_frames {
+                return None;
+            }
             let (a, b) = model.frame_endpoints(id);
             if !(view.contains(&model.grid, a, tol) && view.contains(&model.grid, b, tol)) || !filter.frame(id, a, b) {
                 return None;
@@ -341,6 +371,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     let areas: Vec<AreaGeom> = model
         .areas
         .ids()
+        .filter(|_| state.display.show_areas)
         .filter_map(|id| {
             let pts = model.area_points(id);
             (pts.len() >= 3 && pts.iter().all(|p| view.contains(&model.grid, *p, tol) && in_front(*p)) && filter.area(id, &pts))
@@ -426,6 +457,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                 deform_scale: solid.scale,
                 contour_range: contour_data.as_ref().map(|(_, range)| *range),
                 fade: solid.fade,
+                style: scene_style(state),
                 visibility: &state.visibility,
                 clip,
             };
@@ -445,7 +477,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     draw_aid_underlay(&painter, state, rect, hover, active && !flying);
     if !solid {
         for (id, sa, sb) in &clipped_frames {
-            let color = if result_view != ResultView::None { pal.faint } else { section_color(model.frames[*id].section) };
+            let color = if result_view != ResultView::None { pal.faint } else { frame_color(state, *id) };
             painter.line_segment([*sa, *sb], Stroke::new(2.0, color));
         }
     }
@@ -466,7 +498,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         let area = &model.areas[a.id];
         let selected = state.selection.areas.contains(&a.id);
         let hovered = hovered_area == Some(a.id);
-        let base = if showing_results { pal.faint } else { shell_color(area.section) };
+        let base = if showing_results { pal.faint } else { area_color(state, a.id) };
         // The part inside the clip region (the whole area without clipping).
         let shown: Vec<Pos2> = if clip.is_active() && !solid { clip.clip_polygon(&a.pts).into_iter().map(project).collect() } else { a.screen.clone() };
         if shown.len() < 3 {
@@ -512,7 +544,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     for f in &frames {
         let frame = &model.frames[f.id];
         let selected = state.selection.frames.contains(&f.id);
-        let color = if showing_results { pal.faint } else { section_color(frame.section) };
+        let color = if showing_results { pal.faint } else { frame_color(state, f.id) };
         let width = if f.id == hovered_frame.unwrap_or(FrameId(0)) { 3.0 } else { 2.0 };
         // The part of the centre line inside the clip region.
         let (la, lb) = match clip.clip_segment(f.a, f.b) {
@@ -570,13 +602,15 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             if state.display.show_joints || selected {
                 painter.circle_filled(*p, r, if selected { pal.selected } else { pal.joint });
             }
-            draw_support(&painter, *p, joint, &pal);
+            if state.display.show_supports {
+                draw_support(&painter, *p, joint, &pal);
+            }
             if state.display.joint_labels {
                 painter.text(*p + vec2(5.0, -5.0), Align2::LEFT_BOTTOM, &joint.name, FontId::proportional(11.0), pal.grid_text);
             }
         }
     } else {
-        for (id, p) in &joints {
+        for (id, p) in joints.iter().filter(|_| state.display.show_supports) {
             draw_support(&painter, *p, &model.joints[*id], &pal);
         }
     }

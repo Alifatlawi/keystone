@@ -5,7 +5,7 @@
 //! re-uploaded when their own keys change. Everything per frame (camera,
 //! hover, animation) lives in the per-window uniform buffer.
 
-use super::mesh_builder::{self, FRAME_SEGMENTS, Prototype, SceneMeshes};
+use super::mesh_builder::{self, FRAME_SEGMENTS, Prototype, SceneMeshes, SceneStyle};
 use super::picking::ObjectRef;
 use crate::state::Selection;
 use crate::views::Visibility;
@@ -60,6 +60,8 @@ pub struct SceneResults<'a> {
 pub struct GpuScene {
     pub model_rev: u64,
     pub origin: DVec3,
+    /// [`SceneStyle::key`] the scene was built with.
+    pub style_key: u64,
     pub batches: Vec<GpuMesh>,
     pub frame_instances: wgpu::Buffer,
     pub n_frames: u32,
@@ -115,9 +117,10 @@ pub fn selection_flags(frames: &[FrameId], areas: &[AreaId], sel: &Selection, vi
 }
 
 impl GpuScene {
-    pub fn build(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, ramp: &wgpu::TextureView, sampler: &wgpu::Sampler, model: &Model, model_rev: u64, origin: DVec3) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    pub fn build(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, ramp: &wgpu::TextureView, sampler: &wgpu::Sampler, model: &Model, model_rev: u64, origin: DVec3, style: &SceneStyle) -> Self {
         let t0 = Instant::now();
-        let meshes: SceneMeshes = mesh_builder::build_scene(model, origin);
+        let meshes: SceneMeshes = mesh_builder::build_scene_styled(model, origin, style);
         let build_ms = t0.elapsed().as_secs_f64() * 1e3;
         let t1 = Instant::now();
         let instance_buffer = |label: &str, bytes: &[u8]| {
@@ -150,6 +153,7 @@ impl GpuScene {
         Self {
             model_rev,
             origin,
+            style_key: style.key(),
             batches,
             frame_instances,
             n_frames,

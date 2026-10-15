@@ -7,7 +7,7 @@ use crate::layout::commands::shortcut_commands;
 use crate::layout::info_popup::{self, InfoPopup};
 use crate::layout::windows::Windows;
 use crate::layout::{menus, status_bar, toolbars};
-use crate::panels::{self, Inspector};
+use crate::panels::Inspector;
 use crate::render::{Gfx, GfxStats};
 use crate::state::*;
 use crate::tables_view::TablesView;
@@ -29,6 +29,8 @@ pub struct KeystoneApp {
     pub(crate) windows: Windows,
     pub(crate) tables: TablesView,
     pub(crate) info: InfoPopup,
+    pub(crate) navigator: crate::navigator::Navigator,
+    /// The navigator panel on the left (View > Navigator).
     pub(crate) history: HistoryWindow,
     pub(crate) view_tools: crate::views_ui::ViewTools,
     /// Guide lines, work plane and parameters windows.
@@ -57,6 +59,7 @@ impl KeystoneApp {
             windows,
             tables: TablesView::default(),
             info: InfoPopup::default(),
+            navigator: crate::navigator::Navigator::default(),
             history: HistoryWindow::default(),
             view_tools: Default::default(),
             aids: Default::default(),
@@ -110,6 +113,15 @@ impl KeystoneApp {
     /// The object shown in the information window, if open.
     pub fn info_target(&self) -> Option<crate::viewport::Picked> {
         self.info.target
+    }
+
+    /// The navigator panel (data tree, display, views and results).
+    pub fn navigator(&self) -> &crate::navigator::Navigator {
+        &self.navigator
+    }
+
+    pub fn navigator_mut(&mut self) -> &mut crate::navigator::Navigator {
+        &mut self.navigator
     }
 
     /// True while the empty-space context menu is open.
@@ -363,7 +375,7 @@ impl eframe::App for KeystoneApp {
         crate::util::set_workspace(&ctx, ui.available_rect_before_wrap());
         egui::Panel::left("tool_strip").resizable(false).exact_size(36.0).show(ui, |ui| toolbars::strip(ui, self));
         if self.show_explorer {
-            egui::Panel::left("explorer").default_size(240.0).show(ui, |ui| panels::explorer(ui, &mut self.state));
+            egui::Panel::left("navigator").default_size(240.0).min_size(200.0).show(ui, |ui| crate::navigator::show(ui, self));
         }
         if self.show_inspector {
             egui::Panel::right("inspector").default_size(310.0).show(ui, |ui| crate::properties::panel(ui, &mut self.state, &mut self.inspector));

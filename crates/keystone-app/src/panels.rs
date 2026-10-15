@@ -14,6 +14,8 @@ use std::collections::BTreeSet;
 // Explorer
 // ---------------------------------------------------------------------------------------------
 
+/// The former model explorer, superseded by the navigator (`crate::navigator`).
+#[allow(dead_code)]
 pub fn explorer(ui: &mut Ui, state: &mut State) {
     egui::ScrollArea::vertical().id_salt("explorer").show(ui, |ui| {
         ui.heading(&state.model.title);

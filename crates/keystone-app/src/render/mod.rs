@@ -95,6 +95,8 @@ pub struct ViewParams<'a> {
     pub contour_range: Option<(f64, f64)>,
     /// Fade of frames / areas towards grey (0..1) while results are shown.
     pub fade: [f32; 2],
+    /// Shown classes and colouring.
+    pub style: mesh_builder::SceneStyle,
     /// Objects hidden in this window.
     pub visibility: &'a Visibility,
     /// Clip planes and section box of this window.
@@ -116,6 +118,7 @@ struct FrameKey {
     globals: Globals,
     size: [u32; 2],
     scene: (u64, [u64; 3]),
+    style: u64,
     selection: u64,
     results: Option<u64>,
     grid: u64,
@@ -277,11 +280,11 @@ impl Gfx {
         })
     }
 
-    fn ensure_scene(&mut self, model: &Model, model_rev: u64, origin: DVec3) {
-        if self.scene.as_ref().is_some_and(|s| s.model_rev == model_rev && s.origin == origin) {
+    fn ensure_scene(&mut self, model: &Model, model_rev: u64, origin: DVec3, style: &mesh_builder::SceneStyle) {
+        if self.scene.as_ref().is_some_and(|s| s.model_rev == model_rev && s.origin == origin && s.style_key == style.key()) {
             return;
         }
-        let scene = GpuScene::build(&self.device, &self.pipelines.scene_layout, &self.ramp, &self.sampler, model, model_rev, origin);
+        let scene = GpuScene::build(&self.device, &self.pipelines.scene_layout, &self.ramp, &self.sampler, model, model_rev, origin, style);
         self.stats.scene_builds += 1;
         self.stats.last_build_ms = scene.build_ms;
         self.stats.last_upload_ms = scene.upload_ms;
@@ -295,7 +298,7 @@ impl Gfx {
         if !(rect.width() >= 1.0 && rect.height() >= 1.0) {
             return None;
         }
-        self.ensure_scene(p.model, p.model_rev, p.frame.origin);
+        self.ensure_scene(p.model, p.model_rev, p.frame.origin, &p.style);
         // Buffer writes land before the next submit: windows already encoded this
         // frame must be submitted before another window's results overwrite theirs.
         let new_results = matches!((&p.results, &self.scene), (Some(r), Some(s)) if s.results_key() != Some(r.key));
@@ -358,6 +361,7 @@ impl Gfx {
             globals: g,
             size,
             scene: (scene.model_rev, scene.origin.to_array().map(f64::to_bits)),
+            style: scene.style_key,
             selection: flags_key,
             results: p.results.as_ref().map(|r| r.key),
             grid: grid_hash,
@@ -502,6 +506,7 @@ mod tests {
             deform_scale: 0.0,
             contour_range: None,
             fade: [0.0; 2],
+            style: Default::default(),
             visibility: &vis,
             clip: ClipState::default(),
         };

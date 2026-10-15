@@ -10,6 +10,7 @@ mod issues_view;
 mod history_window;
 pub mod expr;
 pub mod layout;
+pub mod navigator;
 mod panels;
 mod properties;
 pub mod render;

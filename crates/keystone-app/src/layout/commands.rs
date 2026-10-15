@@ -438,7 +438,7 @@ pub static COMMANDS: &[Command] = &[
     c(TwoSideBySide, "Two windows side by side", "3D view and plan side by side").short("Two windows").icon(Icon::Layout2).check(|a| a.windows.arrangement == WindowArrangement::TwoVertical).run(|a, _| a.windows.set_arrangement(&mut a.state, WindowArrangement::TwoVertical)),
     c(TwoStacked, "Two windows stacked", "Two model windows one above the other").check(|a| a.windows.arrangement == WindowArrangement::TwoHorizontal).run(|a, _| a.windows.set_arrangement(&mut a.state, WindowArrangement::TwoHorizontal)),
     c(FourWindows, "Four windows", "3D view, plan and both elevations").short("Four windows").icon(Icon::Layout4).check(|a| a.windows.arrangement == WindowArrangement::FourGrid).run(|a, _| a.windows.set_arrangement(&mut a.state, WindowArrangement::FourGrid)),
-    c(ToggleExplorer, "Model explorer panel", "Show or hide the model explorer on the left").check(|a| a.show_explorer).run(|a, _| a.show_explorer = !a.show_explorer),
+    c(ToggleExplorer, "Navigator", "Show or hide the navigator on the left: data tree, display options, windows and results").check(|a| a.show_explorer).run(|a, _| a.show_explorer = !a.show_explorer),
     c(ToggleInspector, "Inspector panel", "Show or hide the inspector on the right").check(|a| a.show_inspector).run(|a, _| a.show_inspector = !a.show_inspector),
     c(History, "History…", "Every change so far; click one to undo or redo up to it").check(|a| a.history.open).run(|a, _| a.history.open = !a.history.open),
     c(SaveView, "Save view…", "Save the active window's view under a name").run(|a, _| a.view_tools.open_save(&a.state)),
