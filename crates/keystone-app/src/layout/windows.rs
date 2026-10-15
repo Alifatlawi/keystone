@@ -5,12 +5,15 @@
 //! into [`State`] (`state.view`, `state.camera`, ...), so every command, panel
 //! and test that works on the state works on the active window. The slot of the
 //! active window in the list is stale while it is checked out. Other windows
-//! are drawn by temporarily loading their fields into the state.
+//! are drawn by temporarily loading their fields into the state. The partial
+//! view and clipping (`state.visibility`, `state.clip`) are swapped in and out
+//! the same way, without copying.
 
 use super::icons::{Icon, icon_button_sized};
 use crate::camera::Camera;
 use crate::render::Gfx;
 use crate::state::{DisplayMode, State, ViewPlane};
+use crate::views::{ClipState, Visibility};
 use crate::viewport::{self, Picked, Viewport};
 use eframe::egui::{self, Align2, CursorIcon, FontId, Pos2, Rect, Sense, Ui, pos2, vec2};
 use keystone_core::GridSystem;
@@ -31,12 +34,38 @@ pub struct ModelWindow {
     /// Model view rectangle in the last frame.
     pub rect: Rect,
     pub(crate) viewport: Viewport,
+    /// Objects hidden in this window (stale while the window is active).
+    pub visibility: Visibility,
+    /// Clipping of this window (stale while the window is active).
+    pub clip: ClipState,
 }
 
 impl ModelWindow {
     fn new(id: u32, view: ViewPlane, mode: DisplayMode) -> Self {
-        Self { id, view, camera: Camera::default(), fit_requested: true, mode, rect: Rect::NOTHING, viewport: Viewport::default() }
+        Self {
+            id,
+            view,
+            camera: Camera::default(),
+            fit_requested: true,
+            mode,
+            rect: Rect::NOTHING,
+            viewport: Viewport::default(),
+            visibility: Visibility::default(),
+            clip: ClipState::default(),
+        }
     }
+}
+
+/// Exchanges the partial view and clipping of the state and window `w`.
+fn swap_view_masks(state: &mut State, w: &mut ModelWindow) {
+    std::mem::swap(&mut state.visibility, &mut w.visibility);
+    std::mem::swap(&mut state.clip, &mut w.clip);
+}
+
+/// " (partial view, clipped)" style suffix of a window title.
+fn view_tags(vis: &Visibility, clip: &ClipState) -> String {
+    let tags: Vec<&str> = [(!vis.is_empty(), "partial view"), (clip.is_active(), "clipped")].into_iter().filter(|t| t.0).map(|t| t.1).collect();
+    if tags.is_empty() { String::new() } else { format!("  ({})", tags.join(", ")) }
 }
 
 /// How the model windows are tiled.
@@ -176,8 +205,10 @@ impl Windows {
             return;
         }
         store(state, &mut self.windows[self.active]);
+        swap_view_masks(state, &mut self.windows[self.active]);
         self.active = k;
         load(state, &self.windows[k]);
+        swap_view_masks(state, &mut self.windows[k]);
         state.flying = false;
     }
 
@@ -245,6 +276,11 @@ impl Windows {
         view.title(&state.model.grid, &state.units())
     }
 
+    /// Partial view and clipping of window `k` (the active one from the state).
+    pub fn view_masks<'a>(&'a self, state: &'a State, k: usize) -> (&'a Visibility, &'a ClipState) {
+        if k == self.active { (&state.visibility, &state.clip) } else { (&self.windows[k].visibility, &self.windows[k].clip) }
+    }
+
     /// Resets views after the model was replaced (new / open).
     fn sync_generation(&mut self, state: &mut State) {
         if self.generation == state.generation {
@@ -253,7 +289,7 @@ impl Windows {
         self.generation = state.generation;
         for (k, w) in self.windows.iter_mut().enumerate() {
             if k == self.active {
-                // `State::new` has reset the checked-out fields (3D, fit).
+                // `State::new` has reset the checked-out fields (3D, fit, no partial view or clipping).
                 state.view = default_view(k, &state.model.grid);
                 state.fit_requested = true;
             } else {
@@ -354,6 +390,8 @@ impl Windows {
         let text_rect = Rect::from_min_max(rect.min + vec2(8.0, 0.0), pos2(x - 4.0, rect.max.y));
         let painter = ui.painter().with_clip_rect(text_rect);
         let mut label = title;
+        let (vis, clip) = self.view_masks(state, k);
+        label.push_str(&view_tags(vis, clip));
         if state.flying && active {
             label.push_str("  (fly-through)");
         }
@@ -391,10 +429,14 @@ impl Windows {
                 load(state, &self.windows[k]);
             }
             let w = &mut self.windows[k];
+            if !active {
+                swap_view_masks(state, w);
+            }
             let events = viewport::show(ui, state, &mut w.viewport, gfx.as_deref_mut(), w.id, content, active);
             if let Some(saved) = saved {
                 store(state, w);
                 put(state, saved);
+                swap_view_masks(state, w);
             }
             if pressed || events.pressed {
                 activate = Some(k);
@@ -478,6 +520,27 @@ mod tests {
         assert_eq!(s.view, ViewPlane::ElevationXZ(1));
         assert_eq!(s.camera.scale, 123.0);
         assert_eq!(w.views(&s), vec![ViewPlane::ElevationXZ(1), ViewPlane::Plan(2)]);
+    }
+
+    #[test]
+    fn partial_views_and_clipping_are_per_window() {
+        let mut s = state();
+        let mut w = Windows::new(&mut s);
+        let sel = crate::state::Selection { frames: s.model.frames.ids().take(2).collect(), ..Default::default() };
+        let model = s.model.clone();
+        s.visibility.show_only_selection(&model, &sel);
+        s.clip.planes[0].enabled = true;
+        let vis = s.visibility.clone();
+        assert_eq!(view_tags(&s.visibility, &s.clip), "  (partial view, clipped)");
+        w.activate(&mut s, 1);
+        assert!(s.visibility.is_empty() && !s.clip.is_active());
+        assert_eq!(w.view_masks(&s, 0).0, &vis);
+        assert!(w.view_masks(&s, 0).1.is_active());
+        w.activate(&mut s, 0);
+        assert_eq!(s.visibility, vis);
+        assert!(s.clip.is_active());
+        assert!(w.view_masks(&s, 1).0.is_empty());
+        assert_eq!(view_tags(&Visibility::default(), &ClipState::default()), "");
     }
 
     #[test]

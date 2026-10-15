@@ -26,9 +26,14 @@ pub struct Globals {
     pub selected: [f32; 4],
     pub edge: [f32; 4],
     pub grid: [f32; 4],
+    /// Clip planes: `xyz` normal, `w` limit (`dot(n, p) <= w` is kept).
+    pub clip: [[f32; 4]; 3],
+    /// Section box minimum (`w` = 1 when on) and maximum (`w` = 1 when anything clips).
+    pub box_lo: [f32; 4],
+    pub box_hi: [f32; 4],
 }
 
-const _: () = assert!(size_of::<Globals>() == 64 + 12 * 16);
+const _: () = assert!(size_of::<Globals>() == 64 + 17 * 16);
 
 /// Grid line vertex: origin-relative position and dash distance (negative = solid).
 #[repr(C)]

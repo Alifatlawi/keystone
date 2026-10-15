@@ -30,6 +30,7 @@ pub struct KeystoneApp {
     pub(crate) tables: TablesView,
     pub(crate) info: InfoPopup,
     pub(crate) history: HistoryWindow,
+    pub(crate) view_tools: crate::views_ui::ViewTools,
     pub(crate) show_explorer: bool,
     pub(crate) show_inspector: bool,
     pending: Option<Pending>,
@@ -55,6 +56,7 @@ impl KeystoneApp {
             tables: TablesView::default(),
             info: InfoPopup::default(),
             history: HistoryWindow::default(),
+            view_tools: Default::default(),
             show_explorer: true,
             show_inspector: true,
             pending: None,
@@ -373,6 +375,8 @@ impl eframe::App for KeystoneApp {
         self.edit.show(&ctx, &mut self.state);
         self.tables.show(&ctx, &mut self.state);
         self.history.show(&ctx, &mut self.state);
+        let active_window = format!("window {} ({})", self.windows.active + 1, self.windows.title(&self.state, self.windows.active));
+        self.view_tools.show(&ctx, &mut self.state, &active_window);
         self.info.show(&ctx, &mut self.state);
         info_popup::context_menu(&ctx, self);
         crate::issues_view::show(&ctx, &mut self.state);

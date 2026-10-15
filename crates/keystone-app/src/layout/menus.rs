@@ -64,7 +64,19 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(ToggleInspector),
             C(History),
             Sep,
+            C(SaveView),
+            Sub("Saved views", &[Custom(saved_views)]),
+            C(ManageViews),
+            C(Clipping),
+            Sep,
+            C(ShowOnlySelection),
+            C(HideSelection),
+            C(ShowAll),
+            Sub("Show only storey", &[Custom(storeys)]),
+            C(ShowOnlyPlane),
+            Sep,
             Note("Display options and results apply to all windows."),
+            Note("Views, clipping and hidden objects are per window."),
         ],
     ),
     (
@@ -157,6 +169,38 @@ fn drawing_sections(ui: &mut Ui, app: &mut KeystoneApp) {
             ui.label("Shell section");
             crate::widgets::pick(ui, "menu_draw_shell", &mut s.active_shell_section, &s.model.shell_sections);
         });
+    }
+}
+
+/// One entry per saved view: restore it into the active window.
+fn saved_views(ui: &mut Ui, app: &mut KeystoneApp) {
+    if app.state.saved_views.is_empty() {
+        ui.label(RichText::new("No saved views").weak());
+        return;
+    }
+    let mut restore = None;
+    for (k, v) in app.state.saved_views.iter().enumerate() {
+        if ui.button(&v.name).on_hover_text("Show this view in the active window").clicked() {
+            restore = Some(k);
+        }
+    }
+    if let Some(k) = restore {
+        app.state.restore_view(k);
+        ui.close();
+    }
+}
+
+/// One entry per grid level: show only that storey in the active window.
+fn storeys(ui: &mut Ui, app: &mut KeystoneApp) {
+    if app.state.model.grid.z.is_empty() {
+        ui.label(RichText::new("The grid has no Z levels").weak());
+        return;
+    }
+    for k in 0..app.state.model.grid.z.len() {
+        if ui.button(crate::views::storey_label(&app.state.model, k)).clicked() {
+            super::commands::show_only_storey(app, k);
+            ui.close();
+        }
     }
 }
 

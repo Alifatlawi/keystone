@@ -287,6 +287,13 @@ pub struct State {
     pub fly_speed: f64,
     /// The selection before the last change (Select > Previous selection).
     pub previous_selection: Selection,
+    /// Objects hidden in the active window (partial view; see `views`).
+    pub visibility: crate::views::Visibility,
+    /// Clip planes and section box of the active window.
+    pub clip: crate::views::ClipState,
+    /// Named views of this model (View > Save view). Kept for the session of
+    /// the model: cleared on New/Open and not written to the model file.
+    pub saved_views: Vec<crate::views::SavedView>,
 }
 
 impl State {
@@ -328,6 +335,9 @@ impl State {
             flying: false,
             fly_speed: 0.0,
             previous_selection: Selection::default(),
+            visibility: Default::default(),
+            clip: Default::default(),
+            saved_views: Vec::new(),
         }
     }
 
