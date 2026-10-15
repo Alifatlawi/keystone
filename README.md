@@ -5,7 +5,7 @@ Its scope is the class of general-purpose finite-element programs used for build
 towers and industrial structures. It is an independent implementation, not affiliated with any
 commercial product.
 
-## What v0.1 does
+## What Keystone does today
 
 | Area | Capability |
 |---|---|
@@ -13,14 +13,16 @@ commercial product.
 | Materials | Steel, concrete, aluminum and custom isotropic materials |
 | Sections | I/W, channel, tee, angle, tube, pipe, rectangle, circle and general sections, with computed A, J, I, As, S and Z; property modifiers |
 | Members | Euler-Bernoulli or Timoshenko 3D beam-columns, end releases (static condensation), rigid end offsets, local-axis rotation |
-| Shells | 4-node flat shell (incompatible-mode membrane + MITC4 plate); shell, membrane and plate sections; area loads (pressure, gravity, temperature); area division that splits edge beams along the new edges |
+| Shells | 4-node flat shell (incompatible-mode membrane + MITC4 plate); shell, membrane and plate sections; area loads (pressure, gravity, temperature); area division that keeps edge beams whole (the analysis connects them to the new joints) |
 | Diaphragms | Rigid floor diaphragms: joints of a floor move together in plane (two translations and a rotation about Z) |
 | Supports | Restraints, grounded springs, support settlement, additional joint masses |
 | Loads | Joint forces and moments; uniform, trapezoidal and point member loads in local or global directions; gravity; self-weight; temperature |
 | Analysis | Linear static; P-Delta (iterated geometric stiffness, used by the cases that opt in); modal analysis (subspace iteration) with periods and mass participation |
 | Seismic | Response spectrum analysis: user-defined, ASCE 7 and EN 1998-1 (elastic or design, ground types A–E, types 1/2) spectra; CQC, SRSS or absolute modal combination; SRSS, absolute or 100%+30% directional combination |
 | Time history | Linear time history by modal superposition (exact integration of each mode for loads linear within a step) or direct integration (Newmark / HHT-alpha with Rayleigh damping); ground accelerations in X, Y, Z and time-varying load patterns; time functions (sine, ramp, points, equally spaced tables) with accelerogram import from text files; envelopes of every result, joint displacement and base reaction histories, and a time history plot |
-| Combinations | Linear add, envelope, absolute add and SRSS, nestable; basic US and Eurocode strength combinations |
+| Combinations | Linear add, envelope, absolute add and SRSS, nestable; a combination wizard for EN 1990 and ASCE 7-22 (strength, allowable stress, serviceability, seismic and accidental situations) |
+| Design | AISC 360-16 (LRFD/ASD) and EN 1993-1-1 steel checks, ACI 318-19 concrete beams and columns, each with a full calculation trace (formula, substituted values, clause); steel optimisation from auto-select section lists; member deflection and storey drift checks. In the app: preferences and overwrites saved with the model, members coloured by ratio, a design results table and a check sheet per member |
+| Workbench | SAP-familiar menus and tiled windows, plus a navigator, docked table editor (editable, with spreadsheet paste), properties panel, model check with one-click fixes, snaps, work planes, guide lines, formulas in input fields, saved views, clipping planes and undo history |
 | Results | Deformed shapes, mode animation, P/V2/V3/T/M2/M3 diagrams, reactions, tables, and CSV/JSON export |
 | Units | Everything is stored in SI and shown in any of 10 unit systems (kN-m, N-mm, kip-in, kip-ft, …) |
 
@@ -53,7 +55,8 @@ cargo run --release -p keystone-cli -- check model.ksm
 ```
 crates/
   keystone-core    model data (joints, frames, materials, sections, loads, cases), units, templates
-  keystone-solver  frame element, skyline LDLᵀ solver with RCM ordering, P-Delta, modal, combinations
+  keystone-solver  frame and shell elements, skyline LDLᵀ solver with RCM ordering, P-Delta, modal, combinations
+  keystone-design  steel (AISC 360, EN 1993-1-1) and concrete (ACI 318) member design, traces, optimisation, serviceability
   keystone-io      .ksm model files (JSON, SI units) and result tables / CSV export
   keystone-cli     headless `keystone` command
   keystone-app     egui/wgpu desktop application
@@ -99,22 +102,16 @@ The `crates/keystone-solver/tests/verification.rs` suite compares results with c
   - Thermal expansion of a membrane
   - Rigid diaphragm kinematics and modes
   - A divided slab on edge beams
+- Design (`crates/keystone-design/tests/`): AISC 360, EN 1993-1-1 and ACI 318 strengths and interaction checks against hand calculations, calculation traces, optimisation and end-to-end checks of analysed models
 
 ```sh
 cargo test --workspace
 
-# Off-screen UI walkthroughs that save screenshots (needs a GPU)
-KEYSTONE_UI_SHOTS=./shots cargo test -p keystone-app --test ui_walkthrough --test time_history_ui -- --ignored
+# Off-screen UI tests that render with the GPU and save screenshots
+# (CI runs these on macOS and uploads the screenshots as an artifact)
+KEYSTONE_UI_SHOTS=./shots cargo test -p keystone-app -- --ignored --test-threads=1
 ```
 
 ## Roadmap
 
-| Phase | Scope |
-|---|---|
-| 3 | Shell elements (membrane + plate), area loads and diaphragm constraints are done; area meshing at analysis time and contours in the app are in progress |
-| 4 | Response spectrum and linear time history (modal and direct integration) are done; nonlinear time history follows phase 7 |
-| 5 | Automatic seismic and wind loads (ASCE 7, EN 1998 / EN 1991-1-4) |
-| 6 | Steel and concrete member design (AISC 360, ACI 318, EN 1993, EN 1992) with auto-sizing |
-| 7 | Nonlinear analysis: large displacement, plastic hinges, pushover, links and isolators, buckling |
-| 8 | Staged construction, creep and shrinkage, moving loads, cables, tendons and solids |
-| 9 | IFC/DXF exchange, a Python API, report generation, and regional design codes |
+See [`docs/roadmap.md`](docs/roadmap.md) for the phase plan (Phase 7, design in the app, is in progress) and [`docs/research/`](docs/research/) for the feature inventories it is based on.

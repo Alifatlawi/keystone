@@ -518,7 +518,7 @@ mod tests {
         assert!(g.depth_bias[1] > 0.0 && g.depth_bias[0] == 1.0);
         let persp = Camera { perspective: true, ..cam };
         let frame = persp.frame(rect, origin);
-        let g = globals(&ViewParams { camera: &persp, frame: &frame, plane: None, ..p }, &caps, 0);
+        let g = globals(&ViewParams { camera: &persp, frame: &frame, plane: None, style: p.style.clone(), ..p }, &caps, 0);
         assert_eq!(g.plane[0], -1.0);
         assert!(g.depth_bias[0] > 1.0 && g.depth_bias[1] == 0.0);
         assert_eq!(g.eye[3], 1.0);

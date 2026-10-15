@@ -266,18 +266,30 @@ pub fn area_color(model: &Model, id: AreaId, mode: ColorMode) -> Option<u32> {
     })
 }
 
+/// Per-frame colours replacing the colour mode (e.g. design ratios).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ColorOverride {
+    /// Changes whenever the colours change.
+    pub key: u64,
+    pub frames: std::collections::HashMap<FrameId, u32>,
+    /// Colour of the frames not in `frames`.
+    pub other: u32,
+}
+
 /// Which classes the scene contains and how they are coloured (objects hidden
 /// in a window are flagged per instance instead; see `views::Visibility`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SceneStyle {
     pub colors: ColorMode,
     pub frames: bool,
     pub areas: bool,
+    /// Frame colours overriding `colors`.
+    pub frame_colors: Option<std::sync::Arc<ColorOverride>>,
 }
 
 impl Default for SceneStyle {
     fn default() -> Self {
-        Self { colors: ColorMode::Section, frames: true, areas: true }
+        Self { colors: ColorMode::Section, frames: true, areas: true, frame_colors: None }
     }
 }
 
@@ -289,7 +301,18 @@ impl SceneStyle {
             ColorMode::Material => 1,
             ColorMode::ObjectType => 2,
         };
-        mode | (self.frames as u64) << 2 | (self.areas as u64) << 3
+        let base = mode | (self.frames as u64) << 2 | (self.areas as u64) << 3;
+        match &self.frame_colors {
+            None => base,
+            Some(o) => base | 1 << 4 | o.key << 5,
+        }
+    }
+
+    fn frame_color(&self, model: &Model, id: FrameId, section: SectionId) -> u32 {
+        match &self.frame_colors {
+            Some(o) => o.frames.get(&id).copied().unwrap_or(o.other),
+            None => frame_color(model, id, self.colors).unwrap_or_else(|| section_color(section)),
+        }
     }
 }
 
@@ -619,7 +642,7 @@ pub fn build_scene_styled(model: &Model, origin: DVec3, style: &SceneStyle) -> S
             continue;
         }
         let (Some(pi), Some(pj)) = (pos(f.joint_i), pos(f.joint_j)) else { continue };
-        let color = frame_color(model, id, style.colors).unwrap_or_else(|| section_color(f.section));
+        let color = style.frame_color(model, id, f.section);
         if let Some(inst) = FrameInstance::new(id, pi, pj, f.angle, origin, color) {
             by_section.entry(f.section).or_default().push(inst);
         }

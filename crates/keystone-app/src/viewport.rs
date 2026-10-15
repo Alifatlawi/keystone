@@ -77,7 +77,8 @@ impl Viewport {
 /// The classes shown and the colour mode (Display options), for the GPU scene.
 fn scene_style(state: &State) -> render::mesh_builder::SceneStyle {
     let d = &state.display;
-    render::mesh_builder::SceneStyle { colors: d.color_mode, frames: d.show_frames, areas: d.show_areas }
+    let frame_colors = crate::design_ui::display::current_colors(state);
+    render::mesh_builder::SceneStyle { colors: d.color_mode, frames: d.show_frames, areas: d.show_areas, frame_colors }
 }
 
 /// Frame or area under the pointer ray. Solid views pick the nearest visible
@@ -198,6 +199,9 @@ fn unpack(c: u32) -> Color32 {
 
 /// Wireframe colour of a frame in the current colour mode.
 fn frame_color(state: &State, id: FrameId) -> Color32 {
+    if let Some(c) = crate::design_ui::display::frame_color(state, id) {
+        return c;
+    }
     match state.display.color_mode {
         ColorMode::Section => section_color(state.model.frames[id].section),
         mode => render::mesh_builder::frame_color(&state.model, id, mode).map_or(Color32::GRAY, unpack),
@@ -412,6 +416,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     } else {
         1.0
     };
+    let design_view = crate::design_ui::display_active(state);
     let contour_data = match (&results, result_view) {
         (Some(res), ResultView::AreaForces(src, comp)) => res.envelope(src).and_then(|(max, _)| contour_values(state, &areas, max, comp)),
         _ => None,
@@ -456,7 +461,8 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                 results: results.as_ref().map(|_| SceneResults { key: results_key, deform: solid.deform, contour: corner_values.as_ref() }),
                 deform_scale: solid.scale,
                 contour_range: contour_data.as_ref().map(|(_, range)| *range),
-                fade: solid.fade,
+                // Design ratios: slabs and walls fade so the members stand out.
+                fade: if design_view { [0.0, 0.6] } else { solid.fade },
                 style: scene_style(state),
                 visibility: &state.visibility,
                 clip,
@@ -498,7 +504,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         let area = &model.areas[a.id];
         let selected = state.selection.areas.contains(&a.id);
         let hovered = hovered_area == Some(a.id);
-        let base = if showing_results { pal.faint } else { area_color(state, a.id) };
+        let base = if showing_results || design_view { pal.faint } else { area_color(state, a.id) };
         // The part inside the clip region (the whole area without clipping).
         let shown: Vec<Pos2> = if clip.is_active() && !solid { clip.clip_polygon(&a.pts).into_iter().map(project).collect() } else { a.screen.clone() };
         if shown.len() < 3 {
@@ -592,6 +598,12 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                 }
             }
         }
+    }
+
+    if design_view {
+        let lines: Vec<(FrameId, Pos2, Pos2)> = frames.iter().map(|f| (f.id, f.sa, f.sb)).collect();
+        let colors = crate::design_ui::display::OverlayColors { text: pal.text, background: pal.background, frame: pal.grid };
+        crate::design_ui::display::draw_overlay(&painter, state, &lines, rect, &colors);
     }
 
     if state.display.show_joints || !state.selection.joints.is_empty() {
@@ -1636,6 +1648,9 @@ fn draw_legend(painter: &egui::Painter, state: &State, rect: Rect, comp: usize, 
 }
 
 fn caption(state: &State) -> Option<String> {
+    if let Some(text) = crate::design_ui::display::caption(state) {
+        return Some(text);
+    }
     let mut s = String::new();
     if let Some(res) = &state.results {
         let m = &state.model;
@@ -1820,6 +1835,10 @@ pub(crate) fn tooltip_text(state: &State, joint: Option<JointId>, frame: Option<
                 }
             }
         }
+    }
+    if let Some(line) = crate::design_ui::display::tooltip_line(state, f) {
+        s.push('\n');
+        s.push_str(&line);
     }
     Some(s)
 }
