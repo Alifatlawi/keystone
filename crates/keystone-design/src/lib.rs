@@ -18,6 +18,7 @@
 //! and rectangular HSS with slender webs in flexure.
 
 pub mod check;
+pub mod concrete;
 pub mod interaction;
 pub mod params;
 pub mod section;

@@ -1,0 +1,58 @@
+//! Reinforced-concrete frame design to ACI 318-19 (SI units: N, m, Pa).
+//!
+//! * Beams (rectangular): required top and bottom longitudinal steel at
+//!   every output station for +M3 and −M3 (singly reinforced, or doubly
+//!   reinforced beyond the tension-controlled limit), minimum steel (9.6.1.2,
+//!   9.6.1.3), shear reinforcement Av/s with Vc from Table 22.5.5.1 (a),
+//!   Av,min (9.6.3) and the maximum spacing (9.7.6.2.2), and torsion: the
+//!   threshold of 22.7.4.1 and, when exceeded, At/s, Al and the cross-section
+//!   limit of 22.7.7.1 (θ = 45°).
+//! * Columns (rectangular and circular): biaxial P–M2–M3 interaction by
+//!   strain compatibility with φ from the net tensile strain, the axial
+//!   cut-off φPn,max (22.4.2.1), a capacity ratio by the radial method (see
+//!   [`interaction`]), design mode (smallest steel ratio in 1 %–8 % that
+//!   satisfies every combination) or check mode (given bars), shear with the
+//!   axial-force term of 22.5.5.1, slenderness (6.2.5) and non-sway moment
+//!   magnification (6.6.4.5) with EI = 0.4·Ec·Ig/(1 + βdns).
+//!
+//! Axis conventions follow the analysis: the section depth runs along local
+//! 2 and the width along local 3; positive M3 puts the +2 face (top of a
+//! beam) in compression, so +M3 needs bottom steel and −M3 top steel.
+//!
+//! The equations are implemented from the published design formulas in
+//! the code's SI form; comments cite the clause or table.
+//!
+//! Not covered: T- and L-beams and other shapes (reported as not
+//! supported), minor-axis bending and V3 in beams (noted), beam–column
+//! axial-flexure interaction in beams (noted when Pu > 0.10·f'c·Ag), the
+//! size-effect Vc expressions of Table 22.5.5.1 (b), (c), torsion
+//! reinforcement in columns (only the threshold is checked), sway moment
+//! magnification 6.6.4.6 (sway columns must be analysed with P-Delta),
+//! detailing (bar spacing, development, splices), seismic provisions
+//! (chapter 18), deflections and crack control.
+
+pub mod beam;
+pub mod check;
+pub mod column;
+pub mod interaction;
+pub mod params;
+
+pub use beam::{
+    FlexuralCapacity, FlexureDesign, ShearDesign, TorsionDesign, design_flexure, design_shear,
+    design_torsion_rect, rect_flexural_strength, torsion_threshold,
+};
+pub use check::{
+    BeamDesign, BeamStation, ColumnDesign, ConcreteDesign, ConcreteGoverning, ConcreteMemberKind,
+    Governed, design_frame, design_model, resolve_kind,
+};
+pub use column::{
+    AxisInput, Magnification, cm_factor, critical_load, end_moment_ratio, magnifier,
+    magnify_nonsway, nonsway_limit,
+};
+pub use interaction::{
+    CapacityRatio, ColumnSection, ColumnShape, InteractionPoint, InteractionSurface,
+};
+pub use params::{
+    ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteDesignSettings, ConcreteMaterial,
+    ConcreteMemberType, Confinement, beta1, phi_from_strain,
+};
