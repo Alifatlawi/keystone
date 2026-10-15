@@ -950,6 +950,14 @@ fn traced_strength_functions_equal_untraced_ones() {
             width: 0.2,
         },
         SectionShape::Circle { diameter: 0.15 },
+        // Angles, tees and double angles (compact, slender, unequal legs).
+        SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01 },
+        SectionShape::Angle { depth: 0.15, width: 0.09, flange_thickness: 0.008, web_thickness: 0.008 },
+        SectionShape::Angle { depth: 0.1, width: 0.15, flange_thickness: 0.006, web_thickness: 0.006 },
+        SectionShape::Tee { depth: 0.2, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.008 },
+        SectionShape::Tee { depth: 0.3, flange_width: 0.3, flange_thickness: 0.008, web_thickness: 0.006 },
+        SectionShape::DoubleAngle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01, separation: 0.01 },
+        SectionShape::DoubleAngle { depth: 0.15, width: 0.1, flange_thickness: 0.006, web_thickness: 0.006, separation: 0.0 },
     ];
     let mut flexure_equations = std::collections::BTreeSet::new();
     for shape in &shapes {
@@ -1027,6 +1035,11 @@ fn traced_strength_functions_equal_untraced_ones() {
         "F7-3 flange local buckling",
         "F8-1 yielding",
         "F11-1 yielding",
+        // Unknown moment sense: the weaker side (stem in compression) governs.
+        "F9-13 LTB (stem in compression)",
+        "F9-16 stem local buckling",
+        "F10-1 yielding",
+        "F10-2 LTB (inelastic)",
     ] {
         assert!(
             flexure_equations.contains(eq),

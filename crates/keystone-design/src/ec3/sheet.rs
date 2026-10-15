@@ -305,6 +305,9 @@ fn properties(p: &PointInput) -> TraceSection {
         SteelShape::Rod { d } => {
             s.given("", "Diameter", "d", d, U::Length);
         }
+        SteelShape::Angle { .. } | SteelShape::Tee { .. } | SteelShape::DoubleAngle { .. } => {
+            s.note("Angles and tees are not covered by the EN 1993-1-1 checks.");
+        }
     }
     s.given("", "Area", "A", pp.area, U::Area);
     s.given("", "Second moment of area y-y", "Iy", pp.i33, U::Inertia);
@@ -848,6 +851,9 @@ fn shear_area(s: &mut Sheet, p: &PointInput) {
                 res.av_3,
                 U::Area,
             );
+        }
+        SteelShape::Angle { .. } | SteelShape::Tee { .. } | SteelShape::DoubleAngle { .. } => {
+            s.note("Angles and tees are not covered by the EN 1993-1-1 checks.");
         }
         SteelShape::Bar { .. } | SteelShape::Rod { .. } => {
             s.note("Solid section: the whole area is effective in shear (6.2.6(3)(i)).");
@@ -1572,7 +1578,11 @@ fn cross_section(p: &PointInput) -> TraceSection {
                     D,
                 );
             }
-            SteelShape::Channel { .. } | SteelShape::Rod { .. } => {
+            SteelShape::Channel { .. }
+            | SteelShape::Rod { .. }
+            | SteelShape::Angle { .. }
+            | SteelShape::Tee { .. }
+            | SteelShape::DoubleAngle { .. } => {
                 s.note("No reduced plastic moment formula for this shape: the conservative linear sum of 6.2.1(7) is used.");
                 s.val(
                     "6.2.1(7)",
@@ -1723,6 +1733,9 @@ fn flexural_curve_reason(sec: &SteelSection, process: HollowSectionProcess) -> S
         },
         SteelShape::Channel { .. } => "channel (U) section".into(),
         SteelShape::Bar { .. } | SteelShape::Rod { .. } => "solid section".into(),
+        SteelShape::Angle { .. } | SteelShape::Tee { .. } | SteelShape::DoubleAngle { .. } => {
+            "angle or tee (not covered)".into()
+        }
     };
     format!(
         "Table 6.2: {what} → curve {} about y-y and {} about z-z.",

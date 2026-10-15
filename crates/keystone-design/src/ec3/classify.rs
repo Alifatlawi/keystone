@@ -324,6 +324,14 @@ pub fn classify(sec: &SteelSection, n_ed: f64, my_ed: f64, mz_ed: f64) -> Ec3Cla
                 class: SectionClass::Class1,
             };
         }
+        // Not covered by the EN 1993-1-1 checks (rejected by `check_frame`).
+        SteelShape::Angle { .. } | SteelShape::Tee { .. } | SteelShape::DoubleAngle { .. } => {
+            return Ec3Classification {
+                epsilon: eps,
+                parts: Vec::new(),
+                class: SectionClass::Class4,
+            };
+        }
     }
 
     let mut out: Vec<PartClass> = Vec::new();

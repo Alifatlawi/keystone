@@ -425,7 +425,7 @@ fn prepare<'a>(
     if material.kind != MaterialKind::Steel {
         return Err(format!("material '{}' is not steel", material.name));
     }
-    if SteelShape::from_shape(&section.shape).is_err() {
+    if !SteelShape::from_shape(&section.shape).is_ok_and(|s| !s.is_angle_or_tee()) {
         return Err(format!(
             "{} sections are not supported by the EN 1993-1-1 checks",
             section.shape.kind_label()

@@ -57,13 +57,14 @@ Done:
 - [x] Design preferences, design combinations and per-member overwrites, saved in the model file.
 - [x] Auto-select section lists and iterative optimisation using the saved preferences.
 - [x] Member deflection and storey drift checks with input windows and tables.
+- [x] **Direct Analysis Method (AISC C):** 0.8·τb·EI and 0.8·EA for steel members in static P-Delta cases (τb iterated from αPr/Pns, or τb = 1 with the extra 0.001·Yi), ASD α = 1.6 on the P-Delta forces, K = 1 in design; notional load patterns (0.002·Yi per joint, computed at analysis time from a gravity pattern) linked to the ASCE 7 combination generator.
+- [x] **More steel shapes:** single angles (E5, F10 principal axes, H2), tees and double angles (E4, F9), G3, shear lag factor U (D3).
 
 Still to do:
 - [ ] **Interactive redesign loop:** after optimisation, show where design sections differ from analysis sections, re-run analysis, and repeat until they match (SAP's "verify analysis vs design section").
 - [ ] **Design groups / member sets:** design a continuous member made of several frame objects as one, with unbraced lengths taken from the set.
-- [ ] **Direct Analysis Method (AISC C):** reduced stiffness (0.8 EI and τb) in the analysis, notional loads as their own load patterns.
 - [ ] **EN 1992-1-1 concrete:** beams and columns, with traces.
-- [ ] **More steel shapes:** angles, tees, double angles; AISC H2 and torsion.
+- [ ] **Steel:** AISC torsion; H2 for other shapes; E6 connector checks of double angles; storey-wise Δ2nd/Δ1st ratio for C2.2b(4).
 - [ ] **Concrete beams with a utilisation ratio**, not only required steel; T and L beams; sway magnification.
 - [ ] **Concrete column interaction surface** display.
 - [ ] **Serviceability:** save inputs in the model file; drift colouring.

@@ -7,7 +7,7 @@ use eframe::egui::{self, Context, DragValue, RichText, Ui};
 use keystone_core::*;
 use keystone_design::concrete::{ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType, Confinement};
 use keystone_design::ec3::{Ec3Params, HollowSectionProcess, LtbMethod};
-use keystone_design::{ConcreteCode, DesignCode, DesignSettings, SteelCodeChoice, SteelDesignParams};
+use keystone_design::{AngleCompression, AngleLeg, ConcreteCode, DesignCode, DesignSettings, SteelCodeChoice, SteelDesignParams};
 
 pub fn show(ctx: &Context, state: &mut State) {
     preferences(ctx, state);
@@ -95,8 +95,25 @@ pub(crate) fn aisc_fields(ui: &mut Ui, id: &str, p: &mut SteelDesignParams) {
         row(ui, "Cb", "Lateral-torsional buckling modification factor; untick to compute it from the moment diagram (F1-1)", |ui| {
             optional(ui, &mut p.cb, 1.0, "from moment diagram")
         });
-        row(ui, "Ae / Ag", "Effective net area over gross area for tensile rupture (D2-2)", |ui| {
+        row(ui, "An / Ag", "Net area over gross area for tensile rupture (D2-2)", |ui| {
             ui.add(DragValue::new(&mut p.net_area_ratio).speed(0.01).range(0.05..=1.0).max_decimals(3));
+        });
+        row(ui, "U (shear lag)", "Shear lag factor of Table D3.1, Ae = U·An (e.g. angles connected through one leg)", |ui| {
+            ui.add(DragValue::new(&mut p.shear_lag_factor).speed(0.01).range(0.05..=1.0).max_decimals(3));
+        });
+        row(ui, "Single angles in compression", "E5 effective slenderness for angles loaded through one leg, or principal axes (E3, E4)", |ui| {
+            egui::ComboBox::from_id_salt((id, "angle_mode")).selected_text(p.angle_compression.label()).show_ui(ui, |ui| {
+                for m in AngleCompression::ALL {
+                    ui.selectable_value(&mut p.angle_compression, m, m.label());
+                }
+            });
+        });
+        row(ui, "Connected leg", "Leg of a single angle through which it is connected (E5)", |ui| {
+            egui::ComboBox::from_id_salt((id, "angle_leg")).selected_text(p.angle_connected_leg.label()).show_ui(ui, |ui| {
+                for l in AngleLeg::ALL {
+                    ui.selectable_value(&mut p.angle_connected_leg, l, l.label());
+                }
+            });
         });
     });
 }

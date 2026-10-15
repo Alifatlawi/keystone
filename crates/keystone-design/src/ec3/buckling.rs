@@ -107,8 +107,14 @@ pub fn flexural_curves(
             }
             HollowSectionProcess::ColdFormed => (C, C),
         },
-        // Channels (U) and solid sections: curve c about both axes.
-        SteelShape::Channel { .. } | SteelShape::Bar { .. } | SteelShape::Rod { .. } => (C, C),
+        // Channels (U), solid sections (and the angles and tees the EN 1993
+        // checks reject before they get here): curve c about both axes.
+        SteelShape::Channel { .. }
+        | SteelShape::Bar { .. }
+        | SteelShape::Rod { .. }
+        | SteelShape::Angle { .. }
+        | SteelShape::Tee { .. }
+        | SteelShape::DoubleAngle { .. } => (C, C),
     }
 }
 

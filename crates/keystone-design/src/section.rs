@@ -7,6 +7,8 @@
 //! no modelled corner radius, so each flat width is the outside dimension less
 //! three times that wall's thickness (the B4.1(b) rule for an unknown corner
 //! radius). Thicknesses are taken as given (no 0.93 design-thickness factor).
+//! Angles, tees and double angles have no root fillets or toe radii; leg and
+//! stem widths are the full nominal dimensions, as Table B4.1 defines them.
 
 use crate::strength::Tr;
 use crate::trace::{TraceSection, TraceUnit};
@@ -51,7 +53,7 @@ pub struct ElementSlenderness {
 }
 
 impl ElementSlenderness {
-    fn compression(element: &'static str, ratio: f64, lambda_r: f64) -> Self {
+    pub(crate) fn compression(element: &'static str, ratio: f64, lambda_r: f64) -> Self {
         let class = if ratio <= lambda_r {
             ElementClass::Nonslender
         } else {
@@ -66,7 +68,7 @@ impl ElementSlenderness {
         }
     }
 
-    fn flexure(element: &'static str, ratio: f64, lambda_p: f64, lambda_r: f64) -> Self {
+    pub(crate) fn flexure(element: &'static str, ratio: f64, lambda_p: f64, lambda_r: f64) -> Self {
         let class = if ratio <= lambda_p {
             ElementClass::Compact
         } else if ratio <= lambda_r {
@@ -151,6 +153,16 @@ pub enum SteelShape {
     Bar { d: f64, b: f64 },
     /// Solid round bar.
     Rod { d: f64 },
+    /// Single angle: leg `d` along local 2 (thickness `tv`), leg `b` along
+    /// local 3 (thickness `th`), heel at the corner of the two.
+    Angle { d: f64, b: f64, tv: f64, th: f64 },
+    /// Tee: flange (`bf` × `tf`) at the +2 end, stem along local 2; `d` is
+    /// the overall depth. Symmetric about local 2.
+    Tee { d: f64, bf: f64, tf: f64, tw: f64 },
+    /// Two angles back to back (see `SectionShape::DoubleAngle`): web legs
+    /// `d` × `tw` along local 2, `s` apart; flange legs `b` × `tf` at the +2
+    /// end. Symmetric about local 2.
+    DoubleAngle { d: f64, b: f64, tf: f64, tw: f64, s: f64 },
 }
 
 impl SteelShape {
@@ -198,13 +210,56 @@ impl SteelShape {
             },
             SectionShape::Rectangle { depth, width } => Self::Bar { d: depth, b: width },
             SectionShape::Circle { diameter } => Self::Rod { d: diameter },
-            SectionShape::Tee { .. } | SectionShape::Angle { .. } | SectionShape::General(_) => {
+            SectionShape::Angle {
+                depth,
+                width,
+                flange_thickness,
+                web_thickness,
+            } => Self::Angle {
+                d: depth,
+                b: width,
+                tv: web_thickness,
+                th: flange_thickness,
+            },
+            SectionShape::Tee {
+                depth,
+                flange_width,
+                flange_thickness,
+                web_thickness,
+            } => Self::Tee {
+                d: depth,
+                bf: flange_width,
+                tf: flange_thickness,
+                tw: web_thickness,
+            },
+            SectionShape::DoubleAngle {
+                depth,
+                width,
+                flange_thickness,
+                web_thickness,
+                separation,
+            } => Self::DoubleAngle {
+                d: depth,
+                b: width,
+                tf: flange_thickness,
+                tw: web_thickness,
+                s: separation,
+            },
+            SectionShape::General(_) => {
                 return Err(format!(
                     "{} sections are not supported by the AISC 360-16 steel checks",
                     shape.kind_label()
                 ));
             }
         })
+    }
+
+    /// Single angles, tees and double angles (AISC 360-16 only).
+    pub fn is_angle_or_tee(&self) -> bool {
+        matches!(
+            self,
+            Self::Angle { .. } | Self::Tee { .. } | Self::DoubleAngle { .. }
+        )
     }
 }
 
@@ -591,6 +646,9 @@ impl SteelSection {
             SteelShape::Bar { .. } | SteelShape::Rod { .. } => {
                 tr.note(|| "Solid section: local buckling does not apply.".into());
             }
+            SteelShape::Angle { .. } | SteelShape::Tee { .. } | SteelShape::DoubleAngle { .. } => {
+                crate::angles::classify(self, &mut c, tr);
+            }
         }
         if tr.is_on() {
             for (list, context) in [
@@ -660,6 +718,25 @@ impl SteelSection {
             }
             SteelShape::Rod { d } => {
                 tr.given("Diameter", "d", d, U::Length);
+            }
+            SteelShape::Angle { d, b, tv, th } => {
+                tr.given("Leg along axis 2", "d", d, U::Length);
+                tr.given("Thickness of the leg along axis 2", "t2", tv, U::Length);
+                tr.given("Leg along axis 3", "b", b, U::Length);
+                tr.given("Thickness of the leg along axis 3", "t3", th, U::Length);
+            }
+            SteelShape::Tee { d, bf, tf, tw } => {
+                tr.given("Overall depth", "d", d, U::Length);
+                tr.given("Flange width", "bf", bf, U::Length);
+                tr.given("Flange thickness", "tf", tf, U::Length);
+                tr.given("Stem thickness", "tw", tw, U::Length);
+            }
+            SteelShape::DoubleAngle { d, b, tf, tw, s } => {
+                tr.given("Web leg (back to back, along axis 2)", "d", d, U::Length);
+                tr.given("Web leg thickness", "tw", tw, U::Length);
+                tr.given("Flange leg (outstanding, along axis 3)", "b", b, U::Length);
+                tr.given("Flange leg thickness", "tf", tf, U::Length);
+                tr.given("Separation of the angles", "s", s, U::Length);
             }
         }
         tr.given("Gross area", "A", p.area, U::Area);
@@ -742,6 +819,9 @@ impl SteelSection {
             SteelShape::Bar { .. } | SteelShape::Rod { .. } => {
                 tr.given("Shear area along axis 2", "As2", p.as2, U::Area);
                 tr.given("Shear area along axis 3", "As3", p.as3, U::Area);
+            }
+            SteelShape::Angle { .. } | SteelShape::Tee { .. } | SteelShape::DoubleAngle { .. } => {
+                crate::angles::trace_geometry(self, tr);
             }
             _ => {}
         }
@@ -838,16 +918,24 @@ mod tests {
 
     #[test]
     fn unsupported_shapes_are_reported() {
+        let general = SectionShape::General(SectionProperties {
+            area: 0.01,
+            i33: 1e-4,
+            i22: 1e-5,
+            torsion: 1e-6,
+            ..Default::default()
+        });
+        assert!(
+            SteelShape::from_shape(&general)
+                .unwrap_err()
+                .contains("General")
+        );
         let angle = SectionShape::Angle {
             depth: 0.1,
             width: 0.1,
             flange_thickness: 0.01,
             web_thickness: 0.01,
         };
-        assert!(
-            SteelShape::from_shape(&angle)
-                .unwrap_err()
-                .contains("Angle")
-        );
+        assert!(SteelShape::from_shape(&angle).unwrap().is_angle_or_tee());
     }
 }

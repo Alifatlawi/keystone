@@ -545,7 +545,7 @@ fn pick<I: EntityId, T: Named>(a: &Arena<I, T>, text: &str) -> Result<I, String>
     parse_choice(text, &names(a)).map(|k| ids[k])
 }
 
-const SHAPES: [&str; 9] = [
+const SHAPES: [&str; 10] = [
     "Rectangle",
     "Circle",
     "Pipe",
@@ -554,6 +554,7 @@ const SHAPES: [&str; 9] = [
     "Channel",
     "Tee",
     "Angle",
+    "Double angle",
     "General",
 ];
 const FRAME_LOAD_TYPES: [&str; 3] = ["Distributed", "Point", "Temperature"];
@@ -781,6 +782,13 @@ fn dims(s: &SectionShape) -> [Option<f64>; 4] {
             width,
             flange_thickness,
             web_thickness,
+        }
+        | SectionShape::DoubleAngle {
+            depth,
+            width,
+            flange_thickness,
+            web_thickness,
+            ..
         } => [
             Some(depth),
             Some(width),
@@ -825,12 +833,18 @@ fn set_dim(s: &mut SectionShape, k: usize, v: f64) -> Result<(), String> {
         (
             SectionShape::Tube { depth, .. }
             | SectionShape::Angle { depth, .. }
+            | SectionShape::DoubleAngle { depth, .. }
             | SectionShape::ISection { depth, .. }
             | SectionShape::Channel { depth, .. }
             | SectionShape::Tee { depth, .. },
             0,
         ) => Some(depth),
-        (SectionShape::Tube { width, .. } | SectionShape::Angle { width, .. }, 1) => Some(width),
+        (
+            SectionShape::Tube { width, .. }
+            | SectionShape::Angle { width, .. }
+            | SectionShape::DoubleAngle { width, .. },
+            1,
+        ) => Some(width),
         (
             SectionShape::ISection { flange_width, .. }
             | SectionShape::Channel { flange_width, .. }
@@ -842,6 +856,9 @@ fn set_dim(s: &mut SectionShape, k: usize, v: f64) -> Result<(), String> {
                 flange_thickness, ..
             }
             | SectionShape::Angle {
+                flange_thickness, ..
+            }
+            | SectionShape::DoubleAngle {
                 flange_thickness, ..
             }
             | SectionShape::ISection {
@@ -858,6 +875,7 @@ fn set_dim(s: &mut SectionShape, k: usize, v: f64) -> Result<(), String> {
         (
             SectionShape::Tube { web_thickness, .. }
             | SectionShape::Angle { web_thickness, .. }
+            | SectionShape::DoubleAngle { web_thickness, .. }
             | SectionShape::ISection { web_thickness, .. }
             | SectionShape::Channel { web_thickness, .. }
             | SectionShape::Tee { web_thickness, .. },
@@ -913,6 +931,13 @@ fn reshape(old: &SectionShape, label: &str) -> SectionShape {
             width: b,
             flange_thickness: tf,
             web_thickness: tw,
+        },
+        "Double angle" => SectionShape::DoubleAngle {
+            depth: d,
+            width: b / 2.0,
+            flange_thickness: tf,
+            web_thickness: tw,
+            separation: 0.01,
         },
         "General" => SectionShape::General(old.properties()),
         _ => SectionShape::ISection {
@@ -1757,6 +1782,7 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
             name: m.patterns.unique_name("PATTERN"),
             kind: PatternType::Other,
             self_weight: 0.0,
+            notional: None,
         }),
         TableId::JointLoads => Obj::JointLoad(JointLoad {
             pattern: first_pattern()?,

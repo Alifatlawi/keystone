@@ -385,6 +385,9 @@ pub fn effective_properties(sec: &SteelSection) -> Result<EffectiveProperties, S
             weff_z: sec.props.s22,
             reductions: red,
         }),
+        SteelShape::Angle { .. } | SteelShape::Tee { .. } | SteelShape::DoubleAngle { .. } => {
+            Err("angles and tees are not covered by the EN 1993-1-1 checks".into())
+        }
     }
 }
 

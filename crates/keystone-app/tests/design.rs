@@ -44,7 +44,8 @@ fn harness(m: Model) -> Harness<'static, KeystoneApp> {
 }
 
 /// Steel building: 3 x 2 bays, 3 storeys, light roof beams along X (some
-/// overstressed), round HSS braces (checked) and angle braces (not supported).
+/// overstressed), round HSS and angle braces (checked) and a brace with a
+/// general section (not supported).
 fn steel_building() -> Model {
     let mut m = templates::space_frame(3, 6.0, 2, 5.0, 3, 3.5);
     let steel = m.materials.find("STEEL").unwrap();
@@ -74,6 +75,12 @@ fn steel_building() -> Model {
     m.add_frame_between([0.0, 0.0, 0.0], [6.0, 0.0, 3.5], pipe);
     m.add_frame_between([18.0, 0.0, 0.0], [12.0, 0.0, 3.5], pipe);
     m.add_frame_between([0.0, 10.0, 0.0], [6.0, 10.0, 3.5], angle);
+    let general = m.sections.insert(FrameSection::new(
+        "GEN-BRACE",
+        steel,
+        SectionShape::General(SectionProperties { area: 2.0e-3, i33: 2.0e-6, i22: 2.0e-6, torsion: 1.0e-8, ..Default::default() }),
+    ));
+    m.add_frame_between([18.0, 10.0, 0.0], [12.0, 10.0, 3.5], general);
     m
 }
 
@@ -161,7 +168,10 @@ fn design_runs_in_the_background_and_follows_the_results() {
     let run = design_ui::valid_run(&s, DesignKind::Steel).expect("steel run");
     assert_eq!(run.rows.len(), design_ui::member_count(&s.model, DesignKind::Steel));
     let unsupported: Vec<_> = run.rows.iter().filter(|r| matches!(r.status, CheckStatus::NotSupported(_))).collect();
-    assert_eq!(unsupported.len(), 1, "the angle brace is outside the AISC scope");
+    assert_eq!(unsupported.len(), 1, "the general-section brace is outside the AISC scope");
+    let angle = s.model.sections.find("L-100").unwrap();
+    let angle_row = run.rows.iter().find(|r| s.model.frames[r.frame].section == angle).unwrap();
+    assert!(angle_row.ratio.is_some(), "angles are designed");
     assert!(unsupported[0].ratio.is_none() && unsupported[0].reason().is_some());
     assert!(run.rows.iter().any(|r| r.status == CheckStatus::Overstressed), "light roof beams are overstressed");
     assert!(run.rows.iter().filter(|r| r.status == CheckStatus::Pass).count() > 20);
@@ -224,8 +234,78 @@ fn check_sheet_lines_use_display_units() {
     assert!(text.starts_with(&trace.title) && text.lines().count() > 10);
     // Not supported members have no record but do not fail.
     let run = design_ui::valid_run(&s, DesignKind::Steel).unwrap();
-    let angle = run.rows.iter().find(|r| matches!(r.status, CheckStatus::NotSupported(_))).unwrap().frame;
-    assert!(design_ui::sheet::record(&s, angle).is_none());
+    let general = run.rows.iter().find(|r| matches!(r.status, CheckStatus::NotSupported(_))).unwrap().frame;
+    assert!(design_ui::sheet::record(&s, general).is_none());
+    // The angle brace has a detailed record with the E5 and H2 steps.
+    let angle = s.model.sections.find("L-100").unwrap();
+    let brace = run.rows.iter().find(|r| s.model.frames[r.frame].section == angle).unwrap().frame;
+    let (trace, detailed) = design_ui::sheet::record(&s, brace).expect("angle record");
+    assert!(detailed);
+    let text = design_ui::sheet::plain_text(&trace.title, &[], &design_ui::sheet::lines(&trace, &s.units()));
+    assert!(text.contains("H2"), "{text}");
+}
+
+/// A truss-like frame with single-angle diagonals, a tee top chord and a
+/// double-angle bottom chord, with the direct analysis method on.
+fn angle_truss() -> Model {
+    let mut m = Model::new("Angles and tees");
+    let steel = m.materials.insert(Material::steel("S355", 355.0e6, 490.0e6));
+    let sec = |m: &mut Model, name: &str, shape| m.sections.insert(FrameSection::new(name, steel, shape));
+    let tee = sec(&mut m, "T-200", SectionShape::Tee { depth: 0.2, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.010 });
+    let l = sec(&mut m, "L-90", SectionShape::Angle { depth: 0.09, width: 0.09, flange_thickness: 0.008, web_thickness: 0.008 });
+    let two_l = sec(
+        &mut m,
+        "2L-100",
+        SectionShape::DoubleAngle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01, separation: 0.01 },
+    );
+    let n = 6;
+    let (span, h) = (3.0, 2.0);
+    let bottom: Vec<JointId> = (0..=n).map(|k| m.add_joint([k as f64 * span, 0.0, 0.0])).collect();
+    let top: Vec<JointId> = (0..=n).map(|k| m.add_joint([k as f64 * span, 0.0, h])).collect();
+    for k in 0..n {
+        m.add_frame(bottom[k], bottom[k + 1], two_l);
+        m.add_frame(top[k], top[k + 1], tee);
+        let (a, b) = if k < n / 2 { (bottom[k], top[k + 1]) } else { (top[k], bottom[k + 1]) };
+        m.add_frame(a, b, l);
+    }
+    for k in 0..=n {
+        m.add_frame(bottom[k], top[k], l);
+    }
+    m.joints[bottom[0]].restraint = [true, true, true, true, false, true];
+    m.joints[bottom[n]].restraint = [false, true, true, true, false, true];
+    let (dead, _) = m.add_pattern_with_case("DEAD", PatternType::Dead, 1.0);
+    for &j in &top[1..n] {
+        m.add_joint_load(dead, j, [0.0, 0.0, -40.0e3, 0.0, 0.0, 0.0]);
+    }
+    m.options.active_dofs = AnalysisOptions::PLANE_FRAME_XZ;
+    m.options.p_delta = Some(PDeltaOptions {
+        loads: vec![PatternFactor { pattern: dead, factor: 1.4 }],
+        direct_analysis: Some(DirectAnalysis::default()),
+        ..Default::default()
+    });
+    for (_, c) in m.cases.iter_mut() {
+        if let LoadCaseKind::LinearStatic { use_pdelta, .. } = &mut c.kind {
+            *use_pdelta = true;
+        }
+    }
+    notional::add_notional_patterns(
+        &mut m,
+        &notional::NotionalSpec { gravity: vec![dead], directions: vec![NotionalDirection::X], ratio: 0.002 },
+    );
+    m.add_combo("1.4D", ComboType::LinearAdd, &[(ResultSource::Case(m.cases.find("DEAD").unwrap()), 1.4)]);
+    m
+}
+
+#[test]
+fn angles_tees_and_double_angles_get_ratios() {
+    let mut s = State::new(angle_truss());
+    analyse(&mut s);
+    let res = s.results.clone().unwrap();
+    let run = design_ui::run_design(DesignKind::Steel, &s.model, &res, s.results_rev, &s.design.settings);
+    assert!(!run.rows.is_empty());
+    for r in &run.rows {
+        assert!(r.ratio.is_some(), "{:?}: {:?}", s.model.frames[r.frame].name, r.status);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -352,6 +432,57 @@ fn design_check_sheets() {
         s.design.sheet.frame = None;
     }
     h.run_steps(2);
+}
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn design_angle_tee_sheets_and_direct_analysis() {
+    let mut h = harness(angle_truss());
+    {
+        let s = h.state_mut().state_mut();
+        s.camera.set_view(0.0, 0.0);
+        s.fit_requested = true;
+        s.display_mode = DisplayMode::Extruded;
+    }
+    design(&mut h, DesignKind::Steel);
+    shot(&mut h, "design_20_angles_tees_ratios");
+    let pick = |s: &State, section: &str| {
+        let id = s.model.sections.find(section).unwrap();
+        let run = design_ui::valid_run(s, DesignKind::Steel).unwrap();
+        run.rows
+            .iter()
+            .filter(|r| s.model.frames[r.frame].section == id)
+            .max_by(|a, b| a.color_ratio.unwrap_or(0.0).total_cmp(&b.color_ratio.unwrap_or(0.0)))
+            .map(|r| r.frame)
+            .unwrap()
+    };
+    for (section, name) in [("L-90", "design_21_check_sheet_angle"), ("T-200", "design_22_check_sheet_tee"), ("2L-100", "design_23_check_sheet_double_angle")] {
+        {
+            let s = h.state_mut().state_mut();
+            let f = pick(s, section);
+            s.selection.frames = [f].into();
+            design_ui::sheet::open(s, f);
+        }
+        h.run_steps(4);
+        shot(&mut h, name);
+    }
+    {
+        let s = h.state_mut().state_mut();
+        s.design.sheet.frame = None;
+    }
+    h.run_steps(2);
+    h.get_all_by_label("Analyze").next().expect("Analyze menu").click();
+    h.run_steps(2);
+    h.get_by_label("Analysis options…").click();
+    h.run_steps(3);
+    shot(&mut h, "design_24_direct_analysis_options");
+    h.get_all_by_label("Define").next().expect("Define menu").click();
+    h.run_steps(2);
+    h.get_by_label("Notional loads…").click();
+    h.run_steps(3);
+    h.get_by_label("Preview totals").click();
+    h.run_steps(3);
+    shot(&mut h, "design_25_notional_loads");
 }
 
 #[test]

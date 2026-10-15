@@ -392,7 +392,20 @@ pub fn section_prototype(profile: &SectionProfile, segments: u32) -> Prototype {
 
     // End caps: t = 0 faces −1, t = 1 faces +1.
     let owned: Vec<Vec<[f64; 2]>> = loops.iter().map(|l| (*l).clone()).collect();
-    let triangles = triangulate(&owned);
+    // Every counter-clockwise loop starts a region of its own (a double angle
+    // has two); clockwise loops are holes of the region before them.
+    let mut triangles: Vec<[u32; 3]> = Vec::new();
+    let mut k = 0;
+    let mut offset = 0u32;
+    while k < owned.len() {
+        let mut end = k + 1;
+        while end < owned.len() && SectionProfile::loop_area(&owned[end]) < 0.0 {
+            end += 1;
+        }
+        triangles.extend(triangulate(&owned[k..end]).into_iter().map(|t| t.map(|i| i + offset)));
+        offset += owned[k..end].iter().map(|l| l.len() as u32).sum::<u32>();
+        k = end;
+    }
     for (t, n1) in [(0.0, -1.0), (1.0, 1.0)] {
         let base = out.vertices.len() as u32;
         for p in owned.iter().flatten() {
@@ -748,6 +761,7 @@ mod tests {
             SectionShape::Channel { depth: 0.2, flange_width: 0.075, flange_thickness: 0.0115, web_thickness: 0.0085 },
             SectionShape::Tee { depth: 0.15, flange_width: 0.15, flange_thickness: 0.014, web_thickness: 0.01 },
             SectionShape::Angle { depth: 0.1, width: 0.075, flange_thickness: 0.008, web_thickness: 0.01 },
+            SectionShape::DoubleAngle { depth: 0.1, width: 0.075, flange_thickness: 0.008, web_thickness: 0.008, separation: 0.01 },
             SectionShape::Circle { diameter: 0.4 },
             SectionShape::Pipe { diameter: 0.2191, thickness: 0.0082 },
             SectionShape::General(SectionProperties { area: 0.01, i33: 2e-4, i22: 5e-5, torsion: 1e-6, ..Default::default() }),
