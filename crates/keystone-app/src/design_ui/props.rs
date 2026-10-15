@@ -8,9 +8,9 @@ use crate::properties::{Shared, num_field, tri_check, varies_text};
 use crate::state::State;
 use eframe::egui::{self, Id, RichText, TextEdit, Ui};
 use keystone_core::*;
-use keystone_design::concrete::{ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType};
+use keystone_design::concrete::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType};
 use keystone_design::ec3::Ec3Params;
-use keystone_design::{AngleCompression, AngleLeg, CheckStatus, DesignCode, SteelDesignParams};
+use keystone_design::{AngleCompression, AngleLeg, CheckStatus, ConcreteCode, DesignCode, SteelDesignParams};
 use std::collections::BTreeSet;
 
 type AiscEdit = Box<dyn Fn(&mut SteelDesignParams)>;
@@ -28,6 +28,35 @@ struct Edits {
 fn material_of(model: &Model, f: FrameId) -> Option<MaterialKind> {
     let fr = model.frames.get(f)?;
     Some(model.materials.get(model.sections.get(fr.section)?.material)?.kind)
+}
+
+/// How the member sets of the selected steel frames use the overwrites.
+fn member_set_notes(model: &Model, s: &keystone_design::DesignSettings, steel: &[FrameId]) -> Vec<String> {
+    if model.member_sets.is_empty() {
+        return Vec::new();
+    }
+    let index = model.member_set_index();
+    let sets: BTreeSet<MemberSetId> = steel.iter().filter_map(|f| index.get(f).copied()).collect();
+    sets.into_iter()
+        .take(3)
+        .map(|id| {
+            let name = model.member_sets.name_of(id);
+            match keystone_design::member_sets::SetMember::new(model, id) {
+                Ok(m) => {
+                    let over = match s.steel.code {
+                        DesignCode::Aisc360_16 => m.overwrite_frame(&s.steel.overrides),
+                        DesignCode::En1993_1_1 => m.overwrite_frame(&s.steel.ec3.overrides),
+                    };
+                    let from = over.map_or("none (the defaults apply)".to_string(), |f| format!("those of frame {}", model.frames.name_of(f)));
+                    format!(
+                        "Member set {name} is designed as one {:.3} m member; length ratios refer to the set. Overwrites used: {from}.",
+                        m.layout.length
+                    )
+                }
+                Err(e) => format!("Member set {name} is designed frame by frame: {e}."),
+            }
+        })
+        .collect()
 }
 
 /// Optional factor field: empty means "computed". Returns `Some(new value)` on commit.
@@ -175,6 +204,9 @@ pub(crate) fn design_group(ui: &mut Ui, state: &mut State, selected: &BTreeSet<F
         if !steel.is_empty() {
             ui.add_space(4.0);
             ui.label(RichText::new(format!("Steel overwrites ({}, {} frame(s))", steel_code_label(s), steel.len())).weak());
+            for note in member_set_notes(&state.model, s, &steel) {
+                ui.label(RichText::new(note).italics().weak());
+            }
             match s.steel.code {
                 DesignCode::Aisc360_16 => {
                     let p: Vec<SteelDesignParams> = steel.iter().map(|&f| *s.aisc_params(f)).collect();
@@ -311,6 +343,40 @@ pub(crate) fn design_group(ui: &mut Ui, state: &mut State, selected: &BTreeSet<F
                     edits.aci.push(Box::new(move |p| p.sway = on));
                 }
                 ui.end_row();
+                if s.concrete_code == ConcreteCode::En1992_1_1 {
+                    if let Some(v) = factor_row(ui, "d_phief", "φef", "Effective creep ratio of columns (5.8.4)", Shared::of(&p, |p| p.creep_ratio), &units) {
+                        edits.aci.push(Box::new(move |p| p.creep_ratio = v));
+                    }
+                }
+                ui.label("Beam mode");
+                if let Some(v) = choice(ui, "d_bmode", Shared::of(&p, |p| p.beam_mode), &[BeamMode::Design, BeamMode::Check], |m| super::windows::beam_mode_label(m).to_string()) {
+                    edits.aci.push(Box::new(move |p| p.beam_mode = v));
+                }
+                ui.end_row();
+                if p.iter().any(|p| p.beam_mode == BeamMode::Check) {
+                    let count = |v: f64| v.round().clamp(0.0, 50.0) as u32;
+                    if let Some(v) = factor_row(ui, "d_ntop", "Top bars", "Number of bars along the top face", Shared::of(&p, |p| p.beam_bars.top_count as f64), &units) {
+                        let n = count(v);
+                        edits.aci.push(Box::new(move |p| p.beam_bars.top_count = n));
+                    }
+                    if let Some(v) = length_row(ui, "d_dtop", "Top bar Ø", "Diameter of the top bars", Shared::of(&p, |p| p.beam_bars.top_diameter), &units) {
+                        edits.aci.push(Box::new(move |p| p.beam_bars.top_diameter = v));
+                    }
+                    if let Some(v) = factor_row(ui, "d_nbot", "Bottom bars", "Number of bars along the bottom face", Shared::of(&p, |p| p.beam_bars.bottom_count as f64), &units) {
+                        let n = count(v);
+                        edits.aci.push(Box::new(move |p| p.beam_bars.bottom_count = n));
+                    }
+                    if let Some(v) = length_row(ui, "d_dbot", "Bottom bar Ø", "Diameter of the bottom bars", Shared::of(&p, |p| p.beam_bars.bottom_diameter), &units) {
+                        edits.aci.push(Box::new(move |p| p.beam_bars.bottom_diameter = v));
+                    }
+                    if let Some(v) = factor_row(ui, "d_legs", "Stirrup legs", "Vertical stirrup legs", Shared::of(&p, |p| p.beam_bars.stirrup_legs as f64), &units) {
+                        let n = count(v).max(1);
+                        edits.aci.push(Box::new(move |p| p.beam_bars.stirrup_legs = n));
+                    }
+                    if let Some(v) = length_row(ui, "d_sp", "Stirrup spacing", "Spacing of the stirrups along the beam", Shared::of(&p, |p| p.beam_bars.stirrup_spacing), &units) {
+                        edits.aci.push(Box::new(move |p| p.beam_bars.stirrup_spacing = v));
+                    }
+                }
             });
         }
         let overwritten = all.iter().filter(|&&f| s.has_overwrite(f)).count();

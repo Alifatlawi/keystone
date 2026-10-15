@@ -55,6 +55,10 @@ fn fixture_model() -> Model {
     let sections: Vec<SectionId> = m.sections.ids().collect();
     let list = m.section_lists.insert(SectionList { name: "BEAMS".into(), sections });
     m.frames[beam].auto_select = Some(list);
+    // A member set over two frames (beams and columns meeting at a joint are
+    // not checked for continuity when stored).
+    let set_frames: Vec<FrameId> = m.frames.ids().take(2).collect();
+    m.member_sets.insert(MemberSet { name: "MS1".into(), frames: set_frames });
     m
 }
 
@@ -74,6 +78,31 @@ fn fixture_design(m: &Model) -> keystone_design::DesignSettings {
         ConcreteDesignParams { column_layout: Some(ColumnLayout::Rectangular { bars_along_3: 3, bars_along_2: 4 }), ..Default::default() },
     );
     d.steel_combos = Some(m.combos.ids().take(1).map(ResultSource::Combo).collect());
+    d.service.deflection = Some(keystone_design::service_settings::DeflectionInputs {
+        live_divisor: 480.0,
+        sources: m
+            .combos
+            .ids()
+            .take(1)
+            .map(|c| {
+                (
+                    ResultSource::Combo(c),
+                    Some(keystone_design::serviceability::DeflectionKind::Total),
+                )
+            })
+            .collect(),
+        ..Default::default()
+    });
+    d.service.drift = Some(keystone_design::service_settings::DriftInputs {
+        seismic: true,
+        sources: m
+            .combos
+            .ids()
+            .take(1)
+            .map(|c| (ResultSource::Combo(c), true))
+            .collect(),
+        ..Default::default()
+    });
     d
 }
 
@@ -98,6 +127,7 @@ fn legacy_files_still_load() {
     assert!(doc.design.is_default(), "files without a design section get default design settings");
     let model = doc.model;
     assert!(model.options.auto_mesh_frames, "new options take their defaults");
+    assert!(model.member_sets.is_empty(), "no member sets in old files");
     assert!(!model.frames.is_empty() && !model.areas.is_empty());
     // Old files store beams already split at slab mesh lines; they still analyse.
     keystone_solver::analyze(&model).expect("legacy model analyses");

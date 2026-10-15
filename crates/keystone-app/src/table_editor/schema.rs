@@ -75,6 +75,8 @@ pub enum TableId {
     Joints,
     Frames,
     Areas,
+    /// Member sets (frames designed as one member).
+    MemberSets,
     Materials,
     FrameSections,
     ShellSections,
@@ -112,7 +114,7 @@ impl Category {
     pub fn tables(self) -> &'static [TableId] {
         use TableId::*;
         match self {
-            Self::Geometry => &[Joints, Frames, Areas],
+            Self::Geometry => &[Joints, Frames, Areas, MemberSets],
             Self::Properties => &[Materials, FrameSections, ShellSections],
             Self::Loads => &[Patterns, JointLoads, FrameLoads, AreaLoads, Cases, Combos],
             Self::Results => &[],
@@ -126,6 +128,7 @@ impl TableId {
             Self::Joints => "Joints",
             Self::Frames => "Frames",
             Self::Areas => "Areas",
+            Self::MemberSets => "Member sets",
             Self::Materials => "Materials",
             Self::FrameSections => "Frame sections",
             Self::ShellSections => "Shell sections",
@@ -141,7 +144,7 @@ impl TableId {
 
     pub fn category(self) -> Category {
         match self {
-            Self::Joints | Self::Frames | Self::Areas => Category::Geometry,
+            Self::Joints | Self::Frames | Self::Areas | Self::MemberSets => Category::Geometry,
             Self::Materials | Self::FrameSections | Self::ShellSections => Category::Properties,
             Self::Result(_) => Category::Results,
             _ => Category::Loads,
@@ -296,6 +299,13 @@ const AREA_COLS: &[Col] = &[
     choice("Shell section"),
     fixed("Area", Some(Q::Area)),
 ];
+const MEMBER_SET_COLS: &[Col] = &[
+    name(),
+    text("Frames"),
+    fixed("Length", Some(Q::Length)),
+    fixed("Section", None),
+    fixed("Continuity", None),
+];
 const MATERIAL_COLS: &[Col] = &[
     name(),
     choice("Type"),
@@ -371,6 +381,7 @@ pub fn columns(t: TableId) -> &'static [Col] {
         TableId::Joints => JOINT_COLS,
         TableId::Frames => FRAME_COLS,
         TableId::Areas => AREA_COLS,
+        TableId::MemberSets => MEMBER_SET_COLS,
         TableId::Materials => MATERIAL_COLS,
         TableId::FrameSections => SECTION_COLS,
         TableId::ShellSections => SHELL_COLS,
@@ -391,6 +402,7 @@ pub enum RowKey {
     Joint(JointId),
     Frame(FrameId),
     Area(AreaId),
+    MemberSet(MemberSetId),
     Material(MaterialId),
     Section(SectionId),
     Shell(ShellSectionId),
@@ -443,6 +455,7 @@ pub enum Obj {
     Joint(Joint),
     Frame(Frame),
     Area(Area),
+    MemberSet(MemberSet),
     Material(Material),
     Section(FrameSection),
     Shell(ShellSection),
@@ -520,6 +533,7 @@ impl<'a> Ctx<'a> {
             TableId::Joints => self.joint(n).map(RowKey::Joint),
             TableId::Frames => self.frame(n).map(RowKey::Frame),
             TableId::Areas => self.area(n).map(RowKey::Area),
+            TableId::MemberSets => m.member_sets.find(n).map(RowKey::MemberSet),
             TableId::Materials => m.materials.find(n).map(RowKey::Material),
             TableId::FrameSections => m.sections.find(n).map(RowKey::Section),
             TableId::ShellSections => m.shell_sections.find(n).map(RowKey::Shell),
@@ -597,6 +611,7 @@ pub fn table_of(key: RowKey) -> Option<TableId> {
         RowKey::Joint(_) => TableId::Joints,
         RowKey::Frame(_) => TableId::Frames,
         RowKey::Area(_) => TableId::Areas,
+        RowKey::MemberSet(_) => TableId::MemberSets,
         RowKey::Material(_) => TableId::Materials,
         RowKey::Section(_) => TableId::FrameSections,
         RowKey::Shell(_) => TableId::ShellSections,
@@ -615,6 +630,7 @@ pub fn get(m: &Model, key: RowKey) -> Option<Obj> {
         RowKey::Joint(id) => Obj::Joint(m.joints.get(id)?.clone()),
         RowKey::Frame(id) => Obj::Frame(m.frames.get(id)?.clone()),
         RowKey::Area(id) => Obj::Area(m.areas.get(id)?.clone()),
+        RowKey::MemberSet(id) => Obj::MemberSet(m.member_sets.get(id)?.clone()),
         RowKey::Material(id) => Obj::Material(m.materials.get(id)?.clone()),
         RowKey::Section(id) => Obj::Section(m.sections.get(id)?.clone()),
         RowKey::Shell(id) => Obj::Shell(m.shell_sections.get(id)?.clone()),
@@ -639,6 +655,7 @@ pub fn put(m: &mut Model, key: RowKey, obj: Obj) {
         (RowKey::Joint(id), Obj::Joint(v)) => set(m.joints.get_mut(id), v),
         (RowKey::Frame(id), Obj::Frame(v)) => set(m.frames.get_mut(id), v),
         (RowKey::Area(id), Obj::Area(v)) => set(m.areas.get_mut(id), v),
+        (RowKey::MemberSet(id), Obj::MemberSet(v)) => set(m.member_sets.get_mut(id), v),
         (RowKey::Material(id), Obj::Material(v)) => set(m.materials.get_mut(id), v),
         (RowKey::Section(id), Obj::Section(v)) => set(m.sections.get_mut(id), v),
         (RowKey::Shell(id), Obj::Shell(v)) => set(m.shell_sections.get_mut(id), v),
@@ -658,6 +675,7 @@ pub fn insert(m: &mut Model, obj: Obj) -> RowKey {
         Obj::Joint(v) => RowKey::Joint(m.joints.insert(v)),
         Obj::Frame(v) => RowKey::Frame(m.frames.insert(v)),
         Obj::Area(v) => RowKey::Area(m.areas.insert(v)),
+        Obj::MemberSet(v) => RowKey::MemberSet(m.member_sets.insert(v)),
         Obj::Material(v) => RowKey::Material(m.materials.insert(v)),
         Obj::Section(v) => RowKey::Section(m.sections.insert(v)),
         Obj::Shell(v) => RowKey::Shell(m.shell_sections.insert(v)),
@@ -698,6 +716,7 @@ pub fn obj_name(m: &Model, obj: &Obj) -> String {
         Obj::Joint(v) => v.name.clone(),
         Obj::Frame(v) => v.name.clone(),
         Obj::Area(v) => v.name.clone(),
+        Obj::MemberSet(v) => v.name.clone(),
         Obj::Material(v) => v.name.clone(),
         Obj::Section(v) => v.name.clone(),
         Obj::Shell(v) => v.name.clone(),
@@ -728,6 +747,7 @@ fn set_name(obj: &mut Obj, name: String) {
         Obj::Joint(v) => v.name = name,
         Obj::Frame(v) => v.name = name,
         Obj::Area(v) => v.name = name,
+        Obj::MemberSet(v) => v.name = name,
         Obj::Material(v) => v.name = name,
         Obj::Section(v) => v.name = name,
         Obj::Shell(v) => v.name = name,
@@ -1129,6 +1149,20 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                 area,
             ]
         }
+        Obj::MemberSet(set) => {
+            let frames = set.frames.iter().map(|&f| m.frames.name_of(f)).collect::<Vec<_>>().join(", ");
+            let (length, continuity) = match keystone_core::member_set::layout(m, &set.frames) {
+                Ok(l) => (f(l.length, Q::Length), "OK".to_string()),
+                Err(e) => (String::new(), e),
+            };
+            let sections: BTreeSet<SectionId> = set.frames.iter().filter_map(|&f| m.frames.get(f)).map(|f| f.section).collect();
+            let section = match sections.len() {
+                0 => String::new(),
+                1 => m.sections.name_of(*sections.first().expect("one")).to_string(),
+                _ => "varies".into(),
+            };
+            vec![set.name.clone(), frames, length, section, continuity]
+        }
         Obj::Material(x) => vec![
             x.name.clone(),
             x.kind.label().into(),
@@ -1272,6 +1306,11 @@ pub fn build_rows(ctx: &Ctx, t: TableId) -> Vec<Row> {
             .areas
             .iter()
             .map(|(id, v)| row(RowKey::Area(id), Obj::Area(v.clone())))
+            .collect(),
+        TableId::MemberSets => m
+            .member_sets
+            .iter()
+            .map(|(id, v)| row(RowKey::MemberSet(id), Obj::MemberSet(v.clone())))
             .collect(),
         TableId::Materials => m
             .materials
@@ -1633,6 +1672,11 @@ pub fn set_cell(
             }
             _ => {}
         },
+        Obj::MemberSet(set) => {
+            if col == 1 {
+                set.frames = parse_set_frames(ctx, text)?;
+            }
+        }
         Obj::Case(_) => {}
         Obj::Combo(cb) => match col {
             1 => cb.kind = ComboType::ALL[parse_choice(text, &options())?],
@@ -1649,10 +1693,32 @@ pub fn set_cell(
     Ok(())
 }
 
+/// Frame names of a member set ("3, 4, 5" or "3 4 5"), put in order along
+/// the member when they form one chain in another order.
+fn parse_set_frames(ctx: &Ctx, text: &str) -> Result<Vec<FrameId>, String> {
+    let mut frames = Vec::new();
+    for name in text.split([',', ';', ' ', '\t']).filter(|n| !n.trim().is_empty()) {
+        frames.push(ctx.frame(name).ok_or_else(|| format!("there is no frame '{}'", name.trim()))?);
+    }
+    let m = ctx.model;
+    if keystone_core::member_set::layout(m, &frames).is_err() {
+        let set: BTreeSet<FrameId> = frames.iter().copied().collect();
+        if set.len() == frames.len() {
+            if let Ok(chain) = keystone_core::member_set::order_chain(m, &set) {
+                return Ok(chain);
+            }
+        }
+    }
+    Ok(frames)
+}
+
 /// Checks an edited or new object as a whole.
 pub fn validate(ctx: &Ctx, obj: &Obj) -> Result<(), String> {
     let m = ctx.model;
     match obj {
+        Obj::MemberSet(set) => {
+            keystone_core::member_set::layout(m, &set.frames)?;
+        }
         Obj::Frame(f) => {
             if f.joint_i == f.joint_j {
                 return Err("joint I and joint J must be different joints".into());
@@ -1759,6 +1825,13 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
                 section,
             })
         }
+        TableId::MemberSets => Obj::MemberSet(MemberSet {
+            name: (1..)
+                .map(|n| format!("MS{n}"))
+                .find(|n| m.member_sets.find(n).is_none())
+                .expect("a free name"),
+            frames: Vec::new(),
+        }),
         TableId::Materials => Obj::Material(Material::steel(
             m.materials.unique_name("STEEL"),
             345.0e6,
@@ -1902,6 +1975,15 @@ pub fn rows_to_add(
             }
             vec![a]
         }
+        TableId::MemberSets => {
+            let chain = keystone_core::member_set::order_chain(m, &sel.frames)
+                .map_err(|e| format!("select the frames of one continuous member: {e}"))?;
+            let mut set = new_default(ctx, t, None)?;
+            if let Obj::MemberSet(s) = &mut set {
+                s.frames = chain;
+            }
+            vec![set]
+        }
         TableId::JointLoads | TableId::FrameLoads | TableId::AreaLoads => {
             let pattern = pattern.ok_or("define a load pattern first")?;
             let rows: Vec<Obj> = match t {
@@ -2019,6 +2101,7 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
             RowKey::Pattern(id) => m.delete_pattern(id),
             RowKey::Case(id) if m.cases.contains(id) => m.delete_case(id),
             RowKey::Combo(id) => m.delete_combo(id),
+            RowKey::MemberSet(id) => m.delete_member_set(id),
             _ => {}
         }
     }

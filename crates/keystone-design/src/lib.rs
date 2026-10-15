@@ -2,6 +2,9 @@
 //!
 //! Steel member checks to EN 1993-1-1 (Eurocode 3) are in [`ec3`]; the
 //! design code is selected with [`DesignCode`] and [`check_steel_model`].
+//! Reinforced-concrete frame design is in [`concrete`] (ACI 318-19) and
+//! [`ec2`] (EN 1992-1-1), selected with [`ConcreteCode`] and
+//! [`concrete::design_concrete_model`].
 //!
 //! Steel member checks to ANSI/AISC 360-16 (LRFD and ASD) for I-shapes,
 //! channels, rectangular and round HSS, solid bars, single angles, tees and
@@ -37,11 +40,15 @@ pub mod check;
 pub mod concrete;
 pub mod design_settings;
 pub mod dispatch;
+pub mod ec2;
 pub mod ec3;
 pub mod interaction;
+pub mod member_rows;
+pub mod member_sets;
 pub mod optimize;
 pub mod params;
 pub mod section;
+pub mod service_settings;
 pub mod serviceability;
 pub mod strength;
 pub mod trace;
@@ -57,7 +64,8 @@ pub use interaction::{
     h1_interaction_traced,
 };
 pub use optimize::{
-    IterationSummary, MemberOutcome, OptimizeEnd, OptimizeOptions, OptimizeReport, SectionChange, optimize_steel,
+    IterationSummary, MemberOutcome, OptimizeEnd, OptimizeOptions, OptimizeReport, SectionChange,
+    SectionComparison, compare_sections, optimize_steel,
     optimize_steel_with_progress, section_weight_per_length, sections_by_weight, total_steel_weight,
 };
 pub use angles::{AngleAxes, AngleMember, angle_axes, h2_interaction, h2_interaction_traced};

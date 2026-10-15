@@ -260,6 +260,14 @@ pub(crate) fn num_field(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debu
     if let Some(l) = label {
         resp = resp.labelled_by(l);
     }
+    // Entering the field selects its value, so typing replaces it.
+    if resp.gained_focus() {
+        if let Some(mut st) = TextEdit::load_state(ui.ctx(), id) {
+            let n = buf.chars().count();
+            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
+            TextEdit::store_state(ui.ctx(), id, st);
+        }
+    }
     let mut out = None;
     if resp.lost_focus() {
         let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -583,6 +591,7 @@ fn frame_group(
                 changes.push(Change::FrameAutoSelect(l));
             }
             ui.end_row();
+            member_set_row(ui, model, frames, units);
             let l = ui.label("Angle (deg)");
             if let Some(v) = num_field(ui, "fangle", Some(l.id), s.angle, Quantity::Angle, units) {
                 changes.push(Change::FrameAngle(v));
@@ -633,6 +642,40 @@ fn frame_group(
             frame_results(ui, model, sel, res, src, units);
         }
     });
+}
+
+/// The member set of the selected frames (read-only; sets are edited with
+/// Design > Member sets and in the member sets table).
+fn member_set_row(ui: &mut Ui, model: &Model, frames: &[(FrameId, &Frame)], units: &UnitSystem) {
+    ui.label("Member set");
+    if model.member_sets.is_empty() {
+        ui.label(RichText::new("None").weak());
+        ui.end_row();
+        return;
+    }
+    let index = model.member_set_index();
+    match Shared::of(frames, |f| index.get(&f.0).copied()) {
+        Shared::One(Some(id)) => {
+            let set = &model.member_sets[id];
+            let detail = match model.member_set_layout(id) {
+                Ok(l) => format!(
+                    "{} frames, L = {} {}",
+                    set.frames.len(),
+                    keystone_io::tables::fmt_num(units.to_display(Quantity::Length, l.length)),
+                    units.length.label()
+                ),
+                Err(e) => format!("not one member: {e}"),
+            };
+            ui.label(&set.name).on_hover_text(format!("Designed as one member: {detail}"));
+        }
+        Shared::One(None) | Shared::Empty => {
+            ui.label(RichText::new("None").weak());
+        }
+        Shared::Varies => {
+            ui.label(varies_text());
+        }
+    }
+    ui.end_row();
 }
 
 fn frame_results(ui: &mut Ui, model: &Model, sel: &Selection, res: &AnalysisResults, src: ResultSource, units: &UnitSystem) {

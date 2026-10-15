@@ -72,6 +72,7 @@ pub enum Cmd {
     Materials,
     FrameSections,
     SectionLists,
+    MemberSets,
     ShellSections,
     Diaphragms,
     LoadPatterns,
@@ -153,6 +154,10 @@ pub enum Cmd {
     DesignLabels,
     CheckSheet,
     OptimiseSteel,
+    VerifySections,
+    MemberSetFromSelection,
+    DissolveMemberSets,
+    GenerateMemberSets,
     DeflectionCheck,
     DriftCheck,
     // Options
@@ -391,6 +396,58 @@ fn join_frames(app: &mut KeystoneApp, _: &Context) {
     });
 }
 
+/// Design > Member sets > Member set from selection: the selected frames
+/// become one set (one undoable edit).
+fn member_set_from_selection(app: &mut KeystoneApp, _: &Context) {
+    let frames = app.state.selection.frames.clone();
+    let mut probe = app.state.model.clone();
+    match keystone_core::member_set::create_member_set(&mut probe, &frames, None) {
+        Err(e) => app.state.status = format!("Member set: {e}"),
+        Ok(id) => {
+            let name = probe.member_sets[id].name.clone();
+            app.state.edit(&format!("Created member set {name} from {} frame(s)", frames.len()), |m| {
+                let _ = keystone_core::member_set::create_member_set(m, &frames, Some(&name));
+            });
+        }
+    }
+}
+
+/// Design > Member sets > Dissolve: removes the sets of the selected frames.
+fn dissolve_member_sets(app: &mut KeystoneApp, _: &Context) {
+    let frames = app.state.selection.frames.clone();
+    let n = keystone_core::member_set::dissolve_member_sets(&mut app.state.model.clone(), &frames);
+    if n == 0 {
+        app.state.status = "None of the selected frames is in a member set".into();
+        return;
+    }
+    app.state.edit(&format!("Dissolved {n} member set(s)"), |m| {
+        keystone_core::member_set::dissolve_member_sets(m, &frames);
+    });
+}
+
+/// Design > Member sets > Generate: a set for every chain of collinear frames
+/// (the selected frames, or all frames) that are not in a set yet.
+fn generate_member_sets(app: &mut KeystoneApp, _: &Context) {
+    let frames = if app.state.selection.frames.is_empty() {
+        app.state.model.frames.ids().collect()
+    } else {
+        app.state.selection.frames.clone()
+    };
+    let n = keystone_core::member_set::generate_member_sets(&mut app.state.model.clone(), &frames).len();
+    if n == 0 {
+        app.state.status = "Generate member sets: no chains of collinear frames outside existing sets".into();
+        return;
+    }
+    app.state.edit(&format!("Generated {n} member set(s) from collinear frames"), |m| {
+        keystone_core::member_set::generate_member_sets(m, &frames);
+    });
+}
+
+fn open_table(app: &mut KeystoneApp, table: crate::table_editor::schema::TableId) {
+    app.table_editor.open = true;
+    app.table_editor.set_table(table);
+}
+
 fn zoom(app: &mut KeystoneApp, factor: f64) {
     let r = app.state.viewport_rect;
     if r.is_positive() {
@@ -494,6 +551,7 @@ pub static COMMANDS: &[Command] = &[
     c(Materials, "Materials…", "Define materials").short("Materials").icon(Icon::Materials).run(|a, _| a.dialogs.materials.open = true),
     c(FrameSections, "Frame sections…", "Define frame sections").short("Frame sections").icon(Icon::FrameSections).run(|a, _| a.dialogs.sections.open = true),
     c(SectionLists, "Section lists…", "Auto-select lists of frame sections for steel optimisation").run(|a, _| a.section_lists.lists_open = true),
+    c(MemberSets, "Member sets…", "Frames designed together as one continuous member, in the table editor").run(|a, _| open_table(a, crate::table_editor::schema::TableId::MemberSets)),
     c(ShellSections, "Shell sections…", "Define shell sections").short("Shell sections").icon(Icon::ShellSections).run(|a, _| a.dialogs.shell_sections.open = true),
     c(Diaphragms, "Diaphragms…", "Define rigid floor diaphragms").short("Diaphragms").icon(Icon::Diaphragm).run(|a, _| a.dialogs.diaphragms.open()),
     c(LoadPatterns, "Load patterns…", "Define load patterns").short("Load patterns").icon(Icon::LoadPatterns).run(|a, _| a.dialogs.patterns.open()),
@@ -612,7 +670,7 @@ pub static COMMANDS: &[Command] = &[
     c(SteelStart, "Start steel design/check", "Check every steel frame (runs the analysis first when needed)").when(design_idle).run(|a, ctx| design_ui::start(&mut a.state, DesignKind::Steel, ctx)),
     c(SteelDisplay, "Display steel design ratios", "Colour steel frames by demand/capacity ratio").when(|s| has_design(s, DesignKind::Steel)).check(|a| design_ui::display_active(&a.state) && a.state.design.display.steel).run(|a, _| design_ui::show_ratios(&mut a.state, DesignKind::Steel)),
     c(SteelClear, "Clear steel design results", "Remove the steel design results").when(|s| s.design.steel.is_some()).run(|a, _| design_ui::clear(&mut a.state, DesignKind::Steel)),
-    c(ConcretePreferences, "Concrete design preferences…", "Concrete design code (ACI 318-19), covers, bar strengths, column layout and default member parameters").run(|a, _| design_ui::windows::open_preferences(&mut a.state, DesignKind::Concrete)),
+    c(ConcretePreferences, "Concrete design preferences…", "Concrete design code (ACI 318-19 or EN 1992-1-1 with its NDPs), covers, bar strengths, beam check bars, column layout and default member parameters").run(|a, _| design_ui::windows::open_preferences(&mut a.state, DesignKind::Concrete)),
     c(ConcreteCombos, "Select concrete design combinations…", "Load combinations the concrete design uses").run(|a, _| design_ui::windows::open_combinations(&mut a.state, DesignKind::Concrete)),
     c(ConcreteStart, "Start concrete design", "Design every concrete frame: required steel of beams, capacity of columns (runs the analysis first when needed)").when(design_idle).run(|a, ctx| design_ui::start(&mut a.state, DesignKind::Concrete, ctx)),
     c(ConcreteDisplay, "Display concrete design results", "Colour concrete frames by ratio; label beams with the required steel").when(|s| has_design(s, DesignKind::Concrete)).check(|a| design_ui::display_active(&a.state) && a.state.design.display.concrete).run(|a, _| design_ui::show_ratios(&mut a.state, DesignKind::Concrete)),
@@ -628,6 +686,10 @@ pub static COMMANDS: &[Command] = &[
         }
     }),
     c(OptimiseSteel, "Optimise steel sections…", "Pick the lightest passing section of each frame's auto-select list, re-analysing until the sections settle").when(idle).run(|a, _| a.section_lists.optimise.open()),
+    c(VerifySections, "Verify analysis vs design sections…", "List the auto-select members whose design section differs from the section analysed").run(|a, _| a.section_lists.verify.open()),
+    c(MemberSetFromSelection, "Member set from selection", "Design the selected frames together as one continuous member").when(|s| s.selection.frames.len() >= 2).run(member_set_from_selection),
+    c(DissolveMemberSets, "Dissolve member sets", "Remove the member sets of the selected frames (they are then designed one by one)").when(has_frames_selected).run(dissolve_member_sets),
+    c(GenerateMemberSets, "Generate member sets from collinear frames", "A member set for every chain of frames that continue each other in line with the same section (the selected frames, or all frames)").run(generate_member_sets),
     c(DeflectionCheck, "Deflection check…", "Member deflections against L/n limits for live and total load, with a results table and ratio colours").run(|a, _| design_ui::service::open_deflection(&mut a.state)),
     c(DriftCheck, "Storey drift check…", "Storey drifts against wind (H/n) or seismic (amplified drift Cd x d / Ie) limits, with a results table").run(|a, _| design_ui::service::open_drift(&mut a.state)),
     // ---- Options ----

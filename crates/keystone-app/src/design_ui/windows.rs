@@ -5,7 +5,8 @@ use super::DesignKind;
 use crate::state::State;
 use eframe::egui::{self, Context, DragValue, RichText, Ui};
 use keystone_core::*;
-use keystone_design::concrete::{ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType, Confinement};
+use keystone_design::concrete::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType, Confinement};
+use keystone_design::ec2::Ec2Ndp;
 use keystone_design::ec3::{Ec3Params, HollowSectionProcess, LtbMethod};
 use keystone_design::{AngleCompression, AngleLeg, ConcreteCode, DesignCode, DesignSettings, SteelCodeChoice, SteelDesignParams};
 
@@ -288,7 +289,92 @@ pub(crate) fn mode_label(m: ColumnMode) -> &'static str {
     }
 }
 
-fn concrete_defaults(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSystem) {
+pub(crate) fn beam_mode_label(m: BeamMode) -> &'static str {
+    match m {
+        BeamMode::Design => "Design (required steel)",
+        BeamMode::Check => "Check (given bars)",
+    }
+}
+
+/// A bar group: count and diameter.
+fn bar_group(ui: &mut Ui, count: &mut u32, diameter: &mut f64, units: &UnitSystem) {
+    ui.horizontal(|ui| {
+        ui.add(DragValue::new(count).range(0..=20).suffix(" x"));
+        quantity(ui, diameter, Quantity::Length, units, 0.001);
+    });
+}
+
+/// Beam check mode and the provided bars (both codes).
+fn beam_fields(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSystem) {
+    row(ui, "Beam mode", "Design reports the required steel; check gives demand/capacity ratios for the given bars", |ui| {
+        egui::ComboBox::from_id_salt("concrete_beam_mode").selected_text(beam_mode_label(p.beam_mode)).show_ui(ui, |ui| {
+            for m in [BeamMode::Design, BeamMode::Check] {
+                ui.selectable_value(&mut p.beam_mode, m, beam_mode_label(m));
+            }
+        });
+    });
+    if p.beam_mode == BeamMode::Check {
+        let b = &mut p.beam_bars;
+        row(ui, "Beam top bars", "Number and diameter of the bars along the top face", |ui| bar_group(ui, &mut b.top_count, &mut b.top_diameter, units));
+        row(ui, "Beam bottom bars", "Number and diameter of the bars along the bottom face", |ui| {
+            bar_group(ui, &mut b.bottom_count, &mut b.bottom_diameter, units)
+        });
+        row(ui, "Stirrup legs / spacing", "Vertical stirrup legs and their spacing (stirrup diameter above)", |ui| {
+            ui.horizontal(|ui| {
+                ui.add(DragValue::new(&mut b.stirrup_legs).range(1..=8).suffix(" legs"));
+                quantity(ui, &mut b.stirrup_spacing, Quantity::Length, units, 0.005);
+            });
+        });
+    }
+}
+
+/// EN 1992-1-1 nationally determined parameters.
+fn ec2_ndp_fields(ui: &mut Ui, n: &mut Ec2Ndp) {
+    let factor = |ui: &mut Ui, v: &mut f64, lo: f64, hi: f64| {
+        ui.add(DragValue::new(v).speed(0.005).range(lo..=hi).max_decimals(4));
+    };
+    egui::Grid::new("ec2_ndp").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+        row(ui, "γc", "Partial factor for concrete, persistent and transient situations (2.4.2.4); recommended 1.5", |ui| factor(ui, &mut n.gamma_c, 1.0, 2.0));
+        row(ui, "γs", "Partial factor for reinforcement (2.4.2.4); recommended 1.15", |ui| factor(ui, &mut n.gamma_s, 1.0, 1.5));
+        row(ui, "αcc", "Long-term effects on the compressive strength (3.1.6(1)); recommended 1.0", |ui| factor(ui, &mut n.alpha_cc, 0.8, 1.0));
+        row(ui, "αct", "Long-term effects on the tensile strength (3.1.6(2)); recommended 1.0", |ui| factor(ui, &mut n.alpha_ct, 0.8, 1.0));
+        row(ui, "CRd,c · γc", "Coefficient of VRd,c: CRd,c = value/γc (6.2.2(1)); recommended 0.18", |ui| factor(ui, &mut n.crd_c, 0.1, 0.25));
+        row(ui, "k1", "Axial-stress coefficient of VRd,c (6.2.2(1)); recommended 0.15", |ui| factor(ui, &mut n.k1, 0.0, 0.3));
+        row(ui, "cot θ min / max", "Limits of the strut inclination (6.2.3(2)); recommended 1.0 and 2.5", |ui| {
+            ui.horizontal(|ui| {
+                factor(ui, &mut n.cot_theta_min, 1.0, 3.0);
+                factor(ui, &mut n.cot_theta_max, 1.0, 3.0);
+            });
+        });
+        row(ui, "ν coefficient", "ν = value·(1 − fck/250) for concrete cracked in shear (6.2.2(6)); recommended 0.6", |ui| factor(ui, &mut n.nu_coefficient, 0.4, 1.0));
+        row(ui, "ρw,min coefficient", "ρw,min = value·√fck/fyk (9.2.2(5)); recommended 0.08", |ui| factor(ui, &mut n.rho_w_min, 0.0, 0.2));
+        row(ui, "Beam As,min", "As,min = max(a·fctm/fyk, b)·bt·d (9.2.1.1(1)); recommended 0.26 and 0.0013", |ui| {
+            ui.horizontal(|ui| {
+                factor(ui, &mut n.as_min_fctm, 0.0, 1.0);
+                factor(ui, &mut n.as_min_floor, 0.0, 0.01);
+            });
+        });
+        row(ui, "Beam As,max / Ac", "Largest tension or compression steel (9.2.1.1(3)); recommended 0.04", |ui| factor(ui, &mut n.as_max, 0.01, 0.1));
+        row(ui, "Column As,min", "As,min = max(a·NEd/fyd, b·Ac) (9.5.2(2)); recommended 0.10 and 0.002", |ui| {
+            ui.horizontal(|ui| {
+                factor(ui, &mut n.col_as_min_axial, 0.0, 0.5);
+                factor(ui, &mut n.col_as_min_floor, 0.0, 0.02);
+            });
+        });
+        row(ui, "Column As,max / Ac", "Largest column steel outside laps (9.5.2(3)); recommended 0.04", |ui| factor(ui, &mut n.col_as_max, 0.01, 0.1));
+        row(ui, "θ0", "Basic inclination of the geometric imperfection (5.2(5)); recommended 1/200", |ui| factor(ui, &mut n.theta_0, 0.0, 0.02));
+        row(ui, "λlim factor", "λlim = value·A·B·C/√n (5.8.3.1(1)); recommended 20", |ui| factor(ui, &mut n.lambda_lim, 5.0, 40.0));
+        row(ui, "xu/d max", "Largest beam neutral-axis depth without redistribution, up to C50/60 and above (5.6.3(2)); 0.45 and 0.35", |ui| {
+            ui.horizontal(|ui| {
+                factor(ui, &mut n.xu_d_max, 0.1, 0.8);
+                factor(ui, &mut n.xu_d_max_high, 0.1, 0.8);
+            });
+        });
+    });
+}
+
+fn concrete_defaults(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSystem, code: ConcreteCode) {
+    let aci = code == ConcreteCode::Aci318_19;
     egui::Grid::new("aci_defaults").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
         row(ui, "Member type", "How members are designed; Auto designs vertical members as columns", |ui| {
             egui::ComboBox::from_id_salt("aci_type").selected_text(member_type_label(p.member_type)).show_ui(ui, |ui| {
@@ -308,17 +394,21 @@ fn concrete_defaults(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSyst
             quantity(ui, &mut p.bar_diameter, Quantity::Length, units, 0.001)
         });
         row(ui, "Tie / stirrup diameter", "Transverse bar diameter (torsion geometry)", |ui| quantity(ui, &mut p.stirrup_diameter, Quantity::Length, units, 0.001));
-        row(ui, "fy", "Yield strength of the longitudinal bars", |ui| quantity(ui, &mut p.fy, Quantity::Stress, units, 5.0e6));
-        row(ui, "fyt", "Yield strength of the transverse bars", |ui| quantity(ui, &mut p.fyt, Quantity::Stress, units, 5.0e6));
-        row(ui, "λ (lightweight)", "Lightweight concrete modification factor; 1.0 for normal weight", |ui| {
-            ui.add(DragValue::new(&mut p.lambda).speed(0.01).range(0.5..=1.0).max_decimals(2));
-        });
-        row(ui, "4/3 rule (9.6.1.3)", "The beam minimum steel need not exceed 4/3 of the steel required by analysis", |ui| {
-            ui.checkbox(&mut p.four_thirds_rule, "");
-        });
-        row(ui, "Beam ρ max", "Largest tension steel ratio accepted in a beam before it is reported as too small", |ui| {
-            ui.add(DragValue::new(&mut p.beam_rho_max).speed(0.001).range(0.005..=0.08).max_decimals(3));
-        });
+        let (fy, fyt) = if aci { ("fy", "fyt") } else { ("fyk", "fywk") };
+        row(ui, fy, "Yield strength of the longitudinal bars", |ui| quantity(ui, &mut p.fy, Quantity::Stress, units, 5.0e6));
+        row(ui, fyt, "Yield strength of the transverse bars", |ui| quantity(ui, &mut p.fyt, Quantity::Stress, units, 5.0e6));
+        if aci {
+            row(ui, "λ (lightweight)", "Lightweight concrete modification factor; 1.0 for normal weight", |ui| {
+                ui.add(DragValue::new(&mut p.lambda).speed(0.01).range(0.5..=1.0).max_decimals(2));
+            });
+            row(ui, "4/3 rule (9.6.1.3)", "The beam minimum steel need not exceed 4/3 of the steel required by analysis", |ui| {
+                ui.checkbox(&mut p.four_thirds_rule, "");
+            });
+            row(ui, "Beam ρ max", "Largest tension steel ratio accepted in a beam before it is reported as too small", |ui| {
+                ui.add(DragValue::new(&mut p.beam_rho_max).speed(0.001).range(0.005..=0.08).max_decimals(3));
+            });
+        }
+        beam_fields(ui, p, units);
         row(ui, "Column mode", "Design finds the smallest steel ratio (1 % to 8 %); check verifies the given bars", |ui| {
             egui::ComboBox::from_id_salt("aci_mode").selected_text(mode_label(p.column_mode)).show_ui(ui, |ui| {
                 for m in [ColumnMode::Design, ColumnMode::Check] {
@@ -327,14 +417,17 @@ fn concrete_defaults(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSyst
             });
         });
         row(ui, "Column bars", "Bar layout of columns", |ui| layout_field(ui, "aci_layout", &mut p.column_layout));
-        row(ui, "Transverse steel", "Tied or spiral columns (φ factors and axial limit)", |ui| {
-            egui::ComboBox::from_id_salt("aci_conf").selected_text(p.confinement.label()).show_ui(ui, |ui| {
-                for c in [Confinement::Tied, Confinement::Spiral] {
-                    ui.selectable_value(&mut p.confinement, c, c.label());
-                }
+        if aci {
+            row(ui, "Transverse steel", "Tied or spiral columns (φ factors and axial limit)", |ui| {
+                egui::ComboBox::from_id_salt("aci_conf").selected_text(p.confinement.label()).show_ui(ui, |ui| {
+                    for c in [Confinement::Tied, Confinement::Spiral] {
+                        ui.selectable_value(&mut p.confinement, c, c.label());
+                    }
+                });
             });
-        });
-        row(ui, "k33 / k22", "Effective length factors of columns", |ui| {
+        }
+        let k_tip = if aci { "Effective length factors of columns" } else { "Effective length factors l0/l of columns (5.8.3.2)" };
+        row(ui, "k33 / k22", k_tip, |ui| {
             ui.horizontal(|ui| {
                 ratio(ui, &mut p.k33, 10.0);
                 ratio(ui, &mut p.k22, 10.0);
@@ -346,12 +439,21 @@ fn concrete_defaults(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSyst
                 ratio(ui, &mut p.unsupported_ratio_22, 1.0);
             });
         });
-        row(ui, "Sway storey", "Columns of storeys not braced against sidesway (analyse with P-Delta)", |ui| {
-            ui.checkbox(&mut p.sway, "");
-        });
-        row(ui, "βdns", "Sustained-load ratio for EI of non-sway columns (6.6.4.4.4)", |ui| {
-            ui.add(DragValue::new(&mut p.beta_dns).speed(0.01).range(0.0..=1.0).max_decimals(2));
-        });
+        if aci {
+            row(ui, "Sway storey", "Columns of storeys not braced against sidesway (analyse with P-Delta)", |ui| {
+                ui.checkbox(&mut p.sway, "");
+            });
+            row(ui, "βdns", "Sustained-load ratio for EI of non-sway columns (6.6.4.4.4)", |ui| {
+                ui.add(DragValue::new(&mut p.beta_dns).speed(0.01).range(0.0..=1.0).max_decimals(2));
+            });
+        } else {
+            row(ui, "Unbraced (sway)", "Columns not braced against sidesway: rm = 1, no equivalent moment; give l0 for the sway mode (5.8.3.2)", |ui| {
+                ui.checkbox(&mut p.sway, "");
+            });
+            row(ui, "φef", "Effective creep ratio of columns (5.8.4) for λlim and the nominal curvature", |ui| {
+                ui.add(DragValue::new(&mut p.creep_ratio).speed(0.05).range(0.0..=5.0).max_decimals(2));
+            });
+        }
     });
 }
 
@@ -365,17 +467,31 @@ fn concrete_preferences(ui: &mut Ui, s: &mut DesignSettings, n_overwrites: usize
         });
     });
     ui.add_space(4.0);
-    ui.label(RichText::new("Default member parameters").strong());
-    concrete_defaults(ui, &mut s.concrete.defaults, units);
-    validation(ui, s.concrete.defaults.validate());
+    let code = s.concrete_code;
+    egui::ScrollArea::vertical().id_salt("concrete_prefs_scroll").max_height(600.0).show(ui, |ui| {
+        if code == ConcreteCode::En1992_1_1 {
+            ui.label(RichText::new("Nationally determined parameters").strong());
+            ec2_ndp_fields(ui, &mut s.concrete.ec2);
+            validation(ui, s.concrete.ec2.validate());
+            ui.label(RichText::new("The NDPs default to the recommended values; set the National Annex values here.").weak().size(11.0));
+            ui.add_space(4.0);
+        }
+        ui.label(RichText::new("Default member parameters").strong());
+        concrete_defaults(ui, &mut s.concrete.defaults, units, code);
+        validation(ui, s.concrete.defaults.validate());
+    });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.label(format!("{n_overwrites} member overwrite(s)"));
         if ui.add_enabled(n_overwrites > 0, egui::Button::new("Clear overwrites")).clicked() {
             s.concrete.overrides.clear();
         }
-        if ui.button("Reset defaults").on_hover_text("Restore the default parameters").clicked() {
+        let tip = if code == ConcreteCode::En1992_1_1 { "Restore the default parameters and the recommended NDPs" } else { "Restore the default parameters" };
+        if ui.button("Reset defaults").on_hover_text(tip).clicked() {
             s.concrete.defaults = ConcreteDesignParams::default();
+            if code == ConcreteCode::En1992_1_1 {
+                s.concrete.ec2 = Ec2Ndp::default();
+            }
         }
     });
 }

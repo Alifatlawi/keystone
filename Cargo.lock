@@ -1987,6 +1987,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "keystone-core",
+ "keystone-design",
  "keystone-io",
  "keystone-solver",
  "serde_json",

@@ -921,6 +921,9 @@ pub fn generate_asce7(actions: &[Action], opts: &Asce7Options) -> Generated {
             sink.begin("ASD", "ASD", &format!("ASD {n}"));
             variants(terms, gravity_only).into_iter().all(|t| sink.push(t))
         };
+        // Seismic terms follow ASCE 7 12.4.2.3 with E = rho*QE + 0.2*SDS*D (Ev included):
+        // 0.7*0.2 = 0.14 on D, 0.75*0.7*0.2 = 0.105 on D with the 0.75 companion-load factor
+        // (printed as 0.10 in the 7-16 text), 0.525 = 0.75*0.7 on E, and 0.6 - 0.14*SDS for uplift.
         let go = |sink: &mut Sink, n: &str, terms: Vec<Term>| go_with(sink, n, terms, false);
         let grav = |sink: &mut Sink, n: &str, terms: Vec<Term>| go_with(sink, n, terms, true);
         'asd: {

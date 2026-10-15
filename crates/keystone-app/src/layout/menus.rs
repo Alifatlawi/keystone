@@ -89,6 +89,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(Materials),
             C(FrameSections),
             C(SectionLists),
+            C(MemberSets),
             C(ShellSections),
             C(Diaphragms),
             Sep,
@@ -176,8 +177,9 @@ pub static MENUS: &[(&str, &[Entry])] = &[
     (
         "Design",
         &[
-            Sub("Steel frame design", &[C(SteelPreferences), C(SteelCombos), Sep, C(SteelStart), C(SteelDisplay), C(SteelClear), Sep, C(OptimiseSteel)]),
+            Sub("Steel frame design", &[C(SteelPreferences), C(SteelCombos), Sep, C(SteelStart), C(SteelDisplay), C(SteelClear), Sep, C(OptimiseSteel), C(VerifySections)]),
             Sub("Concrete frame design", &[C(ConcretePreferences), C(ConcreteCombos), Sep, C(ConcreteStart), C(ConcreteDisplay), C(ConcreteClear)]),
+            Sub("Member sets", &[C(MemberSetFromSelection), C(DissolveMemberSets), C(GenerateMemberSets), Sep, C(MemberSets)]),
             Sep,
             C(DesignTable),
             C(CheckSheet),

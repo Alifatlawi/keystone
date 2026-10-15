@@ -13,7 +13,8 @@ use keystone_app::design_ui::{self, DesignKind, RowKind};
 use keystone_app::state::{DisplayMode, ResultView, State};
 use keystone_app::table_editor::schema::{ResultTable, TableId};
 use keystone_core::*;
-use keystone_design::{CheckStatus, SteelCodeChoice};
+use keystone_design::concrete::{BeamBars, BeamMode};
+use keystone_design::{CheckStatus, ConcreteCode, SteelCodeChoice};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -214,6 +215,63 @@ fn concrete_design_reports_required_steel_and_column_ratios() {
     let ctx = egui::Context::default();
     design_ui::start(&mut s, DesignKind::Steel, &ctx);
     assert!(s.design.busy_with().is_none() && s.status.contains("no steel frames"));
+}
+
+/// EN 1992-1-1 with B500 bars on the concrete building.
+fn use_ec2(s: &mut State) {
+    let d = &mut s.design.settings;
+    d.concrete_code = ConcreteCode::En1992_1_1;
+    d.concrete.defaults.fy = 500.0e6;
+    d.concrete.defaults.fyt = 500.0e6;
+}
+
+/// Beams checked with 3Ø16 top and bottom and 2 legs Ø10 at 200 mm.
+fn check_beams(s: &mut State) {
+    let p = &mut s.design.settings.concrete.defaults;
+    p.beam_mode = BeamMode::Check;
+    p.beam_bars = BeamBars { top_count: 3, top_diameter: 0.016, bottom_count: 3, bottom_diameter: 0.016, stirrup_legs: 2, stirrup_spacing: 0.2 };
+}
+
+#[test]
+fn ec2_concrete_design_and_beam_utilisation() {
+    let mut s = State::new(concrete_building());
+    analyse(&mut s);
+    use_ec2(&mut s);
+    let res = s.results.clone().unwrap();
+    let run = design_ui::run_design(DesignKind::Concrete, &s.model, &res, s.results_rev, &s.design.settings);
+    assert_eq!(run.code, "EN 1992-1-1");
+    let beams: Vec<_> = run.rows.iter().filter(|r| r.kind == RowKind::ConcreteBeam).collect();
+    let columns: Vec<_> = run.rows.iter().filter(|r| r.kind == RowKind::ConcreteColumn).collect();
+    assert!(!beams.is_empty() && !columns.is_empty());
+    assert!(beams.iter().all(|b| b.as_top.is_some_and(|a| a > 0.0) && b.ratio.is_none() && b.color_ratio.is_some()));
+    assert!(columns.iter().all(|c| c.ratio.is_some_and(|r| r > 0.0) && c.rho.is_some()));
+    let (beam, column) = (beams[0].frame, columns[0].frame);
+    s.design.concrete = Some(run);
+    // Check sheets come from the EN 1992-1-1 engine.
+    let (trace, detailed) = design_ui::sheet::record(&s, beam).expect("a calculation record");
+    assert!(detailed && trace.title.starts_with("EN 1992-1-1"), "{}", trace.title);
+    let lines = design_ui::sheet::lines(&trace, &s.units());
+    assert!(lines.iter().any(|l| matches!(l, design_ui::sheet::Line::Title(_, c) if c.starts_with("EN 1992-1-1 6.2"))));
+    assert!(design_ui::sheet::record(&s, column).is_some_and(|(t, _)| t.sections.iter().any(|x| x.heading.contains("radial"))));
+    // The table lists the code.
+    let (_, rows) = design_ui::table::build(&s, &s.units());
+    assert!(rows.iter().all(|(_, cells)| cells.contains(&"EN 1992-1-1".to_string())));
+
+    // Beam check mode: ratios for beams, coloured by them, labelled with them.
+    check_beams(&mut s);
+    for code in [ConcreteCode::En1992_1_1, ConcreteCode::Aci318_19] {
+        s.design.settings.concrete_code = code;
+        let run = design_ui::run_design(DesignKind::Concrete, &s.model, &res, s.results_rev, &s.design.settings);
+        let beams: Vec<_> = run.rows.iter().filter(|r| r.kind == RowKind::ConcreteBeam && r.is_checked()).collect();
+        assert!(!beams.is_empty());
+        for b in &beams {
+            let r = b.ratio.expect("check mode gives a ratio");
+            assert!(r > 0.0 && b.color_ratio == Some(r) && b.provided.is_some(), "{code:?}: {b:?}");
+            assert_eq!(b.status == CheckStatus::Overstressed, r > 1.0, "{code:?}: {b:?}");
+        }
+        let label = design_ui::display::label_text(&s.units(), beams[0]).unwrap();
+        assert!(!label.starts_with("T "), "check mode labels show the ratio: {label}");
+    }
 }
 
 #[test]
@@ -516,6 +574,66 @@ fn design_concrete_slab_building() {
 
 #[test]
 #[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn design_ec2_concrete_preferences_colours_and_sheets() {
+    let mut h = harness(concrete_building());
+    {
+        let s = h.state_mut().state_mut();
+        use_ec2(s);
+        s.design.settings.concrete.ec2.alpha_cc = 0.85;
+        design_ui::windows::open_preferences(s, DesignKind::Concrete);
+        view_3d(s);
+        s.display_mode = DisplayMode::Extruded;
+    }
+    h.run_steps(3);
+    h.get_by_label("γc");
+    shot(&mut h, "design_18_ec2_preferences");
+    h.state_mut().state_mut().design.prefs = None;
+    analyse(h.state_mut().state_mut());
+    design(&mut h, DesignKind::Concrete);
+    assert_eq!(design_ui::valid_run(h.state().state(), DesignKind::Concrete).unwrap().code, "EN 1992-1-1");
+    shot(&mut h, "design_19_ec2_solid");
+    let (beam, column) = governing(h.state().state(), DesignKind::Concrete);
+    {
+        let s = h.state_mut().state_mut();
+        s.selection.frames.insert(beam);
+        design_ui::sheet::open(s, beam);
+    }
+    shot(&mut h, "design_20_ec2_sheet_beam");
+    {
+        let s = h.state_mut().state_mut();
+        s.selection.frames = [column].into();
+        design_ui::sheet::open(s, column);
+    }
+    shot(&mut h, "design_21_ec2_sheet_column");
+    // Beam check mode: beams coloured and labelled by the utilisation of the given bars.
+    {
+        let s = h.state_mut().state_mut();
+        s.design.sheet.frame = None;
+        s.selection.frames.clear();
+        check_beams(s);
+    }
+    design(&mut h, DesignKind::Concrete);
+    shot(&mut h, "design_22_ec2_beam_check_colours");
+    let (beam, _) = governing(h.state().state(), DesignKind::Concrete);
+    {
+        let s = h.state_mut().state_mut();
+        s.selection.frames.insert(beam);
+        design_ui::sheet::open(s, beam);
+    }
+    shot(&mut h, "design_23_ec2_sheet_beam_check");
+    // The same bars checked to ACI 318-19.
+    {
+        let s = h.state_mut().state_mut();
+        s.design.sheet.frame = None;
+        s.selection.frames.clear();
+        s.design.settings.concrete_code = ConcreteCode::Aci318_19;
+    }
+    design(&mut h, DesignKind::Concrete);
+    shot(&mut h, "design_24_aci_beam_check_colours");
+}
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
 fn design_results_table() {
     let mut h = harness(steel_building());
     analyse(h.state_mut().state_mut());
@@ -552,6 +670,25 @@ fn serviceability_checks_run_from_the_design_state() {
     design_ui::service::run_drift(&mut s);
     let drift = &s.design.service.drift.results.as_ref().expect("drift results").1;
     assert!(!drift.storeys.is_empty());
+    // Drift colours replace the deflection colours and cover the columns.
+    assert!(design_ui::service::drift_shown(&s) && !design_ui::service::deflection_shown(&s));
+    assert_eq!(
+        design_ui::display::caption(&s).as_deref(),
+        Some("Storey drift ratios")
+    );
+    let ratios = design_ui::display::drift_frame_ratios(&s.model, drift);
+    assert!(
+        ratios.len() >= 8,
+        "columns of the storeys are coloured: {}",
+        ratios.len()
+    );
+    assert!(ratios.values().all(|r| r.is_finite() && *r >= 0.0));
+    assert!(design_ui::display::current_colors(&s).is_some_and(|c| c.frames.len() == ratios.len()));
+    // The inputs went into the design settings (saved with the model).
+    assert!(
+        s.design.settings.service.drift.is_some() && s.design.settings.service.deflection.is_some()
+    );
+    assert!(s.dirty);
 }
 
 #[test]
@@ -577,4 +714,20 @@ fn design_serviceability_windows() {
     h.run_steps(3);
     h.get_by_label("Check storey drift");
     shot(&mut h, "design_17_storey_drift");
+}
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn design_drift_colouring() {
+    let mut h = harness(steel_building());
+    {
+        let s = h.state_mut().state_mut();
+        view_3d(s);
+        analyse(s);
+        design_ui::service::open_drift(s);
+        design_ui::service::run_drift(s);
+        s.design.service.drift.open = false;
+    }
+    h.run_steps(3);
+    shot(&mut h, "design_18_drift_colouring");
 }

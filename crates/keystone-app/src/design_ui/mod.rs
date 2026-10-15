@@ -21,9 +21,9 @@ pub mod windows;
 use crate::state::{ResultView, State, next_revision};
 use eframe::egui;
 use keystone_core::*;
-use keystone_design::concrete::{ConcreteDesign, ConcreteMemberKind};
+use keystone_design::concrete::ConcreteResults;
 use keystone_design::trace::CheckTrace;
-use keystone_design::{CheckStatus, DesignCode, DesignSettings, SteelCheckResults};
+use keystone_design::{CheckStatus, DesignSettings, SteelCheckResults};
 use keystone_solver::AnalysisResults;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -62,95 +62,13 @@ impl DesignKind {
     }
 }
 
-/// What a design row describes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RowKind {
-    Steel,
-    ConcreteBeam,
-    ConcreteColumn,
-    /// Concrete member whose type could not be resolved (not supported).
-    Concrete,
-}
-
-impl RowKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Steel => "Steel",
-            Self::ConcreteBeam => "Concrete beam",
-            Self::ConcreteColumn => "Concrete column",
-            Self::Concrete => "Concrete",
-        }
-    }
-}
-
-/// One designed member, flattened for tables, labels and colours.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MemberRow {
-    pub kind: RowKind,
-    pub frame: FrameId,
-    pub frame_name: String,
-    pub section_name: String,
-    pub status: CheckStatus,
-    /// Governing demand/capacity ratio (steel members and concrete columns).
-    pub ratio: Option<f64>,
-    /// Ratio the colour is taken from: `ratio`, or for concrete beams the
-    /// larger required over maximum longitudinal steel (As,req / As,max).
-    pub color_ratio: Option<f64>,
-    pub source: Option<ResultSource>,
-    /// Governing station, m from joint i.
-    pub station: Option<f64>,
-    /// Governing equation, clause or item.
-    pub governing: String,
-    /// Concrete beams: largest required top and bottom steel (m²) and shear steel Av/s (m²/m).
-    pub as_top: Option<f64>,
-    pub as_bottom: Option<f64>,
-    pub av_s: Option<f64>,
-    /// Concrete columns: longitudinal steel ratio.
-    pub rho: Option<f64>,
-    pub notes: Vec<String>,
-}
-
-impl MemberRow {
-    fn base(kind: RowKind, frame: FrameId, frame_name: &str, section_name: &str, status: &CheckStatus, notes: &[String]) -> Self {
-        Self {
-            kind,
-            frame,
-            frame_name: frame_name.to_string(),
-            section_name: section_name.to_string(),
-            status: status.clone(),
-            ratio: None,
-            color_ratio: None,
-            source: None,
-            station: None,
-            governing: String::new(),
-            as_top: None,
-            as_bottom: None,
-            av_s: None,
-            rho: None,
-            notes: notes.to_vec(),
-        }
-    }
-
-    /// True when the member has a ratio or required steel (passed or overstressed).
-    pub fn is_checked(&self) -> bool {
-        matches!(self.status, CheckStatus::Pass | CheckStatus::Overstressed)
-    }
-
-    /// Reason for a status without a ratio.
-    pub fn reason(&self) -> Option<&str> {
-        match &self.status {
-            CheckStatus::NotSupported(r) => Some(r),
-            CheckStatus::NoResults => Some("no results for the design combinations"),
-            _ => None,
-        }
-    }
-}
+pub use keystone_design::member_rows::{MemberRow, RowKind, concrete_rows, steel_code_label, steel_rows};
 
 /// The member checks of one run.
 #[derive(Debug, Clone)]
 pub enum RunOutput {
     Steel(SteelCheckResults),
-    Concrete(Vec<ConcreteDesign>),
+    Concrete(ConcreteResults),
 }
 
 /// A finished design run.
@@ -181,7 +99,7 @@ impl DesignRun {
         match &self.output {
             RunOutput::Steel(SteelCheckResults::Aisc360_16(v)) => v.get(k)?.trace.as_ref(),
             RunOutput::Steel(SteelCheckResults::En1993_1_1(v)) => v.get(k)?.trace.as_ref(),
-            RunOutput::Concrete(v) => v.get(k)?.trace.as_ref(),
+            RunOutput::Concrete(v) => v.trace(k),
         }
     }
 
@@ -198,93 +116,6 @@ impl DesignRun {
     }
 }
 
-/// Code label of the steel settings.
-pub fn steel_code_label(s: &DesignSettings) -> String {
-    match s.steel.code {
-        DesignCode::Aisc360_16 => format!("AISC 360-16 {}", s.steel.defaults.method.label()),
-        DesignCode::En1993_1_1 => "EN 1993-1-1".into(),
-    }
-}
-
-fn steel_rows(checks: &SteelCheckResults) -> Vec<MemberRow> {
-    match checks {
-        SteelCheckResults::Aisc360_16(v) => v
-            .iter()
-            .map(|c| {
-                let mut r = MemberRow::base(RowKind::Steel, c.frame, &c.frame_name, &c.section_name, &c.status, &c.notes);
-                if c.governing.is_some() && matches!(c.status, CheckStatus::Pass | CheckStatus::Overstressed) {
-                    r.ratio = Some(c.ratio);
-                    r.color_ratio = Some(c.ratio);
-                }
-                if let Some(g) = &c.governing {
-                    r.source = Some(g.source);
-                    r.station = Some(g.station);
-                    r.governing = g.equation.clone();
-                }
-                r
-            })
-            .collect(),
-        SteelCheckResults::En1993_1_1(v) => v
-            .iter()
-            .map(|c| {
-                let mut r = MemberRow::base(RowKind::Steel, c.frame, &c.frame_name, &c.section_name, &c.status, &c.notes);
-                if c.governing.is_some() && matches!(c.status, CheckStatus::Pass | CheckStatus::Overstressed) {
-                    r.ratio = Some(c.ratio);
-                    r.color_ratio = Some(c.ratio);
-                }
-                if let Some(g) = &c.governing {
-                    r.source = Some(g.source);
-                    r.station = Some(g.station);
-                    r.governing = g.check.clone();
-                }
-                r
-            })
-            .collect(),
-    }
-}
-
-/// As,req / As,max of a concrete beam (the tension steel limit of the parameters).
-fn beam_steel_ratio(d: &ConcreteDesign, rho_max: f64) -> Option<f64> {
-    let b = d.beam.as_ref()?;
-    let cap = |dd: f64| rho_max * b.width * dd;
-    let top = if cap(b.d_top) > 0.0 { b.max_as_top / cap(b.d_top) } else { 0.0 };
-    let bottom = if cap(b.d_bottom) > 0.0 { b.max_as_bottom / cap(b.d_bottom) } else { 0.0 };
-    let r = top.max(bottom);
-    Some(if d.status == CheckStatus::Overstressed { r.max(1.0 + 1e-6) } else { r })
-}
-
-fn concrete_rows(designs: &[ConcreteDesign], settings: &DesignSettings) -> Vec<MemberRow> {
-    designs
-        .iter()
-        .map(|d| {
-            let kind = match d.kind {
-                Some(ConcreteMemberKind::Beam) => RowKind::ConcreteBeam,
-                Some(ConcreteMemberKind::Column) => RowKind::ConcreteColumn,
-                None => RowKind::Concrete,
-            };
-            let mut r = MemberRow::base(kind, d.frame, &d.frame_name, &d.section_name, &d.status, &d.notes);
-            let checked = matches!(d.status, CheckStatus::Pass | CheckStatus::Overstressed);
-            if let Some(g) = &d.governing {
-                r.source = Some(g.source);
-                r.station = Some(g.station);
-                r.governing = g.item.clone();
-            }
-            if let Some(b) = d.beam.as_ref().filter(|_| checked) {
-                r.as_top = Some(b.max_as_top);
-                r.as_bottom = Some(b.max_as_bottom);
-                r.av_s = Some(b.max_av_s);
-                r.color_ratio = beam_steel_ratio(d, settings.concrete_params(d.frame).beam_rho_max);
-            }
-            if let Some(c) = d.column.as_ref().filter(|_| checked) {
-                r.rho = Some(c.rho);
-                r.ratio = d.ratio;
-                r.color_ratio = d.ratio;
-            }
-            r
-        })
-        .collect()
-}
-
 /// Runs a design (on the calling thread; the app calls it from a worker).
 pub fn run_design(kind: DesignKind, model: &Model, results: &AnalysisResults, results_rev: u64, settings: &DesignSettings) -> DesignRun {
     let t0 = Instant::now();
@@ -297,7 +128,7 @@ pub fn run_design(kind: DesignKind, model: &Model, results: &AnalysisResults, re
         }
         DesignKind::Concrete => {
             let sources = settings.concrete_sources(model);
-            let designs = keystone_design::concrete::design_model(model, results, &sources, &settings.concrete);
+            let designs = keystone_design::concrete::design_concrete_model(model, results, &sources, settings.concrete_code, &settings.concrete);
             let rows = concrete_rows(&designs, settings);
             (sources, settings.concrete_code.label().to_string(), RunOutput::Concrete(designs), rows)
         }
@@ -435,7 +266,7 @@ pub fn row_of(state: &State, frame: FrameId) -> Option<(&DesignRun, &MemberRow)>
 /// True when the model windows colour frames by design ratio.
 pub fn display_active(state: &State) -> bool {
     state.result_view == ResultView::None
-        && (service::deflection_shown(state) || DesignKind::ALL.into_iter().any(|k| state.design.shown(k) && valid_run(state, k).is_some()))
+        && (service::deflection_shown(state) || service::drift_shown(state) || DesignKind::ALL.into_iter().any(|k| state.design.shown(k) && valid_run(state, k).is_some()))
 }
 
 /// Number of frames whose material is designed by `kind`.
@@ -506,6 +337,7 @@ pub fn show_ratios(state: &mut State, kind: DesignKind) {
     }
     state.design.set_shown(kind, true);
     state.design.service.deflection.show = false;
+        state.design.service.drift.show = false;
     state.result_view = ResultView::None;
 }
 
@@ -539,6 +371,7 @@ pub fn update(state: &mut State, ctx: &egui::Context) {
                 *state.design.slot(kind) = Some(run);
                 state.design.set_shown(kind, true);
                 state.design.service.deflection.show = false;
+        state.design.service.drift.show = false;
                 state.design.rev = next_revision();
                 state.result_view = ResultView::None;
             }
@@ -607,6 +440,7 @@ pub fn set_display(state: &mut State, on: bool) {
     if on {
         state.result_view = ResultView::None;
         state.design.service.deflection.show = false;
+        state.design.service.drift.show = false;
     }
 }
 
