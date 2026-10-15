@@ -18,6 +18,7 @@ pub struct Dialogs {
     pub patterns: PatternsDialog,
     pub cases: CasesDialog,
     pub combos: CombosDialog,
+    pub combo_wizard: crate::combo_wizard::ComboWizard,
     pub options: OptionsDialog,
     pub spectra: SpectraDialog,
     pub time_functions: TimeFunctionsDialog,
@@ -37,6 +38,7 @@ impl Dialogs {
         self.patterns.show(ctx, state);
         self.cases.show(ctx, state);
         self.combos.show(ctx, state);
+        self.combo_wizard.show(ctx, state);
         self.options.show(ctx, state);
         self.spectra.show(ctx, state);
         self.time_functions.show(ctx, state);
@@ -544,9 +546,7 @@ impl SectionsDialog {
                             if state.model.section_in_use(id) {
                                 state.status = "Section is assigned to frames and cannot be deleted".into();
                             } else {
-                                state.edit("Deleted section", |m| {
-                                    m.sections.remove(id);
-                                });
+                                state.edit("Deleted section", |m| m.delete_section(id));
                                 self.selected = None;
                                 self.draft = None;
                             }

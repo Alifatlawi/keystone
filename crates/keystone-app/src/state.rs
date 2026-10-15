@@ -328,6 +328,8 @@ pub struct State {
     pub saved_views: Vec<crate::views::SavedView>,
     /// Work plane, guide lines and drawing input (not saved in the model file).
     pub aids: crate::drawing::DrawingAids,
+    /// Design settings (saved with the model), design runs and design windows.
+    pub design: crate::design_ui::DesignState,
 }
 
 impl State {
@@ -373,6 +375,7 @@ impl State {
             clip: Default::default(),
             saved_views: Vec::new(),
             aids: Default::default(),
+            design: Default::default(),
         }
     }
 

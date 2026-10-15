@@ -105,9 +105,27 @@ pub struct Frame {
     pub releases: Releases,
     #[serde(default)]
     pub offsets: EndOffsets,
+    /// Auto-select section list: design optimisation picks this frame's
+    /// section from the list (the current section stays the analysis section).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_select: Option<SectionListId>,
 }
 
 impl Named for Frame {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// A named list of frame sections that design optimisation chooses from
+/// (an "auto-select list"). Order is the user's; optimisation sorts by weight.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SectionList {
+    pub name: String,
+    pub sections: Vec<SectionId>,
+}
+
+impl Named for SectionList {
     fn name(&self) -> &str {
         &self.name
     }
@@ -246,6 +264,9 @@ pub struct Model {
     /// Named parameters usable in numeric input fields (`span/2 + 0.3`), SI values.
     #[serde(default)]
     pub parameters: std::collections::BTreeMap<String, f64>,
+    /// Auto-select section lists for design optimisation.
+    #[serde(default)]
+    pub section_lists: Arena<SectionListId, SectionList>,
 }
 
 impl Default for Model {
@@ -290,6 +311,7 @@ impl Model {
             combos: Arena::new(),
             options: AnalysisOptions::default(),
             parameters: std::collections::BTreeMap::new(),
+            section_lists: Arena::new(),
         }
     }
 
@@ -321,6 +343,7 @@ impl Model {
             angle: 0.0,
             releases: Releases::NONE,
             offsets: EndOffsets::default(),
+            auto_select: None,
         })
     }
 
@@ -482,6 +505,35 @@ impl Model {
         })
     }
 
+    /// Deletes a frame section and removes it from every section list. Frames
+    /// that still use it are left as they are (callers check
+    /// [`Model::section_in_use`] first).
+    pub fn delete_section(&mut self, id: SectionId) {
+        self.sections.remove(id);
+        // Touch only the lists that change, so undo snapshots keep sharing the rest.
+        let lists: Vec<SectionListId> =
+            self.section_lists.iter().filter(|(_, l)| l.sections.contains(&id)).map(|(k, _)| k).collect();
+        for k in lists {
+            self.section_lists[k].sections.retain(|&s| s != id);
+        }
+    }
+
+    /// Deletes a section list and clears the auto-select assignment of every
+    /// frame that used it.
+    pub fn delete_section_list(&mut self, id: SectionListId) {
+        self.section_lists.remove(id);
+        let frames: Vec<FrameId> =
+            self.frames.iter().filter(|(_, f)| f.auto_select == Some(id)).map(|(k, _)| k).collect();
+        for k in frames {
+            self.frames[k].auto_select = None;
+        }
+    }
+
+    /// True when a frame uses `id` as its auto-select list.
+    pub fn section_list_in_use(&self, id: SectionListId) -> bool {
+        self.frames.values().any(|f| f.auto_select == Some(id))
+    }
+
     pub fn section_in_use(&self, id: SectionId) -> bool {
         self.frames.values().any(|f| f.section == id)
     }
@@ -576,6 +628,11 @@ impl Model {
                 err(format!("section '{}': {e}", s.name));
             }
         }
+        for (_, l) in self.section_lists.iter() {
+            if l.sections.iter().any(|&s| !self.sections.contains(s)) {
+                err(format!("section list '{}' references a missing section", l.name));
+            }
+        }
         let tol = self.merge_tolerance();
         for (_, f) in self.frames.iter() {
             let (Some(ji), Some(jj)) = (self.joints.get(f.joint_i), self.joints.get(f.joint_j)) else {
@@ -584,6 +641,9 @@ impl Model {
             };
             if !self.sections.contains(f.section) {
                 err(format!("frame '{}' references a missing section", f.name));
+            }
+            if f.auto_select.is_some_and(|l| !self.section_lists.contains(l)) {
+                err(format!("frame '{}' references a missing section list", f.name));
             }
             let len = distance(ji.position, jj.position);
             if len <= tol {
@@ -777,4 +837,39 @@ pub fn polygon_area(points: &[[f64; 3]]) -> f64 {
 
 pub fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+#[cfg(test)]
+mod section_list_tests {
+    use super::*;
+    use crate::templates;
+
+    #[test]
+    fn deleting_sections_and_lists_cascades() {
+        let mut m = templates::portal_frame_2d(1, 6.0, 1, 3.0);
+        let col = m.sections.find("COL").unwrap();
+        let beam = m.sections.find("BEAM").unwrap();
+        let pipe = m.sections.find("PIPE").unwrap();
+        let list = m.section_lists.insert(SectionList { name: "BEAMS".into(), sections: vec![beam, pipe, col] });
+        let other = m.section_lists.insert(SectionList { name: "COLS".into(), sections: vec![col] });
+        let f = m.frames.first_id().unwrap();
+        m.frames[f].auto_select = Some(list);
+        assert!(m.section_list_in_use(list) && !m.section_list_in_use(other));
+        assert!(m.validate().iter().all(|i| i.severity != Severity::Error));
+
+        m.delete_section(pipe);
+        assert_eq!(m.section_lists[list].sections, vec![beam, col]);
+        assert_eq!(m.section_lists[other].sections, vec![col]);
+
+        m.delete_section_list(list);
+        assert!(m.frames[f].auto_select.is_none());
+        assert_eq!(m.section_lists.len(), 1);
+
+        // Dangling references are reported.
+        m.frames[f].auto_select = Some(list);
+        m.section_lists[other].sections.push(pipe);
+        let errors: Vec<String> = m.validate().into_iter().map(|i| i.message).collect();
+        assert!(errors.iter().any(|e| e.contains("missing section list")), "{errors:?}");
+        assert!(errors.iter().any(|e| e.contains("section list 'COLS' references a missing section")), "{errors:?}");
+    }
 }

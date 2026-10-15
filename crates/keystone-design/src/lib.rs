@@ -8,6 +8,12 @@
 //! classification (B4.1), tension (D2), compression (E3, E4, E7), flexure
 //! (F2 to F8, F11), shear (G2, G4, G5, G6) and combined forces (H1.1).
 //!
+//! Every AISC 360-16 check also returns a calculation trace
+//! ([`trace::CheckTrace`]) of its governing point: section properties,
+//! classification, demands, each strength with its formula, substituted
+//! inputs and clause, and the final ratios. [`trace_frame_at`] builds the same
+//! trace for any other station and result source.
+//!
 //! The equations are implemented from the published design formulas; the
 //! comments reference the clause or equation number. All quantities are SI
 //! (N, m, Pa). Required strengths are taken directly from the analysis
@@ -22,22 +28,34 @@
 
 pub mod check;
 pub mod concrete;
+pub mod design_settings;
 pub mod dispatch;
 pub mod ec3;
 pub mod interaction;
+pub mod optimize;
 pub mod params;
 pub mod section;
+pub mod serviceability;
 pub mod strength;
+pub mod trace;
 
 pub use check::{
     CheckStatus, EnvelopeSide, GoverningPoint, MemberCapacity, MemberCheck, check_frame,
-    check_model,
+    check_model, trace_frame_at,
 };
+pub use design_settings::{ConcreteCode, DesignSettings, SteelCodeChoice};
 pub use dispatch::{SteelCheckResults, check_steel_model};
-pub use interaction::{Interaction, cb_for_segment, cb_from_moments, h1_interaction};
+pub use interaction::{
+    Interaction, cb_for_segment, cb_for_segment_traced, cb_from_moments, h1_interaction,
+    h1_interaction_traced,
+};
+pub use optimize::{
+    IterationSummary, MemberOutcome, OptimizeEnd, OptimizeOptions, OptimizeReport, SectionChange, optimize_steel,
+    optimize_steel_with_progress, section_weight_per_length, sections_by_weight, total_steel_weight,
+};
 pub use params::{DesignCode, DesignMethod, SteelDesignParams, SteelDesignSettings};
 pub use section::{Classification, ElementClass, ElementSlenderness, SteelSection, SteelShape};
 pub use strength::{
     BendingAxis, CompressionStrength, FlexureStrength, ShearStrength, TensionStrength, compression,
-    flexure, shear, tension,
+    compression_traced, flexure, flexure_traced, shear, shear_traced, tension, tension_traced,
 };

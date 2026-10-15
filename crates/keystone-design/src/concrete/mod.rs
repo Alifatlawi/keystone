@@ -22,6 +22,12 @@
 //! The equations are implemented from the published design formulas in
 //! the code's SI form; comments cite the clause or table.
 //!
+//! Every check can produce a calculation trace ([`crate::trace::CheckTrace`]):
+//! [`ConcreteDesign::trace`] holds the trace of the governing point and
+//! [`trace_frame_at`] builds one for any station, source and envelope side.
+//! The design functions record their steps while computing, so the trace
+//! shows exactly the numbers the design used.
+//!
 //! Not covered: T- and L-beams and other shapes (reported as not
 //! supported), minor-axis bending and V3 in beams (noted), beam–column
 //! axial-flexure interaction in beams (noted when Pu > 0.10·f'c·Ag), the
@@ -31,11 +37,19 @@
 //! detailing (bar spacing, development, splices), seismic provisions
 //! (chapter 18), deflections and crack control.
 
+/// Clause reference of ACI 318-19 for calculation traces.
+macro_rules! aci {
+    ($clause:literal) => {
+        concat!("ACI 318-19 ", $clause)
+    };
+}
+
 pub mod beam;
 pub mod check;
 pub mod column;
 pub mod interaction;
 pub mod params;
+pub mod trace;
 
 pub use beam::{
     FlexuralCapacity, FlexureDesign, ShearDesign, TorsionDesign, design_flexure, design_shear,
@@ -52,6 +66,7 @@ pub use column::{
 pub use interaction::{
     CapacityRatio, ColumnSection, ColumnShape, InteractionPoint, InteractionSurface,
 };
+pub use trace::trace_frame_at;
 pub use params::{
     ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteDesignSettings, ConcreteMaterial,
     ConcreteMemberType, Confinement, beta1, phi_from_strain,

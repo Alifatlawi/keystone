@@ -18,6 +18,7 @@ pub enum InfoTab {
     Assignments,
     Loads,
     Results,
+    Design,
 }
 
 #[derive(Default)]
@@ -322,7 +323,7 @@ impl InfoPopup {
             .show(ctx, |ui| {
                 ui.label(RichText::new(&heading).strong().size(15.0));
                 ui.horizontal(|ui| {
-                    for (tab, label) in [(InfoTab::Geometry, "Geometry"), (InfoTab::Assignments, "Assignments"), (InfoTab::Loads, "Loads"), (InfoTab::Results, "Results")] {
+                    for (tab, label) in [(InfoTab::Geometry, "Geometry"), (InfoTab::Assignments, "Assignments"), (InfoTab::Loads, "Loads"), (InfoTab::Results, "Results"), (InfoTab::Design, "Design")] {
                         ui.selectable_value(&mut self.tab, tab, label);
                     }
                 });
@@ -366,6 +367,7 @@ impl InfoPopup {
                             ui.label(RichText::new("Run the analysis to see results.").weak());
                         }
                     },
+                    InfoTab::Design => crate::design_ui::info_tab(ui, s, target),
                 }
             });
         if !open {
