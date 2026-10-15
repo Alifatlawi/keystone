@@ -10,10 +10,20 @@ fn lerp(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
 }
 
 /// Divides a 4-joint area into `nx` × `ny` areas by bilinear interpolation of its
-/// corners, copying its loads. Frames lying along the area edges are split at the
-/// new edge joints so that they stay connected. Returns the new areas (the
-/// original is kept unchanged for triangles or 1 × 1 divisions).
+/// corners, copying its loads. Returns the new areas (the original is kept
+/// unchanged for triangles or 1 × 1 divisions).
+///
+/// Frames lying along the area edges are left whole: the analysis connects them
+/// to the new edge joints by splitting them internally (see
+/// `AnalysisOptions::auto_mesh_frames`), so each beam stays one member in the
+/// model. Use [`divide_area_with`] to split them into separate objects instead.
 pub fn divide_area(model: &mut Model, id: AreaId, nx: usize, ny: usize) -> Vec<AreaId> {
+    divide_area_with(model, id, nx, ny, false)
+}
+
+/// [`divide_area`], optionally also splitting the frames that pass through the
+/// new joints into separate frame objects (`split_frames`).
+pub fn divide_area_with(model: &mut Model, id: AreaId, nx: usize, ny: usize, split_frames: bool) -> Vec<AreaId> {
     let (nx, ny) = (nx.max(1), ny.max(1));
     let area = model.areas[id].clone();
     if area.joints.len() != 4 || (nx == 1 && ny == 1) {
@@ -53,8 +63,10 @@ pub fn divide_area(model: &mut Model, id: AreaId, nx: usize, ny: usize) -> Vec<A
             out.push(a);
         }
     }
-    for j in new_joints {
-        split_frames_at_joint(model, j);
+    if split_frames {
+        for j in new_joints {
+            split_frames_at_joint(model, j);
+        }
     }
     out
 }
@@ -160,8 +172,8 @@ mod tests {
     use crate::section::{FrameSection, SectionShape};
     use crate::shell::{AreaLoadKind, ShellKind, ShellSection};
 
-    #[test]
-    fn divide_area_and_split_edge_beam() {
+    /// A 4 m × 3 m slab panel with an edge beam and loads on both.
+    fn panel() -> (Model, AreaId, FrameId) {
         let mut m = Model::new("t");
         let mat = m.materials.insert(Material::concrete("C", 30e6));
         let ss = m.shell_sections.insert(ShellSection::new("SLAB", mat, ShellKind::Shell, 0.2));
@@ -172,7 +184,27 @@ mod tests {
         let p = m.add_pattern("D", PatternType::Dead, 0.0);
         m.add_area_load(p, a, AreaLoadKind::Uniform { direction: LoadDirection::Gravity, value: 5e3 });
         m.add_frame_load(p, beam, FrameLoadKind::uniform(LoadDirection::Gravity, 2e3));
+        (m, a, beam)
+    }
+
+    #[test]
+    fn divide_area_keeps_edge_beam_whole() {
+        let (mut m, a, beam) = panel();
         let parts = divide_area(&mut m, a, 4, 3);
+        assert_eq!(parts.len(), 12);
+        assert_eq!(m.joints.len(), 5 * 4);
+        assert_eq!(m.area_loads.len(), 12);
+        // The beam stays one object with its load; the analysis connects it.
+        assert_eq!(m.frames.len(), 1);
+        assert!((m.frame_length(beam) - 4.0).abs() < 1e-12);
+        assert_eq!(m.frame_loads.len(), 1);
+        assert!(m.validate().iter().all(|i| i.severity != crate::model::Severity::Error));
+    }
+
+    #[test]
+    fn divide_area_and_split_edge_beam() {
+        let (mut m, a, _) = panel();
+        let parts = divide_area_with(&mut m, a, 4, 3, true);
         assert_eq!(parts.len(), 12);
         assert_eq!(m.joints.len(), 5 * 4);
         assert_eq!(m.area_loads.len(), 12);

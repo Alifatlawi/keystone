@@ -18,7 +18,10 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
+mod frame_mesh;
 mod time_history;
+
+use frame_mesh::{ObjectStations, Piece};
 
 /// Runs every load case and combination in the model.
 pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
@@ -27,7 +30,8 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
     let mut warnings = prepared.warnings.clone();
     let mut stats = AnalysisStats {
         joints: prepared.joint_ids.len(),
-        frames: prepared.elements.len(),
+        frames: prepared.frame_ids.len(),
+        frame_elements: prepared.elements.len(),
         areas: prepared.shells.len(),
         equations: prepared.neq,
         profile: 0,
@@ -175,9 +179,15 @@ struct Prepared<'a> {
     joint_ids: Vec<JointId>,
     joint_index: HashMap<JointId, usize>,
     positions: Vec<[f64; 3]>,
+    /// Frame objects of the model (results are reported per object).
     frame_ids: Vec<FrameId>,
+    /// Analysis elements: every frame object is one or more of them (see
+    /// [`frame_mesh`]).
     elements: Vec<FrameElement>,
     element_joints: Vec<[usize; 2]>,
+    /// Object index → its pieces (analysis elements), ordered from joint i to joint j.
+    frame_pieces: Vec<Vec<Piece>>,
+    /// Object index (by id).
     frame_index: HashMap<FrameId, usize>,
     area_ids: Vec<AreaId>,
     shells: Vec<ShellElement>,
@@ -190,7 +200,8 @@ struct Prepared<'a> {
     masters: Vec<Master>,
     first: Vec<usize>,
     neq: usize,
-    stations: Vec<Vec<f64>>,
+    /// Output stations per frame object.
+    stations: Vec<ObjectStations>,
     warnings: Vec<String>,
 }
 
@@ -236,14 +247,17 @@ impl<'a> Prepared<'a> {
         let positions: Vec<[f64; 3]> = joint_ids.iter().map(|&id| model.joints[id].position).collect();
         let mut warnings = Vec::new();
 
+        let interior = if model.options.auto_mesh_frames { frame_mesh::interior_joints(model) } else { HashMap::new() };
         let mut frame_ids = Vec::new();
         let mut elements = Vec::new();
         let mut element_joints = Vec::new();
+        let mut frame_pieces = Vec::new();
+        let mut frame_lengths = Vec::new();
         for (fid, frame) in model.frames.iter() {
             let ji = joint_index[&frame.joint_i];
             let jj = joint_index[&frame.joint_j];
-            let rot = local_axes(positions[ji], positions[jj], frame.angle)
-                .ok_or_else(|| AnalysisError::InvalidModel(format!("frame '{}' has zero length", frame.name)))?;
+            let zero_length = || AnalysisError::InvalidModel(format!("frame '{}' has zero length", frame.name));
+            local_axes(positions[ji], positions[jj], frame.angle).ok_or_else(zero_length)?;
             let section = &model.sections[frame.section];
             let material = &model.materials[section.material];
             let p = section.properties();
@@ -262,20 +276,50 @@ impl<'a> Prepared<'a> {
                 weight_per_length: material.unit_weight * p.area * m.weight,
                 thermal_per_degree: e * area * material.alpha,
             };
-            let mut releases = [false; 12];
-            releases[..6].copy_from_slice(&frame.releases.i);
-            releases[6..].copy_from_slice(&frame.releases.j);
             let rf = frame.offsets.rigid_factor.clamp(0.0, 1.0);
-            elements.push(FrameElement {
-                length: distance(positions[ji], positions[jj]),
-                rigid_i: frame.offsets.i.max(0.0) * rf,
-                rigid_j: frame.offsets.j.max(0.0) * rf,
-                rot,
-                props,
-                releases,
-            });
-            element_joints.push([ji, jj]);
+            // Nodes along the object: its ends and the interior joints that split it.
+            let mut nodes = vec![(ji, 0.0)];
+            if let Some(split) = interior.get(&fid) {
+                nodes.extend(split.iter().map(|(j, t)| (joint_index[j], *t)));
+            }
+            nodes.push((jj, 1.0));
+            let count = nodes.len() - 1;
+            let mut pieces = Vec::with_capacity(count);
+            for (k, w) in nodes.windows(2).enumerate() {
+                let ((a, t0), (b, t1)) = (w[0], w[1]);
+                let rot = local_axes(positions[a], positions[b], frame.angle).ok_or_else(zero_length)?;
+                let length = distance(positions[a], positions[b]);
+                // End releases and offsets of the object apply at its ends only.
+                let mut releases = [false; 12];
+                let mut rigid_i = 0.0;
+                let mut rigid_j = 0.0;
+                if k == 0 {
+                    releases[..6].copy_from_slice(&frame.releases.i);
+                    rigid_i = frame.offsets.i.max(0.0) * rf;
+                }
+                if k + 1 == count {
+                    releases[6..].copy_from_slice(&frame.releases.j);
+                    rigid_j = frame.offsets.j.max(0.0) * rf;
+                }
+                if count > 1 && rigid_i + rigid_j > 0.9 * length {
+                    let scale = 0.9 * length / (rigid_i + rigid_j);
+                    let at = &model.joints[joint_ids[if k == 0 { b } else { a }]].name;
+                    warnings.push(format!(
+                        "frame '{}': its end offset reaches past joint '{at}', where the frame is connected; \
+                         the rigid zone is shortened to {:.3} m for the analysis",
+                        frame.name,
+                        (rigid_i + rigid_j) * scale
+                    ));
+                    rigid_i *= scale;
+                    rigid_j *= scale;
+                }
+                pieces.push(Piece { element: elements.len(), t0, t1 });
+                elements.push(FrameElement { length, rigid_i, rigid_j, rot, props, releases });
+                element_joints.push([a, b]);
+            }
             frame_ids.push(fid);
+            frame_pieces.push(pieces);
+            frame_lengths.push(distance(positions[ji], positions[jj]));
         }
         let frame_index: HashMap<FrameId, usize> = frame_ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
 
@@ -314,7 +358,7 @@ impl<'a> Prepared<'a> {
         }
         let area_index: HashMap<AreaId, usize> = area_ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
 
-        let stations = Self::stations(model, &frame_ids, &elements);
+        let stations = Self::stations(model, &frame_ids, &frame_pieces, &frame_lengths, &elements);
         let mut prepared = Self {
             model,
             joint_ids,
@@ -323,6 +367,7 @@ impl<'a> Prepared<'a> {
             frame_ids,
             elements,
             element_joints,
+            frame_pieces,
             frame_index,
             area_ids,
             shells,
@@ -532,8 +577,15 @@ impl<'a> Prepared<'a> {
         self.neq = neq;
     }
 
-    /// Output stations: evenly spaced, plus load discontinuities and rigid-zone ends.
-    fn stations(model: &Model, frame_ids: &[FrameId], elements: &[FrameElement]) -> Vec<Vec<f64>> {
+    /// Output stations per frame object: evenly spaced, plus load discontinuities,
+    /// rigid-zone ends and the joints where the object is split for analysis.
+    fn stations(
+        model: &Model,
+        frame_ids: &[FrameId],
+        frame_pieces: &[Vec<Piece>],
+        frame_lengths: &[f64],
+        elements: &[FrameElement],
+    ) -> Vec<ObjectStations> {
         let n = model.options.output_stations.max(2);
         let mut extra: HashMap<FrameId, Vec<f64>> = HashMap::new();
         for l in &model.frame_loads {
@@ -546,16 +598,19 @@ impl<'a> Prepared<'a> {
         }
         frame_ids
             .iter()
-            .zip(elements)
-            .map(|(fid, e)| {
-                let l = e.length;
-                let mut xs: Vec<f64> = (0..n).map(|k| l * k as f64 / (n - 1) as f64).collect();
-                xs.extend(extra.get(fid).into_iter().flatten().map(|r| r.clamp(0.0, 1.0) * l));
-                xs.push(e.rigid_i);
-                xs.push(l - e.rigid_j);
-                xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-                xs.dedup_by(|a, b| (*a - *b).abs() <= 1e-9 * l);
-                xs
+            .enumerate()
+            .map(|(o, fid)| {
+                let l = frame_lengths[o];
+                let pieces = &frame_pieces[o];
+                let lengths: Vec<f64> = pieces.iter().map(|p| elements[p.element].length).collect();
+                let (first, last) = (pieces[0], pieces[pieces.len() - 1]);
+                let (lf, ll) = (lengths[0], lengths[pieces.len() - 1]);
+                let rigid = [
+                    frame_mesh::to_object(&first, lf, l, elements[first.element].rigid_i),
+                    frame_mesh::to_object(&last, ll, l, ll - elements[last.element].rigid_j),
+                ];
+                let loads = extra.get(fid).map_or(&[][..], |v| v.as_slice());
+                frame_mesh::object_stations(n, l, loads, &rigid, pieces, &lengths)
             })
             .collect()
     }
@@ -671,29 +726,36 @@ impl<'a> Prepared<'a> {
                 }
             }
             for l in self.model.frame_loads.iter().filter(|l| l.pattern == pf.pattern) {
-                let e = self.frame_index[&l.frame];
-                let el = &self.elements[e];
-                let len = el.length;
+                // Loads are given on the object; map them onto its pieces exactly.
+                let pieces = &self.frame_pieces[self.frame_index[&l.frame]];
+                let lengths: Vec<f64> = pieces.iter().map(|p| self.elements[p.element].length).collect();
                 match l.kind {
                     FrameLoadKind::Distributed { direction, start, end, value_start, value_end } => {
-                        let (mut a, mut b) = (start.clamp(0.0, 1.0) * len, end.clamp(0.0, 1.0) * len);
+                        let (mut a, mut b) = (start.clamp(0.0, 1.0), end.clamp(0.0, 1.0));
                         let (mut wa, mut wb) = (value_start * f, value_end * f);
                         if b < a {
                             std::mem::swap(&mut a, &mut b);
                             std::mem::swap(&mut wa, &mut wb);
                         }
-                        push_dist(&mut out.elements[e], el, direction, a, b, wa, wb);
+                        for seg in frame_mesh::split_distributed(pieces, &lengths, a, b, wa, wb) {
+                            let e = pieces[seg.piece].element;
+                            push_dist(&mut out.elements[e], &self.elements[e], direction, seg.a, seg.b, seg.wa, seg.wb);
+                        }
                     }
                     FrameLoadKind::Point { direction, at, value } => {
-                        let x = at.clamp(0.0, 1.0) * len;
-                        for (dir, c) in direction_components(direction, &el.rot).into_iter().enumerate() {
+                        let (k, x) = frame_mesh::locate_point(pieces, &lengths, at.clamp(0.0, 1.0));
+                        let e = pieces[k].element;
+                        for (dir, c) in direction_components(direction, &self.elements[e].rot).into_iter().enumerate() {
                             if c != 0.0 {
                                 out.elements[e].point.push(PointLoad { dir, x, p: c * value * f });
                             }
                         }
                     }
                     FrameLoadKind::Temperature { delta } => {
-                        out.elements[e].thermal_force += el.props.thermal_per_degree * delta * f;
+                        for p in pieces {
+                            let el = &self.elements[p.element];
+                            out.elements[p.element].thermal_force += el.props.thermal_per_degree * delta * f;
+                        }
                     }
                 }
             }
@@ -866,17 +928,22 @@ impl<'a> Prepared<'a> {
             reactions.insert(self.joint_ids[j], r);
         }
 
+        // One result per frame object, assembled from its pieces.
         let frames: BTreeMap<FrameId, FrameResult> = self
-            .elements
+            .stations
             .par_iter()
             .enumerate()
-            .map(|(e, el)| {
-                let xs = &self.stations[e];
-                let el_loads = &loads.elements[e];
-                let forces = xs.iter().map(|&x| el.section_forces(&end_forces[e], el_loads, x)).collect();
-                let u_local = self.local_displacements(e, displacements);
-                let deflections = el.deflections(&end_forces[e], el_loads, &u_local, xs);
-                (self.frame_ids[e], FrameResult { stations: xs.clone(), forces, deflections })
+            .map(|(o, st)| {
+                let mut forces = Vec::with_capacity(st.xs.len());
+                let mut deflections = Vec::with_capacity(st.xs.len());
+                for (e, xs) in &st.runs {
+                    let (e, el) = (*e, &self.elements[*e]);
+                    let el_loads = &loads.elements[e];
+                    forces.extend(xs.iter().map(|&x| el.section_forces(&end_forces[e], el_loads, x)));
+                    let u_local = self.local_displacements(e, displacements);
+                    deflections.extend(el.deflections(&end_forces[e], el_loads, &u_local, xs));
+                }
+                (self.frame_ids[o], FrameResult { stations: st.xs.clone(), forces, deflections })
             })
             .collect();
         let areas: BTreeMap<AreaId, AreaResult> = self

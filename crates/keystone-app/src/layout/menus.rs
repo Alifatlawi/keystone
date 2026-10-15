@@ -32,6 +32,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(Replicate),
             C(Mirror),
             C(DivideFrames),
+            C(JoinFrames),
             C(MergeJoints),
             C(Extrude),
             Sep,

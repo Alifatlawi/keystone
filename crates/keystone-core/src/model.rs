@@ -177,11 +177,27 @@ pub struct AnalysisOptions {
     pub mass_source: MassSource,
     /// Minimum number of output stations per frame (including both ends).
     pub output_stations: usize,
+    /// Split frame objects internally, at analysis time only, at joints that lie
+    /// on them and are used by other elements, supports or loads (for example
+    /// slab mesh joints along an edge beam), so the member is connected there.
+    /// The model keeps one object per member and results are reported per object.
+    #[serde(default = "default_true")]
+    pub auto_mesh_frames: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AnalysisOptions {
     fn default() -> Self {
-        Self { active_dofs: [true; 6], p_delta: None, mass_source: MassSource::default(), output_stations: 11 }
+        Self {
+            active_dofs: [true; 6],
+            p_delta: None,
+            mass_source: MassSource::default(),
+            output_stations: 11,
+            auto_mesh_frames: true,
+        }
     }
 }
 
