@@ -4,6 +4,7 @@ use crate::dialogs::Dialogs;
 use crate::panels::{self, Inspector};
 use crate::state::*;
 use crate::tables_view::TablesView;
+use crate::render::{Gfx, GfxStats};
 use crate::viewport::{self, Viewport};
 use eframe::egui::{self, Key, Modifiers, RichText, Ui};
 use keystone_core::{Model, UnitSystem, templates};
@@ -24,6 +25,9 @@ pub struct KeystoneApp {
     pending: Option<Pending>,
     last_title: String,
     allow_close: bool,
+    /// Hardware 3D view; `None` without a usable wgpu device (wireframe only).
+    gfx: Option<Gfx>,
+    gfx_probed: bool,
 }
 
 impl KeystoneApp {
@@ -37,6 +41,8 @@ impl KeystoneApp {
             pending: None,
             last_title: String::new(),
             allow_close: false,
+            gfx: None,
+            gfx_probed: false,
         };
         if let Some(p) = path {
             app.open_path(p);
@@ -50,6 +56,29 @@ impl KeystoneApp {
 
     pub fn state_mut(&mut self) -> &mut State {
         &mut self.state
+    }
+
+    /// True once the hardware 3D view has been set up on a wgpu device.
+    pub fn gpu_available(&self) -> bool {
+        self.gfx.is_some()
+    }
+
+    /// Statistics of the hardware view (scene builds, frames rendered/skipped).
+    pub fn gfx_stats(&self) -> Option<GfxStats> {
+        self.gfx.as_ref().map(|g| g.stats)
+    }
+
+    /// Display-mode buttons (and menu entries) for the model view.
+    fn display_mode_buttons(&mut self, ui: &mut Ui) {
+        let gpu = self.gfx.is_some();
+        let mode = &mut self.state.display_mode;
+        let solid_tip = if gpu { "Solid members and slabs (hardware 3D view)" } else { "Hardware 3D view unavailable on this device" };
+        if ui.add_enabled(gpu, egui::Button::selectable(*mode == DisplayMode::Extruded, "Solid")).on_hover_text(solid_tip).on_disabled_hover_text(solid_tip).clicked() {
+            *mode = DisplayMode::Extruded;
+        }
+        if ui.selectable_label(*mode == DisplayMode::Wireframe, "Wire").on_hover_text("Centre-line wireframe").clicked() {
+            *mode = DisplayMode::Wireframe;
+        }
     }
 
     fn open_path(&mut self, path: PathBuf) {
@@ -291,6 +320,9 @@ impl KeystoneApp {
                     }
                 }
             });
+            ui.menu_button("View", |ui| {
+                self.display_mode_buttons(ui);
+            });
             ui.menu_button("Analyze", |ui| {
                 if ui.button("Options…").clicked() {
                     self.dialogs.options.open();
@@ -411,6 +443,7 @@ impl KeystoneApp {
             if ui.button("Fit").on_hover_text("Zoom to extents").clicked() {
                 self.state.fit_requested = true;
             }
+            self.display_mode_buttons(ui);
             ui.separator();
             let running = self.state.job.is_some();
             let run = ui.add_enabled(!running, egui::Button::new(RichText::new("Run").strong())).on_hover_text("Run analysis (F5)");
@@ -484,8 +517,12 @@ impl KeystoneApp {
 }
 
 impl eframe::App for KeystoneApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if !self.gfx_probed {
+            self.gfx_probed = true;
+            self.gfx = frame.wgpu_render_state().and_then(Gfx::try_new);
+        }
         self.state.poll_analysis();
         self.shortcuts(&ctx);
 
@@ -502,7 +539,7 @@ impl eframe::App for KeystoneApp {
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::Panel::left("explorer").default_size(240.0).show(ui, |ui| panels::explorer(ui, &mut self.state));
         egui::Panel::right("inspector").default_size(310.0).show(ui, |ui| panels::inspector(ui, &mut self.state, &mut self.inspector));
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| viewport::show(ui, &mut self.state, &mut self.viewport));
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| viewport::show(ui, &mut self.state, &mut self.viewport, self.gfx.as_mut()));
 
         if let Some(m) = self.dialogs.show(&ctx, &mut self.state) {
             self.request(Pending::Replace(Box::new(m), None));
@@ -510,6 +547,9 @@ impl eframe::App for KeystoneApp {
         self.tables.show(&ctx, &mut self.state);
         self.confirm_window(&ctx);
 
+        if let Some(gfx) = &mut self.gfx {
+            gfx.end_frame();
+        }
         let title = self.state.title();
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
