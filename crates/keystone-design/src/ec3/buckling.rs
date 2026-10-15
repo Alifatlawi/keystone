@@ -632,6 +632,36 @@ mod tests {
         MomentDiagram::of(&xs, &ms, 0.0, 8.0)
     }
 
+    /// The quarter-point C1 against the published C1 values for k = 1 (NCCI SN003 tables, as
+    /// reproduced by other programs: psi 0.5 -> 1.31, 0 -> 1.77, -0.5 -> 2.33, -1 -> 2.55 to 2.57,
+    /// uniform load 1.13). The expression is an approximation: it stays within 5 % and exceeds it by at most 3.5 %
+    /// (psi between -0.25 and -0.75, where it is highest).
+    #[test]
+    fn c1_stays_close_to_published_values() {
+        let cases = [
+            (1.0, 1.0),
+            (0.5, 1.31),
+            (0.0, 1.77),
+            (-0.5, 2.33),
+            (-1.0, 2.55),
+        ];
+        for (psi, reference) in cases {
+            let c1 = linear(10.0, 10.0 * psi).c1();
+            assert!(
+                (c1 - reference).abs() / reference < 0.05,
+                "psi {psi}: C1 {c1} vs {reference}"
+            );
+            assert!(
+                c1 < reference * 1.035,
+                "psi {psi}: C1 {c1} exceeds the published value by more than 3.5 %"
+            );
+        }
+        let xs: Vec<f64> = (0..=16).map(|k| 0.5 * k as f64).collect();
+        let ms: Vec<f64> = xs.iter().map(|x| x * (8.0 - x)).collect();
+        let c1 = MomentDiagram::of(&xs, &ms, 0.0, 8.0).c1();
+        assert!((c1 - 1.13).abs() < 0.02, "uniform load C1 {c1}");
+    }
+
     #[test]
     fn c1_kc_cm_for_standard_diagrams() {
         // Uniform: C1 = 1, kc = 1, Cm = 1.

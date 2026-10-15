@@ -1213,6 +1213,18 @@
           ]
         }
       }
+    },
+    "member_sets": {
+      "next": 2,
+      "items": {
+        "1": {
+          "name": "MS1",
+          "frames": [
+            1,
+            2
+          ]
+        }
+      }
     }
   },
   "design": {
@@ -1386,6 +1398,38 @@
         "Combo": 1
       }
     ],
-    "concrete_combos": null
+    "concrete_combos": null,
+    "service": {
+      "deflection": {
+        "live_divisor": 480.0,
+        "total_divisor": 240.0,
+        "cantilever_factor": 2.0,
+        "detect_cantilevers": true,
+        "beams_only": true,
+        "sources": [
+          [
+            {
+              "Combo": 1
+            },
+            "Total"
+          ]
+        ]
+      },
+      "drift": {
+        "seismic": true,
+        "wind_divisor": 400.0,
+        "cd": 5.5,
+        "ie": 1.0,
+        "allowable": 0.02,
+        "sources": [
+          [
+            {
+              "Combo": 1
+            },
+            true
+          ]
+        ]
+      }
+    }
   }
 }

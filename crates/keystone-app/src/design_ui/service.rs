@@ -3,16 +3,15 @@
 //! each with an input window, a results table and, for deflections, ratio
 //! colours in the model windows.
 //!
-//! Inputs and results last for the session of the model (they are not
-//! written to the model file).
+//! The inputs are saved with the model (`DesignSettings::service`); results
+//! last for the session.
 
 use crate::state::{ResultView, State};
 use eframe::egui::{self, Context, DragValue, RichText, Ui};
 use keystone_core::*;
 use keystone_design::CheckStatus;
-use keystone_design::serviceability::{
-    DeflectionKind, DeflectionParams, DeflectionSource, DriftCheck, DriftCriterion, DriftParams, MemberDeflection, check_deflections, check_storey_drift,
-};
+use keystone_design::service_settings::{DeflectionInputs, DriftInputs, run_deflection_check, run_drift_check};
+use keystone_design::serviceability::{DeflectionKind, DeflectionParams, DriftCheck, MemberDeflection};
 use keystone_io::tables::Table;
 
 /// Deflection check inputs and results.
@@ -42,6 +41,9 @@ pub struct DriftWindow {
     pub allowable: f64,
     pub sources: Vec<(ResultSource, bool)>,
     pub results: Option<(u64, DriftCheck)>,
+    /// Colour the columns of each storey by its drift utilisation.
+    pub show: bool,
+    pub rev: u64,
 }
 
 #[derive(Default)]
@@ -50,70 +52,69 @@ pub struct ServiceState {
     pub drift: DriftWindow,
 }
 
-fn pattern_kind(model: &Model, case: CaseId) -> Option<DeflectionKind> {
-    let c = model.cases.get(case)?;
-    let LoadCaseKind::LinearStatic { loads, .. } = &c.kind else { return None };
-    let live = |p: PatternId| model.patterns.get(p).is_some_and(|p| matches!(p.kind, PatternType::Live | PatternType::RoofLive));
-    (!loads.is_empty() && loads.iter().all(|l| live(l.pattern))).then_some(DeflectionKind::Live)
+impl DeflectionWindow {
+    /// The window's inputs as saved with the model.
+    pub fn inputs(&self) -> DeflectionInputs {
+        DeflectionInputs {
+            live_divisor: self.params.live_divisor,
+            total_divisor: self.params.total_divisor,
+            cantilever_factor: self.params.cantilever_factor,
+            detect_cantilevers: self.params.detect_cantilevers,
+            beams_only: self.beams_only,
+            sources: self.sources.clone(),
+        }
+    }
+
+    fn apply(&mut self, i: &DeflectionInputs) {
+        self.params = i.params();
+        self.beams_only = i.beams_only;
+        self.sources = i.sources.clone();
+    }
 }
 
-/// Default deflection sources: live-only static cases as live load,
-/// unfactored (all factors 1) linear combinations as total load.
-fn default_deflection_sources(model: &Model) -> Vec<(ResultSource, Option<DeflectionKind>)> {
-    let mut out: Vec<(ResultSource, Option<DeflectionKind>)> =
-        model.cases.iter().filter(|(_, c)| c.is_static()).map(|(id, _)| (ResultSource::Case(id), pattern_kind(model, id))).collect();
-    for (id, c) in model.combos.iter() {
-        let service = c.kind == ComboType::LinearAdd && !c.items.is_empty() && c.items.iter().all(|i| (i.factor - 1.0).abs() < 1e-9);
-        out.push((ResultSource::Combo(id), service.then_some(DeflectionKind::Total)));
+impl DriftWindow {
+    /// The window's inputs as saved with the model.
+    pub fn inputs(&self) -> DriftInputs {
+        DriftInputs { seismic: self.seismic, wind_divisor: self.wind_divisor, cd: self.cd, ie: self.ie, allowable: self.allowable, sources: self.sources.clone() }
     }
-    out
+
+    fn apply(&mut self, i: &DriftInputs) {
+        (self.seismic, self.wind_divisor, self.cd, self.ie, self.allowable) = (i.seismic, i.wind_divisor, i.cd, i.ie, i.allowable);
+        self.sources = i.sources.clone();
+    }
 }
 
-/// Default drift sources: response spectrum cases, else lateral static cases, else every combination.
-fn default_drift_sources(model: &Model) -> (Vec<(ResultSource, bool)>, bool) {
-    let rs: Vec<CaseId> = model.cases.iter().filter(|(_, c)| matches!(c.kind, LoadCaseKind::ResponseSpectrum { .. })).map(|(id, _)| id).collect();
-    let lateral = |id: CaseId| {
-        matches!(&model.cases[id].kind, LoadCaseKind::LinearStatic { loads, .. }
-            if loads.iter().any(|l| model.patterns.get(l.pattern).is_some_and(|p| matches!(p.kind, PatternType::Wind | PatternType::Quake))))
-    };
-    let mut out = Vec::new();
-    for (id, _) in model.cases.iter().filter(|(_, c)| c.is_combinable()) {
-        out.push((ResultSource::Case(id), if rs.is_empty() { lateral(id) } else { rs.contains(&id) }));
+/// Stores the window inputs in the design settings; marks the model changed when they differ.
+fn save_inputs(state: &mut State) {
+    let d = state.design.service.deflection.inputs();
+    let r = state.design.service.drift.inputs();
+    let svc = &mut state.design.settings.service;
+    let mut changed = false;
+    if !state.design.service.deflection.sources.is_empty() && svc.deflection.as_ref() != Some(&d) {
+        svc.deflection = Some(d);
+        changed = true;
     }
-    let none = !out.iter().any(|s| s.1);
-    for id in model.combos.ids() {
-        out.push((ResultSource::Combo(id), none));
+    if !state.design.service.drift.sources.is_empty() && svc.drift.as_ref() != Some(&r) {
+        svc.drift = Some(r);
+        changed = true;
     }
-    (out, !rs.is_empty())
+    if changed {
+        state.dirty = true;
+    }
 }
 
 pub fn open_deflection(state: &mut State) {
+    let inputs = state.design.settings.service.deflection_or_default(&state.model);
     let w = &mut state.design.service.deflection;
-    if w.sources.is_empty() || w.sources.iter().any(|(s, _)| !source_exists(&state.model, *s)) {
-        w.sources = default_deflection_sources(&state.model);
-        w.beams_only = true;
-    }
+    w.apply(&inputs);
     w.open = true;
 }
 
 pub fn open_drift(state: &mut State) {
+    let inputs = state.design.settings.service.drift_or_default(&state.model);
     let w = &mut state.design.service.drift;
-    if w.sources.is_empty() || w.sources.iter().any(|(s, _)| !source_exists(&state.model, *s)) {
-        let (sources, seismic) = default_drift_sources(&state.model);
-        w.sources = sources;
-        w.seismic = seismic;
-    }
-    if w.wind_divisor <= 0.0 {
-        (w.wind_divisor, w.cd, w.ie, w.allowable) = (400.0, 5.5, 1.0, 0.020);
-    }
+    w.apply(&inputs);
     w.open = true;
-}
-
-fn source_exists(model: &Model, s: ResultSource) -> bool {
-    match s {
-        ResultSource::Case(c) => model.cases.contains(c),
-        ResultSource::Combo(c) => model.combos.contains(c),
-    }
 }
 
 /// Valid deflection results (of the current analysis).
@@ -121,6 +122,18 @@ pub fn deflections(state: &State) -> Option<&[MemberDeflection]> {
     state.results.as_ref()?;
     let (rev, r) = state.design.service.deflection.results.as_ref()?;
     (*rev == state.results_rev).then_some(r.as_slice())
+}
+
+/// Valid storey drift results (of the current analysis).
+pub fn drift_check(state: &State) -> Option<&DriftCheck> {
+    state.results.as_ref()?;
+    let (rev, c) = state.design.service.drift.results.as_ref()?;
+    (*rev == state.results_rev).then_some(c)
+}
+
+/// True when the model windows colour columns by storey drift utilisation.
+pub fn drift_shown(state: &State) -> bool {
+    state.result_view == ResultView::None && state.design.service.drift.show && drift_check(state).is_some()
 }
 
 /// True when the model windows colour frames by deflection ratio.
@@ -134,26 +147,15 @@ pub fn run_deflection(state: &mut State) {
         state.status = "Deflection check: run the analysis first".into();
         return;
     };
-    let w = &state.design.service.deflection;
-    let sources: Vec<DeflectionSource> = w.sources.iter().filter_map(|&(source, k)| Some(DeflectionSource { source, kind: k? })).collect();
-    if sources.is_empty() {
-        state.status = "Deflection check: give at least one case or combination a load kind".into();
-        return;
-    }
-    let model = &state.model;
-    let frames: Vec<FrameId> = model
-        .frames
-        .ids()
-        .filter(|&f| {
-            if !w.beams_only {
-                return true;
-            }
-            let (a, b) = model.frame_endpoints(f);
-            let l = distance(a, b);
-            l > 0.0 && (b[2] - a[2]).abs() / l <= 0.174
-        })
-        .collect();
-    let checks = check_deflections(model, &res, &sources, &w.params, Some(&frames));
+    save_inputs(state);
+    let inputs = state.design.service.deflection.inputs();
+    let checks = match run_deflection_check(&state.model, &res, &inputs) {
+        Ok(c) => c,
+        Err(e) => {
+            state.status = format!("Deflection check: {e}");
+            return;
+        }
+    };
     let over = checks.iter().filter(|c| c.status == CheckStatus::Overstressed).count();
     let worst = checks.iter().map(|c| c.ratio).fold(0.0, f64::max);
     state.status = format!("Deflection check: {} member(s), {over} over the limit, largest ratio {worst:.2}", checks.len());
@@ -161,6 +163,7 @@ pub fn run_deflection(state: &mut State) {
     w.results = Some((state.results_rev, checks));
     w.show = true;
     w.rev = crate::state::next_revision();
+    state.design.service.drift.show = false;
     state.result_view = ResultView::None;
     // Deflection colours replace the design ratios.
     state.design.display.steel = false;
@@ -172,17 +175,26 @@ pub fn run_drift(state: &mut State) {
         state.status = "Storey drift check: run the analysis first".into();
         return;
     };
-    let w = &state.design.service.drift;
-    let sources: Vec<ResultSource> = w.sources.iter().filter(|s| s.1).map(|s| s.0).collect();
-    if sources.is_empty() {
-        state.status = "Storey drift check: select at least one case or combination".into();
-        return;
-    }
-    let params = if w.seismic { DriftParams::seismic(w.cd, w.ie, w.allowable) } else { DriftParams { criterion: DriftCriterion::Wind { limit_divisor: w.wind_divisor }, ..DriftParams::wind() } };
-    let check = check_storey_drift(&state.model, &res, &sources, &params);
+    save_inputs(state);
+    let inputs = state.design.service.drift.inputs();
+    let check = match run_drift_check(&state.model, &res, &inputs) {
+        Ok(c) => c,
+        Err(e) => {
+            state.status = format!("Storey drift check: {e}");
+            return;
+        }
+    };
     let worst = check.governing.and_then(|k| check.storeys.get(k)).map(|s| s.ratio).unwrap_or(0.0);
     state.status = format!("Storey drift check: {} storey result(s), largest utilisation {worst:.2}", check.storeys.len());
-    state.design.service.drift.results = Some((state.results_rev, check));
+    let d = &mut state.design.service.drift;
+    d.results = Some((state.results_rev, check));
+    d.show = true;
+    d.rev = crate::state::next_revision();
+    state.design.service.deflection.show = false;
+    state.result_view = ResultView::None;
+    // Drift colours replace the design ratios.
+    state.design.display.steel = false;
+    state.design.display.concrete = false;
 }
 
 fn table_ui(ui: &mut Ui, id: &str, t: &Table, height: f32) {
@@ -275,6 +287,7 @@ fn deflection_window(ctx: &Context, state: &mut State) {
     if !open {
         state.design.service.deflection.open = false;
     }
+    save_inputs(state);
     if run {
         run_deflection(state);
     }
@@ -321,7 +334,12 @@ fn drift_window(ctx: &Context, state: &mut State) {
                 ui.checkbox(on, source_label(&model, *src));
             }
         });
-        run = ui.button("Check storey drift").clicked();
+        ui.horizontal(|ui| {
+            run = ui.button("Check storey drift").clicked();
+            if table.is_some() {
+                ui.checkbox(&mut w.show, "Colour columns by drift ratio");
+            }
+        });
         if let Some(t) = &table {
             ui.separator();
             table_ui(ui, "drift_table", t, 260.0);
@@ -330,6 +348,7 @@ fn drift_window(ctx: &Context, state: &mut State) {
     if !open {
         state.design.service.drift.open = false;
     }
+    save_inputs(state);
     if run {
         run_drift(state);
     }

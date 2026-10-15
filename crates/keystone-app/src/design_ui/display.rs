@@ -9,7 +9,7 @@ use eframe::egui::{self, Color32, FontId, Mesh, Pos2, Rect, Shape, Stroke, Strok
 use keystone_core::units::LengthUnit;
 use keystone_core::{FrameId, UnitSystem};
 use keystone_design::CheckStatus;
-use keystone_design::serviceability::MemberDeflection;
+use keystone_design::serviceability::{DriftCheck, MemberDeflection};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -63,7 +63,12 @@ pub fn rgb(c: [u8; 3]) -> Color32 {
 fn colors_key(state: &State) -> (u64, u64, bool, bool, bool) {
     let d = &state.design;
     let defl = &d.service.deflection;
-    let rev = d.rev ^ defl.rev.rotate_left(17) ^ (super::service::deflection_shown(state) as u64).rotate_left(63);
+    let drift = &d.service.drift;
+    let rev = d.rev
+        ^ defl.rev.rotate_left(17)
+        ^ (super::service::deflection_shown(state) as u64).rotate_left(63)
+        ^ drift.rev.rotate_left(29)
+        ^ (super::service::drift_shown(state) as u64).rotate_left(62);
     (rev, state.results_rev, d.display.steel, d.display.concrete, display_active(state))
 }
 
@@ -76,8 +81,42 @@ fn deflection_rgb(c: &MemberDeflection) -> [u8; 3] {
     }
 }
 
+/// Drift utilisation of the columns: each steeply inclined frame takes the
+/// largest utilisation (over cases, steps and directions) of the storey it lies in.
+pub fn drift_frame_ratios(model: &keystone_core::Model, check: &DriftCheck) -> HashMap<FrameId, f64> {
+    // Storeys are repeated per output case and step: keep the worst per level pair.
+    let mut storeys: Vec<(f64, f64, f64)> = Vec::new();
+    for s in &check.storeys {
+        match storeys.iter_mut().find(|t| (t.0 - s.z_bottom).abs() < 1e-9 && (t.1 - s.z_top).abs() < 1e-9) {
+            Some(t) => t.2 = t.2.max(s.ratio),
+            None => storeys.push((s.z_bottom, s.z_top, s.ratio)),
+        }
+    }
+    let mut out = HashMap::new();
+    for id in model.frames.ids() {
+        let (a, b) = model.frame_endpoints(id);
+        let len = keystone_core::distance(a, b);
+        if len <= 0.0 || (b[2] - a[2]).abs() / len < 0.7 {
+            continue;
+        }
+        let (lo, hi) = (a[2].min(b[2]), a[2].max(b[2]));
+        // The storey containing the column's middle.
+        let mid = 0.5 * (lo + hi);
+        if let Some(t) = storeys.iter().find(|t| mid > t.0 && mid < t.1) {
+            out.insert(id, t.2);
+        }
+    }
+    out
+}
+
 fn build_colors(state: &State) -> ColorOverride {
     let mut frames = HashMap::new();
+    if let Some(check) = super::service::drift_check(state).filter(|_| super::service::drift_shown(state)) {
+        for (f, r) in drift_frame_ratios(&state.model, check) {
+            let [r, g, b] = ratio_rgb(r);
+            frames.insert(f, pack_rgba(r, g, b, 255));
+        }
+    }
     if let Some(checks) = super::service::deflections(state).filter(|_| super::service::deflection_shown(state)) {
         for c in checks {
             let [r, g, b] = deflection_rgb(c);
@@ -296,14 +335,35 @@ fn swatch(painter: &egui::Painter, r: Rect, s: &Swatch) {
     }
 }
 
+fn drift_criterion_text(check: &DriftCheck) -> String {
+    use keystone_design::serviceability::DriftCriterion;
+    match check.criterion {
+        DriftCriterion::Wind { limit_divisor } => format!("Wind: drift / H <= 1/{limit_divisor}"),
+        DriftCriterion::Seismic { allowable_ratio, .. } => format!("Seismic: Cd drift / Ie / H <= {allowable_ratio}"),
+    }
+}
+
 /// The legend panel at the top right of the window; returns its rectangle.
 pub fn draw_legend(painter: &egui::Painter, state: &State, rect: Rect, colors: &OverlayColors) -> Option<Rect> {
     let runs: Vec<_> = DesignKind::ALL.into_iter().filter(|k| state.design.shown(*k)).filter_map(|k| valid_run(state, k)).collect();
     let deflection = super::service::deflections(state).filter(|_| super::service::deflection_shown(state));
-    if runs.is_empty() && deflection.is_none() {
+    let drift = super::service::drift_check(state).filter(|_| super::service::drift_shown(state));
+    if runs.is_empty() && deflection.is_none() && drift.is_none() {
         return None;
     }
     let mut lines: Vec<(Option<Swatch>, String, bool)> = Vec::new();
+    if let Some(check) = drift {
+        lines.push((None, "Storey drift / limit".into(), true));
+        lines.push((None, drift_criterion_text(check), false));
+        lines.push((Some(Swatch::Solid(RED)), "> 1.00  over the limit".into(), false));
+        lines.push((Some(Swatch::Ramp(0.9, 1.0)), "0.90 - 1.00".into(), false));
+        lines.push((Some(Swatch::Ramp(0.5, 0.9 - 1e-9)), "0.50 - 0.90".into(), false));
+        lines.push((Some(Swatch::Ramp(0.0, 0.5 - 1e-9)), "0.00 - 0.50".into(), false));
+        lines.push((Some(Swatch::Solid(NOT_DESIGNED)), "Not a column / no storey".into(), false));
+        let over = check.storeys.iter().filter(|s| s.ratio > 1.0).count();
+        lines.push((None, format!("{} storey result(s), {over} over", check.storeys.len()), false));
+        return Some(legend_panel(painter, rect, colors, lines));
+    }
     if let Some(checks) = deflection {
         let p = &state.design.service.deflection.params;
         lines.push((None, "Deflection / limit".into(), true));
@@ -390,6 +450,9 @@ pub fn caption(state: &State) -> Option<String> {
     }
     if super::service::deflection_shown(state) {
         return Some("Deflection ratios".into());
+    }
+    if super::service::drift_shown(state) {
+        return Some("Storey drift ratios".into());
     }
     let parts: Vec<String> = DesignKind::ALL
         .into_iter()

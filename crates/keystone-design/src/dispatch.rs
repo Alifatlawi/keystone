@@ -1,6 +1,6 @@
 //! Runs the steel checks of the design code selected in the settings.
 
-use crate::check::{MemberCheck, check_model};
+use crate::check::MemberCheck;
 use crate::ec3::Ec3MemberCheck;
 use crate::params::{DesignCode, SteelDesignSettings};
 use keystone_core::{Model, ResultSource};
@@ -34,7 +34,8 @@ impl SteelCheckResults {
     }
 }
 
-/// Checks every steel frame with the code in `settings.code`.
+/// Checks every steel frame with the code in `settings.code`. Frames of a
+/// member set are designed together as one member (see [`crate::member_sets`]).
 pub fn check_steel_model(
     model: &Model,
     results: &AnalysisResults,
@@ -42,14 +43,11 @@ pub fn check_steel_model(
     settings: &SteelDesignSettings,
 ) -> SteelCheckResults {
     match settings.code {
-        DesignCode::Aisc360_16 => {
-            SteelCheckResults::Aisc360_16(check_model(model, results, combos, settings))
-        }
-        DesignCode::En1993_1_1 => SteelCheckResults::En1993_1_1(crate::ec3::check_model(
-            model,
-            results,
-            combos,
-            &settings.ec3,
-        )),
+        DesignCode::Aisc360_16 => SteelCheckResults::Aisc360_16(
+            crate::member_sets::check_model_aisc(model, results, combos, settings),
+        ),
+        DesignCode::En1993_1_1 => SteelCheckResults::En1993_1_1(
+            crate::member_sets::check_model_ec3(model, results, combos, &settings.ec3),
+        ),
     }
 }

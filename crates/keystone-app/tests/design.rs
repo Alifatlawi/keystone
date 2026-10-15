@@ -539,6 +539,25 @@ fn serviceability_checks_run_from_the_design_state() {
     design_ui::service::run_drift(&mut s);
     let drift = &s.design.service.drift.results.as_ref().expect("drift results").1;
     assert!(!drift.storeys.is_empty());
+    // Drift colours replace the deflection colours and cover the columns.
+    assert!(design_ui::service::drift_shown(&s) && !design_ui::service::deflection_shown(&s));
+    assert_eq!(
+        design_ui::display::caption(&s).as_deref(),
+        Some("Storey drift ratios")
+    );
+    let ratios = design_ui::display::drift_frame_ratios(&s.model, drift);
+    assert!(
+        ratios.len() >= 8,
+        "columns of the storeys are coloured: {}",
+        ratios.len()
+    );
+    assert!(ratios.values().all(|r| r.is_finite() && *r >= 0.0));
+    assert!(design_ui::display::current_colors(&s).is_some_and(|c| c.frames.len() == ratios.len()));
+    // The inputs went into the design settings (saved with the model).
+    assert!(
+        s.design.settings.service.drift.is_some() && s.design.settings.service.deflection.is_some()
+    );
+    assert!(s.dirty);
 }
 
 #[test]
@@ -564,4 +583,20 @@ fn design_serviceability_windows() {
     h.run_steps(3);
     h.get_by_label("Check storey drift");
     shot(&mut h, "design_17_storey_drift");
+}
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn design_drift_colouring() {
+    let mut h = harness(steel_building());
+    {
+        let s = h.state_mut().state_mut();
+        view_3d(s);
+        analyse(s);
+        design_ui::service::open_drift(s);
+        design_ui::service::run_drift(s);
+        s.design.service.drift.open = false;
+    }
+    h.run_steps(3);
+    shot(&mut h, "design_18_drift_colouring");
 }
