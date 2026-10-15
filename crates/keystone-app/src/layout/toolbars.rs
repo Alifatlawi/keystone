@@ -24,7 +24,7 @@ pub const TOP: &[&[Cmd]] = &[
 pub const STRIP: &[&[Cmd]] = &[
     &[ToolSelect, ToolJoint, ToolFrame, ToolArea],
     &[SelectAll, PreviousSelection, ClearSelection],
-    &[SnapJoints, SnapGrid, SnapEndsMid, SnapIntersections],
+    &[SnapJoints, SnapGrid, SnapEndsMid, SnapIntersections, SnapPerpendicular, SnapOnLine, SnapAreaMid, SnapGuides],
     &[SupportFixed, SupportPinned, SupportRoller, SupportFree],
 ];
 

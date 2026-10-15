@@ -33,6 +33,8 @@ pub struct KeystoneApp {
     /// The navigator panel on the left (View > Navigator).
     pub(crate) history: HistoryWindow,
     pub(crate) view_tools: crate::views_ui::ViewTools,
+    /// Guide lines, work plane and parameters windows.
+    pub(crate) aids: crate::drawing_ui::AidWindows,
     pub(crate) show_explorer: bool,
     pub(crate) show_inspector: bool,
     pending: Option<Pending>,
@@ -60,6 +62,7 @@ impl KeystoneApp {
             navigator: crate::navigator::Navigator::default(),
             history: HistoryWindow::default(),
             view_tools: Default::default(),
+            aids: Default::default(),
             show_explorer: true,
             show_inspector: true,
             pending: None,
@@ -255,6 +258,9 @@ impl KeystoneApp {
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let typing = ctx.egui_wants_keyboard_input();
+        if !typing {
+            crate::drawing::keys(ctx, &mut self.state);
+        }
         self.fly_keys(ctx);
         let flying = self.state.flying;
         for c in shortcut_commands() {
@@ -352,6 +358,7 @@ impl eframe::App for KeystoneApp {
         }
         self.state.gpu = self.gfx.is_some();
         self.state.poll_analysis();
+        crate::widgets::set_parameters(&ctx, &self.state.model.parameters);
         self.shortcuts(&ctx);
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.state.dirty {
@@ -385,6 +392,7 @@ impl eframe::App for KeystoneApp {
             self.request(Pending::Replace(Box::new(m), None));
         }
         self.edit.show(&ctx, &mut self.state);
+        self.aids.show(&ctx, &mut self.state);
         self.tables.show(&ctx, &mut self.state);
         self.history.show(&ctx, &mut self.state);
         let active_window = format!("window {} ({})", self.windows.active + 1, self.windows.title(&self.state, self.windows.active));

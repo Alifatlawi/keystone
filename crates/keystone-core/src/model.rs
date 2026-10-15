@@ -243,6 +243,9 @@ pub struct Model {
     pub combos: Arena<ComboId, Combination>,
     #[serde(default)]
     pub options: AnalysisOptions,
+    /// Named parameters usable in numeric input fields (`span/2 + 0.3`), SI values.
+    #[serde(default)]
+    pub parameters: std::collections::BTreeMap<String, f64>,
 }
 
 impl Default for Model {
@@ -286,6 +289,7 @@ impl Model {
             cases: Arena::new(),
             combos: Arena::new(),
             options: AnalysisOptions::default(),
+            parameters: std::collections::BTreeMap::new(),
         }
     }
 
