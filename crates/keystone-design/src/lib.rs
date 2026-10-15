@@ -27,6 +27,7 @@ pub mod ec3;
 pub mod interaction;
 pub mod params;
 pub mod section;
+pub mod serviceability;
 pub mod strength;
 pub mod trace;
 
