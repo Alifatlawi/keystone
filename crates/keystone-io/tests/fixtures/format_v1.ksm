@@ -588,7 +588,7 @@
       }
     },
     "frames": {
-      "next": 13,
+      "next": 9,
       "items": {
         "1": {
           "name": "1",
@@ -713,7 +713,7 @@
         "5": {
           "name": "5",
           "joint_i": 2,
-          "joint_j": 10,
+          "joint_j": 6,
           "section": 2,
           "angle": 0.0,
           "releases": {
@@ -743,7 +743,7 @@
         "6": {
           "name": "6",
           "joint_i": 4,
-          "joint_j": 12,
+          "joint_j": 8,
           "section": 2,
           "angle": 0.0,
           "releases": {
@@ -773,127 +773,7 @@
         "7": {
           "name": "7",
           "joint_i": 2,
-          "joint_j": 9,
-          "section": 2,
-          "angle": 0.0,
-          "releases": {
-            "i": [
-              false,
-              false,
-              false,
-              false,
-              false,
-              false
-            ],
-            "j": [
-              false,
-              false,
-              false,
-              false,
-              false,
-              false
-            ]
-          },
-          "offsets": {
-            "i": 0.0,
-            "j": 0.0,
-            "rigid_factor": 1.0
-          }
-        },
-        "8": {
-          "name": "8",
-          "joint_i": 6,
-          "joint_j": 13,
-          "section": 2,
-          "angle": 0.0,
-          "releases": {
-            "i": [
-              false,
-              false,
-              false,
-              false,
-              false,
-              false
-            ],
-            "j": [
-              false,
-              false,
-              false,
-              false,
-              false,
-              false
-            ]
-          },
-          "offsets": {
-            "i": 0.0,
-            "j": 0.0,
-            "rigid_factor": 1.0
-          }
-        },
-        "9": {
-          "name": "9",
-          "joint_i": 9,
           "joint_j": 4,
-          "section": 2,
-          "angle": 0.0,
-          "releases": {
-            "i": [
-              false,
-              false,
-              false,
-              false,
-              false,
-              false
-            ],
-            "j": [
-              false,
-              false,
-              false,
-              false,
-              false,
-              false
-            ]
-          },
-          "offsets": {
-            "i": 0.0,
-            "j": 0.0,
-            "rigid_factor": 1.0
-          }
-        },
-        "10": {
-          "name": "10",
-          "joint_i": 10,
-          "joint_j": 6,
-          "section": 2,
-          "angle": 0.0,
-          "releases": {
-            "i": [
-              false,
-              false,
-              false,
-              false,
-              false,
-              false
-            ],
-            "j": [
-              false,
-              false,
-              false,
-              false,
-              false,
-              false
-            ]
-          },
-          "offsets": {
-            "i": 0.0,
-            "j": 0.0,
-            "rigid_factor": 1.0
-          }
-        },
-        "11": {
-          "name": "11",
-          "joint_i": 12,
-          "joint_j": 8,
           "section": 2,
           "angle": 0.0,
           "releases": {
@@ -1316,7 +1196,8 @@
           }
         ]
       },
-      "output_stations": 11
+      "output_stations": 11,
+      "auto_mesh_frames": true
     }
   }
 }

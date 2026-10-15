@@ -1,15 +1,21 @@
-//! The model file format must not change when the in-memory containers do.
+//! The model file format must stay stable.
 //!
-//! `fixtures/format_v1.ksm` was written by the implementation that stored
-//! arenas in `BTreeMap`s and loads in `Vec`s. Reading it and writing it back
-//! must reproduce it byte for byte, and building the same model from scratch
-//! must serialise to the same text.
+//! `fixtures/format_v1.ksm` is the reference for the current format: building
+//! the fixture model must serialise to it byte for byte, and reading and
+//! writing it must reproduce it. After an intentional format change (e.g. a new
+//! option with a serde default) re-record it with
+//! `KEYSTONE_BLESS=1 cargo test -p keystone-io --test file_format` and review the diff.
+//!
+//! `fixtures/format_v1_legacy.ksm` was written before analysis-time frame
+//! meshing (beams were split by area division, no `auto_mesh_frames` option).
+//! Files like it must keep loading, with new options taking their defaults.
 
 use keystone_core::templates::slab_building;
 use keystone_core::*;
 use std::collections::BTreeSet;
 
-const FIXTURE: &str = include_str!("fixtures/format_v1.ksm");
+const FIXTURE_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/format_v1.ksm");
+const LEGACY: &str = include_str!("fixtures/format_v1_legacy.ksm");
 
 /// A small model touching every container: arenas with gaps left by
 /// deletions, and every kind of load list.
@@ -48,8 +54,24 @@ fn fixture_model() -> Model {
 #[test]
 fn file_format_is_unchanged() {
     let written = keystone_io::to_string(&fixture_model()).unwrap();
-    assert_eq!(written, FIXTURE, "a freshly built model no longer serialises to the reference file");
-    let read = keystone_io::from_str(FIXTURE).unwrap();
+    if std::env::var_os("KEYSTONE_BLESS").is_some() {
+        std::fs::write(FIXTURE_PATH, &written).unwrap();
+    }
+    let fixture = std::fs::read_to_string(FIXTURE_PATH).unwrap();
+    assert_eq!(written, fixture, "a freshly built model no longer serialises to the reference file");
+    let read = keystone_io::from_str(&fixture).unwrap();
     assert_eq!(read, fixture_model());
-    assert_eq!(keystone_io::to_string(&read).unwrap(), FIXTURE, "reading and writing changed the reference file");
+    assert_eq!(keystone_io::to_string(&read).unwrap(), fixture, "reading and writing changed the reference file");
+}
+
+#[test]
+fn legacy_files_still_load() {
+    let model = keystone_io::from_str(LEGACY).expect("a file from the previous format version must load");
+    assert!(model.options.auto_mesh_frames, "new options take their defaults");
+    assert!(!model.frames.is_empty() && !model.areas.is_empty());
+    // Old files store beams already split at slab mesh lines; they still analyse.
+    keystone_solver::analyze(&model).expect("legacy model analyses");
+    // Reading and writing a legacy file only adds the new defaulted options.
+    let rewritten = keystone_io::from_str(&keystone_io::to_string(&model).unwrap()).unwrap();
+    assert_eq!(rewritten, model);
 }
