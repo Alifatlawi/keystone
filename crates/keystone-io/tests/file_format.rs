@@ -74,6 +74,31 @@ fn fixture_design(m: &Model) -> keystone_design::DesignSettings {
         ConcreteDesignParams { column_layout: Some(ColumnLayout::Rectangular { bars_along_3: 3, bars_along_2: 4 }), ..Default::default() },
     );
     d.steel_combos = Some(m.combos.ids().take(1).map(ResultSource::Combo).collect());
+    d.service.deflection = Some(keystone_design::service_settings::DeflectionInputs {
+        live_divisor: 480.0,
+        sources: m
+            .combos
+            .ids()
+            .take(1)
+            .map(|c| {
+                (
+                    ResultSource::Combo(c),
+                    Some(keystone_design::serviceability::DeflectionKind::Total),
+                )
+            })
+            .collect(),
+        ..Default::default()
+    });
+    d.service.drift = Some(keystone_design::service_settings::DriftInputs {
+        seismic: true,
+        sources: m
+            .combos
+            .ids()
+            .take(1)
+            .map(|c| (ResultSource::Combo(c), true))
+            .collect(),
+        ..Default::default()
+    });
     d
 }
 

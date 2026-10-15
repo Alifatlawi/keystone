@@ -13,6 +13,7 @@ path = "src/main.rs"
 keystone-core.workspace = true
 keystone-solver.workspace = true
 keystone-io.workspace = true
+keystone-design.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 
