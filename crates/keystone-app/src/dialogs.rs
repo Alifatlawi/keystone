@@ -2505,3 +2505,69 @@ impl TimeHistoryPlot {
         self.open = open;
     }
 }
+
+// ---- Opening a define window at an item (navigator "Edit…") ------------------------------------
+
+/// A named item edited in one of the define windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefineItem {
+    Material(MaterialId),
+    Section(SectionId),
+    ShellSection(ShellSectionId),
+    Diaphragm(DiaphragmId),
+    Pattern(PatternId),
+    Case(CaseId),
+    Combo(ComboId),
+    Spectrum(SpectrumId),
+    TimeFunction(TimeFunctionId),
+}
+
+impl Dialogs {
+    /// Opens the define window of `item` with the item selected (the list
+    /// windows of diaphragms and patterns show every item at once).
+    pub fn edit_item(&mut self, state: &State, item: DefineItem) {
+        let m = &state.model;
+        match item {
+            DefineItem::Material(id) => {
+                let d = &mut self.materials;
+                d.open = true;
+                d.selected = Some(id);
+                d.draft = m.materials.get(id).cloned();
+            }
+            DefineItem::Section(id) => {
+                let d = &mut self.sections;
+                d.open = true;
+                d.selected = Some(id);
+                d.draft = m.sections.get(id).cloned();
+            }
+            DefineItem::ShellSection(id) => {
+                let d = &mut self.shell_sections;
+                d.open = true;
+                d.selected = Some(id);
+                d.draft = m.shell_sections.get(id).cloned();
+            }
+            DefineItem::Diaphragm(_) => self.diaphragms.open(),
+            DefineItem::Pattern(_) => self.patterns.open(),
+            DefineItem::Case(id) => {
+                let d = &mut self.cases;
+                d.open = true;
+                d.selected = Some(id);
+                d.draft = m.cases.get(id).cloned();
+            }
+            DefineItem::Combo(id) => {
+                let d = &mut self.combos;
+                d.open = true;
+                d.selected = Some(id);
+                d.draft = m.combos.get(id).cloned();
+            }
+            DefineItem::Spectrum(id) => {
+                self.spectra.open = true;
+                self.spectra.select(state, Some(id).filter(|&i| m.spectra.contains(i)));
+            }
+            DefineItem::TimeFunction(id) => {
+                self.time_functions.open = true;
+                self.time_functions.select(state, Some(id).filter(|&i| m.time_functions.contains(i)));
+            }
+        }
+    }
+}

@@ -2,11 +2,12 @@
 
 use crate::dialogs::Dialogs;
 use crate::edit_dialogs::EditDialogs;
+use crate::history_window::HistoryWindow;
 use crate::layout::commands::shortcut_commands;
 use crate::layout::info_popup::{self, InfoPopup};
 use crate::layout::windows::Windows;
 use crate::layout::{menus, status_bar, toolbars};
-use crate::panels::{self, Inspector};
+use crate::panels::Inspector;
 use crate::render::{Gfx, GfxStats};
 use crate::state::*;
 use crate::table_editor::TableEditor;
@@ -30,6 +31,12 @@ pub struct KeystoneApp {
     pub(crate) tables: TablesView,
     pub(crate) table_editor: TableEditor,
     pub(crate) info: InfoPopup,
+    pub(crate) navigator: crate::navigator::Navigator,
+    /// The navigator panel on the left (View > Navigator).
+    pub(crate) history: HistoryWindow,
+    pub(crate) view_tools: crate::views_ui::ViewTools,
+    /// Guide lines, work plane and parameters windows.
+    pub(crate) aids: crate::drawing_ui::AidWindows,
     pub(crate) show_explorer: bool,
     pub(crate) show_inspector: bool,
     pending: Option<Pending>,
@@ -55,6 +62,10 @@ impl KeystoneApp {
             tables: TablesView::default(),
             table_editor: TableEditor::default(),
             info: InfoPopup::default(),
+            navigator: crate::navigator::Navigator::default(),
+            history: HistoryWindow::default(),
+            view_tools: Default::default(),
+            aids: Default::default(),
             show_explorer: true,
             show_inspector: true,
             pending: None,
@@ -116,6 +127,15 @@ impl KeystoneApp {
         self.info.target
     }
 
+    /// The navigator panel (data tree, display, views and results).
+    pub fn navigator(&self) -> &crate::navigator::Navigator {
+        &self.navigator
+    }
+
+    pub fn navigator_mut(&mut self) -> &mut crate::navigator::Navigator {
+        &mut self.navigator
+    }
+
     /// True while the empty-space context menu is open.
     pub fn context_menu_open(&self) -> bool {
         self.info.menu.is_some()
@@ -173,16 +193,6 @@ impl KeystoneApp {
                 false
             }
         }
-    }
-
-    pub(crate) fn check_model(&mut self) {
-        let issues = self.state.model.validate();
-        self.state.messages = if issues.is_empty() {
-            vec!["No problems found.".into()]
-        } else {
-            issues.iter().map(|i| format!("{:?}: {}", i.severity, i.message)).collect()
-        };
-        self.state.show_messages = true;
     }
 
     pub(crate) fn model_statistics(&mut self) {
@@ -260,6 +270,9 @@ impl KeystoneApp {
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let typing = ctx.egui_wants_keyboard_input();
+        if !typing {
+            crate::drawing::keys(ctx, &mut self.state);
+        }
         self.fly_keys(ctx);
         let flying = self.state.flying;
         for c in shortcut_commands() {
@@ -357,6 +370,7 @@ impl eframe::App for KeystoneApp {
         }
         self.state.gpu = self.gfx.is_some();
         self.state.poll_analysis();
+        crate::widgets::set_parameters(&ctx, &self.state.model.parameters);
         self.table_editor.take_escape(&ctx);
         self.shortcuts(&ctx);
 
@@ -374,10 +388,10 @@ impl eframe::App for KeystoneApp {
         crate::util::set_workspace(&ctx, ui.available_rect_before_wrap());
         egui::Panel::left("tool_strip").resizable(false).exact_size(36.0).show(ui, |ui| toolbars::strip(ui, self));
         if self.show_explorer {
-            egui::Panel::left("explorer").default_size(240.0).show(ui, |ui| panels::explorer(ui, &mut self.state));
+            egui::Panel::left("navigator").default_size(240.0).min_size(200.0).show(ui, |ui| crate::navigator::show(ui, self));
         }
         if self.show_inspector {
-            egui::Panel::right("inspector").default_size(310.0).show(ui, |ui| panels::inspector(ui, &mut self.state, &mut self.inspector));
+            egui::Panel::right("inspector").default_size(310.0).show(ui, |ui| crate::properties::panel(ui, &mut self.state, &mut self.inspector));
         }
         // Docked under the model windows, between the side panels.
         self.table_editor.show(ui, &mut self.state);
@@ -393,9 +407,14 @@ impl eframe::App for KeystoneApp {
             self.request(Pending::Replace(Box::new(m), None));
         }
         self.edit.show(&ctx, &mut self.state);
+        self.aids.show(&ctx, &mut self.state);
         self.tables.show(&ctx, &mut self.state);
+        self.history.show(&ctx, &mut self.state);
+        let active_window = format!("window {} ({})", self.windows.active + 1, self.windows.title(&self.state, self.windows.active));
+        self.view_tools.show(&ctx, &mut self.state, &active_window);
         self.info.show(&ctx, &mut self.state);
         info_popup::context_menu(&ctx, self);
+        crate::issues_view::show(&ctx, &mut self.state);
         self.confirm_window(&ctx);
 
         if let Some(gfx) = &mut self.gfx {

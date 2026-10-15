@@ -4,14 +4,15 @@ use crate::camera::Camera;
 use eframe::egui;
 use keystone_core::*;
 use keystone_solver::{AnalysisError, AnalysisResults};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
-const UNDO_LIMIT: usize = 200;
+/// Default number of undo steps kept (see [`State::history_limit`]).
+pub const DEFAULT_HISTORY_LIMIT: usize = 1000;
 
 static REVISION: AtomicU64 = AtomicU64::new(1);
 
@@ -65,13 +66,21 @@ pub struct SnapOptions {
     pub grid: bool,
     /// Frame end points and midpoints.
     pub ends_mid: bool,
-    /// Crossings of frames with each other.
+    /// Crossings of frames with each other and with grid lines.
     pub intersections: bool,
+    /// Foot of the perpendicular from the previous point onto a frame.
+    pub perpendicular: bool,
+    /// Nearest point on a frame.
+    pub on_line: bool,
+    /// Midpoints of area edges.
+    pub area_mid: bool,
+    /// Guide lines: points on them and their crossings.
+    pub guides: bool,
 }
 
 impl Default for SnapOptions {
     fn default() -> Self {
-        Self { joints: true, grid: true, ends_mid: false, intersections: false }
+        Self { joints: true, grid: true, ends_mid: true, intersections: true, perpendicular: true, on_line: false, area_mid: false, guides: true }
     }
 }
 
@@ -193,6 +202,26 @@ pub struct DisplayOptions {
     pub animate: bool,
     pub fill_diagrams: bool,
     pub show_values: bool,
+    /// Frames are drawn.
+    pub show_frames: bool,
+    /// Areas are drawn.
+    pub show_areas: bool,
+    /// Support symbols are drawn.
+    pub show_supports: bool,
+    /// How frames and areas are coloured.
+    pub color_mode: ColorMode,
+}
+
+/// How frames and areas are coloured in the model windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ColorMode {
+    /// One colour per frame section and per shell section.
+    #[default]
+    Section,
+    /// One colour per material.
+    Material,
+    /// Columns, beams, braces, slabs and walls.
+    ObjectType,
 }
 
 impl Default for DisplayOptions {
@@ -208,8 +237,31 @@ impl Default for DisplayOptions {
             animate: true,
             fill_diagrams: true,
             show_values: true,
+            show_frames: true,
+            show_areas: true,
+            show_supports: true,
+            color_mode: ColorMode::Section,
         }
     }
+}
+
+/// One state of the model in the undo history.
+struct Snapshot {
+    /// The change that led to this state.
+    description: String,
+    /// The model after the change. Arenas and load lists are persistent, so
+    /// snapshots share all unchanged parts with each other and the live model.
+    model: Model,
+}
+
+/// The undo history as the History window shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryInfo<'a> {
+    /// Every reachable state, oldest first; `descriptions[0]` is the oldest
+    /// state still kept (the opened or new model until the limit drops it).
+    pub descriptions: Vec<&'a str>,
+    /// Index of the state the model is in now.
+    pub current: usize,
 }
 
 pub struct AnalysisJob {
@@ -221,8 +273,13 @@ pub struct State {
     pub model: Model,
     pub path: Option<PathBuf>,
     pub dirty: bool,
-    undo: Vec<Model>,
-    redo: Vec<Model>,
+    /// Undo history: states before `position` can be undone to, states after
+    /// it redone. Never empty.
+    history: VecDeque<Snapshot>,
+    position: usize,
+    /// Maximum number of undo steps kept; older ones are dropped
+    /// (`usize::MAX` keeps everything).
+    pub history_limit: usize,
     pub selection: Selection,
     pub tool: Tool,
     pub camera: Camera,
@@ -262,6 +319,15 @@ pub struct State {
     pub fly_speed: f64,
     /// The selection before the last change (Select > Previous selection).
     pub previous_selection: Selection,
+    /// Objects hidden in the active window (partial view; see `views`).
+    pub visibility: crate::views::Visibility,
+    /// Clip planes and section box of the active window.
+    pub clip: crate::views::ClipState,
+    /// Named views of this model (View > Save view). Kept for the session of
+    /// the model: cleared on New/Open and not written to the model file.
+    pub saved_views: Vec<crate::views::SavedView>,
+    /// Work plane, guide lines and drawing input (not saved in the model file).
+    pub aids: crate::drawing::DrawingAids,
 }
 
 impl State {
@@ -269,11 +335,12 @@ impl State {
         let active_section = model.sections.first_id();
         let active_shell_section = model.shell_sections.first_id();
         Self {
-            model,
+            model: model.clone(),
             path: None,
             dirty: false,
-            undo: Vec::new(),
-            redo: Vec::new(),
+            history: VecDeque::from([Snapshot { description: "Initial model".into(), model }]),
+            position: 0,
+            history_limit: DEFAULT_HISTORY_LIMIT,
             selection: Selection::default(),
             tool: Tool::Select,
             camera: Camera::default(),
@@ -302,6 +369,10 @@ impl State {
             flying: false,
             fly_speed: 0.0,
             previous_selection: Selection::default(),
+            visibility: Default::default(),
+            clip: Default::default(),
+            saved_views: Vec::new(),
+            aids: Default::default(),
         }
     }
 
@@ -321,27 +392,41 @@ impl State {
     /// Replaces the whole model (new / open), resetting history and results.
     pub fn replace_model(&mut self, model: Model, path: Option<PathBuf>) {
         let units = self.model.display_units;
-        let keep = (self.display_mode, self.gpu, self.snap, self.background);
+        let keep = (self.display_mode, self.gpu, self.snap, self.background, self.history_limit);
         *self = Self::new(model);
-        (self.display_mode, self.gpu, self.snap, self.background) = keep;
+        (self.display_mode, self.gpu, self.snap, self.background, self.history_limit) = keep;
         if self.path.is_none() && path.is_none() {
             self.model.display_units = units;
         }
+        self.history[0].description = match path.as_ref().and_then(|p| p.file_name()) {
+            Some(name) => format!("Opened {}", name.to_string_lossy()),
+            None => "New model".into(),
+        };
         self.path = path;
     }
 
     /// Applies an undoable edit. Any edit invalidates analysis results.
+    ///
+    /// Snapshots are cheap: the model's arenas and load lists are persistent,
+    /// so cloning shares them and an edit copies only what it touches. An edit
+    /// that changes nothing adds no undo step; the comparison skips every part
+    /// still shared with the snapshot, so it costs about as much as the edit.
     pub fn edit(&mut self, description: &str, f: impl FnOnce(&mut Model)) {
         let before = self.model.clone();
         f(&mut self.model);
         if self.model == before {
             return;
         }
-        self.undo.push(before);
-        if self.undo.len() > UNDO_LIMIT {
-            self.undo.remove(0);
+        // `before` also holds changes made outside `edit` (display units), so
+        // undoing returns to exactly what was on screen.
+        self.history[self.position].model = before;
+        self.history.truncate(self.position + 1);
+        self.history.push_back(Snapshot { description: description.to_string(), model: self.model.clone() });
+        self.position += 1;
+        while self.history.len() - 1 > self.history_limit.max(1) {
+            self.history.pop_front();
+            self.position -= 1;
         }
-        self.redo.clear();
         self.after_change(description);
     }
 
@@ -364,25 +449,59 @@ impl State {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        self.position > 0
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        self.position + 1 < self.history.len()
     }
 
     pub fn undo(&mut self) {
-        if let Some(prev) = self.undo.pop() {
-            self.redo.push(std::mem::replace(&mut self.model, prev));
-            self.after_change("Undo");
+        if self.can_undo() {
+            self.jump_to(self.position - 1);
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(next) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.model, next));
-            self.after_change("Redo");
+        if self.can_redo() {
+            self.jump_to(self.position + 1);
         }
+    }
+
+    /// The undo history: one description per state and the current position.
+    pub fn history(&self) -> HistoryInfo<'_> {
+        HistoryInfo {
+            descriptions: self.history.iter().map(|s| s.description.as_str()).collect(),
+            current: self.position,
+        }
+    }
+
+    /// Undoes or redoes as many steps as needed to reach history state `index`
+    /// (an index into [`HistoryInfo::descriptions`]). Display units stay as
+    /// they are, as with a single undo.
+    pub fn jump_to(&mut self, index: usize) {
+        if index == self.position || index >= self.history.len() {
+            return;
+        }
+        let units = self.model.display_units;
+        let target = self.history[index].model.clone();
+        self.history[self.position].model = std::mem::replace(&mut self.model, target);
+        self.model.display_units = units;
+        let from = std::mem::replace(&mut self.position, index);
+        let status = if index < from {
+            let what = &self.history[from].description;
+            match from - index {
+                1 => format!("Undo: {what}"),
+                n => format!("Undid {n} steps"),
+            }
+        } else {
+            let what = &self.history[index].description;
+            match index - from {
+                1 => format!("Redo: {what}"),
+                n => format!("Redid {n} steps"),
+            }
+        };
+        self.after_change(&status);
     }
 
     /// Changes display units without touching undo history or results.
@@ -515,5 +634,82 @@ impl State {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| self.model.title.clone());
         format!("Keystone — {name}{}", if self.dirty { " •" } else { "" })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use keystone_core::templates;
+
+    fn moved(s: &mut State, dx: f64) {
+        let j = s.model.joints.first_id().unwrap();
+        s.edit(&format!("Moved by {dx}"), |m| m.joints[j].position[0] += dx);
+    }
+
+    fn x(s: &State) -> f64 {
+        s.model.joints.values().next().unwrap().position[0]
+    }
+
+    #[test]
+    fn edits_that_change_nothing_add_no_step() {
+        let mut s = State::new(templates::portal_frame_2d(1, 6.0, 1, 3.0));
+        s.edit("Nothing", |_| {});
+        s.edit("Same value", |m| {
+            let j = m.joints.first_id().unwrap();
+            let name = m.joints[j].name.clone();
+            m.joints[j].name = name;
+        });
+        s.edit("Kept every load", |m| m.frame_loads.retain(|_| true));
+        assert!(!s.can_undo());
+        assert_eq!(s.history().descriptions, ["Initial model"]);
+        moved(&mut s, 1.0);
+        assert!(s.can_undo());
+    }
+
+    #[test]
+    fn undo_redo_and_jumps() {
+        let mut s = State::new(templates::portal_frame_2d(1, 6.0, 1, 3.0));
+        let x0 = x(&s);
+        for k in 1..=5 {
+            moved(&mut s, k as f64);
+        }
+        let h = s.history();
+        assert_eq!(h.descriptions.len(), 6);
+        assert_eq!((h.current, h.descriptions[5]), (5, "Moved by 5"));
+        s.undo();
+        assert_eq!(x(&s), x0 + 10.0);
+        s.jump_to(1);
+        assert_eq!((s.history().current, x(&s)), (1, x0 + 1.0));
+        assert!(s.status.contains("Undid 3 steps"));
+        s.jump_to(5);
+        assert_eq!(x(&s), x0 + 15.0);
+        assert!(!s.can_redo());
+        s.jump_to(0);
+        assert_eq!(x(&s), x0);
+        s.redo();
+        assert_eq!(x(&s), x0 + 1.0);
+        // A new edit drops the steps that could be redone.
+        moved(&mut s, 100.0);
+        let h = s.history();
+        assert_eq!(h.descriptions, ["Initial model", "Moved by 1", "Moved by 100"]);
+        assert_eq!(h.current, 2);
+        assert!(!s.can_redo());
+    }
+
+    #[test]
+    fn history_is_capped_and_keeps_display_units() {
+        let mut s = State::new(templates::portal_frame_2d(1, 6.0, 1, 3.0));
+        s.history_limit = 3;
+        for k in 1..=10 {
+            moved(&mut s, k as f64);
+        }
+        let h = s.history();
+        assert_eq!(h.descriptions, ["Moved by 7", "Moved by 8", "Moved by 9", "Moved by 10"]);
+        assert_eq!(h.current, 3);
+        s.set_units(UnitSystem::N_MM_C);
+        s.jump_to(0);
+        assert_eq!(s.units(), UnitSystem::N_MM_C);
+        assert!(!s.can_undo());
     }
 }

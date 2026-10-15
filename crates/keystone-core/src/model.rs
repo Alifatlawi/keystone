@@ -3,6 +3,7 @@
 use crate::ids::*;
 use crate::loads::*;
 use crate::material::Material;
+use crate::pvec::PVec;
 use crate::section::FrameSection;
 use crate::shell::{Area, AreaLoad, Diaphragm, ShellSection};
 use crate::spectrum::SpectrumFunction;
@@ -177,11 +178,27 @@ pub struct AnalysisOptions {
     pub mass_source: MassSource,
     /// Minimum number of output stations per frame (including both ends).
     pub output_stations: usize,
+    /// Split frame objects internally, at analysis time only, at joints that lie
+    /// on them and are used by other elements, supports or loads (for example
+    /// slab mesh joints along an edge beam), so the member is connected there.
+    /// The model keeps one object per member and results are reported per object.
+    #[serde(default = "default_true")]
+    pub auto_mesh_frames: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AnalysisOptions {
     fn default() -> Self {
-        Self { active_dofs: [true; 6], p_delta: None, mass_source: MassSource::default(), output_stations: 11 }
+        Self {
+            active_dofs: [true; 6],
+            p_delta: None,
+            mass_source: MassSource::default(),
+            output_stations: 11,
+            auto_mesh_frames: true,
+        }
     }
 }
 
@@ -215,17 +232,20 @@ pub struct Model {
     #[serde(default)]
     pub time_functions: Arena<TimeFunctionId, TimeFunction>,
     #[serde(default)]
-    pub joint_loads: Vec<JointLoad>,
+    pub joint_loads: PVec<JointLoad>,
     #[serde(default)]
-    pub joint_displacements: Vec<JointDisplacement>,
+    pub joint_displacements: PVec<JointDisplacement>,
     #[serde(default)]
-    pub frame_loads: Vec<FrameLoad>,
+    pub frame_loads: PVec<FrameLoad>,
     #[serde(default)]
-    pub area_loads: Vec<AreaLoad>,
+    pub area_loads: PVec<AreaLoad>,
     pub cases: Arena<CaseId, LoadCase>,
     pub combos: Arena<ComboId, Combination>,
     #[serde(default)]
     pub options: AnalysisOptions,
+    /// Named parameters usable in numeric input fields (`span/2 + 0.3`), SI values.
+    #[serde(default)]
+    pub parameters: std::collections::BTreeMap<String, f64>,
 }
 
 impl Default for Model {
@@ -262,13 +282,14 @@ impl Model {
             patterns: Arena::new(),
             spectra: Arena::new(),
             time_functions: Arena::new(),
-            joint_loads: Vec::new(),
-            joint_displacements: Vec::new(),
-            frame_loads: Vec::new(),
-            area_loads: Vec::new(),
+            joint_loads: PVec::new(),
+            joint_displacements: PVec::new(),
+            frame_loads: PVec::new(),
+            area_loads: PVec::new(),
             cases: Arena::new(),
             combos: Arena::new(),
             options: AnalysisOptions::default(),
+            parameters: std::collections::BTreeMap::new(),
         }
     }
 

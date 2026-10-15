@@ -280,8 +280,9 @@ fn rigid_diaphragm_ties_columns() {
 
 #[test]
 fn divided_slab_on_edge_beams_stays_connected() {
-    // One slab area on four edge beams, divided 6 × 6: the beams must be split so
-    // the slab load reaches the columns through them.
+    // One slab area on four edge beams, divided 6 × 6: the beams stay whole and
+    // the analysis connects them to the slab's edge joints, so the slab load
+    // reaches the columns through them.
     let mut m = Model::new("slab");
     let mat = m.materials.insert(Material::concrete("C", 30e6));
     let beam = m.sections.insert(FrameSection::new("B", mat, SectionShape::Rectangle { depth: 0.6, width: 0.3 }));
@@ -300,8 +301,9 @@ fn divided_slab_on_edge_beams_stays_connected() {
     m.add_area_load(pat, a, AreaLoadKind::Uniform { direction: LoadDirection::Gravity, value: 5.0e3 });
     mesh::divide_area(&mut m, a, 6, 6);
     assert_eq!(m.areas.len(), 36);
-    assert_eq!(m.frames.len(), 4 * 6 + 4);
+    assert_eq!(m.frames.len(), 4 + 4);
     let r = analyze(&m).unwrap();
     let s = static_result(&r, case);
     assert_close(s.base_reaction[2], 5.0e3 * 30.0, 1e-9, "slab load reaches the supports");
+    assert_eq!(r.stats.frame_elements, 4 * 6 + 4);
 }

@@ -1,0 +1,1204 @@
+{
+  "format": "keystone-model",
+  "version": 1,
+  "model": {
+    "title": "Slab building",
+    "display_units": {
+      "force": "KN",
+      "length": "M",
+      "temperature": "C"
+    },
+    "grid": {
+      "x": [
+        0.0,
+        6.0
+      ],
+      "y": [
+        0.0,
+        5.0
+      ],
+      "z": [
+        0.0,
+        3.0
+      ]
+    },
+    "materials": {
+      "next": 3,
+      "items": {
+        "1": {
+          "name": "STEEL",
+          "kind": "Steel",
+          "e": 200000000000.0,
+          "nu": 0.3,
+          "alpha": 0.0000117,
+          "unit_weight": 76982.2025,
+          "unit_mass": 7850.0,
+          "fy": 345000000.0,
+          "fu": 450000000.0,
+          "fc": 0.0
+        },
+        "2": {
+          "name": "CONC",
+          "kind": "Concrete",
+          "e": 24870062324.007156,
+          "nu": 0.2,
+          "alpha": 0.00001,
+          "unit_weight": 23535.96,
+          "unit_mass": 2400.0,
+          "fy": 0.0,
+          "fu": 0.0,
+          "fc": 28000000.0
+        }
+      }
+    },
+    "sections": {
+      "next": 4,
+      "items": {
+        "1": {
+          "name": "COL",
+          "material": 1,
+          "shape": {
+            "ISection": {
+              "depth": 0.3,
+              "flange_width": 0.3,
+              "flange_thickness": 0.019,
+              "web_thickness": 0.011
+            }
+          },
+          "modifiers": {
+            "area": 1.0,
+            "as2": 1.0,
+            "as3": 1.0,
+            "torsion": 1.0,
+            "i22": 1.0,
+            "i33": 1.0,
+            "mass": 1.0,
+            "weight": 1.0
+          }
+        },
+        "2": {
+          "name": "BEAM",
+          "material": 1,
+          "shape": {
+            "ISection": {
+              "depth": 0.4,
+              "flange_width": 0.18,
+              "flange_thickness": 0.0135,
+              "web_thickness": 0.0086
+            }
+          },
+          "modifiers": {
+            "area": 1.0,
+            "as2": 1.0,
+            "as3": 1.0,
+            "torsion": 1.0,
+            "i22": 1.0,
+            "i33": 1.0,
+            "mass": 1.0,
+            "weight": 1.0
+          }
+        },
+        "3": {
+          "name": "PIPE",
+          "material": 1,
+          "shape": {
+            "Pipe": {
+              "diameter": 0.114,
+              "thickness": 0.006
+            }
+          },
+          "modifiers": {
+            "area": 1.0,
+            "as2": 1.0,
+            "as3": 1.0,
+            "torsion": 1.0,
+            "i22": 1.0,
+            "i33": 1.0,
+            "mass": 1.0,
+            "weight": 1.0
+          }
+        }
+      }
+    },
+    "joints": {
+      "next": 16,
+      "items": {
+        "1": {
+          "name": "1",
+          "position": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "restraint": [
+            true,
+            true,
+            true,
+            true,
+            true,
+            true
+          ],
+          "spring": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mass": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diaphragm": null
+        },
+        "2": {
+          "name": "2",
+          "position": [
+            0.0,
+            0.0,
+            3.0
+          ],
+          "restraint": [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "spring": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mass": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diaphragm": 1
+        },
+        "3": {
+          "name": "3",
+          "position": [
+            0.0,
+            5.0,
+            0.0
+          ],
+          "restraint": [
+            true,
+            true,
+            true,
+            true,
+            true,
+            true
+          ],
+          "spring": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mass": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diaphragm": null
+        },
+        "4": {
+          "name": "4",
+          "position": [
+            0.0,
+            5.0,
+            3.0
+          ],
+          "restraint": [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "spring": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mass": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diaphragm": 1
+        },
+        "5": {
+          "name": "5",
+          "position": [
+            6.0,
+            0.0,
+            0.0
+          ],
+          "restraint": [
+            true,
+            true,
+            true,
+            true,
+            true,
+            true
+          ],
+          "spring": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mass": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diaphragm": null
+        },
+        "6": {
+          "name": "6",
+          "position": [
+            6.0,
+            0.0,
+            3.0
+          ],
+          "restraint": [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "spring": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mass": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diaphragm": 1
+        },
+        "7": {
+          "name": "7",
+          "position": [
+            6.0,
+            5.0,
+            0.0
+          ],
+          "restraint": [
+            true,
+            true,
+            true,
+            true,
+            true,
+            true
+          ],
+          "spring": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mass": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diaphragm": null
+        },
+        "8": {
+          "name": "8",
+          "position": [
+            6.0,
+            5.0,
+            3.0
+          ],
+          "restraint": [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "spring": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mass": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diaphragm": 1
+        },
+        "9": {
+          "name": "9",
+          "position": [
+            0.0,
+            2.5,
+            3.0
+          ],
+          "restraint": [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "spring": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mass": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diaphragm": 1
+        },
+        "10": {
+          "name": "10",
+          "position": [
+            3.0,
+            0.0,
+            3.0
+          ],
+          "restraint": [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "spring": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mass": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diaphragm": 1
+        },
+        "11": {
+          "name": "11",
+          "position": [
+            3.0,
+            2.5,
+            3.0
+          ],
+          "restraint": [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "spring": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mass": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diaphragm": 1
+        },
+        "12": {
+          "name": "12",
+          "position": [
+            3.0,
+            5.0,
+            3.0
+          ],
+          "restraint": [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "spring": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mass": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diaphragm": 1
+        },
+        "13": {
+          "name": "13",
+          "position": [
+            6.0,
+            2.5,
+            3.0
+          ],
+          "restraint": [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "spring": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mass": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diaphragm": 1
+        },
+        "15": {
+          "name": "15",
+          "position": [
+            11.0,
+            10.0,
+            10.0
+          ],
+          "restraint": [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ],
+          "spring": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mass": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "diaphragm": null
+        }
+      }
+    },
+    "frames": {
+      "next": 9,
+      "items": {
+        "1": {
+          "name": "1",
+          "joint_i": 1,
+          "joint_j": 2,
+          "section": 1,
+          "angle": 0.0,
+          "releases": {
+            "i": [
+              false,
+              false,
+              false,
+              false,
+              false,
+              false
+            ],
+            "j": [
+              false,
+              false,
+              false,
+              false,
+              false,
+              false
+            ]
+          },
+          "offsets": {
+            "i": 0.0,
+            "j": 0.0,
+            "rigid_factor": 1.0
+          }
+        },
+        "2": {
+          "name": "2",
+          "joint_i": 3,
+          "joint_j": 4,
+          "section": 1,
+          "angle": 0.0,
+          "releases": {
+            "i": [
+              false,
+              false,
+              false,
+              false,
+              false,
+              false
+            ],
+            "j": [
+              false,
+              false,
+              false,
+              false,
+              false,
+              false
+            ]
+          },
+          "offsets": {
+            "i": 0.0,
+            "j": 0.0,
+            "rigid_factor": 1.0
+          }
+        },
+        "3": {
+          "name": "3",
+          "joint_i": 5,
+          "joint_j": 6,
+          "section": 1,
+          "angle": 0.0,
+          "releases": {
+            "i": [
+              false,
+              false,
+              false,
+              false,
+              false,
+              false
+            ],
+            "j": [
+              false,
+              false,
+              false,
+              false,
+              false,
+              false
+            ]
+          },
+          "offsets": {
+            "i": 0.0,
+            "j": 0.0,
+            "rigid_factor": 1.0
+          }
+        },
+        "4": {
+          "name": "4",
+          "joint_i": 7,
+          "joint_j": 8,
+          "section": 1,
+          "angle": 0.0,
+          "releases": {
+            "i": [
+              false,
+              false,
+              false,
+              false,
+              false,
+              false
+            ],
+            "j": [
+              false,
+              false,
+              false,
+              false,
+              false,
+              false
+            ]
+          },
+          "offsets": {
+            "i": 0.0,
+            "j": 0.0,
+            "rigid_factor": 1.0
+          }
+        },
+        "5": {
+          "name": "5",
+          "joint_i": 2,
+          "joint_j": 6,
+          "section": 2,
+          "angle": 0.0,
+          "releases": {
+            "i": [
+              false,
+              false,
+              false,
+              false,
+              false,
+              false
+            ],
+            "j": [
+              false,
+              false,
+              false,
+              false,
+              false,
+              false
+            ]
+          },
+          "offsets": {
+            "i": 0.0,
+            "j": 0.0,
+            "rigid_factor": 1.0
+          }
+        },
+        "6": {
+          "name": "6",
+          "joint_i": 4,
+          "joint_j": 8,
+          "section": 2,
+          "angle": 0.0,
+          "releases": {
+            "i": [
+              false,
+              false,
+              false,
+              false,
+              false,
+              false
+            ],
+            "j": [
+              false,
+              false,
+              false,
+              false,
+              false,
+              false
+            ]
+          },
+          "offsets": {
+            "i": 0.0,
+            "j": 0.0,
+            "rigid_factor": 1.0
+          }
+        },
+        "7": {
+          "name": "7",
+          "joint_i": 2,
+          "joint_j": 4,
+          "section": 2,
+          "angle": 0.0,
+          "releases": {
+            "i": [
+              false,
+              false,
+              false,
+              false,
+              false,
+              false
+            ],
+            "j": [
+              false,
+              false,
+              false,
+              false,
+              false,
+              false
+            ]
+          },
+          "offsets": {
+            "i": 0.0,
+            "j": 0.0,
+            "rigid_factor": 1.0
+          }
+        }
+      }
+    },
+    "shell_sections": {
+      "next": 2,
+      "items": {
+        "1": {
+          "name": "SLAB",
+          "material": 2,
+          "kind": "Shell",
+          "thickness": 0.2,
+          "membrane_modifier": 1.0,
+          "bending_modifier": 1.0
+        }
+      }
+    },
+    "areas": {
+      "next": 6,
+      "items": {
+        "3": {
+          "name": "2",
+          "joints": [
+            9,
+            11,
+            12,
+            4
+          ],
+          "section": 1
+        },
+        "4": {
+          "name": "3",
+          "joints": [
+            10,
+            6,
+            13,
+            11
+          ],
+          "section": 1
+        },
+        "5": {
+          "name": "4",
+          "joints": [
+            11,
+            13,
+            8,
+            12
+          ],
+          "section": 1
+        }
+      }
+    },
+    "diaphragms": {
+      "next": 2,
+      "items": {
+        "1": {
+          "name": "D1"
+        }
+      }
+    },
+    "patterns": {
+      "next": 3,
+      "items": {
+        "1": {
+          "name": "DEAD",
+          "kind": "Dead",
+          "self_weight": 1.0
+        },
+        "2": {
+          "name": "LIVE",
+          "kind": "Live",
+          "self_weight": 0.0
+        }
+      }
+    },
+    "spectra": {
+      "next": 2,
+      "items": {
+        "1": {
+          "name": "ASCE7",
+          "kind": {
+            "Asce7": {
+              "sds": 1.0,
+              "sd1": 0.6,
+              "tl": 8.0
+            }
+          }
+        }
+      }
+    },
+    "time_functions": {
+      "next": 2,
+      "items": {
+        "1": {
+          "name": "PULSE",
+          "kind": {
+            "Table": {
+              "dt": 0.01,
+              "values": [
+                0.0,
+                0.5,
+                1.0,
+                0.25,
+                0.0
+              ]
+            }
+          }
+        }
+      }
+    },
+    "joint_loads": [
+      {
+        "pattern": 1,
+        "joint": 15,
+        "values": [
+          1.0,
+          0.0,
+          -2.5,
+          0.0,
+          0.0,
+          0.125
+        ]
+      },
+      {
+        "pattern": 2,
+        "joint": 15,
+        "values": [
+          0.0,
+          3.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    ],
+    "joint_displacements": [
+      {
+        "pattern": 1,
+        "joint": 1,
+        "values": [
+          0.0,
+          0.0,
+          -0.01,
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    ],
+    "frame_loads": [
+      {
+        "pattern": 2,
+        "frame": 2,
+        "kind": {
+          "Distributed": {
+            "direction": "Gravity",
+            "start": 0.0,
+            "end": 1.0,
+            "value_start": 4000.0,
+            "value_end": 4000.0
+          }
+        }
+      },
+      {
+        "pattern": 1,
+        "frame": 2,
+        "kind": {
+          "Point": {
+            "direction": "Local2",
+            "at": 0.25,
+            "value": -1500.0
+          }
+        }
+      },
+      {
+        "pattern": 1,
+        "frame": 2,
+        "kind": {
+          "Temperature": {
+            "delta": 12.0
+          }
+        }
+      }
+    ],
+    "area_loads": [
+      {
+        "pattern": 1,
+        "area": 3,
+        "kind": {
+          "Uniform": {
+            "direction": "Gravity",
+            "value": 1500.0
+          }
+        }
+      },
+      {
+        "pattern": 2,
+        "area": 3,
+        "kind": {
+          "Uniform": {
+            "direction": "Gravity",
+            "value": 2000.0
+          }
+        }
+      },
+      {
+        "pattern": 1,
+        "area": 4,
+        "kind": {
+          "Uniform": {
+            "direction": "Gravity",
+            "value": 1500.0
+          }
+        }
+      },
+      {
+        "pattern": 2,
+        "area": 4,
+        "kind": {
+          "Uniform": {
+            "direction": "Gravity",
+            "value": 2000.0
+          }
+        }
+      },
+      {
+        "pattern": 1,
+        "area": 5,
+        "kind": {
+          "Uniform": {
+            "direction": "Gravity",
+            "value": 1500.0
+          }
+        }
+      },
+      {
+        "pattern": 2,
+        "area": 5,
+        "kind": {
+          "Uniform": {
+            "direction": "Gravity",
+            "value": 2000.0
+          }
+        }
+      }
+    ],
+    "cases": {
+      "next": 6,
+      "items": {
+        "1": {
+          "name": "DEAD",
+          "kind": {
+            "LinearStatic": {
+              "loads": [
+                {
+                  "pattern": 1,
+                  "factor": 1.0
+                }
+              ],
+              "use_pdelta": false
+            }
+          }
+        },
+        "2": {
+          "name": "LIVE",
+          "kind": {
+            "LinearStatic": {
+              "loads": [
+                {
+                  "pattern": 2,
+                  "factor": 1.0
+                }
+              ],
+              "use_pdelta": false
+            }
+          }
+        },
+        "3": {
+          "name": "MODAL",
+          "kind": {
+            "Modal": {
+              "modes": 12,
+              "use_pdelta": false
+            }
+          }
+        },
+        "4": {
+          "name": "RSX",
+          "kind": {
+            "ResponseSpectrum": {
+              "modal_case": 3,
+              "loads": [
+                {
+                  "direction": 0,
+                  "function": 1,
+                  "scale": 0.125
+                }
+              ],
+              "modal_combination": "Cqc",
+              "directional_combination": "Srss",
+              "damping": 0.05
+            }
+          }
+        },
+        "5": {
+          "name": "RSY",
+          "kind": {
+            "ResponseSpectrum": {
+              "modal_case": 3,
+              "loads": [
+                {
+                  "direction": 1,
+                  "function": 1,
+                  "scale": 0.125
+                }
+              ],
+              "modal_combination": "Cqc",
+              "directional_combination": "Srss",
+              "damping": 0.05
+            }
+          }
+        }
+      }
+    },
+    "combos": {
+      "next": 4,
+      "items": {
+        "1": {
+          "name": "1.4D",
+          "kind": "LinearAdd",
+          "items": [
+            {
+              "source": {
+                "Case": 1
+              },
+              "factor": 1.4
+            }
+          ]
+        },
+        "2": {
+          "name": "1.2D+1.6L",
+          "kind": "LinearAdd",
+          "items": [
+            {
+              "source": {
+                "Case": 1
+              },
+              "factor": 1.2
+            },
+            {
+              "source": {
+                "Case": 2
+              },
+              "factor": 1.6
+            }
+          ]
+        },
+        "3": {
+          "name": "ENVELOPE",
+          "kind": "Envelope",
+          "items": [
+            {
+              "source": {
+                "Combo": 1
+              },
+              "factor": 1.0
+            },
+            {
+              "source": {
+                "Combo": 2
+              },
+              "factor": 1.0
+            }
+          ]
+        }
+      }
+    },
+    "options": {
+      "active_dofs": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "p_delta": null,
+      "mass_source": {
+        "element_self_mass": true,
+        "joint_mass": true,
+        "patterns": [
+          {
+            "pattern": 1,
+            "factor": 1.0
+          }
+        ]
+      },
+      "output_stations": 11,
+      "auto_mesh_frames": true
+    },
+    "parameters": {}
+  }
+}

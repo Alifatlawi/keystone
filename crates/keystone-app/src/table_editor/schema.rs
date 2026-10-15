@@ -1307,8 +1307,29 @@ fn not_used(text: &str, what: &str) -> Result<(), String> {
     }
 }
 
+/// A number in display units ("6", "300 mm") or a formula with the model's
+/// named parameters ("span/2 + 0.3"), evaluated in display units. Returns SI.
+fn number_or_formula(
+    ctx: &Ctx,
+    text: &str,
+    q: Quantity,
+    unit: Option<&str>,
+) -> Result<f64, String> {
+    let e = match parse_number(text, q, &ctx.units, unit) {
+        Ok(v) => return Ok(v),
+        Err(e) => e,
+    };
+    let t = text.trim();
+    let formula = t.chars().skip(1).any(|c| "+-*/^()".contains(c)) || t.starts_with('(');
+    match crate::expr::eval(t, &ctx.model.parameters) {
+        Ok(v) => Ok(ctx.units.from_display(q, v)),
+        Err(fe) if formula => Err(fe),
+        Err(_) => Err(e),
+    }
+}
+
 fn rel(text: &str, ctx: &Ctx, unit: Option<&str>) -> Result<f64, String> {
-    let v = parse_number(text, Q::Dimensionless, &ctx.units, unit)?;
+    let v = number_or_formula(ctx, text, Q::Dimensionless, unit)?;
     if (0.0..=1.0).contains(&v) {
         Ok(v)
     } else {
@@ -1393,8 +1414,7 @@ pub fn set_cell(
         return Err("no such column".into());
     };
     let m = ctx.model;
-    let u = &ctx.units;
-    let number = |q: Quantity| parse_number(text, q, u, unit);
+    let number = |q: Quantity| number_or_formula(ctx, text, q, unit);
     let options = || choices(m, t, col);
     match c.kind {
         ColKind::Fixed => return Err(format!("{} is computed and cannot be edited", c.title)),
@@ -1941,13 +1961,13 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
         }
     }
     // Loads first: their indices refer to the lists before any cascade.
-    fn remove<T>(v: &mut Vec<T>, idx: &mut [usize]) {
-        idx.sort_unstable();
-        for &i in idx.iter().rev() {
-            if i < v.len() {
-                v.remove(i);
-            }
-        }
+    fn remove<T: Clone>(v: &mut PVec<T>, idx: &mut [usize]) {
+        let drop: BTreeSet<usize> = idx.iter().copied().collect();
+        let mut k = 0;
+        v.retain(|_| {
+            k += 1;
+            !drop.contains(&(k - 1))
+        });
     }
     let [jl, fl, al] = &mut loads;
     remove(&mut m.joint_loads, jl);
@@ -2021,6 +2041,20 @@ mod tests {
         )
         .unwrap();
         set_cell(&ctx, TableId::Joints, Some(key), &mut obj, 4, "no", None).unwrap();
+        // Formulas (in display units) are accepted too.
+        set_cell(
+            &ctx,
+            TableId::Joints,
+            Some(key),
+            &mut obj,
+            3,
+            "(2 + 1.5) * 2",
+            None,
+        )
+        .unwrap();
+        let Obj::Joint(nj) = &obj else { panic!() };
+        assert_eq!(nj.position[2], 7.0);
+        assert!(set_cell(&ctx, TableId::Joints, Some(key), &mut obj, 3, "2 +", None).is_err());
         let Obj::Joint(nj) = &obj else { panic!() };
         assert_eq!(nj.position[0], 2.5);
         assert!(!nj.restraint[0]);

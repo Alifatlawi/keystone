@@ -2,17 +2,84 @@
 
 use eframe::egui::{self, DragValue, Response, Ui};
 use keystone_core::{Arena, EntityId, Named, Quantity, UnitSystem};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
-/// Drag-value editor for an SI quantity shown in display units.
+fn parameters_id() -> egui::Id {
+    egui::Id::unique("keystone_parameters")
+}
+
+/// Publishes the model's named parameters to the numeric fields (once per frame).
+pub fn set_parameters(ctx: &egui::Context, params: &BTreeMap<String, f64>) {
+    let current: Option<Arc<BTreeMap<String, f64>>> = ctx.data(|d| d.get_temp(parameters_id()));
+    if current.as_deref() != Some(params) {
+        ctx.data_mut(|d| d.insert_temp(parameters_id(), Arc::new(params.clone())));
+    }
+}
+
+/// The named parameters published with [`set_parameters`].
+pub fn parameters(ctx: &egui::Context) -> Arc<BTreeMap<String, f64>> {
+    ctx.data(|d| d.get_temp(parameters_id())).unwrap_or_default()
+}
+
+/// What happened to the last text typed into a numeric field.
+#[derive(Clone, Debug, PartialEq)]
+enum Typed {
+    /// A formula that evaluated to this value.
+    Formula(String, f64),
+    /// Text that could not be evaluated, and why.
+    Error(String, String),
+}
+
+/// A drag value that also accepts formulas: `+ - * / ^`, parentheses,
+/// `sqrt sin cos tan` (degrees), `pi` and the model's named parameters. The
+/// formula is evaluated in the field's display units when the edit ends;
+/// invalid text is not applied and shows its error on hover.
+pub fn formula_value(ui: &mut Ui, value: &mut f64, suffix: &str, speed: f64) -> Response {
+    let params = parameters(ui.ctx());
+    let typed: std::cell::RefCell<Option<Typed>> = Default::default();
+    let mut dv = DragValue::new(value).speed(speed).max_decimals(6).custom_parser(|text| match crate::expr::eval(text, &params) {
+        Ok(v) => {
+            if !crate::expr::is_plain_number(text) {
+                *typed.borrow_mut() = Some(Typed::Formula(text.trim().to_string(), v));
+            }
+            Some(v)
+        }
+        Err(e) => {
+            *typed.borrow_mut() = Some(Typed::Error(text.trim().to_string(), e));
+            None
+        }
+    });
+    if !suffix.is_empty() {
+        dv = dv.suffix(format!(" {suffix}"));
+    }
+    let mut r = ui.add(dv);
+    let key = r.id.with("typed_formula");
+    if let Some(t) = typed.into_inner() {
+        ui.data_mut(|d| d.insert_temp(key, t));
+    } else if r.dragged() || r.changed() {
+        ui.data_mut(|d| d.remove::<Typed>(key));
+    }
+    match ui.data(|d| d.get_temp::<Typed>(key)) {
+        Some(Typed::Error(text, e)) if !r.has_focus() => {
+            ui.painter().rect_stroke(r.rect.expand(1.0), 2.0, egui::Stroke::new(1.5, ui.visuals().error_fg_color), egui::StrokeKind::Outside);
+            r = r.on_hover_text(format!("'{text}' was not applied: {e}"));
+        }
+        Some(Typed::Formula(text, v)) if !r.has_focus() => {
+            r = r.on_hover_text(format!("{text} = {}", keystone_io::tables::fmt_num(v)));
+        }
+        _ => {}
+    }
+    r
+}
+
+/// Drag-value editor for an SI quantity shown in display units. Accepts
+/// formulas and named parameters (see [`formula_value`]).
 pub fn quantity(ui: &mut Ui, value_si: &mut f64, q: Quantity, units: &UnitSystem) -> Response {
     let mut v = units.to_display(q, *value_si);
     let speed = (v.abs() * 0.01).max(1e-3);
     let label = q.label(units);
-    let mut dv = DragValue::new(&mut v).speed(speed).max_decimals(6);
-    if !label.is_empty() {
-        dv = dv.suffix(format!(" {label}"));
-    }
-    let r = ui.add(dv);
+    let r = formula_value(ui, &mut v, &label, speed);
     if r.changed() {
         *value_si = units.from_display(q, v);
     }
