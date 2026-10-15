@@ -28,6 +28,7 @@
 
 pub mod check;
 pub mod concrete;
+pub mod design_settings;
 pub mod dispatch;
 pub mod ec3;
 pub mod interaction;
@@ -42,6 +43,7 @@ pub use check::{
     CheckStatus, EnvelopeSide, GoverningPoint, MemberCapacity, MemberCheck, check_frame,
     check_model, trace_frame_at,
 };
+pub use design_settings::{ConcreteCode, DesignSettings, SteelCodeChoice};
 pub use dispatch::{SteelCheckResults, check_steel_model};
 pub use interaction::{
     Interaction, cb_for_segment, cb_for_segment_traced, cb_from_moments, h1_interaction,

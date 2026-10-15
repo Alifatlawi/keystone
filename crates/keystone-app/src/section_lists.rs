@@ -10,7 +10,7 @@ use crate::state::State;
 use eframe::egui::{self, Color32, Context, RichText, Ui};
 use keystone_core::{FrameId, MaterialKind, Model, Quantity, ResultSource, SectionId, SectionList, SectionListId, UnitSystem};
 use keystone_design::{
-    DesignCode, IterationSummary, OptimizeOptions, OptimizeReport, SteelDesignSettings, optimize_steel_with_progress,
+    IterationSummary, OptimizeOptions, OptimizeReport, SteelDesignSettings, optimize_steel_with_progress,
     section_weight_per_length,
 };
 use keystone_io::tables::fmt_num;
@@ -294,24 +294,12 @@ struct Outcome {
 #[derive(Default)]
 pub(crate) struct OptimiseWindow {
     pub open: bool,
-    code: DesignCode,
-    /// Design combinations; `None` until the window first opens on a model.
-    combos: Option<Vec<ResultSource>>,
     options: OptimizeOptions,
     job: Option<Job>,
     progress: Vec<IterationSummary>,
     outcome: Option<Outcome>,
 }
 
-
-/// Default design combinations: every combination, or every static case without any.
-fn default_combos(model: &Model) -> Vec<ResultSource> {
-    let combos: Vec<ResultSource> = model.combos.ids().map(ResultSource::Combo).collect();
-    if !combos.is_empty() {
-        return combos;
-    }
-    model.cases.iter().filter(|(_, c)| c.is_static()).map(|(id, _)| ResultSource::Case(id)).collect()
-}
 
 impl OptimiseWindow {
     pub fn running(&self) -> bool {
@@ -324,7 +312,8 @@ impl OptimiseWindow {
 
     fn start(&mut self, ctx: &Context, state: &mut State, combos: Vec<ResultSource>) {
         let model = state.model.clone();
-        let settings = SteelDesignSettings { code: self.code, ..Default::default() };
+        // The steel design settings saved with the model: code, NDPs, defaults and overwrites.
+        let settings: SteelDesignSettings = state.design.settings.steel.clone();
         let options = self.options;
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
@@ -427,11 +416,9 @@ impl OptimiseWindow {
             return;
         }
         let model = &state.model;
-        let combos = self.combos.get_or_insert_with(|| default_combos(model));
-        combos.retain(|s| match *s {
-            ResultSource::Case(c) => model.cases.contains(c),
-            ResultSource::Combo(c) => model.combos.contains(c),
-        });
+        // Code, parameters and combinations come from the steel design settings.
+        let combos = state.design.settings.steel_sources(model);
+        let code = crate::design_ui::steel_code_label(&state.design.settings);
         let members = model.frames.values().filter(|f| f.auto_select.is_some_and(|l| model.section_lists.contains(l))).count();
         let mut open = true;
         let mut start = None;
@@ -444,11 +431,7 @@ impl OptimiseWindow {
             ui.add_enabled_ui(!running, |ui| {
                 egui::Grid::new("opt_settings").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                     ui.label("Design code");
-                    egui::ComboBox::from_id_salt("opt_code").selected_text(self.code.label()).show_ui(ui, |ui| {
-                        for c in DesignCode::ALL {
-                            ui.selectable_value(&mut self.code, c, c.label());
-                        }
-                    });
+                    ui.label(code).on_hover_text("Set in Design > Steel frame design > Steel design preferences (with the member overwrites)");
                     ui.end_row();
                     ui.label("Target ratio");
                     ui.add(egui::DragValue::new(&mut self.options.target_ratio).range(0.1..=2.0).speed(0.01).max_decimals(3));
@@ -461,27 +444,10 @@ impl OptimiseWindow {
                     ui.end_row();
                 });
                 ui.add_space(2.0);
+                let names: Vec<&str> = combos.iter().map(|c| model.source_name(*c)).collect();
                 ui.label(RichText::new("Design combinations").strong());
-                egui::ScrollArea::vertical().id_salt("opt_combos").min_scrolled_height(110.0).max_height(110.0).show(ui, |ui| {
-                    let sources: Vec<ResultSource> = model
-                        .combos
-                        .ids()
-                        .map(ResultSource::Combo)
-                        .chain(model.cases.iter().filter(|(_, c)| c.is_combinable()).map(|(id, _)| ResultSource::Case(id)))
-                        .collect();
-                    for src in sources {
-                        let mut on = combos.contains(&src);
-                        let kind = if matches!(src, ResultSource::Combo(_)) { "combination" } else { "case" };
-                        if ui.checkbox(&mut on, format!("{} ({kind})", model.source_name(src))).changed() {
-                            if on {
-                                combos.push(src);
-                                combos.sort();
-                            } else {
-                                combos.retain(|s| *s != src);
-                            }
-                        }
-                    }
-                });
+                ui.label(if names.is_empty() { "none".to_string() } else { names.join(", ") })
+                    .on_hover_text("Set in Design > Steel frame design > Select steel design combinations");
             });
             ui.add_space(4.0);
             ui.label(format!("{members} frame(s) with an auto-select list"));

@@ -23,10 +23,12 @@ pub enum ResultTable {
     ModalParticipation,
     SpectrumModes,
     JointTimeHistories,
+    /// Steel and concrete design results (one row per designed member).
+    Design,
 }
 
 impl ResultTable {
-    pub const ALL: [ResultTable; 9] = [
+    pub const ALL: [ResultTable; 10] = [
         Self::JointDisplacements,
         Self::JointReactions,
         Self::BaseReactions,
@@ -36,6 +38,7 @@ impl ResultTable {
         Self::ModalParticipation,
         Self::SpectrumModes,
         Self::JointTimeHistories,
+        Self::Design,
     ];
 
     pub fn title(self) -> &'static str {
@@ -49,6 +52,7 @@ impl ResultTable {
             Self::ModalParticipation => "Mass participation",
             Self::SpectrumModes => "Spectrum accelerations",
             Self::JointTimeHistories => "Time histories",
+            Self::Design => "Design",
         }
     }
 

@@ -241,13 +241,13 @@ impl Change {
 // Field widgets
 // ---------------------------------------------------------------------------
 
-fn varies_text() -> RichText {
+pub(crate) fn varies_text() -> RichText {
     RichText::new("varies").italics().weak()
 }
 
 /// Numeric text field. Shows the shared value or an empty field with a "varies"
 /// hint; returns the new SI value when an edit is committed (Enter or focus loss).
-fn num_field(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, label: Option<Id>, v: Shared<f64>, q: Quantity, units: &UnitSystem) -> Option<f64> {
+pub(crate) fn num_field(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, label: Option<Id>, v: Shared<f64>, q: Quantity, units: &UnitSystem) -> Option<f64> {
     let id = ui.make_persistent_id(salt);
     let shown = match v {
         Shared::One(x) => fmt_num(units.to_display(q, x)),
@@ -280,7 +280,7 @@ fn num_field(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, label: O
 }
 
 /// Checkbox that shows an indeterminate state for mixed values.
-fn tri_check(ui: &mut Ui, v: Shared<bool>, text: &str) -> Option<bool> {
+pub(crate) fn tri_check(ui: &mut Ui, v: Shared<bool>, text: &str) -> Option<bool> {
     let mixed = v == Shared::Varies;
     let mut on = matches!(v, Shared::One(true));
     let r = ui.add(Checkbox::new(&mut on, text).indeterminate(mixed));
@@ -384,6 +384,10 @@ pub(crate) fn properties(ui: &mut Ui, state: &mut State) {
                 c.apply(m, &sel);
             }
         });
+    }
+    // Design overwrites of the selected frames (design settings, not model edits).
+    if !sel.frames.is_empty() {
+        crate::design_ui::props::design_group(ui, state, &sel.frames);
     }
 }
 
