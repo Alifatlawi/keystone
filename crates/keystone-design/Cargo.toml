@@ -1,0 +1,17 @@
+[package]
+name = "keystone-design"
+description = "Keystone member design checks: steel members to AISC 360-16 (LRFD and ASD)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+keystone-core.workspace = true
+keystone-solver.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

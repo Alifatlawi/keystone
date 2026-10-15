@@ -1972,6 +1972,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "keystone-design"
+version = "0.1.0"
+dependencies = [
+ "keystone-core",
+ "keystone-solver",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "keystone-io"
 version = "0.1.0"
 dependencies = [

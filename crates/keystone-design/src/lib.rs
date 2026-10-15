@@ -1,0 +1,36 @@
+//! Keystone member design.
+//!
+//! Steel member checks to ANSI/AISC 360-16 (LRFD and ASD) for I-shapes,
+//! channels, rectangular and round HSS, and solid bars: local-buckling
+//! classification (B4.1), tension (D2), compression (E3, E4, E7), flexure
+//! (F2 to F8, F11), shear (G2, G4, G5, G6) and combined forces (H1.1).
+//!
+//! The equations are implemented from the published design formulas; the
+//! comments reference the clause or equation number. All quantities are SI
+//! (N, m, Pa). Required strengths are taken directly from the analysis
+//! results: second-order effects must already be included in the analysis
+//! (e.g. a P-Delta case with the direct analysis method, K = 1).
+//!
+//! Not covered: angles, tees and general sections (reported as not
+//! supported), torsion, H1.2 / H1.3 / H2, web local yielding and crippling
+//! (chapter J), stiffened webs, built-up I-shapes (flange limits of rolled
+//! shapes are used), channels with noncompact elements in major-axis flexure,
+//! and rectangular HSS with slender webs in flexure.
+
+pub mod check;
+pub mod interaction;
+pub mod params;
+pub mod section;
+pub mod strength;
+
+pub use check::{
+    CheckStatus, EnvelopeSide, GoverningPoint, MemberCapacity, MemberCheck, check_frame,
+    check_model,
+};
+pub use interaction::{Interaction, cb_for_segment, cb_from_moments, h1_interaction};
+pub use params::{DesignMethod, SteelDesignParams, SteelDesignSettings};
+pub use section::{Classification, ElementClass, ElementSlenderness, SteelSection, SteelShape};
+pub use strength::{
+    BendingAxis, CompressionStrength, FlexureStrength, ShearStrength, TensionStrength, compression,
+    flexure, shear, tension,
+};
