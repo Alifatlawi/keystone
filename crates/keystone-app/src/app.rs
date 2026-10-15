@@ -364,7 +364,7 @@ impl eframe::App for KeystoneApp {
             egui::Panel::left("explorer").default_size(240.0).show(ui, |ui| panels::explorer(ui, &mut self.state));
         }
         if self.show_inspector {
-            egui::Panel::right("inspector").default_size(310.0).show(ui, |ui| panels::inspector(ui, &mut self.state, &mut self.inspector));
+            egui::Panel::right("inspector").default_size(310.0).show(ui, |ui| crate::properties::panel(ui, &mut self.state, &mut self.inspector));
         }
         let mut request = None;
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {

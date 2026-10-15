@@ -6,6 +6,7 @@ mod dialogs;
 mod edit_dialogs;
 pub mod layout;
 mod panels;
+mod properties;
 pub mod render;
 pub mod state;
 mod tables_view;

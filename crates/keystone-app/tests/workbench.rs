@@ -303,10 +303,10 @@ fn ui_workbench_info_status_and_fly() {
     let before = h.state().state().camera.target;
     // Fly forward until the eye is inside the first bay (the view looks along +Y).
     h.key_down(egui::Key::W);
-    for _ in 0..80 {
+    for _ in 0..160 {
         h.step();
         let s = h.state().state();
-        if s.camera.eye(s.viewport_rect).y > 1.0 {
+        if s.camera.eye(s.viewport_rect).y > 1.5 {
             break;
         }
     }
