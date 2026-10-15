@@ -93,10 +93,12 @@ fn load(state: &mut State, w: &ModelWindow) {
     put(state, Fields { view: w.view, camera: w.camera, fit_requested: w.fit_requested, mode: w.mode, rect: w.rect });
 }
 
-/// Default view of the window in tiling slot `k`.
+/// Default view of the window in tiling slot `k`: 3D, the top plan (an XZ
+/// elevation for planar frames with a single Y grid line), the elevations.
 fn default_view(k: usize, grid: &GridSystem) -> ViewPlane {
     match k {
         0 => ViewPlane::ThreeD,
+        1 if grid.y.len() <= 1 && grid.z.len() > 1 => ViewPlane::ElevationXZ(0),
         1 => ViewPlane::Plan(grid.z.len().saturating_sub(1)),
         2 => ViewPlane::ElevationXZ(0),
         _ => ViewPlane::ElevationYZ(0),
@@ -511,6 +513,14 @@ mod tests {
         s.replace_model(templates::space_frame(1, 6.0, 1, 5.0, 1, 3.5), None);
         w.sync_generation(&mut s);
         assert_eq!(w.views(&s), vec![ViewPlane::ThreeD, ViewPlane::Plan(1)]);
+    }
+
+    #[test]
+    fn planar_frames_get_an_elevation() {
+        let mut s = State::new(templates::portal_frame_2d(3, 6.0, 4, 3.5));
+        let w = Windows::new(&mut s);
+        assert_eq!(w.views(&s), vec![ViewPlane::ThreeD, ViewPlane::ElevationXZ(0)]);
+        assert_eq!(w.title(&s, 1), "Elevation XZ  Y = 0 m");
     }
 
     #[test]

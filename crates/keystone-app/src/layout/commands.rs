@@ -372,7 +372,7 @@ pub static COMMANDS: &[Command] = &[
     c(FitAll, "Zoom all windows to fit", "Zoom every window to the model extents").run(|a, _| a.windows.fit_all(&mut a.state)),
     c(ZoomIn, "Zoom in", "Zoom in one step").short("Zoom in").icon(Icon::ZoomIn).run(|a, _| zoom(a, 1.25)),
     c(ZoomOut, "Zoom out", "Zoom out one step").short("Zoom out").icon(Icon::ZoomOut).run(|a, _| zoom(a, 0.8)),
-    c(Perspective, "Perspective", "Perspective projection in the active window").short("Perspective").icon(Icon::Perspective).check(|a| a.state.camera.perspective).run(|a, _| a.state.camera.perspective = !a.state.camera.perspective),
+    c(Perspective, "Perspective", "Perspective projection in the active window").short("Perspective view").icon(Icon::Perspective).check(|a| a.state.camera.perspective).run(|a, _| a.state.camera.perspective = !a.state.camera.perspective),
     planned(SetViewAngles, "Set view angles…"),
     c(Solid, "Solid members", "Solid members and slabs (hardware 3D view)").short("Solid").icon(Icon::Solid).when(|s| s.gpu).check(|a| a.state.gpu && a.state.display_mode == DisplayMode::Extruded).run(|a, _| a.state.display_mode = DisplayMode::Extruded),
     c(Wire, "Wireframe", "Centre-line wireframe").short("Wire").icon(Icon::Wireframe).check(|a| !(a.state.gpu && a.state.display_mode == DisplayMode::Extruded)).run(|a, _| a.state.display_mode = DisplayMode::Wireframe),

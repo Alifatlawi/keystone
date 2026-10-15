@@ -75,6 +75,51 @@ fn ui_workbench_windows_and_menus() {
     }
     shot(&mut h, "wb_01_default_two_windows");
 
+    // Drawing works in the window under the pointer: draw a frame in the plan
+    // (the inactive window); the first click activates it.
+    h.get_by_label("Frame").click();
+    h.run_steps(2);
+    let frames_before = h.state().state().model.frames.len();
+    let (cam, rect) = {
+        let w = &h.state().windows().windows[1];
+        (w.camera, w.rect)
+    };
+    click(&mut h, cam.project(rect, [0.0, 0.0, 7.0]), egui::PointerButton::Primary);
+    assert_eq!(h.state().windows().active, 1, "the click did not activate the plan window");
+    let p = {
+        let s = h.state().state();
+        s.camera.project(s.viewport_rect, [6.0, 5.0, 7.0])
+    };
+    click(&mut h, p, egui::PointerButton::Primary);
+    assert_eq!(h.state().state().model.frames.len(), frames_before + 1, "no frame drawn in the plan window");
+    // Right-click ends the chain, Ctrl/Cmd+Z removes the frame again.
+    click(&mut h, p, egui::PointerButton::Secondary);
+    assert_eq!(h.state().state().draw_from, None);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(2);
+    assert_eq!(h.state().state().model.frames.len(), frames_before);
+    h.get_by_label("Select").click();
+    h.run_steps(2);
+
+    // The splitter between the windows can be dragged.
+    let (left, right) = (h.state().windows().windows[0].rect, h.state().state().viewport_rect);
+    let from = egui::pos2((left.right() + right.left()) / 2.0, right.center().y);
+    h.hover_at(from);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.step();
+    for k in 1..=5 {
+        h.hover_at(from + egui::vec2(20.0 * k as f32, 0.0));
+        h.step();
+    }
+    h.event(egui::Event::PointerButton { pos: from + egui::vec2(100.0, 0.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.step();
+    h.remove_cursor();
+    let split = h.state().windows().split[0];
+    assert!(split > 0.55, "splitter did not move ({split})");
+    h.state_mut().windows_mut().0.split[0] = 0.5;
+    h.run_steps(2);
+
     // Four windows; pressing in the elevation window activates it.
     h.get_by_label("Four windows").click();
     h.run_steps(3);
