@@ -28,6 +28,7 @@ pub mod interaction;
 pub mod params;
 pub mod section;
 pub mod strength;
+pub mod trace;
 
 pub use check::{
     CheckStatus, EnvelopeSide, GoverningPoint, MemberCapacity, MemberCheck, check_frame,
