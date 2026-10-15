@@ -55,6 +55,7 @@ pub enum Cmd {
     FourWindows,
     ToggleExplorer,
     ToggleInspector,
+    History,
     // Define
     Grid,
     Materials,
@@ -383,6 +384,7 @@ pub static COMMANDS: &[Command] = &[
     c(FourWindows, "Four windows", "3D view, plan and both elevations").short("Four windows").icon(Icon::Layout4).check(|a| a.windows.arrangement == WindowArrangement::FourGrid).run(|a, _| a.windows.set_arrangement(&mut a.state, WindowArrangement::FourGrid)),
     c(ToggleExplorer, "Model explorer panel", "Show or hide the model explorer on the left").check(|a| a.show_explorer).run(|a, _| a.show_explorer = !a.show_explorer),
     c(ToggleInspector, "Inspector panel", "Show or hide the inspector on the right").check(|a| a.show_inspector).run(|a, _| a.show_inspector = !a.show_inspector),
+    c(History, "History…", "Every change so far; click one to undo or redo up to it").check(|a| a.history.open).run(|a, _| a.history.open = !a.history.open),
     // ---- Define ----
     c(Grid, "Grid…", "Edit the grid lines").run(|a, _| a.dialogs.grid.open()),
     c(Materials, "Materials…", "Define materials").short("Materials").icon(Icon::Materials).run(|a, _| a.dialogs.materials.open = true),

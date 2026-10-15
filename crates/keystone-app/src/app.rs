@@ -2,6 +2,7 @@
 
 use crate::dialogs::Dialogs;
 use crate::edit_dialogs::EditDialogs;
+use crate::history_window::HistoryWindow;
 use crate::layout::commands::shortcut_commands;
 use crate::layout::info_popup::{self, InfoPopup};
 use crate::layout::windows::Windows;
@@ -28,6 +29,7 @@ pub struct KeystoneApp {
     pub(crate) windows: Windows,
     pub(crate) tables: TablesView,
     pub(crate) info: InfoPopup,
+    pub(crate) history: HistoryWindow,
     pub(crate) show_explorer: bool,
     pub(crate) show_inspector: bool,
     pending: Option<Pending>,
@@ -52,6 +54,7 @@ impl KeystoneApp {
             windows,
             tables: TablesView::default(),
             info: InfoPopup::default(),
+            history: HistoryWindow::default(),
             show_explorer: true,
             show_inspector: true,
             pending: None,
@@ -379,6 +382,7 @@ impl eframe::App for KeystoneApp {
         }
         self.edit.show(&ctx, &mut self.state);
         self.tables.show(&ctx, &mut self.state);
+        self.history.show(&ctx, &mut self.state);
         self.info.show(&ctx, &mut self.state);
         info_popup::context_menu(&ctx, self);
         self.confirm_window(&ctx);

@@ -3,6 +3,7 @@
 use crate::ids::*;
 use crate::loads::*;
 use crate::material::Material;
+use crate::pvec::PVec;
 use crate::section::FrameSection;
 use crate::shell::{Area, AreaLoad, Diaphragm, ShellSection};
 use crate::spectrum::SpectrumFunction;
@@ -215,13 +216,13 @@ pub struct Model {
     #[serde(default)]
     pub time_functions: Arena<TimeFunctionId, TimeFunction>,
     #[serde(default)]
-    pub joint_loads: Vec<JointLoad>,
+    pub joint_loads: PVec<JointLoad>,
     #[serde(default)]
-    pub joint_displacements: Vec<JointDisplacement>,
+    pub joint_displacements: PVec<JointDisplacement>,
     #[serde(default)]
-    pub frame_loads: Vec<FrameLoad>,
+    pub frame_loads: PVec<FrameLoad>,
     #[serde(default)]
-    pub area_loads: Vec<AreaLoad>,
+    pub area_loads: PVec<AreaLoad>,
     pub cases: Arena<CaseId, LoadCase>,
     pub combos: Arena<ComboId, Combination>,
     #[serde(default)]
@@ -262,10 +263,10 @@ impl Model {
             patterns: Arena::new(),
             spectra: Arena::new(),
             time_functions: Arena::new(),
-            joint_loads: Vec::new(),
-            joint_displacements: Vec::new(),
-            frame_loads: Vec::new(),
-            area_loads: Vec::new(),
+            joint_loads: PVec::new(),
+            joint_displacements: PVec::new(),
+            frame_loads: PVec::new(),
+            area_loads: PVec::new(),
             cases: Arena::new(),
             combos: Arena::new(),
             options: AnalysisOptions::default(),

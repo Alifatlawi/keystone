@@ -62,6 +62,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             Sub("Windows", &[C(OneWindow), C(TwoSideBySide), C(TwoStacked), C(FourWindows)]),
             C(ToggleExplorer),
             C(ToggleInspector),
+            C(History),
             Sep,
             Note("Display options and results apply to all windows."),
         ],

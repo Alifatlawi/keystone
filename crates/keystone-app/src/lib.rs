@@ -4,6 +4,7 @@ pub mod app;
 mod camera;
 mod dialogs;
 mod edit_dialogs;
+mod history_window;
 pub mod layout;
 mod panels;
 pub mod render;
