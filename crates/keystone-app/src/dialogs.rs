@@ -546,9 +546,7 @@ impl SectionsDialog {
                             if state.model.section_in_use(id) {
                                 state.status = "Section is assigned to frames and cannot be deleted".into();
                             } else {
-                                state.edit("Deleted section", |m| {
-                                    m.sections.remove(id);
-                                });
+                                state.edit("Deleted section", |m| m.delete_section(id));
                                 self.selected = None;
                                 self.draft = None;
                             }

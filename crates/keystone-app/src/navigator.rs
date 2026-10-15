@@ -635,9 +635,7 @@ fn remove(m: &mut Model, item: Item) {
         Item::Material(id) => {
             m.materials.remove(id);
         }
-        Item::Section(id) => {
-            m.sections.remove(id);
-        }
+        Item::Section(id) => m.delete_section(id),
         Item::ShellSection(id) => {
             m.shell_sections.remove(id);
         }
