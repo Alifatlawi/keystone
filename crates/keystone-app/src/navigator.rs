@@ -947,7 +947,7 @@ fn row_text(state: &State, row: &Row) -> (String, String, String) {
     let u = state.units();
     let len = |v: f64| format!("{} {}", fmt_num(u.to_display(Quantity::Length, v)), u.length.label());
     match row.entry {
-        Entry::Node(Node::Category(c)) => (c.label().into(), String::new(), c.label().into()),
+        Entry::Node(Node::Category(c)) => (c.label().into(), String::new(), format!("{} ({} classes)", c.label(), row.count)),
         Entry::Node(Node::Class(c)) => (c.label().into(), row.count.to_string(), format!("{} ({})", c.label(), row.count)),
         Entry::Node(Node::Level(k)) => {
             let text = format!("Z = {}", len(k as f64 / 1000.0));
