@@ -19,6 +19,7 @@ pub use targets::pixel_aligned;
 
 use crate::camera::{Camera, CameraFrame};
 use crate::state::Selection;
+use crate::views::{ClipState, Visibility};
 use eframe::egui::{self, Color32};
 use eframe::egui_wgpu::{self, wgpu};
 use glam::DVec3;
@@ -94,6 +95,10 @@ pub struct ViewParams<'a> {
     pub contour_range: Option<(f64, f64)>,
     /// Fade of frames / areas towards grey (0..1) while results are shown.
     pub fade: [f32; 2],
+    /// Objects hidden in this window.
+    pub visibility: &'a Visibility,
+    /// Clip planes and section box of this window.
+    pub clip: ClipState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -190,6 +195,7 @@ fn globals(p: &ViewParams<'_>, caps: &GfxCaps, n_frames: u32) -> Globals {
     };
     let contour = p.contour_range;
     let (lo, hi) = contour.unwrap_or((0.0, 0.0));
+    let (clip, box_lo, box_hi) = p.clip.gpu_uniforms(origin);
     Globals {
         view_proj: p.frame.view_proj_rel.to_cols_array_2d(),
         eye: [eye.x, eye.y, eye.z, if cam.perspective { 1.0 } else { 0.0 }],
@@ -204,6 +210,9 @@ fn globals(p: &ViewParams<'_>, caps: &GfxCaps, n_frames: u32) -> Globals {
         selected: linear(p.colors.selected),
         edge: [0.0, 0.0, 0.0, 0.32],
         grid: linear(p.colors.grid),
+        clip,
+        box_lo,
+        box_hi,
     }
 }
 
@@ -294,10 +303,10 @@ impl Gfx {
             self.end_frame();
         }
         let scene = self.scene.as_mut()?;
-        let selection_changed = scene.update_selection(&self.queue, p.selection);
         let results_changed = p.results.as_ref().is_some_and(|r| scene.update_results(&self.queue, r));
-        let _ = (selection_changed, results_changed);
+        let _ = results_changed;
         let scene = self.scene.as_ref()?;
+        let flags_key = scene::flags_key(p.selection, p.visibility);
 
         let size = targets::pixel_size(rect, p.ppp);
         let device = &self.device;
@@ -349,7 +358,7 @@ impl Gfx {
             globals: g,
             size,
             scene: (scene.model_rev, scene.origin.to_array().map(f64::to_bits)),
-            selection: scene::selection_key(p.selection),
+            selection: flags_key,
             results: p.results.as_ref().map(|r| r.key),
             grid: grid_hash,
             clear: bg.map(|v| (v as f64).to_bits()),
@@ -359,6 +368,14 @@ impl Gfx {
             return Some(targets.texture_id);
         }
         win.last = Some(frame_key);
+        // The flags are shared by the windows but the visibility is not: views
+        // encoded with other flags are submitted before these are written.
+        if !scene.flags_current(flags_key) {
+            if let Some(enc) = self.encoder.take() {
+                self.queue.submit(std::iter::once(enc.finish()));
+            }
+            scene.update_flags(&self.queue, p.selection, p.visibility);
+        }
         self.queue.write_buffer(&win.globals, 0, bytemuck::bytes_of(&g));
 
         let encoder = self
@@ -468,6 +485,7 @@ mod tests {
         let origin = DVec3::new(2.0, 3.0, 4.0);
         let frame = cam.frame(rect, origin);
         let sel = Selection::default();
+        let vis = Visibility::default();
         let colors = ViewColors { background: Color32::BLACK, grid: Color32::GRAY, selected: Color32::from_rgb(255, 160, 40) };
         let p = ViewParams {
             model: &model,
@@ -484,6 +502,8 @@ mod tests {
             deform_scale: 0.0,
             contour_range: None,
             fade: [0.0; 2],
+            visibility: &vis,
+            clip: ClipState::default(),
         };
         let caps = GfxCaps { srgb_view: true, msaa: 4 };
         let g = globals(&p, &caps, 12);
@@ -497,6 +517,14 @@ mod tests {
         assert_eq!(g.plane[0], -1.0);
         assert!(g.depth_bias[0] > 1.0 && g.depth_bias[1] == 0.0);
         assert_eq!(g.eye[3], 1.0);
+        assert_eq!((g.box_lo[3], g.box_hi[3]), (0.0, 0.0));
+        // A clip plane at Z = 10 keeps what is below, relative to the origin (z = 4).
+        let mut clip = ClipState::default();
+        clip.planes[2] = crate::views::ClipPlane { enabled: true, axis: 2, value: 10.0, keep_above: false };
+        let g = globals(&ViewParams { clip, results: None, ..p }, &caps, 0);
+        assert_eq!(g.clip[2][..3], [0.0, 0.0, 1.0]);
+        assert!((g.clip[2][3] - 6.0).abs() < 1e-4);
+        assert_eq!(g.box_hi[3], 1.0);
         // The headlight direction is a unit vector.
         let t = glam::Vec3::new(g.toward_eye[0], g.toward_eye[1], g.toward_eye[2]);
         assert!((t.length() - 1.0).abs() < 1e-5);

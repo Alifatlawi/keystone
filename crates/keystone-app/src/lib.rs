@@ -11,6 +11,8 @@ pub mod state;
 mod tables_view;
 mod util;
 pub mod viewport;
+pub mod views;
+mod views_ui;
 mod widgets;
 
 pub use app::KeystoneApp;

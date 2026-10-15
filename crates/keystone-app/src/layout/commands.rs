@@ -55,6 +55,13 @@ pub enum Cmd {
     FourWindows,
     ToggleExplorer,
     ToggleInspector,
+    SaveView,
+    ManageViews,
+    Clipping,
+    ShowOnlySelection,
+    HideSelection,
+    ShowAll,
+    ShowOnlyPlane,
     // Define
     Grid,
     Materials,
@@ -299,6 +306,28 @@ fn level(view: ViewPlane) -> usize {
     }
 }
 
+/// Shows only the objects of the active plan or elevation and turns the window to 3D.
+fn show_only_plane(app: &mut KeystoneApp) {
+    let s = &mut app.state;
+    let title = s.view.title(&s.model.grid, &s.units());
+    let set = crate::views::plane_objects(&s.model, s.view);
+    s.visibility.show_only(&s.model, &set);
+    s.view = ViewPlane::ThreeD;
+    let default = crate::camera::Camera::default();
+    s.camera.yaw = default.yaw;
+    s.camera.pitch = default.pitch;
+    s.fit_requested = true;
+    s.status = format!("3D view of {title}");
+}
+
+/// Shows only storey `k` of the grid in the active window.
+pub(crate) fn show_only_storey(app: &mut KeystoneApp, k: usize) {
+    let s = &mut app.state;
+    let set = crate::views::storey_objects(&s.model, k);
+    s.visibility.show_only(&s.model, &set);
+    s.status = format!("Showing {}", crate::views::storey_label(&s.model, k));
+}
+
 fn restrain(app: &mut KeystoneApp, r: [bool; 6], what: &str) {
     let joints = app.state.selection.joints.clone();
     app.state.edit(&format!("Assigned {what} to {} joint(s)", joints.len()), |m| {
@@ -383,6 +412,25 @@ pub static COMMANDS: &[Command] = &[
     c(FourWindows, "Four windows", "3D view, plan and both elevations").short("Four windows").icon(Icon::Layout4).check(|a| a.windows.arrangement == WindowArrangement::FourGrid).run(|a, _| a.windows.set_arrangement(&mut a.state, WindowArrangement::FourGrid)),
     c(ToggleExplorer, "Model explorer panel", "Show or hide the model explorer on the left").check(|a| a.show_explorer).run(|a, _| a.show_explorer = !a.show_explorer),
     c(ToggleInspector, "Inspector panel", "Show or hide the inspector on the right").check(|a| a.show_inspector).run(|a, _| a.show_inspector = !a.show_inspector),
+    c(SaveView, "Save view…", "Save the active window's view under a name").run(|a, _| a.view_tools.open_save(&a.state)),
+    c(ManageViews, "Manage saved views…", "Restore, rename or delete saved views").run(|a, _| a.view_tools.manager_open = true),
+    c(Clipping, "Clipping…", "Clip planes and section box of the active window").check(|a| a.state.clip.is_active()).run(|a, _| a.view_tools.clipping_open = true),
+    c(ShowOnlySelection, "Show only selection", "Hide everything but the selected objects in the active window").when(has_selection).run(|a, _| {
+        let s = &mut a.state;
+        s.visibility.show_only_selection(&s.model, &s.selection);
+        s.status = "Showing only the selection".into();
+    }),
+    c(HideSelection, "Hide selection", "Hide the selected objects in the active window").when(has_selection).run(|a, _| {
+        let s = &mut a.state;
+        s.visibility.hide_selection(&s.model, &s.selection);
+        s.selection.clear();
+        s.status = "Hid the selection".into();
+    }),
+    c(ShowAll, "Show all", "Show every object in the active window again").when(|s| !s.visibility.is_empty()).run(|a, _| {
+        a.state.visibility.show_all();
+        a.state.status = "Showing all objects".into();
+    }),
+    c(ShowOnlyPlane, "Show only this plane in 3D", "Show only the objects of the active plan or elevation, in a 3D view").when(is_2d_view).run(|a, _| show_only_plane(a)),
     // ---- Define ----
     c(Grid, "Grid…", "Edit the grid lines").run(|a, _| a.dialogs.grid.open()),
     c(Materials, "Materials…", "Define materials").short("Materials").icon(Icon::Materials).run(|a, _| a.dialogs.materials.open = true),
@@ -407,7 +455,10 @@ pub static COMMANDS: &[Command] = &[
     c(SnapIntersections, "Snap to frame crossings", "Drawing tools snap to points where frames cross").short("Snap to intersections").icon(Icon::SnapIntersections).check(|a| a.state.snap.intersections).run(|a, _| a.state.snap.intersections = !a.state.snap.intersections),
     planned(QuickDraw, "Quick draw in grid cells"),
     // ---- Select ----
-    c(SelectAll, "Select all in view", "Select every object shown in the active window").short("Select all").key(Modifiers::COMMAND, Key::A).icon(Icon::SelectAll).run(|a, _| a.state.select_all()),
+    c(SelectAll, "Select all in view", "Select every object shown in the active window").short("Select all").key(Modifiers::COMMAND, Key::A).icon(Icon::SelectAll).run(|a, _| {
+        a.state.select_all();
+        a.state.retain_shown_selection();
+    }),
     c(ClearSelection, "Clear selection", "Deselect everything").short("Clear selection").icon(Icon::ClearSelection).when(has_selection).run(|a, _| a.state.selection.clear()),
     c(PreviousSelection, "Previous selection", "Restore the selection before the last change").short("Previous selection").icon(Icon::PreviousSelection).when(|s| !s.previous_selection.is_empty()).run(|a, _| {
         let mut prev = a.state.previous_selection.clone();

@@ -26,11 +26,17 @@ struct Globals {
     selected: vec4<f32>,
     edge: vec4<f32>,
     grid: vec4<f32>,
+    // Clip planes: a point p is kept when dot(xyz, p) <= w (unused planes: 0, 1).
+    clip: array<vec4<f32>, 3>,
+    // Section box: xyz minimum, w = 1 when the box is on.
+    box_lo: vec4<f32>,
+    // xyz maximum, w = 1 when anything clips.
+    box_hi: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
 
-// Bit 0: selected.
+// Bit 0: selected; bit 1: hidden in this window.
 @group(1) @binding(0) var<storage, read> flags: array<u32>;
 // FRAME_SAMPLES deflections per frame instance (global axes).
 @group(1) @binding(1) var<storage, read> deflections: array<vec4<f32>>;
@@ -87,6 +93,17 @@ fn in_plane(p: vec3<f32>) -> bool {
     return abs(p[axis] - g.plane.y) <= g.plane.z;
 }
 
+// True when p (origin-relative) lies outside the window's clip region.
+fn clipped(p: vec3<f32>) -> bool {
+    if g.box_hi.w < 0.5 {
+        return false;
+    }
+    if dot(g.clip[0].xyz, p) > g.clip[0].w || dot(g.clip[1].xyz, p) > g.clip[1].w || dot(g.clip[2].xyz, p) > g.clip[2].w {
+        return true;
+    }
+    return g.box_lo.w > 0.5 && (any(p < g.box_lo.xyz) || any(p > g.box_hi.xyz));
+}
+
 // Final colour of an object: faded when results are shown, tinted when selected or hovered.
 fn object_color(base: vec3<f32>, fade: f32, selected: bool, hovered: bool) -> vec3<f32> {
     var c = mix(base, vec3<f32>(0.32, 0.34, 0.38), fade);
@@ -130,7 +147,7 @@ fn frame_vertex(v: FrameIn, inst: u32) -> VOut {
     out.values = vec4<f32>(0.0);
     out.contour = 0u;
     let end = v.origin + v.e1 * v.length;
-    if !(in_plane(v.origin) && in_plane(end)) {
+    if !(in_plane(v.origin) && in_plane(end)) || (flags[inst] & 2u) != 0u {
         out.clip = HIDDEN;
         out.world = vec3<f32>(0.0);
         out.normal = vec3<f32>(0.0, 0.0, 1.0);
@@ -198,7 +215,7 @@ fn area_vertex(v: AreaIn, inst: u32) -> VOut {
     out.uv = v.uvw;
     out.values = vec4<f32>(0.0);
     out.contour = 0u;
-    if !(in_plane(v.p0) && in_plane(v.p1) && in_plane(v.p2) && in_plane(v.p3)) {
+    if !(in_plane(v.p0) && in_plane(v.p1) && in_plane(v.p2) && in_plane(v.p3)) || (flags[g.info.w + inst] & 2u) != 0u {
         out.clip = HIDDEN;
         out.world = vec3<f32>(0.0);
         out.normal = vec3<f32>(0.0, 0.0, 1.0);
@@ -268,6 +285,9 @@ fn vs_area_edge(v: AreaIn, @builtin(instance_index) inst: u32) -> VOut {
 
 @fragment
 fn fs_solid(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    if clipped(in.world) {
+        discard;
+    }
     var n = safe_normalize(in.normal);
     if !front {
         n = -n;
@@ -297,11 +317,18 @@ fn fs_solid(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f
     let half_vec = normalize(to_eye + g.key_light.xyz);
     let spec = pow(max(dot(n, half_vec), 0.0), 48.0) * 0.10;
     let light = g.key_light.w + 0.72 * key + 0.25 * fill + g.fill_light.w * head;
+    if !front && g.box_hi.w > 0.5 {
+        // Inside of a solid seen through a cut: drawn flat, like a section cap.
+        return output(base * 0.62);
+    }
     return output(base * light + vec3<f32>(spec));
 }
 
 @fragment
 fn fs_flat(in: VOut) -> @location(0) vec4<f32> {
+    if clipped(in.world) {
+        discard;
+    }
     return output(in.color);
 }
 
