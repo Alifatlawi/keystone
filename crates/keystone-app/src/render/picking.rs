@@ -6,7 +6,8 @@
 use crate::camera::Ray;
 use eframe::egui::{Pos2, Rect};
 use glam::DVec3;
-use keystone_core::{AreaId, FrameId, Model};
+use keystone_core::{AreaId, FrameId, Model, SectionId};
+use std::collections::HashMap;
 use keystone_solver::element::local_axes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -232,18 +233,25 @@ impl PickScene {
 
     /// Picking geometry of a model (frames as section-bound boxes, areas as slabs).
     pub fn from_model(model: &Model) -> Self {
+        Self::from_model_where(model, |_| true)
+    }
+
+    /// Like [`PickScene::from_model`] but only with the objects `keep` accepts
+    /// (for plan and elevation views).
+    pub fn from_model_where(model: &Model, keep: impl Fn(ObjectRef) -> bool) -> Self {
         let pos = |j| model.joints.get(j).map(|jt: &keystone_core::Joint| DVec3::from_array(jt.position));
+        let bounds: HashMap<SectionId, ([f64; 2], [f64; 2])> =
+            model.sections.iter().map(|(id, s)| (id, s.shape.profile().bounds())).collect();
         let frames = model
             .frames
             .iter()
-            .filter_map(|(id, f)| {
-                let bounds = model.sections.get(f.section)?.shape.profile().bounds();
-                FramePrim::new(id, pos(f.joint_i)?, pos(f.joint_j)?, f.angle, bounds)
-            })
+            .filter(|(id, _)| keep(ObjectRef::Frame(*id)))
+            .filter_map(|(id, f)| FramePrim::new(id, pos(f.joint_i)?, pos(f.joint_j)?, f.angle, *bounds.get(&f.section)?))
             .collect();
         let areas = model
             .areas
             .iter()
+            .filter(|(id, _)| keep(ObjectRef::Area(*id)))
             .filter_map(|(id, a)| {
                 let thickness = model.shell_sections.get(a.section).map_or(0.0, |s| s.thickness);
                 let corners = a.joints.iter().map(|&j| pos(j)).collect::<Option<Vec<_>>>()?;
@@ -251,6 +259,10 @@ impl PickScene {
             })
             .collect();
         Self::new(frames, areas)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.prims.is_empty()
     }
 
     fn build(&mut self, node: usize, items: &mut [(Aabb, Prim)]) {
@@ -306,6 +318,11 @@ impl PickScene {
 
     /// Nearest object hit by the ray (unit `dir`), with its distance along the ray.
     pub fn ray_pick(&self, ray: &Ray, mode: PickMode) -> Option<(ObjectRef, f64)> {
+        self.ray_pick_where(ray, mode, |_| true)
+    }
+
+    /// Nearest hit among the objects `accept` allows (others neither hit nor occlude).
+    pub fn ray_pick_where(&self, ray: &Ray, mode: PickMode, accept: impl Fn(ObjectRef) -> bool) -> Option<(ObjectRef, f64)> {
         let pad = match mode {
             PickMode::Solid => 0.0,
             PickMode::Wire { radius } => radius,
@@ -325,7 +342,7 @@ impl PickScene {
             }
             for &prim in &self.prims[node.start as usize..(node.start + node.count) as usize] {
                 if let Some(hit) = self.hit_prim(prim, ray, mode) {
-                    if best.is_none_or(|(_, t)| hit.1 < t) {
+                    if accept(hit.0) && best.is_none_or(|(_, t)| hit.1 < t) {
                         best = Some(hit);
                     }
                 }
@@ -535,6 +552,30 @@ mod tests {
         assert!(scene.box_select(mid, project, false).is_empty());
         // Points that cannot be projected never satisfy a window.
         assert!(scene.box_select(all, |_| None, false).is_empty());
+    }
+
+    #[test]
+    fn filters_restrict_hits_and_occlusion() {
+        let scene = PickScene::new(vec![frame(1, [-5.0, 0.0, 0.0], [5.0, 0.0, 0.0])], vec![slab(7, 1.0, 3.0)]);
+        let frames_only = |o: ObjectRef| matches!(o, ObjectRef::Frame(_));
+        // The slab above no longer hides the frame when only frames are accepted.
+        let (obj, _) = scene.ray_pick_where(&down(0.0, 0.0), PickMode::Solid, frames_only).unwrap();
+        assert_eq!(obj, ObjectRef::Frame(FrameId(1)));
+        assert!(scene.ray_pick_where(&down(0.0, 0.0), PickMode::Solid, |_| false).is_none());
+    }
+
+    #[test]
+    fn from_model_where_skips_rejected_objects() {
+        use keystone_core::{FrameSection, Material, SectionShape};
+        let mut m = Model::new("pick");
+        let mat = m.materials.insert(Material::steel("S", 355e6, 510e6));
+        let sec = m.sections.insert(FrameSection::new("R", mat, SectionShape::Rectangle { depth: 0.6, width: 0.3 }));
+        let low = m.add_frame_between([0.0, 0.0, 0.0], [6.0, 0.0, 0.0], sec);
+        let high = m.add_frame_between([0.0, 0.0, 3.0], [6.0, 0.0, 3.0], sec);
+        let scene = PickScene::from_model_where(&m, |o| o != ObjectRef::Frame(high));
+        assert_eq!(scene.ray_pick(&down(3.0, 0.0), PickMode::Solid).unwrap().0, ObjectRef::Frame(low));
+        assert!(!scene.is_empty());
+        assert!(PickScene::from_model_where(&m, |_| false).is_empty());
     }
 
     #[test]

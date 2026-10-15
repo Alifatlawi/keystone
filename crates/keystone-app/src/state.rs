@@ -7,10 +7,28 @@ use keystone_solver::{AnalysisError, AnalysisResults};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
 const UNDO_LIMIT: usize = 200;
+
+static REVISION: AtomicU64 = AtomicU64::new(1);
+
+/// A process-wide unique revision number (for change tracking by the 3D view).
+pub fn next_revision() -> u64 {
+    REVISION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// How frames and areas are drawn in the model view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DisplayMode {
+    /// Centre lines drawn by the 2D painter (also the fallback without a GPU).
+    #[default]
+    Wireframe,
+    /// Solid members and slabs rendered on the GPU.
+    Extruded,
+}
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Selection {
@@ -59,7 +77,8 @@ pub enum ViewPlane {
 }
 
 impl ViewPlane {
-    fn coordinate(&self, grid: &GridSystem) -> Option<(usize, f64)> {
+    /// Axis and coordinate of the view plane (`None` in the 3D view).
+    pub fn coordinate(&self, grid: &GridSystem) -> Option<(usize, f64)> {
         let at = |v: &Vec<f64>, k: usize| v.get(k).copied().unwrap_or(0.0);
         match *self {
             Self::ThreeD => None,
@@ -189,6 +208,11 @@ pub struct State {
     pub fit_requested: bool,
     /// Screen rectangle of the model view in the last frame.
     pub viewport_rect: egui::Rect,
+    pub display_mode: DisplayMode,
+    /// Changes whenever the model is replaced or edited.
+    pub model_rev: u64,
+    /// Changes whenever new analysis results arrive.
+    pub results_rev: u64,
 }
 
 impl State {
@@ -218,6 +242,9 @@ impl State {
             area_draft: Vec::new(),
             fit_requested: true,
             viewport_rect: egui::Rect::NOTHING,
+            display_mode: DisplayMode::default(),
+            model_rev: next_revision(),
+            results_rev: next_revision(),
         }
     }
 
@@ -228,7 +255,9 @@ impl State {
     /// Replaces the whole model (new / open), resetting history and results.
     pub fn replace_model(&mut self, model: Model, path: Option<PathBuf>) {
         let units = self.model.display_units;
+        let display_mode = self.display_mode;
         *self = Self::new(model);
+        self.display_mode = display_mode;
         if self.path.is_none() && path.is_none() {
             self.model.display_units = units;
         }
@@ -252,6 +281,7 @@ impl State {
 
     fn after_change(&mut self, description: &str) {
         self.dirty = true;
+        self.model_rev = next_revision();
         self.selection.prune(&self.model);
         if self.active_section.is_none_or(|s| !self.model.sections.contains(s)) {
             self.active_section = self.model.sections.first_id();
@@ -401,6 +431,7 @@ impl State {
                     .or_else(|| self.model.cases.first_id().map(|id| ResultView::Mode(id, 0)))
                     .unwrap_or(ResultView::None);
                 self.results = Some(Arc::new(results));
+                self.results_rev = next_revision();
             }
             Err(e) => {
                 self.messages.push(format!("Analysis failed: {e}"));

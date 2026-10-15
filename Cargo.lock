@@ -1946,6 +1946,7 @@ dependencies = [
  "egui_extras",
  "egui_kittest",
  "glam 0.30.10",
+ "image",
  "keystone-core",
  "keystone-io",
  "keystone-solver",

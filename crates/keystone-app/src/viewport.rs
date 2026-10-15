@@ -1,5 +1,7 @@
 //! The model view: drawing, navigation, picking and the drawing tools.
 
+use crate::render::picking::{ObjectRef, PickMode, PickScene};
+use crate::render::{self, Gfx, GridLine, SceneResults, ViewColors, ViewParams};
 use crate::state::*;
 use eframe::egui::{self, Align2, Color32, FontId, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use keystone_core::*;
@@ -13,6 +15,47 @@ use std::collections::HashMap;
 pub struct Viewport {
     box_start: Option<Pos2>,
     last_rect: Option<Rect>,
+    /// Picking geometry for (model revision, view plane).
+    pick: Option<((u64, ViewPlane), PickScene)>,
+}
+
+/// Picking hit-test tolerance for centre lines, in pixels.
+const PICK_PIXELS: f64 = 6.0;
+
+impl Viewport {
+    /// Picking geometry of the objects shown in the current view.
+    fn pick_scene(&mut self, state: &State) -> &PickScene {
+        let key = (state.model_rev, state.view);
+        if self.pick.as_ref().is_none_or(|(k, _)| *k != key) {
+            let model = &state.model;
+            let (view, tol) = (state.view, model.merge_tolerance());
+            let inside = |p: [f64; 3]| view.contains(&model.grid, p, tol);
+            let scene = PickScene::from_model_where(model, |o| match o {
+                ObjectRef::Frame(f) => {
+                    let (a, b) = model.frame_endpoints(f);
+                    inside(a) && inside(b)
+                }
+                ObjectRef::Area(a) => model.area_points(a).iter().all(|p| inside(*p)),
+            });
+            self.pick = Some((key, scene));
+        }
+        &self.pick.as_ref().expect("pick scene").1
+    }
+}
+
+/// Frame or area under the pointer ray. Solid views pick the nearest visible
+/// solid (falling back to a centre-line tolerance for thin members); wireframe
+/// views prefer frames within the pixel tolerance, then areas.
+fn pick_object(pick: &PickScene, ray: &crate::camera::Ray, scale: f64, solid: bool) -> Option<ObjectRef> {
+    let radius = PICK_PIXELS / scale.max(1e-9);
+    let is_frame = |o: ObjectRef| matches!(o, ObjectRef::Frame(_));
+    let is_area = |o: ObjectRef| matches!(o, ObjectRef::Area(_));
+    let hit = if solid {
+        pick.ray_pick(ray, PickMode::Solid).or_else(|| pick.ray_pick_where(ray, PickMode::Wire { radius }, is_frame))
+    } else {
+        pick.ray_pick_where(ray, PickMode::Wire { radius }, is_frame).or_else(|| pick.ray_pick_where(ray, PickMode::Wire { radius }, is_area))
+    };
+    hit.map(|h| h.0)
 }
 
 struct Palette {
@@ -115,23 +158,6 @@ impl AreaGeom {
         let sum = self.screen.iter().fold(Vec2::ZERO, |acc, p| acc + p.to_vec2());
         (sum / n).to_pos2()
     }
-
-    fn edges(&self) -> impl Iterator<Item = (Pos2, Pos2)> + '_ {
-        let n = self.screen.len();
-        (0..n).map(move |k| (self.screen[k], self.screen[(k + 1) % n]))
-    }
-}
-
-fn point_in_polygon(p: Pos2, poly: &[Pos2]) -> bool {
-    let mut inside = false;
-    let n = poly.len();
-    for k in 0..n {
-        let (a, b) = (poly[k], poly[(k + 1) % n]);
-        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
-            inside = !inside;
-        }
-    }
-    inside
 }
 
 /// Triangles of a 3- or 4-sided polygon, choosing the diagonal that keeps a
@@ -168,21 +194,15 @@ fn lerp(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
-fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let ab = b - a;
-    let len2 = ab.length_sq();
-    if len2 <= f32::EPSILON {
-        return p.distance(a);
-    }
-    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
-    p.distance(a + ab * t)
-}
-
-pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
+pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut Gfx>) {
     let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
-    let rect = response.rect;
+    let ppp = ui.ctx().pixels_per_point();
+    let want_solid = state.display_mode == DisplayMode::Extruded && gfx.is_some();
+    // The offscreen image must sit on whole pixels so the overlays line up.
+    let rect = if want_solid { render::pixel_aligned(response.rect, ppp) } else { response.rect };
     let pal = Palette::new(ui.visuals().dark_mode);
-    painter.rect_filled(rect, 0.0, pal.background);
+    // Filled in once we know whether the hardware view rendered.
+    let background = painter.add(Shape::Noop);
     let units = state.units();
     let tol = state.model.merge_tolerance();
 
@@ -247,8 +267,6 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
         })
         .collect();
 
-    draw_grid(&painter, state, rect, &pal);
-
     // ---- hover picking ----------------------------------------------------------------
     let hover = response.hover_pos();
     let hovered_joint = hover.and_then(|h| {
@@ -259,42 +277,99 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(id, _)| id)
     });
-    let hovered_frame = if hovered_joint.is_some() {
-        None
-    } else {
-        hover.and_then(|h| {
-            frames
-                .iter()
-                .map(|f| (f.id, distance_to_segment(h, f.sa, f.sb)))
-                .filter(|(_, d)| *d < 6.0)
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(id, _)| id)
-        })
+    let hovered_object = match (hovered_joint, hover) {
+        (None, Some(h)) => pick_object(vp.pick_scene(state), &cam.ray(rect, h), cam.scale, want_solid),
+        _ => None,
     };
-    let hovered_area = if hovered_joint.is_some() || hovered_frame.is_some() {
-        None
-    } else {
-        hover.and_then(|h| {
-            areas
-                .iter()
-                .filter(|a| point_in_polygon(h, &a.screen))
-                .min_by(|a, b| a.centroid().distance(h).total_cmp(&b.centroid().distance(h)))
-                .map(|a| a.id)
-        })
+    let hovered_frame = match hovered_object {
+        Some(ObjectRef::Frame(f)) => Some(f),
+        _ => None,
+    };
+    let hovered_area = match hovered_object {
+        Some(ObjectRef::Area(a)) => Some(a),
+        _ => None,
     };
 
-    // ---- model / results drawing --------------------------------------------------------
+    // ---- hardware view ----------------------------------------------------------------
     let results = state.results.clone();
     let result_view = if results.is_some() { state.result_view } else { ResultView::None };
-    let showing_results = result_view != ResultView::None;
     let time = ui.input(|i| i.time);
+    let amplitude = if state.display.animate && matches!(result_view, ResultView::Mode(..)) {
+        ui.ctx().request_repaint();
+        (time * std::f64::consts::TAU * 0.6).sin()
+    } else {
+        1.0
+    };
+    let contour_data = match (&results, result_view) {
+        (Some(res), ResultView::AreaForces(src, comp)) => res.envelope(src).and_then(|(max, _)| contour_values(state, &areas, max, comp)),
+        _ => None,
+    };
+    let solid_image = match gfx {
+        Some(gfx) if want_solid => {
+            let origin = render::scene_origin(model);
+            let frame = cam.frame(rect, origin);
+            let solid = match &results {
+                Some(res) => solid_results(state, res, result_view, amplitude),
+                None => SolidResults::default(),
+            };
+            let corner_values: Option<HashMap<AreaId, [f32; 4]>> = contour_data.as_ref().map(|(vals, _)| {
+                areas
+                    .iter()
+                    .zip(vals)
+                    .filter_map(|(a, v)| {
+                        let v = v.as_ref().filter(|v| !v.is_empty())?;
+                        Some((a.id, std::array::from_fn(|k| v[k.min(v.len() - 1)] as f32)))
+                    })
+                    .collect()
+            });
+            let results_key = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (state.results_rev, format!("{result_view:?} {view:?}")).hash(&mut h);
+                h.finish()
+            };
+            let tol = model.merge_tolerance();
+            let lines = grid_lines(state);
+            let params = ViewParams {
+                model,
+                model_rev: state.model_rev,
+                selection: &state.selection,
+                camera: &cam,
+                frame: &frame,
+                ppp,
+                plane: view.coordinate(&model.grid).map(|(axis, v)| (axis, v, tol)),
+                hover: hovered_object,
+                colors: ViewColors { background: pal.background, grid: pal.grid, selected: pal.selected },
+                grid: &lines,
+                results: results.as_ref().map(|_| SceneResults { key: results_key, deform: solid.deform, contour: corner_values.as_ref() }),
+                deform_scale: solid.scale,
+                contour_range: contour_data.as_ref().map(|(_, range)| *range),
+                fade: solid.fade,
+            };
+            gfx.render_window(0, &params)
+        }
+        _ => None,
+    };
+    let solid = solid_image.is_some();
+    painter.set(
+        background,
+        match solid_image {
+            Some(tex) => Shape::image(tex, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE),
+            None => Shape::rect_filled(rect, 0.0, pal.background),
+        },
+    );
+    draw_grid(&painter, state, rect, &pal, !solid);
+
+    // ---- model / results drawing --------------------------------------------------------
+    let showing_results = result_view != ResultView::None;
     let contours = matches!(result_view, ResultView::AreaForces(..));
     let mut placed_labels = Vec::new();
     let mut legend = None;
-    if let (Some(res), ResultView::AreaForces(src, comp)) = (&results, result_view) {
-        if let Some((max, _)) = res.envelope(src) {
-            legend = draw_contours(&painter, state, &areas, max, comp).map(|range| (comp, range));
+    if let (ResultView::AreaForces(_, comp), Some((values, range))) = (result_view, &contour_data) {
+        if !solid {
+            draw_contours(&painter, &areas, values, *range);
         }
+        legend = Some((comp, *range));
     }
 
     for a in &areas {
@@ -302,7 +377,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
         let selected = state.selection.areas.contains(&a.id);
         let hovered = hovered_area == Some(a.id);
         let base = if showing_results { pal.faint } else { shell_color(area.section) };
-        if !contours {
+        if !contours && !solid {
             let fill = if selected {
                 pal.selected.gamma_multiply(0.35)
             } else {
@@ -312,7 +387,9 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
         }
         let mut outline = a.screen.clone();
         outline.push(a.screen[0]);
-        if selected {
+        if solid {
+            // Drawn on the GPU.
+        } else if selected {
             painter.add(Shape::dashed_line(&outline, Stroke::new(2.0, pal.selected), 8.0, 4.0));
         } else {
             painter.add(Shape::line(outline, Stroke::new(if hovered { 2.0 } else { 1.0 }, base)));
@@ -342,7 +419,9 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
         let selected = state.selection.frames.contains(&f.id);
         let color = if showing_results { pal.faint } else { section_color(frame.section) };
         let width = if f.id == hovered_frame.unwrap_or(FrameId(0)) { 3.0 } else { 2.0 };
-        if selected {
+        if solid {
+            // Drawn on the GPU.
+        } else if selected {
             painter.add(Shape::dashed_line(&[f.sa, f.sb], Stroke::new(3.0, pal.selected), 8.0, 4.0));
         } else {
             painter.line_segment([f.sa, f.sb], Stroke::new(width, color));
@@ -412,7 +491,9 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
             ResultView::Deformed(src) => {
                 if let Some((max, min)) = res.envelope(src) {
                     let scale = deformation_scale(state, max, min) * state.display.scale as f64;
-                    draw_deformed(&painter, state, &frames, &areas, max, scale, &cam, rect, Stroke::new(2.0, pal.deformed));
+                    if !solid {
+                        draw_deformed(&painter, state, &frames, &areas, max, scale, &cam, rect, Stroke::new(2.0, pal.deformed));
+                    }
                     if max != min {
                         draw_deformed(&painter, state, &frames, &areas, min, scale, &cam, rect, Stroke::new(1.5, pal.positive.to_opaque()));
                     }
@@ -420,14 +501,10 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
             }
             ResultView::Mode(case, k) => {
                 if let Some(mode) = res.modal(case).and_then(|m| m.modes.get(k)) {
-                    let amp = if state.display.animate {
-                        ui.ctx().request_repaint();
-                        (time * std::f64::consts::TAU * 0.6).sin()
-                    } else {
-                        1.0
-                    };
-                    let scale = deformation_scale(state, &mode.shape, &mode.shape) * state.display.scale as f64 * amp;
-                    draw_deformed(&painter, state, &frames, &areas, &mode.shape, scale, &cam, rect, Stroke::new(2.0, pal.deformed));
+                    let scale = deformation_scale(state, &mode.shape, &mode.shape) * state.display.scale as f64 * amplitude;
+                    if !solid {
+                        draw_deformed(&painter, state, &frames, &areas, &mode.shape, scale, &cam, rect, Stroke::new(2.0, pal.deformed));
+                    }
                 }
             }
             ResultView::Forces(src, comp) => {
@@ -494,7 +571,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
     match state.tool {
         Tool::Select => {
             if response.drag_started_by(PointerButton::Primary) {
-                vp.box_start = response.interact_pointer_pos();
+                vp.box_start = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos());
             }
             if let (Some(start), Some(now)) = (vp.box_start, response.interact_pointer_pos().or(hover)) {
                 let r = Rect::from_two_pos(start, now);
@@ -516,22 +593,12 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
                             state.selection.joints.insert(*id);
                         }
                     }
-                    for f in &frames {
-                        let inside = r.contains(f.sa) && r.contains(f.sb);
-                        let touches = (0..=24).any(|k| r.contains(f.sa + (f.sb - f.sa) * (k as f32 / 24.0)));
-                        if inside || (crossing && touches) {
-                            state.selection.frames.insert(f.id);
-                        }
-                    }
-                    for a in &areas {
-                        let inside = a.screen.iter().all(|p| r.contains(*p));
-                        let touches = || {
-                            a.edges().any(|(p, q)| (0..=24).any(|k| r.contains(p + (q - p) * (k as f32 / 24.0))))
-                                || point_in_polygon(r.center(), &a.screen)
+                    let picked = vp.pick_scene(state).box_select(r, |p| cam.project_checked(rect, p.to_array()), crossing);
+                    for o in picked {
+                        match o {
+                            ObjectRef::Frame(f) => state.selection.frames.insert(f),
+                            ObjectRef::Area(a) => state.selection.areas.insert(a),
                         };
-                        if inside || (crossing && touches()) {
-                            state.selection.areas.insert(a.id);
-                        }
                     }
                     vp.box_start = None;
                 }
@@ -713,7 +780,67 @@ fn snap_point(state: &State, rect: Rect, h: Pos2) -> Option<[f64; 3]> {
     best.map(|(p, _)| p)
 }
 
-fn draw_grid(painter: &egui::Painter, state: &State, rect: Rect, pal: &Palette) {
+/// Grid lines in world coordinates, as [`draw_grid`] draws them (for the GPU).
+fn grid_lines(state: &State) -> Vec<GridLine> {
+    let g = &state.model.grid;
+    let mut out = Vec::new();
+    if g.x.is_empty() && g.y.is_empty() && g.z.is_empty() {
+        return out;
+    }
+    let span = |v: &Vec<f64>| -> (f64, f64) { if v.is_empty() { (0.0, 0.0) } else { (v[0], *v.last().unwrap()) } };
+    let (x0, x1) = span(&g.x);
+    let (y0, y1) = span(&g.y);
+    let (z0, z1) = span(&g.z);
+    let ext = {
+        let (lo, hi) = state.model.bounds();
+        grid_extension(keystone_core::distance(lo, hi).max(1.0))
+    };
+    let mut line = |a: [f64; 3], b: [f64; 3], dashed: bool| out.push(GridLine { a, b, dashed });
+    match state.view {
+        ViewPlane::Plan(_) | ViewPlane::ThreeD => {
+            let z = match state.view {
+                ViewPlane::Plan(k) => g.z.get(k).copied().unwrap_or(0.0),
+                _ => z0,
+            };
+            for &x in &g.x {
+                line([x, y0 - ext, z], [x, y1 + ext, z], false);
+            }
+            for &y in &g.y {
+                line([x0 - ext, y, z], [x1 + ext, y, z], false);
+            }
+            if state.view == ViewPlane::ThreeD {
+                for &zl in g.z.iter().skip(1) {
+                    let c = [[x0, y0, zl], [x1, y0, zl], [x1, y1, zl], [x0, y1, zl]];
+                    for k in 0..4 {
+                        line(c[k], c[(k + 1) % 4], true);
+                    }
+                }
+            }
+        }
+        ViewPlane::ElevationXZ(k) => {
+            let y = g.y.get(k).copied().unwrap_or(0.0);
+            for &x in &g.x {
+                line([x, y, z0], [x, y, z1 + ext], false);
+            }
+            for &z in &g.z {
+                line([x0 - ext, y, z], [x1 + ext, y, z], false);
+            }
+        }
+        ViewPlane::ElevationYZ(k) => {
+            let x = g.x.get(k).copied().unwrap_or(0.0);
+            for &y in &g.y {
+                line([x, y, z0], [x, y, z1 + ext], false);
+            }
+            for &z in &g.z {
+                line([x, y0 - ext, z], [x, y1 + ext, z], false);
+            }
+        }
+    }
+    out
+}
+
+/// Grid bubbles and level labels, plus the lines themselves unless `lines` is false.
+fn draw_grid(painter: &egui::Painter, state: &State, rect: Rect, pal: &Palette, lines: bool) {
     let g = &state.model.grid;
     if g.x.is_empty() && g.y.is_empty() && g.z.is_empty() {
         return;
@@ -746,15 +873,19 @@ fn draw_grid(painter: &egui::Painter, state: &State, rect: Rect, pal: &Palette) 
             let (ex, ey) = (ext(y0, y1), ext(x0, x1));
             for (i, &x) in g.x.iter().enumerate() {
                 let a = p([x, y0 - ex, z]);
-                painter.line_segment([a, p([x, y1 + ex, z])], stroke);
+                if lines {
+                    painter.line_segment([a, p([x, y1 + ex, z])], stroke);
+                }
                 bubble(a + (a - p([x, y1 + ex, z])).normalized() * 12.0, GridSystem::x_label(i));
             }
             for (j, &y) in g.y.iter().enumerate() {
                 let a = p([x0 - ey, y, z]);
-                painter.line_segment([a, p([x1 + ey, y, z])], stroke);
+                if lines {
+                    painter.line_segment([a, p([x1 + ey, y, z])], stroke);
+                }
                 bubble(a + (a - p([x1 + ey, y, z])).normalized() * 12.0, (j + 1).to_string());
             }
-            if state.view == ViewPlane::ThreeD {
+            if state.view == ViewPlane::ThreeD && lines {
                 for &zl in g.z.iter().skip(1) {
                     let pts = [p([x0, y0, zl]), p([x1, y0, zl]), p([x1, y1, zl]), p([x0, y1, zl]), p([x0, y0, zl])];
                     for s in Shape::dashed_line(&pts, Stroke::new(1.0, pal.grid), 4.0, 6.0) {
@@ -768,12 +899,16 @@ fn draw_grid(painter: &egui::Painter, state: &State, rect: Rect, pal: &Palette) 
             let ez = ext(x0, x1);
             for (i, &x) in g.x.iter().enumerate() {
                 let top = p([x, y, z1 + ext(z0, z1)]);
-                painter.line_segment([p([x, y, z0]), top], stroke);
+                if lines {
+                    painter.line_segment([p([x, y, z0]), top], stroke);
+                }
                 bubble(top + vec2(0.0, -12.0), GridSystem::x_label(i));
             }
             for &z in &g.z {
                 let a = p([x0 - ez, y, z]);
-                painter.line_segment([a, p([x1 + ez, y, z])], stroke);
+                if lines {
+                    painter.line_segment([a, p([x1 + ez, y, z])], stroke);
+                }
                 painter.text(a + vec2(-6.0, 0.0), Align2::RIGHT_CENTER, format!("Z={}", fmt_num(state.units().to_display(Quantity::Length, z))), font.clone(), pal.grid_text);
             }
         }
@@ -782,12 +917,16 @@ fn draw_grid(painter: &egui::Painter, state: &State, rect: Rect, pal: &Palette) 
             let ez = ext(y0, y1);
             for (j, &y) in g.y.iter().enumerate() {
                 let top = p([x, y, z1 + ext(z0, z1)]);
-                painter.line_segment([p([x, y, z0]), top], stroke);
+                if lines {
+                    painter.line_segment([p([x, y, z0]), top], stroke);
+                }
                 bubble(top + vec2(0.0, -12.0), (j + 1).to_string());
             }
             for &z in &g.z {
                 let a = p([x, y0 - ez, z]);
-                painter.line_segment([a, p([x, y1 + ez, z])], stroke);
+                if lines {
+                    painter.line_segment([a, p([x, y1 + ez, z])], stroke);
+                }
                 painter.text(a + vec2(-6.0, 0.0), Align2::RIGHT_CENTER, format!("Z={}", fmt_num(state.units().to_display(Quantity::Length, z))), font.clone(), pal.grid_text);
             }
         }
@@ -1139,12 +1278,38 @@ fn legend_num(v: f64, span: f64) -> String {
 }
 
 fn ramp(t: f64) -> Color32 {
-    const STOPS: [[f32; 3]; 5] = [[40.0, 70.0, 220.0], [0.0, 190.0, 225.0], [50.0, 190.0, 70.0], [240.0, 215.0, 40.0], [220.0, 45.0, 35.0]];
-    let x = (t.clamp(0.0, 1.0) * 4.0) as f32;
-    let k = (x.floor() as usize).min(3);
-    let f = x - k as f32;
-    let c = |i: usize| (STOPS[k][i] + (STOPS[k + 1][i] - STOPS[k][i]) * f) as u8;
-    Color32::from_rgb(c(0), c(1), c(2))
+    let [r, g, b] = render::colormap::ramp_rgb(t);
+    Color32::from_rgb(r, g, b)
+}
+
+/// Result data drawn on the solids.
+#[derive(Default)]
+struct SolidResults<'a> {
+    deform: Option<&'a StaticResult>,
+    scale: f64,
+    fade: [f32; 2],
+}
+
+/// Deformed shape (with its scale) and fading of the solids for a result view.
+fn solid_results<'a>(state: &State, res: &'a keystone_solver::AnalysisResults, view: ResultView, amplitude: f64) -> SolidResults<'a> {
+    const FADE: f32 = 0.6;
+    match view {
+        ResultView::None => SolidResults::default(),
+        ResultView::Deformed(src) => match res.envelope(src) {
+            Some((max, min)) => SolidResults { deform: Some(max), scale: deformation_scale(state, max, min) * state.display.scale as f64, fade: [0.0; 2] },
+            None => SolidResults::default(),
+        },
+        ResultView::Mode(case, k) => match res.modal(case).and_then(|m| m.modes.get(k)) {
+            Some(mode) => SolidResults {
+                deform: Some(&mode.shape),
+                scale: deformation_scale(state, &mode.shape, &mode.shape) * state.display.scale as f64 * amplitude,
+                fade: [0.0; 2],
+            },
+            None => SolidResults::default(),
+        },
+        ResultView::Forces(..) | ResultView::Reactions(..) => SolidResults { fade: [FADE; 2], ..Default::default() },
+        ResultView::AreaForces(..) => SolidResults { fade: [FADE, 0.0], ..Default::default() },
+    }
 }
 
 /// Nodal values of a resultant for each area, averaged over the areas that share a
@@ -1176,13 +1341,16 @@ fn smoothed_values(state: &State, areas: &[AreaGeom], r: &StaticResult, comp: us
         .collect()
 }
 
-/// Draws smooth contours of a shell resultant and returns the (min, max) range shown.
-fn draw_contours(painter: &egui::Painter, state: &State, areas: &[AreaGeom], r: &StaticResult, comp: usize) -> Option<(f64, f64)> {
+/// Smoothed nodal values of a shell resultant for each area and their (min, max) range.
+#[allow(clippy::type_complexity)]
+fn contour_values(state: &State, areas: &[AreaGeom], r: &StaticResult, comp: usize) -> Option<(Vec<Option<Vec<f64>>>, (f64, f64))> {
     let values = smoothed_values(state, areas, r, comp);
     let (lo, hi) = values.iter().flatten().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
-    if !lo.is_finite() {
-        return None;
-    }
+    lo.is_finite().then_some((values, (lo, hi)))
+}
+
+/// Draws smooth contours of a shell resultant over the range `(lo, hi)`.
+fn draw_contours(painter: &egui::Painter, areas: &[AreaGeom], values: &[Option<Vec<f64>>], (lo, hi): (f64, f64)) {
     let t = |v: f64| if hi - lo > 1e-9 * hi.abs().max(lo.abs()).max(1e-30) { (v - lo) / (hi - lo) } else { 0.5 };
     let n = match areas.len() {
         0..=300 => 6,
@@ -1190,7 +1358,7 @@ fn draw_contours(painter: &egui::Painter, state: &State, areas: &[AreaGeom], r: 
         _ => 1,
     };
     let mut mesh = Mesh::default();
-    for (a, vals) in areas.iter().zip(&values) {
+    for (a, vals) in areas.iter().zip(values) {
         let Some(vals) = vals else { continue };
         let s = &a.screen;
         let (p, v) = if s.len() == 4 {
@@ -1217,7 +1385,6 @@ fn draw_contours(painter: &egui::Painter, state: &State, areas: &[AreaGeom], r: 
         }
     }
     painter.add(Shape::mesh(mesh));
-    Some((lo, hi))
 }
 
 #[allow(clippy::too_many_arguments)]
