@@ -1,0 +1,25 @@
+[package]
+name = "keystone-app"
+description = "Keystone desktop application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "keystone-app"
+path = "src/main.rs"
+
+[dependencies]
+keystone-core.workspace = true
+keystone-solver.workspace = true
+keystone-io.workspace = true
+eframe.workspace = true
+egui_extras.workspace = true
+rfd.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+egui_kittest = { version = "0.37", features = ["eframe", "wgpu", "snapshot"] }
+keystone-core.workspace = true

@@ -1,0 +1,1091 @@
+//! "Define" windows. Each edits a draft copy and commits it with one undoable edit.
+
+use crate::state::State;
+use crate::widgets;
+use eframe::egui::{self, Context, RichText, Ui};
+use keystone_core::*;
+use keystone_io::tables::fmt_num;
+
+#[derive(Default)]
+pub struct Dialogs {
+    pub new_model: NewModelDialog,
+    pub grid: GridDialog,
+    pub materials: MaterialsDialog,
+    pub sections: SectionsDialog,
+    pub patterns: PatternsDialog,
+    pub cases: CasesDialog,
+    pub combos: CombosDialog,
+    pub options: OptionsDialog,
+    pub about: bool,
+}
+
+impl Dialogs {
+    /// Shows every open window. Returns a model created by the "New model" window.
+    pub fn show(&mut self, ctx: &Context, state: &mut State) -> Option<Model> {
+        let created = self.new_model.show(ctx, state);
+        self.grid.show(ctx, state);
+        self.materials.show(ctx, state);
+        self.sections.show(ctx, state);
+        self.patterns.show(ctx, state);
+        self.cases.show(ctx, state);
+        self.combos.show(ctx, state);
+        self.options.show(ctx, state);
+        messages_window(ctx, state);
+        if self.about {
+            egui::Window::new("About Keystone").open(&mut self.about).collapsible(false).resizable(false).show(ctx, |ui| {
+                ui.heading("Keystone");
+                ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                ui.label("Structural analysis for frames: linear static, P-Delta and modal analysis.");
+                ui.label("All calculations use SI units internally.");
+            });
+        }
+        created
+    }
+}
+
+fn messages_window(ctx: &Context, state: &mut State) {
+    if !state.show_messages {
+        return;
+    }
+    let mut open = true;
+    egui::Window::new("Analysis messages").open(&mut open).default_width(520.0).show(ctx, |ui| {
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for m in &state.messages {
+                let text = if m.starts_with("Warning") || m.starts_with("Analysis failed") {
+                    RichText::new(m).color(ui.visuals().warn_fg_color)
+                } else {
+                    RichText::new(m)
+                };
+                ui.label(text);
+            }
+        });
+    });
+    state.show_messages = open;
+}
+
+// ---- New model --------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TemplateKind {
+    Blank,
+    Beam,
+    Portal,
+    Truss,
+    Building,
+}
+
+pub struct NewModelDialog {
+    pub open: bool,
+    kind: TemplateKind,
+    units: UnitSystem,
+    spans: String,
+    bays: usize,
+    bays_y: usize,
+    stories: usize,
+    bay_width: f64,
+    bay_width_y: f64,
+    story_height: f64,
+}
+
+impl Default for NewModelDialog {
+    fn default() -> Self {
+        Self {
+            open: false,
+            kind: TemplateKind::Portal,
+            units: UnitSystem::KN_M_C,
+            spans: "6, 8, 6".into(),
+            bays: 3,
+            bays_y: 2,
+            stories: 4,
+            bay_width: 6.0,
+            bay_width_y: 5.0,
+            story_height: 3.5,
+        }
+    }
+}
+
+impl NewModelDialog {
+    fn show(&mut self, ctx: &Context, state: &State) -> Option<Model> {
+        if !self.open {
+            return None;
+        }
+        let _ = state;
+        let mut created = None;
+        let mut open = true;
+        egui::Window::new("New model").open(&mut open).collapsible(false).default_width(380.0).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Units");
+                egui::ComboBox::from_id_salt("new_units").selected_text(self.units.to_string()).show_ui(ui, |ui| {
+                    for u in UnitSystem::PRESETS {
+                        ui.selectable_value(&mut self.units, u, u.to_string());
+                    }
+                });
+            });
+            ui.separator();
+            for (k, label) in [
+                (TemplateKind::Blank, "Grid only"),
+                (TemplateKind::Beam, "Continuous beam"),
+                (TemplateKind::Portal, "2D frame"),
+                (TemplateKind::Truss, "2D truss"),
+                (TemplateKind::Building, "3D frame"),
+            ] {
+                ui.radio_value(&mut self.kind, k, label);
+            }
+            ui.separator();
+            let u = self.units;
+            let len = u.length.label();
+            // Values below are entered in display units and converted on creation.
+            egui::Grid::new("new_params").num_columns(2).show(ui, |ui| match self.kind {
+                TemplateKind::Beam => {
+                    ui.label(format!("Spans ({len})"));
+                    ui.text_edit_singleline(&mut self.spans);
+                    ui.end_row();
+                }
+                TemplateKind::Portal | TemplateKind::Truss => {
+                    ui.label(if self.kind == TemplateKind::Truss { "Panels" } else { "Bays" });
+                    ui.add(egui::DragValue::new(&mut self.bays).range(1..=100));
+                    ui.end_row();
+                    ui.label(format!("{} ({len})", if self.kind == TemplateKind::Truss { "Panel length" } else { "Bay width" }));
+                    ui.add(egui::DragValue::new(&mut self.bay_width).speed(0.1));
+                    ui.end_row();
+                    if self.kind == TemplateKind::Portal {
+                        ui.label("Stories");
+                        ui.add(egui::DragValue::new(&mut self.stories).range(1..=200));
+                        ui.end_row();
+                    }
+                    ui.label(format!("{} ({len})", if self.kind == TemplateKind::Truss { "Depth" } else { "Story height" }));
+                    ui.add(egui::DragValue::new(&mut self.story_height).speed(0.1));
+                    ui.end_row();
+                }
+                TemplateKind::Building | TemplateKind::Blank => {
+                    ui.label("Bays in X");
+                    ui.add(egui::DragValue::new(&mut self.bays).range(1..=100));
+                    ui.end_row();
+                    ui.label(format!("Spacing X ({len})"));
+                    ui.add(egui::DragValue::new(&mut self.bay_width).speed(0.1));
+                    ui.end_row();
+                    ui.label("Bays in Y");
+                    ui.add(egui::DragValue::new(&mut self.bays_y).range(1..=100));
+                    ui.end_row();
+                    ui.label(format!("Spacing Y ({len})"));
+                    ui.add(egui::DragValue::new(&mut self.bay_width_y).speed(0.1));
+                    ui.end_row();
+                    ui.label("Stories");
+                    ui.add(egui::DragValue::new(&mut self.stories).range(1..=200));
+                    ui.end_row();
+                    ui.label(format!("Story height ({len})"));
+                    ui.add(egui::DragValue::new(&mut self.story_height).speed(0.1));
+                    ui.end_row();
+                }
+            });
+            ui.label(RichText::new("Templates include default steel sections, DEAD/LIVE patterns, a modal case and basic combinations.").small().weak());
+            if ui.button("Create").clicked() {
+                let l = |v: f64| u.from_display(Quantity::Length, v);
+                let model = match self.kind {
+                    TemplateKind::Beam => {
+                        let spans: Vec<f64> = self.spans.split(',').filter_map(|s| s.trim().parse::<f64>().ok()).filter(|v| *v > 0.0).map(l).collect();
+                        (!spans.is_empty()).then(|| templates::continuous_beam(&spans))
+                    }
+                    TemplateKind::Portal => Some(templates::portal_frame_2d(self.bays, l(self.bay_width), self.stories, l(self.story_height))),
+                    TemplateKind::Truss => Some(templates::pratt_truss_2d(self.bays, l(self.bay_width), l(self.story_height))),
+                    TemplateKind::Building => Some(templates::space_frame(self.bays, l(self.bay_width), self.bays_y, l(self.bay_width_y), self.stories, l(self.story_height))),
+                    TemplateKind::Blank => Some(templates::blank(self.bays, l(self.bay_width), self.bays_y, l(self.bay_width_y), self.stories, l(self.story_height))),
+                };
+                if let Some(mut m) = model {
+                    m.display_units = u;
+                    created = Some(m);
+                }
+            }
+        });
+        if created.is_some() || !open {
+            self.open = false;
+        }
+        created
+    }
+}
+
+// ---- Grid ----------------------------------------------------------------------------------------
+
+#[derive(Default)]
+pub struct GridDialog {
+    pub open: bool,
+    text: [String; 3],
+    loaded: bool,
+    error: Option<String>,
+}
+
+impl GridDialog {
+    pub fn open(&mut self) {
+        self.open = true;
+        self.loaded = false;
+    }
+
+    fn show(&mut self, ctx: &Context, state: &mut State) {
+        if !self.open {
+            return;
+        }
+        let u = state.units();
+        if !self.loaded {
+            let g = &state.model.grid;
+            self.text = [&g.x, &g.y, &g.z].map(|v| widgets::format_list(v, Quantity::Length, &u));
+            self.loaded = true;
+            self.error = None;
+        }
+        let mut open = true;
+        egui::Window::new("Grid").open(&mut open).default_width(460.0).show(ctx, |ui| {
+            ui.label(format!("Grid line ordinates in {}, separated by commas.", u.length.label()));
+            egui::Grid::new("grid_edit").num_columns(2).show(ui, |ui| {
+                for (k, n) in ["X", "Y", "Z"].iter().enumerate() {
+                    ui.label(*n);
+                    ui.add(egui::TextEdit::singleline(&mut self.text[k]).desired_width(360.0));
+                    ui.end_row();
+                }
+            });
+            if let Some(e) = &self.error {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            if ui.button("Apply").clicked() {
+                let parsed: Result<Vec<Vec<f64>>, String> =
+                    self.text.iter().map(|t| widgets::parse_list(t, Quantity::Length, &u)).collect();
+                match parsed {
+                    Ok(v) => {
+                        let grid = GridSystem { x: v[0].clone(), y: v[1].clone(), z: v[2].clone() };
+                        state.edit("Edited grid", |m| m.grid = grid);
+                        state.fit_requested = true;
+                        self.error = None;
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+            }
+        });
+        self.open = open;
+    }
+}
+
+// ---- Materials -----------------------------------------------------------------------------------
+
+#[derive(Default)]
+pub struct MaterialsDialog {
+    pub open: bool,
+    selected: Option<MaterialId>,
+    draft: Option<Material>,
+}
+
+impl MaterialsDialog {
+    fn show(&mut self, ctx: &Context, state: &mut State) {
+        if !self.open {
+            return;
+        }
+        if self.selected.is_none_or(|id| !state.model.materials.contains(id)) {
+            self.selected = state.model.materials.first_id();
+            self.draft = self.selected.map(|id| state.model.materials[id].clone());
+        }
+        let u = state.units();
+        let mut open = true;
+        egui::Window::new("Materials").open(&mut open).default_size([560.0, 380.0]).show(ctx, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(160.0);
+                    for (id, m) in state.model.materials.iter() {
+                        if ui.selectable_label(self.selected == Some(id), &m.name).clicked() {
+                            self.selected = Some(id);
+                            self.draft = Some(m.clone());
+                        }
+                    }
+                    ui.separator();
+                    let mut add: Option<Material> = None;
+                    if ui.button("Add steel").clicked() {
+                        add = Some(Material::steel(state.model.materials.unique_name("STEEL"), 345.0e6, 450.0e6));
+                    }
+                    if ui.button("Add concrete").clicked() {
+                        add = Some(Material::concrete(state.model.materials.unique_name("CONC"), 28.0e6));
+                    }
+                    if ui.button("Add aluminum").clicked() {
+                        add = Some(Material::aluminum(state.model.materials.unique_name("ALUM")));
+                    }
+                    if let Some(m) = add {
+                        let mut new_id = None;
+                        let draft = m.clone();
+                        state.edit("Added material", |model| new_id = Some(model.materials.insert(m)));
+                        self.selected = new_id;
+                        self.draft = Some(draft);
+                    }
+                    if let Some(id) = self.selected {
+                        if ui.button("Delete").clicked() {
+                            if state.model.material_in_use(id) {
+                                state.status = "Material is used by a section and cannot be deleted".into();
+                            } else {
+                                state.edit("Deleted material", |m| {
+                                    m.materials.remove(id);
+                                });
+                                self.selected = None;
+                                self.draft = None;
+                            }
+                        }
+                    }
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    let Some(d) = &mut self.draft else {
+                        ui.label("Select a material.");
+                        return;
+                    };
+                    egui::Grid::new("mat_edit").num_columns(2).show(ui, |ui| {
+                        ui.label("Name");
+                        ui.text_edit_singleline(&mut d.name);
+                        ui.end_row();
+                        ui.label("Type");
+                        egui::ComboBox::from_id_salt("mat_kind").selected_text(d.kind.label()).show_ui(ui, |ui| {
+                            for k in MaterialKind::ALL {
+                                ui.selectable_value(&mut d.kind, k, k.label());
+                            }
+                        });
+                        ui.end_row();
+                        widgets::quantity_row(ui, "Modulus of elasticity E", &mut d.e, Quantity::Stress, &u);
+                        ui.label("Poisson's ratio ν");
+                        ui.add(egui::DragValue::new(&mut d.nu).range(-0.99..=0.499).speed(0.005));
+                        ui.end_row();
+                        ui.label("Shear modulus G");
+                        ui.label(format!("{} {}", fmt_num(u.to_display(Quantity::Stress, d.shear_modulus())), u.label(Quantity::Stress)));
+                        ui.end_row();
+                        widgets::quantity_row(ui, "Thermal coefficient α", &mut d.alpha, Quantity::ThermalCoefficient, &u);
+                        widgets::quantity_row(ui, "Weight per volume", &mut d.unit_weight, Quantity::UnitWeight, &u);
+                        widgets::quantity_row(ui, "Mass per volume", &mut d.unit_mass, Quantity::MassDensity, &u);
+                        match d.kind {
+                            MaterialKind::Concrete => {
+                                widgets::quantity_row(ui, "f'c", &mut d.fc, Quantity::Stress, &u);
+                            }
+                            _ => {
+                                widgets::quantity_row(ui, "Fy", &mut d.fy, Quantity::Stress, &u);
+                                widgets::quantity_row(ui, "Fu", &mut d.fu, Quantity::Stress, &u);
+                            }
+                        }
+                    });
+                    if let Err(e) = d.validate() {
+                        ui.colored_label(ui.visuals().error_fg_color, e);
+                    } else if ui.button("Apply").clicked() {
+                        if let Some(id) = self.selected {
+                            let mat = d.clone();
+                            let clash = state.model.materials.find(&mat.name).is_some_and(|other| other != id);
+                            if clash {
+                                state.status = format!("A material named '{}' already exists", mat.name);
+                            } else {
+                                state.edit("Edited material", |m| m.materials[id] = mat);
+                            }
+                        }
+                    }
+                });
+            });
+        });
+        self.open = open;
+    }
+}
+
+// ---- Sections ------------------------------------------------------------------------------------
+
+const SHAPE_KINDS: [&str; 9] = ["I / Wide Flange", "Channel", "Tee", "Angle", "Tube", "Pipe", "Rectangle", "Circle", "General"];
+
+fn default_shape(kind: &str) -> SectionShape {
+    match kind {
+        "I / Wide Flange" => SectionShape::ISection { depth: 0.3, flange_width: 0.15, flange_thickness: 0.0107, web_thickness: 0.0071 },
+        "Channel" => SectionShape::Channel { depth: 0.2, flange_width: 0.075, flange_thickness: 0.0115, web_thickness: 0.0085 },
+        "Tee" => SectionShape::Tee { depth: 0.15, flange_width: 0.15, flange_thickness: 0.012, web_thickness: 0.008 },
+        "Angle" => SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01 },
+        "Tube" => SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.008, web_thickness: 0.008 },
+        "Pipe" => SectionShape::Pipe { diameter: 0.168, thickness: 0.007 },
+        "Rectangle" => SectionShape::Rectangle { depth: 0.5, width: 0.3 },
+        "Circle" => SectionShape::Circle { diameter: 0.4 },
+        _ => SectionShape::General(SectionProperties {
+            area: 0.01,
+            torsion: 1.0e-6,
+            i33: 1.0e-4,
+            i22: 1.0e-5,
+            as2: 0.0,
+            as3: 0.0,
+            s33: 0.0,
+            s22: 0.0,
+            z33: 0.0,
+            z22: 0.0,
+        }),
+    }
+}
+
+#[derive(Default)]
+pub struct SectionsDialog {
+    pub open: bool,
+    selected: Option<SectionId>,
+    draft: Option<FrameSection>,
+}
+
+fn shape_fields(ui: &mut Ui, shape: &mut SectionShape, u: &UnitSystem) {
+    let l = Quantity::Length;
+    match shape {
+        SectionShape::Rectangle { depth, width } => {
+            widgets::quantity_row(ui, "Depth (t3)", depth, l, u);
+            widgets::quantity_row(ui, "Width (t2)", width, l, u);
+        }
+        SectionShape::Circle { diameter } => {
+            widgets::quantity_row(ui, "Diameter", diameter, l, u);
+        }
+        SectionShape::Pipe { diameter, thickness } => {
+            widgets::quantity_row(ui, "Outside diameter", diameter, l, u);
+            widgets::quantity_row(ui, "Wall thickness", thickness, l, u);
+        }
+        SectionShape::Tube { depth, width, flange_thickness, web_thickness } => {
+            widgets::quantity_row(ui, "Depth", depth, l, u);
+            widgets::quantity_row(ui, "Width", width, l, u);
+            widgets::quantity_row(ui, "Flange thickness", flange_thickness, l, u);
+            widgets::quantity_row(ui, "Web thickness", web_thickness, l, u);
+        }
+        SectionShape::ISection { depth, flange_width, flange_thickness, web_thickness }
+        | SectionShape::Channel { depth, flange_width, flange_thickness, web_thickness }
+        | SectionShape::Tee { depth, flange_width, flange_thickness, web_thickness } => {
+            widgets::quantity_row(ui, "Depth", depth, l, u);
+            widgets::quantity_row(ui, "Flange width", flange_width, l, u);
+            widgets::quantity_row(ui, "Flange thickness", flange_thickness, l, u);
+            widgets::quantity_row(ui, "Web thickness", web_thickness, l, u);
+        }
+        SectionShape::Angle { depth, width, flange_thickness, web_thickness } => {
+            widgets::quantity_row(ui, "Vertical leg", depth, l, u);
+            widgets::quantity_row(ui, "Horizontal leg", width, l, u);
+            widgets::quantity_row(ui, "Horizontal leg thickness", flange_thickness, l, u);
+            widgets::quantity_row(ui, "Vertical leg thickness", web_thickness, l, u);
+        }
+        SectionShape::General(p) => {
+            widgets::quantity_row(ui, "Area", &mut p.area, Quantity::Area, u);
+            widgets::quantity_row(ui, "Torsional constant J", &mut p.torsion, Quantity::Inertia, u);
+            widgets::quantity_row(ui, "I33 (major)", &mut p.i33, Quantity::Inertia, u);
+            widgets::quantity_row(ui, "I22 (minor)", &mut p.i22, Quantity::Inertia, u);
+            widgets::quantity_row(ui, "Shear area As2", &mut p.as2, Quantity::Area, u);
+            widgets::quantity_row(ui, "Shear area As3", &mut p.as3, Quantity::Area, u);
+        }
+    }
+}
+
+impl SectionsDialog {
+    fn show(&mut self, ctx: &Context, state: &mut State) {
+        if !self.open {
+            return;
+        }
+        if self.selected.is_none_or(|id| !state.model.sections.contains(id)) {
+            self.selected = state.model.sections.first_id();
+            self.draft = self.selected.map(|id| state.model.sections[id].clone());
+        }
+        let u = state.units();
+        let mut open = true;
+        egui::Window::new("Frame sections").open(&mut open).default_size([640.0, 460.0]).show(ctx, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(160.0);
+                    egui::ScrollArea::vertical().id_salt("sec_list").max_height(300.0).show(ui, |ui| {
+                        for (id, s) in state.model.sections.iter() {
+                            if ui.selectable_label(self.selected == Some(id), &s.name).clicked() {
+                                self.selected = Some(id);
+                                self.draft = Some(s.clone());
+                            }
+                        }
+                    });
+                    ui.separator();
+                    if ui.button("Add section").clicked() {
+                        if let Some(mat) = state.model.materials.first_id() {
+                            let s = FrameSection::new(state.model.sections.unique_name("FSEC"), mat, default_shape("I / Wide Flange"));
+                            let draft = s.clone();
+                            let mut new_id = None;
+                            state.edit("Added section", |m| new_id = Some(m.sections.insert(s)));
+                            self.selected = new_id;
+                            self.draft = Some(draft);
+                        } else {
+                            state.status = "Define a material first".into();
+                        }
+                    }
+                    if let Some(id) = self.selected {
+                        if ui.button("Copy").clicked() {
+                            let mut s = state.model.sections[id].clone();
+                            s.name = state.model.sections.unique_name(&s.name);
+                            let draft = s.clone();
+                            let mut new_id = None;
+                            state.edit("Copied section", |m| new_id = Some(m.sections.insert(s)));
+                            self.selected = new_id;
+                            self.draft = Some(draft);
+                        }
+                        if ui.button("Delete").clicked() {
+                            if state.model.section_in_use(id) {
+                                state.status = "Section is assigned to frames and cannot be deleted".into();
+                            } else {
+                                state.edit("Deleted section", |m| {
+                                    m.sections.remove(id);
+                                });
+                                self.selected = None;
+                                self.draft = None;
+                            }
+                        }
+                    }
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    let Some(d) = &mut self.draft else {
+                        ui.label("Select a section.");
+                        return;
+                    };
+                    egui::Grid::new("sec_edit").num_columns(2).show(ui, |ui| {
+                        ui.label("Name");
+                        ui.text_edit_singleline(&mut d.name);
+                        ui.end_row();
+                        ui.label("Material");
+                        let mut mat = Some(d.material);
+                        widgets::pick(ui, "sec_mat", &mut mat, &state.model.materials);
+                        if let Some(m) = mat {
+                            d.material = m;
+                        }
+                        ui.end_row();
+                        ui.label("Shape");
+                        let current = d.shape.kind_label();
+                        egui::ComboBox::from_id_salt("sec_shape").selected_text(current).show_ui(ui, |ui| {
+                            for k in SHAPE_KINDS {
+                                if ui.selectable_label(current == k, k).clicked() && current != k {
+                                    d.shape = default_shape(k);
+                                }
+                            }
+                        });
+                        ui.end_row();
+                        shape_fields(ui, &mut d.shape, &u);
+                    });
+                    egui::CollapsingHeader::new("Property modifiers").show(ui, |ui| {
+                        egui::Grid::new("mods").num_columns(2).show(ui, |ui| {
+                            let m = &mut d.modifiers;
+                            for (label, v) in [
+                                ("Area", &mut m.area),
+                                ("Shear area 2", &mut m.as2),
+                                ("Shear area 3", &mut m.as3),
+                                ("Torsion", &mut m.torsion),
+                                ("I22", &mut m.i22),
+                                ("I33", &mut m.i33),
+                                ("Mass", &mut m.mass),
+                                ("Weight", &mut m.weight),
+                            ] {
+                                ui.label(label);
+                                ui.add(egui::DragValue::new(v).range(0.0..=100.0).speed(0.01));
+                                ui.end_row();
+                            }
+                        });
+                    });
+                    match d.shape.validate() {
+                        Err(e) => {
+                            ui.colored_label(ui.visuals().error_fg_color, e);
+                        }
+                        Ok(()) => {
+                            let p = d.properties();
+                            ui.label(RichText::new("Section properties").strong());
+                            egui::Grid::new("sec_props").num_columns(4).striped(true).show(ui, |ui| {
+                                let cell = |ui: &mut Ui, name: &str, v: f64, q: Quantity| {
+                                    ui.label(name);
+                                    ui.monospace(format!("{} {}", fmt_num(u.to_display(q, v)), q.label(&u)));
+                                };
+                                cell(ui, "A", p.area, Quantity::Area);
+                                cell(ui, "J", p.torsion, Quantity::Inertia);
+                                ui.end_row();
+                                cell(ui, "I33", p.i33, Quantity::Inertia);
+                                cell(ui, "I22", p.i22, Quantity::Inertia);
+                                ui.end_row();
+                                cell(ui, "As2", p.as2, Quantity::Area);
+                                cell(ui, "As3", p.as3, Quantity::Area);
+                                ui.end_row();
+                                cell(ui, "S33", p.s33, Quantity::SectionModulus);
+                                cell(ui, "S22", p.s22, Quantity::SectionModulus);
+                                ui.end_row();
+                                cell(ui, "Z33", p.z33, Quantity::SectionModulus);
+                                cell(ui, "Z22", p.z22, Quantity::SectionModulus);
+                                ui.end_row();
+                            });
+                            if ui.button("Apply").clicked() {
+                                if let Some(id) = self.selected {
+                                    let sec = d.clone();
+                                    if state.model.sections.find(&sec.name).is_some_and(|o| o != id) {
+                                        state.status = format!("A section named '{}' already exists", sec.name);
+                                    } else {
+                                        state.edit("Edited section", |m| m.sections[id] = sec);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            });
+        });
+        self.open = open;
+    }
+}
+
+// ---- Load patterns -----------------------------------------------------------------------------
+
+#[derive(Default)]
+pub struct PatternsDialog {
+    pub open: bool,
+    draft: Vec<(Option<PatternId>, LoadPattern)>,
+    loaded: bool,
+    auto_case: bool,
+}
+
+impl PatternsDialog {
+    pub fn open(&mut self) {
+        self.open = true;
+        self.loaded = false;
+        self.auto_case = true;
+    }
+
+    fn show(&mut self, ctx: &Context, state: &mut State) {
+        if !self.open {
+            return;
+        }
+        if !self.loaded {
+            self.draft = state.model.patterns.iter().map(|(id, p)| (Some(id), p.clone())).collect();
+            self.loaded = true;
+        }
+        let mut open = true;
+        egui::Window::new("Load patterns").open(&mut open).default_width(480.0).show(ctx, |ui| {
+            let mut remove = None;
+            egui::Grid::new("patterns").num_columns(4).striped(true).show(ui, |ui| {
+                ui.strong("Name");
+                ui.strong("Type");
+                ui.strong("Self-weight ×");
+                ui.label("");
+                ui.end_row();
+                for (k, (_, p)) in self.draft.iter_mut().enumerate() {
+                    ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(110.0));
+                    egui::ComboBox::from_id_salt(("pat_type", k)).selected_text(p.kind.label()).show_ui(ui, |ui| {
+                        for t in PatternType::ALL {
+                            ui.selectable_value(&mut p.kind, t, t.label());
+                        }
+                    });
+                    ui.add(egui::DragValue::new(&mut p.self_weight).speed(0.05));
+                    if ui.small_button("x").clicked() {
+                        remove = Some(k);
+                    }
+                    ui.end_row();
+                }
+            });
+            if let Some(k) = remove {
+                self.draft.remove(k);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Add pattern").clicked() {
+                    let n = self.draft.len() + 1;
+                    self.draft.push((None, LoadPattern { name: format!("PAT{n}"), kind: PatternType::Other, self_weight: 0.0 }));
+                }
+                ui.checkbox(&mut self.auto_case, "Create a load case for new patterns");
+            });
+            let names: std::collections::BTreeSet<&str> = self.draft.iter().map(|(_, p)| p.name.as_str()).collect();
+            if names.len() != self.draft.len() || self.draft.iter().any(|(_, p)| p.name.trim().is_empty()) {
+                ui.colored_label(ui.visuals().error_fg_color, "Pattern names must be unique and non-empty");
+            } else if ui.button("Apply").clicked() {
+                let draft = self.draft.clone();
+                let auto_case = self.auto_case;
+                state.edit("Edited load patterns", |m| {
+                    let keep: Vec<PatternId> = draft.iter().filter_map(|(id, _)| *id).collect();
+                    let removed: Vec<PatternId> = m.patterns.ids().filter(|id| !keep.contains(id)).collect();
+                    for id in removed {
+                        m.delete_pattern(id);
+                    }
+                    for (id, p) in draft {
+                        match id {
+                            Some(id) => m.patterns[id] = p,
+                            None if auto_case => {
+                                m.add_pattern_with_case(&p.name, p.kind, p.self_weight);
+                            }
+                            None => {
+                                m.patterns.insert(p);
+                            }
+                        }
+                    }
+                });
+                self.loaded = false;
+            }
+        });
+        self.open = open;
+    }
+}
+
+// ---- Load cases ----------------------------------------------------------------------------------
+
+#[derive(Default)]
+pub struct CasesDialog {
+    pub open: bool,
+    selected: Option<CaseId>,
+    draft: Option<LoadCase>,
+}
+
+impl CasesDialog {
+    fn show(&mut self, ctx: &Context, state: &mut State) {
+        if !self.open {
+            return;
+        }
+        if self.selected.is_none_or(|id| !state.model.cases.contains(id)) {
+            self.selected = state.model.cases.first_id();
+            self.draft = self.selected.map(|id| state.model.cases[id].clone());
+        }
+        let mut open = true;
+        egui::Window::new("Load cases").open(&mut open).default_size([560.0, 360.0]).show(ctx, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(160.0);
+                    for (id, c) in state.model.cases.iter() {
+                        if ui.selectable_label(self.selected == Some(id), format!("{} ({})", c.name, c.type_label())).clicked() {
+                            self.selected = Some(id);
+                            self.draft = Some(c.clone());
+                        }
+                    }
+                    ui.separator();
+                    let mut add = None;
+                    if ui.button("Add static case").clicked() {
+                        add = Some(LoadCase {
+                            name: state.model.cases.unique_name("CASE"),
+                            kind: LoadCaseKind::LinearStatic { loads: Vec::new(), use_pdelta: false },
+                        });
+                    }
+                    if ui.button("Add modal case").clicked() {
+                        add = Some(LoadCase { name: state.model.cases.unique_name("MODAL"), kind: LoadCaseKind::Modal { modes: 12, use_pdelta: false } });
+                    }
+                    if let Some(c) = add {
+                        let draft = c.clone();
+                        let mut new_id = None;
+                        state.edit("Added load case", |m| new_id = Some(m.cases.insert(c)));
+                        self.selected = new_id;
+                        self.draft = Some(draft);
+                    }
+                    if let Some(id) = self.selected {
+                        if ui.button("Delete").clicked() {
+                            state.edit("Deleted load case", |m| m.delete_case(id));
+                            self.selected = None;
+                            self.draft = None;
+                        }
+                    }
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    let Some(d) = &mut self.draft else {
+                        ui.label("Select a load case.");
+                        return;
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label("Name");
+                        ui.text_edit_singleline(&mut d.name);
+                    });
+                    let pdelta_defined = state.model.options.p_delta.is_some();
+                    match &mut d.kind {
+                        LoadCaseKind::LinearStatic { loads, use_pdelta } => {
+                            ui.label(RichText::new("Loads applied").strong());
+                            let mut remove = None;
+                            egui::Grid::new("case_loads").num_columns(3).show(ui, |ui| {
+                                for (k, pf) in loads.iter_mut().enumerate() {
+                                    let mut p = Some(pf.pattern);
+                                    widgets::pick(ui, ("case_pat", k), &mut p, &state.model.patterns);
+                                    if let Some(p) = p {
+                                        pf.pattern = p;
+                                    }
+                                    ui.add(egui::DragValue::new(&mut pf.factor).speed(0.05));
+                                    if ui.small_button("x").clicked() {
+                                        remove = Some(k);
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                            if let Some(k) = remove {
+                                loads.remove(k);
+                            }
+                            if ui.button("Add load pattern").clicked() {
+                                if let Some(p) = state.model.patterns.first_id() {
+                                    loads.push(PatternFactor { pattern: p, factor: 1.0 });
+                                }
+                            }
+                            ui.add_enabled(pdelta_defined, egui::Checkbox::new(use_pdelta, "Use P-Delta stiffness"))
+                                .on_disabled_hover_text("Define P-Delta loads under Analyze > Options first");
+                        }
+                        LoadCaseKind::Modal { modes, use_pdelta } => {
+                            ui.horizontal(|ui| {
+                                ui.label("Number of modes");
+                                ui.add(egui::DragValue::new(modes).range(1..=1000));
+                            });
+                            ui.add_enabled(pdelta_defined, egui::Checkbox::new(use_pdelta, "Use P-Delta stiffness"));
+                        }
+                    }
+                    if ui.button("Apply").clicked() {
+                        if let Some(id) = self.selected {
+                            let c = d.clone();
+                            if state.model.cases.find(&c.name).is_some_and(|o| o != id) {
+                                state.status = format!("A load case named '{}' already exists", c.name);
+                            } else {
+                                state.edit("Edited load case", |m| m.cases[id] = c);
+                            }
+                        }
+                    }
+                });
+            });
+        });
+        self.open = open;
+    }
+}
+
+// ---- Combinations ------------------------------------------------------------------------------
+
+#[derive(Default)]
+pub struct CombosDialog {
+    pub open: bool,
+    selected: Option<ComboId>,
+    draft: Option<Combination>,
+}
+
+/// Basic strength combinations for the dead/live patterns present in the model.
+fn generate_combos(model: &mut Model, eurocode: bool) {
+    let case_of = |m: &Model, kinds: &[PatternType]| -> Vec<CaseId> {
+        m.cases
+            .iter()
+            .filter(|(_, c)| match &c.kind {
+                LoadCaseKind::LinearStatic { loads, .. } => {
+                    loads.len() == 1 && m.patterns.get(loads[0].pattern).is_some_and(|p| kinds.contains(&p.kind))
+                }
+                _ => false,
+            })
+            .map(|(id, _)| id)
+            .collect()
+    };
+    let dead = case_of(model, &[PatternType::Dead, PatternType::SuperDead]);
+    let live = case_of(model, &[PatternType::Live, PatternType::RoofLive, PatternType::Snow]);
+    if dead.is_empty() {
+        return;
+    }
+    let items = |cases: &[CaseId], f: f64| cases.iter().map(|&c| (ResultSource::Case(c), f)).collect::<Vec<_>>();
+    let (a, b, (gd, gl)) = if eurocode { ("EC 1.35G", "EC 1.35G+1.5Q", (1.35, 1.5)) } else { ("1.4D", "1.2D+1.6L", (1.2, 1.6)) };
+    let first = if eurocode { 1.35 } else { 1.4 };
+    let n1 = model.combos.unique_name(a);
+    let c1 = model.add_combo(&n1, ComboType::LinearAdd, &items(&dead, first));
+    let mut env = vec![(ResultSource::Combo(c1), 1.0)];
+    if !live.is_empty() {
+        let mut it = items(&dead, gd);
+        it.extend(items(&live, gl));
+        let n2 = model.combos.unique_name(b);
+        env.push((ResultSource::Combo(model.add_combo(&n2, ComboType::LinearAdd, &it)), 1.0));
+    }
+    let name = model.combos.unique_name(if eurocode { "EC ENVELOPE" } else { "ENVELOPE" });
+    model.add_combo(&name, ComboType::Envelope, &env);
+}
+
+impl CombosDialog {
+    fn show(&mut self, ctx: &Context, state: &mut State) {
+        if !self.open {
+            return;
+        }
+        if self.selected.is_none_or(|id| !state.model.combos.contains(id)) {
+            self.selected = state.model.combos.first_id();
+            self.draft = self.selected.map(|id| state.model.combos[id].clone());
+        }
+        let mut open = true;
+        egui::Window::new("Load combinations").open(&mut open).default_size([600.0, 380.0]).show(ctx, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(170.0);
+                    egui::ScrollArea::vertical().id_salt("combo_list").max_height(260.0).show(ui, |ui| {
+                        for (id, c) in state.model.combos.iter() {
+                            if ui.selectable_label(self.selected == Some(id), &c.name).clicked() {
+                                self.selected = Some(id);
+                                self.draft = Some(c.clone());
+                            }
+                        }
+                    });
+                    ui.separator();
+                    if ui.button("Add combination").clicked() {
+                        let c = Combination { name: state.model.combos.unique_name("COMB"), kind: ComboType::LinearAdd, items: Vec::new() };
+                        let draft = c.clone();
+                        let mut new_id = None;
+                        state.edit("Added combination", |m| new_id = Some(m.combos.insert(c)));
+                        self.selected = new_id;
+                        self.draft = Some(draft);
+                    }
+                    if ui.button("Add basic US combos").on_hover_text("1.4D, 1.2D+1.6L and their envelope").clicked() {
+                        state.edit("Added combinations", |m| generate_combos(m, false));
+                    }
+                    if ui.button("Add basic Eurocode combos").on_hover_text("1.35G, 1.35G+1.5Q and their envelope").clicked() {
+                        state.edit("Added combinations", |m| generate_combos(m, true));
+                    }
+                    if let Some(id) = self.selected {
+                        if ui.button("Delete").clicked() {
+                            state.edit("Deleted combination", |m| m.delete_combo(id));
+                            self.selected = None;
+                            self.draft = None;
+                        }
+                    }
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    let Some(d) = &mut self.draft else {
+                        ui.label("Select a combination.");
+                        return;
+                    };
+                    let model = &state.model;
+                    ui.horizontal(|ui| {
+                        ui.label("Name");
+                        ui.text_edit_singleline(&mut d.name);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Type");
+                        egui::ComboBox::from_id_salt("combo_type").selected_text(d.kind.label()).show_ui(ui, |ui| {
+                            for t in ComboType::ALL {
+                                ui.selectable_value(&mut d.kind, t, t.label());
+                            }
+                        });
+                    });
+                    let sources: Vec<(ResultSource, String)> = model
+                        .cases
+                        .iter()
+                        .filter(|(_, c)| c.is_static())
+                        .map(|(id, c)| (ResultSource::Case(id), c.name.clone()))
+                        .chain(
+                            model
+                                .combos
+                                .iter()
+                                .filter(|(id, _)| Some(*id) != self.selected)
+                                .map(|(id, c)| (ResultSource::Combo(id), format!("{} (combo)", c.name))),
+                        )
+                        .collect();
+                    let mut remove = None;
+                    egui::Grid::new("combo_items").num_columns(3).show(ui, |ui| {
+                        for (k, it) in d.items.iter_mut().enumerate() {
+                            let label = sources.iter().find(|s| s.0 == it.source).map(|s| s.1.clone()).unwrap_or_else(|| "?".into());
+                            egui::ComboBox::from_id_salt(("combo_src", k)).selected_text(label).width(170.0).show_ui(ui, |ui| {
+                                for (s, n) in &sources {
+                                    ui.selectable_value(&mut it.source, *s, n);
+                                }
+                            });
+                            ui.add(egui::DragValue::new(&mut it.factor).speed(0.05));
+                            if ui.small_button("x").clicked() {
+                                remove = Some(k);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    if let Some(k) = remove {
+                        d.items.remove(k);
+                    }
+                    if ui.button("Add item").clicked() {
+                        if let Some((s, _)) = sources.first() {
+                            d.items.push(ComboItem { source: *s, factor: 1.0 });
+                        }
+                    }
+                    if ui.button("Apply").clicked() {
+                        if let Some(id) = self.selected {
+                            let c = d.clone();
+                            if state.model.combos.find(&c.name).is_some_and(|o| o != id) {
+                                state.status = format!("A combination named '{}' already exists", c.name);
+                            } else {
+                                state.edit("Edited combination", |m| m.combos[id] = c);
+                            }
+                        }
+                    }
+                });
+            });
+        });
+        self.open = open;
+    }
+}
+
+// ---- Analysis options --------------------------------------------------------------------------
+
+#[derive(Default)]
+pub struct OptionsDialog {
+    pub open: bool,
+    draft: Option<AnalysisOptions>,
+}
+
+impl OptionsDialog {
+    pub fn open(&mut self) {
+        self.open = true;
+        self.draft = None;
+    }
+
+    fn show(&mut self, ctx: &Context, state: &mut State) {
+        if !self.open {
+            return;
+        }
+        let d = self.draft.get_or_insert_with(|| state.model.options.clone());
+        let mut open = true;
+        let mut apply = false;
+        egui::Window::new("Analysis options").open(&mut open).default_width(460.0).show(ctx, |ui| {
+            ui.label(RichText::new("Active degrees of freedom").strong());
+            ui.horizontal(|ui| {
+                for (label, preset) in [
+                    ("Space frame", AnalysisOptions::SPACE_FRAME),
+                    ("Plane frame XZ", AnalysisOptions::PLANE_FRAME_XZ),
+                    ("Plane grid XY", AnalysisOptions::PLANE_GRID_XY),
+                    ("Space truss", AnalysisOptions::SPACE_TRUSS),
+                ] {
+                    if ui.selectable_label(d.active_dofs == preset, label).clicked() {
+                        d.active_dofs = preset;
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                for (k, n) in DOF_LABELS.iter().enumerate() {
+                    ui.checkbox(&mut d.active_dofs[k], *n);
+                }
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("Output stations per frame (minimum)");
+                ui.add(egui::DragValue::new(&mut d.output_stations).range(2..=101));
+            });
+            ui.separator();
+            let mut has_pdelta = d.p_delta.is_some();
+            if ui.checkbox(&mut has_pdelta, RichText::new("P-Delta (geometric stiffness from gravity loads)").strong()).changed() {
+                d.p_delta = if has_pdelta { Some(PDeltaOptions::default()) } else { None };
+            }
+            if let Some(pd) = &mut d.p_delta {
+                pattern_factor_table(ui, "pd_loads", &mut pd.loads, &state.model);
+                ui.horizontal(|ui| {
+                    ui.label("Max iterations");
+                    ui.add(egui::DragValue::new(&mut pd.max_iterations).range(2..=200));
+                    ui.label("Tolerance");
+                    ui.add(egui::DragValue::new(&mut pd.tolerance).range(1e-10..=0.1).speed(1e-5));
+                });
+                ui.label(RichText::new("Load cases opt in with “Use P-Delta stiffness”.").small().weak());
+            }
+            ui.separator();
+            ui.label(RichText::new("Mass source").strong());
+            ui.checkbox(&mut d.mass_source.element_self_mass, "Element self mass");
+            ui.checkbox(&mut d.mass_source.joint_mass, "Additional joint masses");
+            ui.label("Gravity loads converted to mass:");
+            pattern_factor_table(ui, "mass_loads", &mut d.mass_source.patterns, &state.model);
+            ui.separator();
+            apply = ui.button("Apply").clicked();
+        });
+        if apply {
+            let opts = d.clone();
+            state.edit("Edited analysis options", |m| m.options = opts);
+        }
+        self.open = open;
+    }
+}
+
+fn pattern_factor_table(ui: &mut Ui, id: &str, rows: &mut Vec<PatternFactor>, model: &Model) {
+    let mut remove = None;
+    egui::Grid::new(id).num_columns(3).show(ui, |ui| {
+        for (k, pf) in rows.iter_mut().enumerate() {
+            let mut p = Some(pf.pattern);
+            widgets::pick(ui, (id, k), &mut p, &model.patterns);
+            if let Some(p) = p {
+                pf.pattern = p;
+            }
+            ui.add(egui::DragValue::new(&mut pf.factor).speed(0.05));
+            if ui.small_button("x").clicked() {
+                remove = Some(k);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(k) = remove {
+        rows.remove(k);
+    }
+    if ui.small_button("Add pattern").clicked() {
+        if let Some(p) = model.patterns.first_id() {
+            rows.push(PatternFactor { pattern: p, factor: 1.0 });
+        }
+    }
+}

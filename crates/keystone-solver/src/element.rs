@@ -1,0 +1,485 @@
+//! 3D frame (beam-column) element.
+//!
+//! Local DOF order per end: [u1, u2, u3, r1, r2, r3]; end i first, then end j.
+//! Bending in the 1-2 plane (u2, r3) uses I33 and shear area As2; bending in
+//! the 1-3 plane (u3, r2) uses I22 and As3. Shear deformation is included when
+//! the shear area is non-zero (Timoshenko beam). End releases are condensed out
+//! statically; rigid end zones are handled by a kinematic offset transformation.
+//!
+//! "End forces" are the forces acting *on* the element at its joints, in local
+//! axes. Section forces follow the usual frame convention: P (tension +), V2,
+//! V3, T, M2, M3 act on the positive face of the cut in the positive local
+//! directions, so a simply supported beam under gravity has positive M3.
+
+use nalgebra::{Matrix3, SMatrix, SVector, Vector3};
+
+pub type Mat12 = SMatrix<f64, 12, 12>;
+pub type Vec12 = SVector<f64, 12>;
+pub type Mat3 = Matrix3<f64>;
+
+/// Section stiffness, mass and weight resultants (modifiers already applied).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ElementProps {
+    pub ea: f64,
+    pub gj: f64,
+    pub ei33: f64,
+    pub ei22: f64,
+    /// G·As2; zero means shear deformation is ignored.
+    pub gas2: f64,
+    pub gas3: f64,
+    pub mass_per_length: f64,
+    pub weight_per_length: f64,
+    /// E·A·α: axial force per degree of restrained temperature rise.
+    pub thermal_per_degree: f64,
+}
+
+/// Linearly varying distributed load along local direction `dir` (0, 1, 2)
+/// between absolute positions `a` and `b` measured from joint i.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DistLoad {
+    pub dir: usize,
+    pub a: f64,
+    pub b: f64,
+    pub wa: f64,
+    pub wb: f64,
+}
+
+impl DistLoad {
+    fn w(&self, s: f64) -> f64 {
+        if self.b > self.a { self.wa + (self.wb - self.wa) * (s - self.a) / (self.b - self.a) } else { self.wa }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointLoad {
+    pub dir: usize,
+    pub x: f64,
+    pub p: f64,
+}
+
+/// All span loads on one element for one load case, in local axes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ElemLoads {
+    pub dist: Vec<DistLoad>,
+    pub point: Vec<PointLoad>,
+    /// E·A·α·ΔT summed over the applied temperature loads.
+    pub thermal_force: f64,
+}
+
+impl ElemLoads {
+    pub fn is_empty(&self) -> bool {
+        self.dist.is_empty() && self.point.is_empty() && self.thermal_force == 0.0
+    }
+
+    /// ∫ q_dir(s)·g(s) ds over [lo, hi] plus Σ P·g(x) for point loads in the range.
+    /// Point loads at `hi` are included only when `closed` is set.
+    fn integrate(&self, dir: usize, lo: f64, hi: f64, closed: bool, g: impl Fn(f64) -> f64) -> f64 {
+        let mut total = 0.0;
+        for d in self.dist.iter().filter(|d| d.dir == dir) {
+            let a = d.a.max(lo);
+            let b = d.b.min(hi);
+            if b > a {
+                total += gauss3(a, b, |s| d.w(s) * g(s));
+            }
+        }
+        for p in self.point.iter().filter(|p| p.dir == dir) {
+            if p.x >= lo && (p.x < hi || (closed && p.x <= hi)) {
+                total += p.p * g(p.x);
+            }
+        }
+        total
+    }
+}
+
+/// Three-point Gauss–Legendre rule; exact for polynomials up to degree 5.
+fn gauss3(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let h = 0.5 * (b - a);
+    let c = 0.5 * (a + b);
+    let r = 0.6f64.sqrt();
+    h * (5.0 / 9.0 * f(c - h * r) + 8.0 / 9.0 * f(c) + 5.0 / 9.0 * f(c + h * r))
+}
+
+/// Local axes as rows of a rotation matrix (global → local).
+///
+/// Local 1 runs from joint i to joint j. For non-vertical members local 2 lies
+/// in the vertical plane through local 1 with an upward component; for vertical
+/// members local 2 is global +X. `angle` (degrees) then rotates axes 2 and 3
+/// about axis 1.
+pub fn local_axes(pi: [f64; 3], pj: [f64; 3], angle_deg: f64) -> Option<Matrix3<f64>> {
+    let d = Vector3::from(pj) - Vector3::from(pi);
+    let len = d.norm();
+    if len <= 0.0 || !len.is_finite() {
+        return None;
+    }
+    let e1 = d / len;
+    let horizontal = (e1.x * e1.x + e1.y * e1.y).sqrt();
+    let (e2, e3) = if horizontal < 1.0e-3 {
+        let e3 = e1.cross(&Vector3::x()).normalize();
+        (e3.cross(&e1), e3)
+    } else {
+        let e3 = e1.cross(&Vector3::z()).normalize();
+        (e3.cross(&e1), e3)
+    };
+    let (s, c) = angle_deg.to_radians().sin_cos();
+    let r2 = e2 * c + e3 * s;
+    let r3 = -e2 * s + e3 * c;
+    Some(Matrix3::from_rows(&[e1.transpose(), r2.transpose(), r3.transpose()]))
+}
+
+#[derive(Debug, Clone)]
+pub struct FrameElement {
+    /// Joint-to-joint length.
+    pub length: f64,
+    /// Rigid zone lengths at each end.
+    pub rigid_i: f64,
+    pub rigid_j: f64,
+    pub rot: Matrix3<f64>,
+    pub props: ElementProps,
+    pub releases: [bool; 12],
+}
+
+impl FrameElement {
+    pub fn flex_length(&self) -> f64 {
+        self.length - self.rigid_i - self.rigid_j
+    }
+
+    fn has_offsets(&self) -> bool {
+        self.rigid_i > 0.0 || self.rigid_j > 0.0
+    }
+
+    /// Global → local transformation for all 12 DOFs.
+    pub fn transformation(&self) -> Mat12 {
+        let mut t = Mat12::zeros();
+        for b in 0..4 {
+            t.fixed_view_mut::<3, 3>(3 * b, 3 * b).copy_from(&self.rot);
+        }
+        t
+    }
+
+    /// Elastic + geometric stiffness of the flexible part (length `flex_length`).
+    /// `axial` is the axial force, tension positive.
+    fn flexible_stiffness(&self, axial: f64) -> Mat12 {
+        let l = self.flex_length();
+        let p = &self.props;
+        let mut k = Mat12::zeros();
+        let a = p.ea / l;
+        k[(0, 0)] = a;
+        k[(6, 6)] = a;
+        k[(0, 6)] = -a;
+        k[(6, 0)] = -a;
+        let t = p.gj / l;
+        k[(3, 3)] = t;
+        k[(9, 9)] = t;
+        k[(3, 9)] = -t;
+        k[(9, 3)] = -t;
+        bending_block(&mut k, [1, 5, 7, 11], p.ei33, p.gas2, l, 1.0);
+        bending_block(&mut k, [2, 4, 8, 10], p.ei22, p.gas3, l, -1.0);
+        if axial != 0.0 {
+            geometric_block(&mut k, [1, 5, 7, 11], axial, l, 1.0);
+            geometric_block(&mut k, [2, 4, 8, 10], axial, l, -1.0);
+        }
+        k
+    }
+
+    /// Fixed-end forces of the flexible part, in flexible-end coordinates.
+    fn flexible_fixed_end_forces(&self, loads: &ElemLoads) -> Vec12 {
+        let mut f = Vec12::zeros();
+        let lf = self.flex_length();
+        let ai = self.rigid_i;
+        let hi = self.length - self.rigid_j;
+        let closed = self.rigid_j <= 0.0;
+        let int = |dir: usize, g: &dyn Fn(f64) -> f64| loads.integrate(dir, ai, hi, closed, |s| g(s - ai));
+
+        f[0] = -int(0, &|s| (lf - s) / lf);
+        f[6] = -int(0, &|s| s / lf);
+        f[0] += loads.thermal_force;
+        f[6] -= loads.thermal_force;
+
+        let plane = |dir: usize, ei: f64, gas: f64| -> [f64; 4] {
+            if ei <= 0.0 {
+                return [0.0; 4];
+            }
+            let shear = |a: f64| if gas > 0.0 { a / gas } else { 0.0 };
+            // Cantilever fixed at i: tip displacement and rotation due to span loads.
+            let v_load = int(dir, &|a| a * a * (3.0 * lf - a) / (6.0 * ei) + shear(a));
+            let th_load = int(dir, &|a| a * a / (2.0 * ei));
+            let f11 = lf.powi(3) / (3.0 * ei) + shear(lf);
+            let f12 = lf * lf / (2.0 * ei);
+            let f22 = lf / ei;
+            let det = f11 * f22 - f12 * f12;
+            let vj = -(f22 * v_load - f12 * th_load) / det;
+            let mj = -(-f12 * v_load + f11 * th_load) / det;
+            let total = int(dir, &|_| 1.0);
+            let moment = int(dir, &|a| a);
+            [-vj - total, -mj - vj * lf - moment, vj, mj]
+        };
+        let [vi, mi, vj, mj] = plane(1, self.props.ei33, self.props.gas2);
+        f[1] = vi;
+        f[5] = mi;
+        f[7] = vj;
+        f[11] = mj;
+        let [vi, mi, vj, mj] = plane(2, self.props.ei22, self.props.gas3);
+        f[2] = vi;
+        f[4] = -mi;
+        f[8] = vj;
+        f[10] = -mj;
+        f
+    }
+
+    /// Kinematic map from joint DOFs to flexible-end DOFs (local axes).
+    fn offset_transform(&self) -> Mat12 {
+        let mut t = Mat12::identity();
+        t[(1, 5)] = self.rigid_i;
+        t[(2, 4)] = -self.rigid_i;
+        t[(7, 11)] = -self.rigid_j;
+        t[(8, 10)] = self.rigid_j;
+        t
+    }
+
+    /// Joint reactions (on the element) from loads that sit on the rigid zones.
+    fn rigid_zone_forces(&self, loads: &ElemLoads) -> Vec12 {
+        let mut f = Vec12::zeros();
+        let l = self.length;
+        let zones = [(0usize, 0.0, self.rigid_i, false, 0.0), (6usize, l - self.rigid_j, l, true, l)];
+        for (base, lo, hi, closed, origin) in zones {
+            if hi <= lo {
+                continue;
+            }
+            for d in 0..3 {
+                f[base + d] -= loads.integrate(d, lo, hi, closed, |_| 1.0);
+            }
+            f[base + 4] += loads.integrate(2, lo, hi, closed, |s| s - origin);
+            f[base + 5] -= loads.integrate(1, lo, hi, closed, |s| s - origin);
+        }
+        f
+    }
+
+    /// Stiffness and fixed-end forces at the joints, in local axes.
+    pub fn local_matrices(&self, axial: f64, loads: &ElemLoads) -> (Mat12, Vec12) {
+        let mut k = self.flexible_stiffness(axial);
+        let mut f = if loads.is_empty() { Vec12::zeros() } else { self.flexible_fixed_end_forces(loads) };
+        condense(&mut k, &mut f, &self.releases);
+        if self.has_offsets() {
+            let t = self.offset_transform();
+            k = t.transpose() * k * t;
+            f = t.transpose() * f;
+            if !loads.is_empty() {
+                f += self.rigid_zone_forces(loads);
+            }
+        }
+        (k, f)
+    }
+
+    pub fn global_stiffness(&self, axial: f64) -> Mat12 {
+        let (k, _) = self.local_matrices(axial, &ElemLoads::default());
+        let t = self.transformation();
+        t.transpose() * k * t
+    }
+
+    /// Section forces [P, V2, V3, T, M2, M3] at distance `x` from joint i.
+    pub fn section_forces(&self, end: &Vec12, loads: &ElemLoads, x: f64) -> [f64; 6] {
+        let sum = |d: usize| loads.integrate(d, 0.0, x, true, |_| 1.0);
+        let arm = |d: usize| loads.integrate(d, 0.0, x, true, |s| x - s);
+        [
+            -(end[0] + sum(0)),
+            -(end[1] + sum(1)),
+            -(end[2] + sum(2)),
+            -end[3],
+            -(end[4] + x * end[2] + arm(2)),
+            -(end[5] - x * end[1] - arm(1)),
+        ]
+    }
+
+    /// Global translations at each station, from the joint translations and the
+    /// bending curvature M/EI (shear deformation is neglected for display).
+    pub fn deflections(&self, end: &Vec12, loads: &ElemLoads, u_local: &Vec12, stations: &[f64]) -> Vec<[f64; 3]> {
+        const N: usize = 64;
+        let l = self.length;
+        let h = l / N as f64;
+        let lo = self.rigid_i;
+        let hi = l - self.rigid_j;
+        let curvature = |x: f64| -> (f64, f64) {
+            if x < lo - 1e-12 || x > hi + 1e-12 {
+                return (0.0, 0.0);
+            }
+            let s = self.section_forces(end, loads, x);
+            let k3 = if self.props.ei33 > 0.0 { s[5] / self.props.ei33 } else { 0.0 };
+            let k2 = if self.props.ei22 > 0.0 { -s[4] / self.props.ei22 } else { 0.0 };
+            (k3, k2)
+        };
+        // Double integration of curvature with the trapezoidal rule.
+        let mut dv = vec![0.0; N + 1];
+        let mut dw = vec![0.0; N + 1];
+        let (mut sv, mut sw) = (0.0, 0.0);
+        let mut prev = curvature(0.0);
+        for k in 1..=N {
+            let cur = curvature(k as f64 * h);
+            let (sv0, sw0) = (sv, sw);
+            sv += 0.5 * h * (prev.0 + cur.0);
+            sw += 0.5 * h * (prev.1 + cur.1);
+            dv[k] = dv[k - 1] + 0.5 * h * (sv0 + sv);
+            dw[k] = dw[k - 1] + 0.5 * h * (sw0 + sw);
+            prev = cur;
+        }
+        let interp = |arr: &[f64], x: f64| {
+            let t = (x / h).clamp(0.0, N as f64);
+            let k = (t.floor() as usize).min(N - 1);
+            let r = t - k as f64;
+            arr[k] * (1.0 - r) + arr[k + 1] * r
+        };
+        let (ui, uj) = (Vector3::new(u_local[0], u_local[1], u_local[2]), Vector3::new(u_local[6], u_local[7], u_local[8]));
+        let cv = (uj.y - ui.y - dv[N]) / l;
+        let cw = (uj.z - ui.z - dw[N]) / l;
+        stations
+            .iter()
+            .map(|&x| {
+                let t = x / l;
+                let local = Vector3::new(
+                    ui.x + (uj.x - ui.x) * t,
+                    ui.y + cv * x + interp(&dv, x),
+                    ui.z + cw * x + interp(&dw, x),
+                );
+                let g = self.rot.transpose() * local;
+                [g.x, g.y, g.z]
+            })
+            .collect()
+    }
+}
+
+fn bending_block(k: &mut Mat12, idx: [usize; 4], ei: f64, gas: f64, l: f64, s: f64) {
+    if ei <= 0.0 {
+        return;
+    }
+    let phi = if gas > 0.0 { 12.0 * ei / (gas * l * l) } else { 0.0 };
+    let c = ei / (l * l * l * (1.0 + phi));
+    let m = [
+        [12.0, 6.0 * l * s, -12.0, 6.0 * l * s],
+        [6.0 * l * s, (4.0 + phi) * l * l, -6.0 * l * s, (2.0 - phi) * l * l],
+        [-12.0, -6.0 * l * s, 12.0, -6.0 * l * s],
+        [6.0 * l * s, (2.0 - phi) * l * l, -6.0 * l * s, (4.0 + phi) * l * l],
+    ];
+    for a in 0..4 {
+        for b in 0..4 {
+            k[(idx[a], idx[b])] += c * m[a][b];
+        }
+    }
+}
+
+/// Consistent geometric stiffness of a beam-column (cubic shape functions).
+fn geometric_block(k: &mut Mat12, idx: [usize; 4], p: f64, l: f64, s: f64) {
+    let c = p / (30.0 * l);
+    let m = [
+        [36.0, 3.0 * l * s, -36.0, 3.0 * l * s],
+        [3.0 * l * s, 4.0 * l * l, -3.0 * l * s, -l * l],
+        [-36.0, -3.0 * l * s, 36.0, -3.0 * l * s],
+        [3.0 * l * s, -l * l, -3.0 * l * s, 4.0 * l * l],
+    ];
+    for a in 0..4 {
+        for b in 0..4 {
+            k[(idx[a], idx[b])] += c * m[a][b];
+        }
+    }
+}
+
+/// Static condensation of released DOFs, applied to the stiffness and the
+/// fixed-end force vector together. Released rows/columns end up exactly zero.
+fn condense(k: &mut Mat12, f: &mut Vec12, released: &[bool; 12]) {
+    if !released.iter().any(|&r| r) {
+        return;
+    }
+    let scale = (0..12).map(|i| k[(i, i)].abs()).fold(0.0, f64::max);
+    for c in (0..12).filter(|&c| released[c]) {
+        let kcc = k[(c, c)];
+        if kcc.abs() > 1.0e-12 * scale {
+            let col: Vec12 = k.column(c).into_owned();
+            let fc = f[c];
+            for i in 0..12 {
+                f[i] -= col[i] * fc / kcc;
+                for j in 0..12 {
+                    k[(i, j)] -= col[i] * col[j] / kcc;
+                }
+            }
+        }
+        for i in 0..12 {
+            k[(i, c)] = 0.0;
+            k[(c, i)] = 0.0;
+        }
+        f[c] = 0.0;
+    }
+    // Remove round-off left behind by the condensation.
+    for v in k.iter_mut() {
+        if v.abs() < 1.0e-13 * scale {
+            *v = 0.0;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn element(l: f64) -> FrameElement {
+        FrameElement {
+            length: l,
+            rigid_i: 0.0,
+            rigid_j: 0.0,
+            rot: Matrix3::identity(),
+            props: ElementProps { ea: 1e9, gj: 1e6, ei33: 2e7, ei22: 1e7, ..Default::default() },
+            releases: [false; 12],
+        }
+    }
+
+    #[test]
+    fn stiffness_is_symmetric_and_rigid_body_free() {
+        let mut e = element(4.0);
+        e.props.gas2 = 5e8;
+        e.rot = local_axes([0.0, 0.0, 0.0], [3.0, 2.0, 1.0], 30.0).unwrap();
+        let k = e.global_stiffness(-1e5);
+        assert!((k - k.transpose()).abs().max() < 1e-6 * k.abs().max());
+        // A rigid translation produces no force (geometric terms included).
+        let mut u = Vec12::zeros();
+        for b in [0, 6] {
+            u[b] = 1.0;
+            u[b + 1] = -2.0;
+            u[b + 2] = 0.5;
+        }
+        assert!((k * u).norm() < 1e-6 * k.abs().max());
+    }
+
+    #[test]
+    fn local_axes_conventions() {
+        // Horizontal beam along X: local 2 is +Z, local 3 is -Y.
+        let r = local_axes([0.0; 3], [5.0, 0.0, 0.0], 0.0).unwrap();
+        assert!((r.row(1) - Vector3::z().transpose()).norm() < 1e-12);
+        assert!((r.row(2) + Vector3::y().transpose()).norm() < 1e-12);
+        // Vertical column: local 2 is +X.
+        let r = local_axes([0.0; 3], [0.0, 0.0, 3.0], 0.0).unwrap();
+        assert!((r.row(1) - Vector3::x().transpose()).norm() < 1e-12);
+    }
+
+    #[test]
+    fn uniform_load_fixed_end_forces() {
+        let l = 6.0;
+        let q = -10.0;
+        let e = element(l);
+        let loads = ElemLoads { dist: vec![DistLoad { dir: 1, a: 0.0, b: l, wa: q, wb: q }], ..Default::default() };
+        let (_, f) = e.local_matrices(0.0, &loads);
+        assert!((f[1] + q * l / 2.0).abs() < 1e-9);
+        assert!((f[5] + q * l * l / 12.0).abs() < 1e-9);
+        assert!((f[11] - q * l * l / 12.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn released_end_gives_propped_cantilever() {
+        // Fixed at i, moment released at j: M_i = qL²/8 for a uniform load.
+        let l = 5.0;
+        let q = -4.0;
+        let mut e = element(l);
+        e.releases[11] = true;
+        let loads = ElemLoads { dist: vec![DistLoad { dir: 1, a: 0.0, b: l, wa: q, wb: q }], ..Default::default() };
+        let (_, f) = e.local_matrices(0.0, &loads);
+        assert!((f[5] + q * l * l / 8.0).abs() < 1e-9);
+        assert!(f[11].abs() < 1e-12);
+        assert!((f[7] + 3.0 * q * l / 8.0).abs() < 1e-9);
+    }
+}

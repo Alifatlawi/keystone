@@ -1,0 +1,16 @@
+[package]
+name = "keystone-io"
+description = "Keystone model files (.ksm) and result table export"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+keystone-core.workspace = true
+keystone-solver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

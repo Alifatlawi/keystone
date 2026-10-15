@@ -1,0 +1,13 @@
+//! Keystone desktop application (library part, shared by the binary and UI tests).
+
+pub mod app;
+mod camera;
+mod dialogs;
+mod panels;
+pub mod state;
+mod tables_view;
+mod util;
+mod viewport;
+mod widgets;
+
+pub use app::KeystoneApp;

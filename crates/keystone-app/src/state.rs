@@ -1,0 +1,374 @@
+//! Application state: the model, undo history, selection, view and results.
+
+use crate::camera::Camera;
+use eframe::egui;
+use keystone_core::*;
+use keystone_solver::{AnalysisError, AnalysisResults};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Instant;
+
+const UNDO_LIMIT: usize = 200;
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Selection {
+    pub joints: BTreeSet<JointId>,
+    pub frames: BTreeSet<FrameId>,
+}
+
+impl Selection {
+    pub fn is_empty(&self) -> bool {
+        self.joints.is_empty() && self.frames.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.joints.clear();
+        self.frames.clear();
+    }
+
+    /// Drops ids that no longer exist in the model.
+    pub fn prune(&mut self, model: &Model) {
+        self.joints.retain(|&j| model.joints.contains(j));
+        self.frames.retain(|&f| model.frames.contains(f));
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Select,
+    DrawFrame,
+    DrawJoint,
+}
+
+/// Which part of the model is shown and drawn on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewPlane {
+    ThreeD,
+    /// Plan at grid level z[k].
+    Plan(usize),
+    /// Elevation in the XZ plane at grid y[k].
+    ElevationXZ(usize),
+    /// Elevation in the YZ plane at grid x[k].
+    ElevationYZ(usize),
+}
+
+impl ViewPlane {
+    fn coordinate(&self, grid: &GridSystem) -> Option<(usize, f64)> {
+        let at = |v: &Vec<f64>, k: usize| v.get(k).copied().unwrap_or(0.0);
+        match *self {
+            Self::ThreeD => None,
+            Self::Plan(k) => Some((2, at(&grid.z, k))),
+            Self::ElevationXZ(k) => Some((1, at(&grid.y, k))),
+            Self::ElevationYZ(k) => Some((0, at(&grid.x, k))),
+        }
+    }
+
+    pub fn contains(&self, grid: &GridSystem, p: [f64; 3], tol: f64) -> bool {
+        match self.coordinate(grid) {
+            None => true,
+            Some((axis, value)) => (p[axis] - value).abs() <= tol,
+        }
+    }
+
+    pub fn label(&self, grid: &GridSystem, units: &UnitSystem) -> String {
+        let fmt = |v: f64| keystone_io::tables::fmt_num(units.to_display(Quantity::Length, v));
+        match self.coordinate(grid) {
+            None => "3D view".into(),
+            Some((axis, v)) => {
+                let kind = match self {
+                    Self::Plan(_) => "Plan",
+                    _ => "Elevation",
+                };
+                format!("{kind} {}={} {}", ["X", "Y", "Z"][axis], fmt(v), units.length.label())
+            }
+        }
+    }
+
+    /// Moves to the next/previous grid line.
+    pub fn step(&mut self, grid: &GridSystem, delta: i32) {
+        let bump = |k: &mut usize, n: usize| {
+            if n > 0 {
+                *k = (*k as i64 + delta as i64).clamp(0, n as i64 - 1) as usize;
+            }
+        };
+        match self {
+            Self::ThreeD => {}
+            Self::Plan(k) => bump(k, grid.z.len()),
+            Self::ElevationXZ(k) => bump(k, grid.y.len()),
+            Self::ElevationYZ(k) => bump(k, grid.x.len()),
+        }
+    }
+
+    /// Camera (yaw, pitch) in degrees for this view.
+    pub fn camera_angles(&self) -> Option<(f64, f64)> {
+        match self {
+            Self::ThreeD => None,
+            Self::Plan(_) => Some((-90.0, 90.0)),
+            Self::ElevationXZ(_) => Some((-90.0, 0.0)),
+            Self::ElevationYZ(_) => Some((0.0, 0.0)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ResultView {
+    None,
+    Deformed(ResultSource),
+    Forces(ResultSource, usize),
+    Reactions(ResultSource),
+    Mode(CaseId, usize),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DisplayOptions {
+    pub joint_labels: bool,
+    pub frame_labels: bool,
+    pub section_labels: bool,
+    pub show_joints: bool,
+    pub local_axes: bool,
+    pub loads: Option<PatternId>,
+    /// User multiplier on the automatic deformation/diagram scale.
+    pub scale: f32,
+    pub animate: bool,
+    pub fill_diagrams: bool,
+    pub show_values: bool,
+}
+
+impl Default for DisplayOptions {
+    fn default() -> Self {
+        Self {
+            joint_labels: false,
+            frame_labels: false,
+            section_labels: false,
+            show_joints: true,
+            local_axes: false,
+            loads: None,
+            scale: 1.0,
+            animate: true,
+            fill_diagrams: true,
+            show_values: true,
+        }
+    }
+}
+
+pub struct AnalysisJob {
+    rx: Receiver<Result<AnalysisResults, AnalysisError>>,
+    pub started: Instant,
+}
+
+pub struct State {
+    pub model: Model,
+    pub path: Option<PathBuf>,
+    pub dirty: bool,
+    undo: Vec<Model>,
+    redo: Vec<Model>,
+    pub selection: Selection,
+    pub tool: Tool,
+    pub camera: Camera,
+    pub view: ViewPlane,
+    pub display: DisplayOptions,
+    pub results: Option<Arc<AnalysisResults>>,
+    pub result_view: ResultView,
+    pub job: Option<AnalysisJob>,
+    pub status: String,
+    pub messages: Vec<String>,
+    pub show_messages: bool,
+    pub draw_from: Option<[f64; 3]>,
+    pub active_section: Option<SectionId>,
+    pub fit_requested: bool,
+}
+
+impl State {
+    pub fn new(model: Model) -> Self {
+        let active_section = model.sections.first_id();
+        Self {
+            model,
+            path: None,
+            dirty: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            selection: Selection::default(),
+            tool: Tool::Select,
+            camera: Camera::default(),
+            view: ViewPlane::ThreeD,
+            display: DisplayOptions::default(),
+            results: None,
+            result_view: ResultView::None,
+            job: None,
+            status: "Ready".into(),
+            messages: Vec::new(),
+            show_messages: false,
+            draw_from: None,
+            active_section,
+            fit_requested: true,
+        }
+    }
+
+    pub fn units(&self) -> UnitSystem {
+        self.model.display_units
+    }
+
+    /// Replaces the whole model (new / open), resetting history and results.
+    pub fn replace_model(&mut self, model: Model, path: Option<PathBuf>) {
+        let units = self.model.display_units;
+        *self = Self::new(model);
+        if self.path.is_none() && path.is_none() {
+            self.model.display_units = units;
+        }
+        self.path = path;
+    }
+
+    /// Applies an undoable edit. Any edit invalidates analysis results.
+    pub fn edit(&mut self, description: &str, f: impl FnOnce(&mut Model)) {
+        let before = self.model.clone();
+        f(&mut self.model);
+        if self.model == before {
+            return;
+        }
+        self.undo.push(before);
+        if self.undo.len() > UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.after_change(description);
+    }
+
+    fn after_change(&mut self, description: &str) {
+        self.dirty = true;
+        self.selection.prune(&self.model);
+        if self.active_section.is_none_or(|s| !self.model.sections.contains(s)) {
+            self.active_section = self.model.sections.first_id();
+        }
+        if self.results.take().is_some() {
+            self.result_view = ResultView::None;
+            self.status = format!("{description} — analysis results cleared");
+        } else {
+            self.status = description.to_string();
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(prev) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.model, prev));
+            self.after_change("Undo");
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.model, next));
+            self.after_change("Redo");
+        }
+    }
+
+    /// Changes display units without touching undo history or results.
+    pub fn set_units(&mut self, units: UnitSystem) {
+        if self.model.display_units != units {
+            self.model.display_units = units;
+            self.dirty = true;
+        }
+    }
+
+    pub fn delete_selection(&mut self) {
+        if self.selection.is_empty() {
+            return;
+        }
+        let sel = self.selection.clone();
+        let n = sel.joints.len() + sel.frames.len();
+        self.edit(&format!("Deleted {n} object(s)"), |m| {
+            m.delete_frames(&sel.frames);
+            m.delete_joints(&sel.joints);
+        });
+        self.selection.clear();
+    }
+
+    pub fn select_all(&mut self) {
+        let tol = self.model.merge_tolerance();
+        let grid = &self.model.grid;
+        let view = self.view;
+        self.selection.joints =
+            self.model.joints.iter().filter(|(_, j)| view.contains(grid, j.position, tol)).map(|(id, _)| id).collect();
+        self.selection.frames = self
+            .model
+            .frames
+            .iter()
+            .filter(|(id, _)| {
+                let (a, b) = self.model.frame_endpoints(*id);
+                view.contains(grid, a, tol) && view.contains(grid, b, tol)
+            })
+            .map(|(id, _)| id)
+            .collect();
+    }
+
+    pub fn run_analysis(&mut self, ctx: &egui::Context) {
+        if self.job.is_some() {
+            return;
+        }
+        let model = self.model.clone();
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = keystone_solver::analyze(&model);
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        self.job = Some(AnalysisJob { rx, started: Instant::now() });
+        self.status = "Analysing…".into();
+    }
+
+    pub fn poll_analysis(&mut self) {
+        let Some(job) = &self.job else { return };
+        let Ok(result) = job.rx.try_recv() else { return };
+        self.job = None;
+        self.messages.clear();
+        match result {
+            Ok(results) => {
+                let s = &results.stats;
+                self.messages.push(format!(
+                    "Analysis complete: {} joints, {} frames, {} equations, {:.1} ms",
+                    s.joints, s.frames, s.equations, s.elapsed_ms
+                ));
+                if let Some(n) = s.pdelta_iterations {
+                    self.messages.push(format!("P-Delta converged in {n} iterations"));
+                }
+                self.messages.extend(results.warnings.iter().map(|w| format!("Warning: {w}")));
+                self.status = self.messages[0].clone();
+                self.show_messages = !results.warnings.is_empty();
+                self.result_view = self
+                    .model
+                    .cases
+                    .iter()
+                    .find(|(_, c)| c.is_static())
+                    .map(|(id, _)| ResultView::Deformed(ResultSource::Case(id)))
+                    .or_else(|| self.model.cases.first_id().map(|id| ResultView::Mode(id, 0)))
+                    .unwrap_or(ResultView::None);
+                self.results = Some(Arc::new(results));
+            }
+            Err(e) => {
+                self.messages.push(format!("Analysis failed: {e}"));
+                self.status = self.messages[0].clone();
+                self.show_messages = true;
+            }
+        }
+    }
+
+    pub fn title(&self) -> String {
+        let name = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.model.title.clone());
+        format!("Keystone — {name}{}", if self.dirty { " •" } else { "" })
+    }
+}

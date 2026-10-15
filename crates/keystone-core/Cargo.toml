@@ -1,0 +1,12 @@
+[package]
+name = "keystone-core"
+description = "Keystone structural model: joints, frames, materials, sections, loads, cases"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[lints]
+workspace = true

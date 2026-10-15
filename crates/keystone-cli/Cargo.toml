@@ -1,0 +1,20 @@
+[package]
+name = "keystone-cli"
+description = "Keystone command-line analysis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "keystone"
+path = "src/main.rs"
+
+[dependencies]
+keystone-core.workspace = true
+keystone-solver.workspace = true
+keystone-io.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

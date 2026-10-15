@@ -1,0 +1,98 @@
+# Keystone
+
+Keystone is a structural analysis program for civil and structural engineers, written in Rust.
+Its scope is the class of general-purpose finite-element programs used for buildings, bridges,
+towers and industrial structures. It is an independent implementation, not affiliated with any
+commercial product.
+
+## What v0.1 does
+
+| Area | Capability |
+|---|---|
+| Modelling | 3D joints and frame members, grid systems, plan and elevation views, drawing tools, templates (beam, 2D frame, truss, 3D building) |
+| Materials | Steel, concrete, aluminum and custom isotropic materials |
+| Sections | I/W, channel, tee, angle, tube, pipe, rectangle, circle and general sections, with computed A, J, I, As, S and Z; property modifiers |
+| Members | Euler-Bernoulli or Timoshenko 3D beam-columns, end releases (static condensation), rigid end offsets, local-axis rotation |
+| Supports | Restraints, grounded springs, support settlement, additional joint masses |
+| Loads | Joint forces and moments; uniform, trapezoidal and point member loads in local or global directions; gravity; self-weight; temperature |
+| Analysis | Linear static; P-Delta (iterated geometric stiffness, used by the cases that opt in); modal analysis (subspace iteration) with periods and mass participation |
+| Combinations | Linear add, envelope, absolute add and SRSS, nestable; basic US and Eurocode strength combinations |
+| Results | Deformed shapes, mode animation, P/V2/V3/T/M2/M3 diagrams, reactions, tables, and CSV/JSON export |
+| Units | Everything is stored in SI and shown in any of 10 unit systems (kN-m, N-mm, kip-in, kip-ft, …) |
+
+## Build and run
+
+```sh
+# Desktop application
+cargo run --release -p keystone-app -- verification/portal.ksm
+
+# Command line
+cargo run --release -p keystone-cli -- new building model.ksm
+cargo run --release -p keystone-cli -- run model.ksm --units "kN,m,C" --json
+cargo run --release -p keystone-cli -- check model.ksm
+```
+
+### Desktop app controls
+
+- **Navigate:** the mouse wheel zooms, middle-drag pans and right-drag rotates (in 3D view).
+- **Select:** click an object, or drag a box. Dragging left→right selects objects fully inside the box; dragging right→left also selects objects the box crosses.
+- **Shortcuts:**
+  - `S` select tool, `F` draw frames, `J` add joints
+  - `Esc` cancels the current action, `Del` deletes the selection
+  - `F5` runs the analysis
+  - `PgUp`/`PgDn` step between grid planes
+  - `Cmd/Ctrl` + `Z`, `S`, `O`, `N` for undo, save, open and new
+- **Assigning properties and loads:** the right-hand panel acts on the current selection. After an analysis, the same panel switches between deformed shape, force diagrams, reactions and mode shapes.
+
+## Architecture
+
+```
+crates/
+  keystone-core    model data (joints, frames, materials, sections, loads, cases), units, templates
+  keystone-solver  frame element, skyline LDLᵀ solver with RCM ordering, P-Delta, modal, combinations
+  keystone-io      .ksm model files (JSON, SI units) and result tables / CSV export
+  keystone-cli     headless `keystone` command
+  keystone-app     egui/wgpu desktop application
+```
+
+### Conventions
+
+- **Local axes:** local 1 runs from joint i to joint j. Local 2 lies in the vertical plane and points upward; for vertical members it points along +X. Local 3 = 1 × 2.
+- **Section forces:** P is positive in tension. V2, V3, T, M2 and M3 act on the positive face of the cut in the positive local directions, so a simply supported beam under gravity has positive M3.
+- **Releases:** a release removes that end force by condensing it out of the element stiffness. Rigid end zones are treated as kinematic offsets.
+
+## Verification
+
+The `crates/keystone-solver/tests/verification.rs` suite compares results with closed-form solutions:
+
+- Cantilever with shear deformation
+- Fixed-fixed beam
+- Beam made simply supported by releases
+- Point load on a span
+- Statically determinate truss
+- Portal frame sway
+- Torsion of a cantilever
+- Restrained thermal expansion
+- Support settlement
+- Spring support
+- Rigid end offsets
+- Cantilever and simply supported beam frequencies against Euler-Bernoulli theory
+- Mass participation summing to 100%
+- P-Delta against the exact second-order cantilever solution, plus detection of buckling
+- Global equilibrium and load combinations on a 3D frame
+
+```sh
+cargo test --workspace
+```
+
+## Roadmap
+
+| Phase | Scope |
+|---|---|
+| 3 | Shell elements (membrane + plate), area meshing, area loads, diaphragm constraints |
+| 4 | Response spectrum (CQC/SRSS) and linear time history |
+| 5 | Automatic seismic and wind loads (ASCE 7, EN 1998 / EN 1991-1-4) |
+| 6 | Steel and concrete member design (AISC 360, ACI 318, EN 1993, EN 1992) with auto-sizing |
+| 7 | Nonlinear analysis: large displacement, plastic hinges, pushover, links and isolators, buckling |
+| 8 | Staged construction, creep and shrinkage, moving loads, cables, tendons and solids |
+| 9 | IFC/DXF exchange, a Python API, report generation, and regional design codes |

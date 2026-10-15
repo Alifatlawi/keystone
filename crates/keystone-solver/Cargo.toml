@@ -1,0 +1,16 @@
+[package]
+name = "keystone-solver"
+description = "Keystone finite element analysis engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+keystone-core.workspace = true
+nalgebra.workspace = true
+rayon.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
