@@ -3,6 +3,7 @@
 //! A `.ksm` file is JSON: `{"format": "keystone-model", "version": 1, "model": {...}}`
 //! with every value in SI units.
 
+pub mod section_import;
 pub mod tables;
 
 use keystone_core::Model;
