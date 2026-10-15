@@ -5,6 +5,7 @@ mod camera;
 mod dialogs;
 mod edit_dialogs;
 mod issues_view;
+mod history_window;
 pub mod layout;
 mod panels;
 mod properties;
