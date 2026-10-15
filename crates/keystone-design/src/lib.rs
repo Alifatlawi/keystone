@@ -1,5 +1,8 @@
 //! Keystone member design.
 //!
+//! Steel member checks to EN 1993-1-1 (Eurocode 3) are in [`ec3`]; the
+//! design code is selected with [`DesignCode`] and [`check_steel_model`].
+//!
 //! Steel member checks to ANSI/AISC 360-16 (LRFD and ASD) for I-shapes,
 //! channels, rectangular and round HSS, and solid bars: local-buckling
 //! classification (B4.1), tension (D2), compression (E3, E4, E7), flexure
@@ -19,6 +22,8 @@
 
 pub mod check;
 pub mod concrete;
+pub mod dispatch;
+pub mod ec3;
 pub mod interaction;
 pub mod params;
 pub mod section;
@@ -28,8 +33,9 @@ pub use check::{
     CheckStatus, EnvelopeSide, GoverningPoint, MemberCapacity, MemberCheck, check_frame,
     check_model,
 };
+pub use dispatch::{SteelCheckResults, check_steel_model};
 pub use interaction::{Interaction, cb_for_segment, cb_from_moments, h1_interaction};
-pub use params::{DesignMethod, SteelDesignParams, SteelDesignSettings};
+pub use params::{DesignCode, DesignMethod, SteelDesignParams, SteelDesignSettings};
 pub use section::{Classification, ElementClass, ElementSlenderness, SteelSection, SteelShape};
 pub use strength::{
     BendingAxis, CompressionStrength, FlexureStrength, ShearStrength, TensionStrength, compression,

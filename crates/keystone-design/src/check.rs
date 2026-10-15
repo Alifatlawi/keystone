@@ -130,7 +130,7 @@ impl MemberCheck {
 }
 
 /// Lateral-torsional bracing segments `[a, b]` that contain station `x`.
-fn segments_at(x: f64, length: f64, lb: f64) -> Vec<(f64, f64)> {
+pub(crate) fn segments_at(x: f64, length: f64, lb: f64) -> Vec<(f64, f64)> {
     if !(lb > 0.0) || lb >= length * (1.0 - 1e-9) {
         return vec![(0.0, length)];
     }
