@@ -121,6 +121,16 @@ impl KeystoneApp {
         self.section_lists.optimise.running()
     }
 
+    /// Analysis against design sections for the current analysis, once the
+    /// verify window has compared them: (members whose design section
+    /// differs, auto-select members).
+    pub fn verified_sections(&self) -> Option<(usize, usize)> {
+        match self.section_lists.verify.current(&self.state)? {
+            Ok(c) => Some((c.differences.len(), c.members)),
+            Err(_) => None,
+        }
+    }
+
     /// The docked table editor.
     pub fn table_editor(&self) -> &TableEditor {
         &self.table_editor

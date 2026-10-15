@@ -59,8 +59,8 @@ Done:
 - [x] Member deflection and storey drift checks with input windows and tables.
 
 Still to do:
-- [ ] **Interactive redesign loop:** after optimisation, show where design sections differ from analysis sections, re-run analysis, and repeat until they match (SAP's "verify analysis vs design section").
-- [ ] **Design groups / member sets:** design a continuous member made of several frame objects as one, with unbraced lengths taken from the set.
+- [x] **Interactive redesign loop:** Design > Verify analysis vs design sections lists the auto-select members whose design section differs from the section analysed; the optimisation window re-analyses and repeats until they match (capped, cancelable, one undo step) or makes one design pass, and keeps the final analysis.
+- [x] **Design groups / member sets:** member sets saved in the model file (continuity checked, model-check issues), commands to create from the selection, dissolve and generate from collinear frames, a member sets table; steel design (AISC 360-16, EN 1993-1-1) of a set as one member with lengths, Cb / C1 and demands over the set and one ratio and check sheet for its frames; optimisation gives a set one section. Concrete design is still per frame.
 - [ ] **Direct Analysis Method (AISC C):** reduced stiffness (0.8 EI and τb) in the analysis, notional loads as their own load patterns.
 - [ ] **EN 1992-1-1 concrete:** beams and columns, with traces.
 - [ ] **More steel shapes:** angles, tees, double angles; AISC H2 and torsion.
@@ -68,7 +68,7 @@ Still to do:
 - [ ] **Concrete column interaction surface** display.
 - [ ] **Serviceability:** save inputs in the model file; drift colouring.
 - [ ] **CLI:** `keystone design` command, and `keystone check` using the full model check.
-- [ ] **Navigator design nodes:** designs, configurations and members to design.
+- [x] **Navigator design nodes:** a Design branch in the Data tab (steel design, concrete design, member sets, frames with overwrites, frames not supported by the code) that selects its frames, with preferences, overwrites and check sheet in the context menu.
 - [ ] Verify the remembered constants flagged in the code (EC3 C1 quarter-point weights, ASCE ASD seismic factors) against the source texts.
 
 ### Phase 8: Loads and modelling depth

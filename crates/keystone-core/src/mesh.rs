@@ -106,6 +106,7 @@ pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> Frame
         f.offsets = EndOffsets { i: original.offsets.i, j: 0.0, rigid_factor: original.offsets.rigid_factor };
     }
     let second = model.add_frame(j, original.joint_j, original.section);
+    model.member_sets_after_split(fid, second, original.joint_i, original.joint_j);
     {
         let f = &mut model.frames[second];
         f.angle = original.angle;

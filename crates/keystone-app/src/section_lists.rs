@@ -1,17 +1,22 @@
 //! Auto-select section lists (Define > Section lists…), their assignment to
-//! frames (Assign > Auto-select list…) and iterative steel optimisation
-//! (Design > Optimise steel sections…).
+//! frames (Assign > Auto-select list…), iterative steel optimisation
+//! (Design > Optimise steel sections…) and the comparison of analysis and
+//! design sections (Design > Verify analysis vs design sections…).
 //!
 //! The optimisation runs in a background thread like the analysis; each
 //! finished iteration is reported in the window, and the result is applied to
-//! the model as one undoable edit.
+//! the model as one undoable edit together with the analysis of the chosen
+//! sections, after which the steel design runs again. With "Re-analyse and
+//! repeat until sections match" off, one design pass picks sections with the
+//! forces of the current sections; the verify window then lists where the
+//! design would pick differently with the new forces.
 
 use crate::state::State;
 use eframe::egui::{self, Color32, Context, RichText, Ui};
 use keystone_core::{FrameId, MaterialKind, Model, Quantity, ResultSource, SectionId, SectionList, SectionListId, UnitSystem};
 use keystone_design::{
-    IterationSummary, OptimizeOptions, OptimizeReport, SteelDesignSettings, optimize_steel_with_progress,
-    section_weight_per_length,
+    IterationSummary, OptimizeOptions, OptimizeReport, SectionComparison, SteelDesignSettings, compare_sections,
+    optimize_steel_with_progress, section_weight_per_length,
 };
 use keystone_io::tables::fmt_num;
 use std::sync::Arc;
@@ -29,6 +34,7 @@ pub(crate) struct SectionListTools {
     pub assign_open: bool,
     assign_choice: Option<SectionListId>,
     pub optimise: OptimiseWindow,
+    pub verify: VerifyWindow,
 }
 
 impl SectionListTools {
@@ -36,6 +42,17 @@ impl SectionListTools {
         self.lists_window(ctx, state);
         self.assign_window(ctx, state);
         self.optimise.show(ctx, state);
+        match self.verify.show(ctx, state, self.optimise.running()) {
+            Some(VerifyAction::Repeat) => {
+                self.optimise.open = true;
+                self.optimise.single_pass = false;
+                let combos = state.design.settings.steel_sources(&state.model);
+                if !self.optimise.running() && state.job.is_none() && !combos.is_empty() {
+                    self.optimise.start(ctx, state, combos);
+                }
+            }
+            None => {}
+        }
     }
 
     /// Opens Assign > Auto-select list… preset to the list the selection shares.
@@ -273,7 +290,8 @@ fn sections_by_weight(model: &Model) -> Vec<SectionRow> {
 
 enum Msg {
     Iteration(IterationSummary),
-    Done(Box<Result<OptimizeReport, String>>),
+    /// The report, and analysis against design sections with its final analysis.
+    Done(Box<Result<(OptimizeReport, Option<SectionComparison>), String>>),
 }
 
 struct Job {
@@ -295,6 +313,9 @@ struct Outcome {
 pub(crate) struct OptimiseWindow {
     pub open: bool,
     options: OptimizeOptions,
+    /// One design pass with the forces of the current sections, instead of
+    /// re-analysing and repeating until the sections match.
+    pub single_pass: bool,
     job: Option<Job>,
     progress: Vec<IterationSummary>,
     outcome: Option<Outcome>,
@@ -314,7 +335,10 @@ impl OptimiseWindow {
         let model = state.model.clone();
         // The steel design settings saved with the model: code, NDPs, defaults and overwrites.
         let settings: SteelDesignSettings = state.design.settings.steel.clone();
-        let options = self.options;
+        let mut options = self.options;
+        if self.single_pass {
+            options.max_iterations = 1;
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
         let (tx, rx) = channel();
@@ -326,6 +350,10 @@ impl OptimiseWindow {
                 let _ = progress_tx.send(Msg::Iteration(s.clone()));
                 progress_ctx.request_repaint();
                 !stop.load(Ordering::Relaxed)
+            })
+            .map(|report| {
+                let cmp = report.results.as_ref().and_then(|r| compare_sections(&report.model, &settings, &combos, r, &options).ok());
+                (report, cmp)
             });
             let _ = tx.send(Msg::Done(Box::new(result)));
             ctx.request_repaint();
@@ -336,7 +364,7 @@ impl OptimiseWindow {
         state.status = "Optimising steel sections…".into();
     }
 
-    fn poll(&mut self, state: &mut State) {
+    fn poll(&mut self, ctx: &Context, state: &mut State) {
         let Some(job) = &self.job else { return };
         let mut done = None;
         while let Ok(msg) = job.rx.try_recv() {
@@ -354,12 +382,13 @@ impl OptimiseWindow {
                 state.status = format!("Optimisation failed: {e}");
                 Outcome { lines: vec![(format!("Optimisation failed: {e}"), Some(Color32::from_rgb(220, 80, 80)))], changes: Vec::new() }
             }
-            Ok(report) => self.apply(state, report, rev, secs),
+            Ok((report, cmp)) => self.apply(ctx, state, report, cmp, rev, secs),
         });
     }
 
-    /// Applies the chosen sections as one undoable edit and builds the summary.
-    fn apply(&mut self, state: &mut State, r: OptimizeReport, rev: u64, secs: f64) -> Outcome {
+    /// Applies the chosen sections as one undoable edit, installs the analysis
+    /// of those sections, restarts the steel design and builds the summary.
+    fn apply(&mut self, ctx: &Context, state: &mut State, r: OptimizeReport, cmp: Option<SectionComparison>, rev: u64, secs: f64) -> Outcome {
         let units = state.units();
         let force = |v: f64| format!("{} {}", fmt_num(units.to_display(Quantity::Force, v)), Quantity::Force.label(&units));
         let mut lines = Vec::new();
@@ -385,6 +414,17 @@ impl OptimiseWindow {
                 if saving >= 0.0 { "-" } else { "+" },
                 (saving.abs() / r.weight_before.max(1e-12)) * 100.0
             );
+            // The final analysis belongs to the sections now in the model.
+            if let Some(res) = &r.results {
+                state.results = Some(res.clone());
+                state.results_rev = crate::state::next_revision();
+                state.result_view = crate::state::ResultView::None;
+                if crate::design_ui::member_count(&state.model, crate::design_ui::DesignKind::Steel) > 0 {
+                    let status = state.status.clone();
+                    crate::design_ui::start(state, crate::design_ui::DesignKind::Steel, ctx);
+                    state.status = status;
+                }
+            }
             true
         };
         lines.push((format!("Result: {} after {} iteration(s), {:.1} s", r.end.label(), r.iterations.len(), secs), None));
@@ -393,6 +433,24 @@ impl OptimiseWindow {
         lines.push((format!("Steel weight before: {}", force(r.weight_before)), None));
         lines.push((format!("Steel weight after: {} ({pct:+.1}%)", force(r.weight_after)), None));
         lines.push((format!("Largest ratio of the auto-select members: {:.3}", r.final_max_ratio), None));
+        if self.single_pass {
+            lines.push(("One design pass: sections were picked with the forces of the previous sections.".to_string(), None));
+        }
+        let warn = Color32::from_rgb(230, 160, 40);
+        match &cmp {
+            Some(c) if c.matches() => {
+                lines.push((format!("Analysis and design sections match for all {} auto-select member(s).", c.members), Some(Color32::from_rgb(40, 160, 70))))
+            }
+            Some(c) => lines.push((
+                format!(
+                    "Design sections differ from the analysis sections for {} of {} member(s): see Design > Verify analysis vs design sections…",
+                    c.differences.len(),
+                    c.members
+                ),
+                Some(warn),
+            )),
+            None => {}
+        }
         if !r.failed.is_empty() {
             lines.push((format!("{} member(s) have no passing section (heaviest of the list kept)", r.failed.len()), Some(Color32::from_rgb(220, 80, 80))));
         }
@@ -408,7 +466,7 @@ impl OptimiseWindow {
     }
 
     fn show(&mut self, ctx: &Context, state: &mut State) {
-        self.poll(state);
+        self.poll(ctx, state);
         if self.job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -436,8 +494,15 @@ impl OptimiseWindow {
                     ui.label("Target ratio");
                     ui.add(egui::DragValue::new(&mut self.options.target_ratio).range(0.1..=2.0).speed(0.01).max_decimals(3));
                     ui.end_row();
+                    ui.label("");
+                    let mut repeat = !self.single_pass;
+                    ui.checkbox(&mut repeat, "Re-analyse and repeat until sections match").on_hover_text(
+                        "Analyse again with the chosen sections and pick again until analysis and design sections agree; off: one design pass with the forces of the current sections",
+                    );
+                    self.single_pass = !repeat;
+                    ui.end_row();
                     ui.label("Maximum iterations");
-                    ui.add(egui::DragValue::new(&mut self.options.max_iterations).range(1..=50));
+                    ui.add_enabled(repeat, egui::DragValue::new(&mut self.options.max_iterations).range(1..=50));
                     ui.end_row();
                     ui.label("");
                     ui.checkbox(&mut self.options.group_by_list, "Same section for every member of a list");
@@ -454,7 +519,9 @@ impl OptimiseWindow {
             ui.horizontal(|ui| {
                 if running {
                     ui.spinner();
-                    ui.label(format!("Iteration {} running…", self.progress.len() + 1));
+                    let cap = if self.single_pass { 1 } else { self.options.max_iterations.max(1) };
+                    let k = (self.progress.len() + 1).min(cap);
+                    ui.add(egui::ProgressBar::new(self.progress.len() as f32 / cap as f32).desired_width(140.0).text(format!("Iteration {k} of at most {cap}")));
                     if ui.button("Stop").clicked() {
                         if let Some(j) = &self.job {
                             j.cancel.store(true, Ordering::Relaxed);
@@ -523,5 +590,194 @@ impl OptimiseWindow {
             self.start(ctx, state, c);
         }
         self.open = open;
+    }
+}
+
+// ---- Design > Verify analysis vs design sections… ----------------------------
+
+/// What the verify window asks the caller to do.
+pub(crate) enum VerifyAction {
+    /// Start the optimisation with re-analysis until the sections match.
+    Repeat,
+}
+
+struct VerifyJob {
+    rx: Receiver<Result<SectionComparison, String>>,
+    results_rev: u64,
+}
+
+/// Compares the sections analysed with the sections the steel design picks
+/// from each auto-select list with those forces.
+#[derive(Default)]
+pub(crate) struct VerifyWindow {
+    pub open: bool,
+    job: Option<VerifyJob>,
+    /// The comparison and the `State::results_rev` of the analysis it used.
+    result: Option<(u64, Result<SectionComparison, String>)>,
+    /// An analysis was started from the window; compare once it is done.
+    analysing: bool,
+}
+
+impl VerifyWindow {
+    pub fn open(&mut self) {
+        self.open = true;
+    }
+
+    /// The comparison of the current analysis, when there is one.
+    pub fn current(&self, state: &State) -> Option<&Result<SectionComparison, String>> {
+        state.results.as_ref()?;
+        self.result.as_ref().filter(|r| r.0 == state.results_rev).map(|r| &r.1)
+    }
+
+    fn start(&mut self, ctx: &Context, state: &State) {
+        let Some(results) = state.results.clone() else { return };
+        let model = state.model.clone();
+        let settings = state.design.settings.steel.clone();
+        let combos = state.design.settings.steel_sources(&model);
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let r = compare_sections(&model, &settings, &combos, &results, &OptimizeOptions::default());
+            let _ = tx.send(r);
+            ctx.request_repaint();
+        });
+        self.job = Some(VerifyJob { rx, results_rev: state.results_rev });
+    }
+
+    fn poll(&mut self, state: &mut State) {
+        let Some(job) = &self.job else { return };
+        let Ok(r) = job.rx.try_recv() else { return };
+        let rev = job.results_rev;
+        self.job = None;
+        state.status = match &r {
+            Ok(c) if c.matches() => format!("Analysis and design sections match ({} auto-select member(s))", c.members),
+            Ok(c) => format!("Design sections differ from the analysis sections for {} of {} member(s)", c.differences.len(), c.members),
+            Err(e) => format!("Verify sections: {e}"),
+        };
+        self.result = Some((rev, r));
+    }
+
+    /// Draws the window; returns what the caller should start.
+    pub(crate) fn show(&mut self, ctx: &Context, state: &mut State, optimising: bool) -> Option<VerifyAction> {
+        self.poll(state);
+        if self.job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        if !self.open {
+            self.analysing = false;
+            return None;
+        }
+        // Compare as soon as there are results the window has not compared yet.
+        let stale = state.results.is_some() && self.current(state).is_none();
+        if stale && self.job.as_ref().is_none_or(|j| j.results_rev != state.results_rev) && !optimising {
+            self.start(ctx, state);
+            self.analysing = false;
+        }
+        let mut action = None;
+        let mut open = true;
+        let members = state.model.frames.values().filter(|f| f.auto_select.is_some()).count();
+        crate::util::dialog(ctx, "Verify analysis vs design sections").open(&mut open).default_width(520.0).show(ctx, |ui| {
+            ui.label(RichText::new(
+                "Steel design picks each auto-select member's section with the forces of the last analysis. Where it picks a different section than the one analysed, the forces no longer belong to the design sections.",
+            ).weak());
+            ui.add_space(4.0);
+            if state.results.is_none() {
+                ui.label("No analysis results: the comparison needs the forces of the current sections.");
+                ui.horizontal(|ui| {
+                    let busy = state.job.is_some() || self.analysing;
+                    if ui.add_enabled(!busy, egui::Button::new("Run analysis")).clicked() {
+                        state.run_analysis(ctx);
+                        self.analysing = true;
+                    }
+                    if busy {
+                        ui.spinner();
+                        ui.label("Analysing…");
+                    }
+                });
+                return;
+            }
+            if members == 0 {
+                ui.label(RichText::new("No frame has an auto-select list (Assign > Auto-select list…): analysis and design sections are the same.").weak());
+            }
+            if self.job.is_some() || optimising {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(if optimising { "Optimising…" } else { "Checking the auto-select members…" });
+                });
+            }
+            let Some(result) = self.current(state).cloned() else { return };
+            let c = match result {
+                Ok(c) => c,
+                Err(e) => {
+                    ui.colored_label(Color32::from_rgb(220, 80, 80), format!("Cannot compare: {e}"));
+                    return;
+                }
+            };
+            if c.matches() {
+                ui.colored_label(Color32::from_rgb(40, 160, 70), format!("All {} auto-select member(s): the design section is the section analysed.", c.members));
+            } else {
+                ui.colored_label(
+                    Color32::from_rgb(230, 160, 40),
+                    format!("{} of {} auto-select member(s) have a design section that differs from the analysis section.", c.differences.len(), c.members),
+                );
+            }
+            if !c.no_passing.is_empty() {
+                ui.colored_label(Color32::from_rgb(220, 80, 80), format!("{} member(s) have no passing section in their list (the heaviest is shown).", c.no_passing.len()));
+            }
+            for n in &c.notes {
+                ui.label(RichText::new(format!("Note: {n}")).weak());
+            }
+            if !c.differences.is_empty() {
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().id_salt("verify_rows").max_height(260.0).show(ui, |ui| {
+                    egui::Grid::new("verify_grid").num_columns(3).striped(true).spacing([18.0, 2.0]).show(ui, |ui| {
+                        for h in ["Frame", "Analysis section", "Design section"] {
+                            ui.label(RichText::new(h).weak());
+                        }
+                        ui.end_row();
+                        for d in &c.differences {
+                            if ui.selectable_label(state.selection.frames.contains(&d.frame), &d.frame_name).clicked() {
+                                state.selection.clear();
+                                state.selection.frames.insert(d.frame);
+                            }
+                            ui.label(&d.from_name);
+                            ui.label(&d.to_name);
+                            ui.end_row();
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Select these frames").clicked() {
+                        state.selection.clear();
+                        state.selection.frames = c.differences.iter().map(|d| d.frame).collect();
+                    }
+                    let can = !optimising && state.job.is_none();
+                    if ui
+                        .add_enabled(can, egui::Button::new("Re-analyse and repeat until sections match"))
+                        .on_hover_text("Run the optimisation: assign the design sections, analyse again and repeat until nothing changes (one undo step)")
+                        .clicked()
+                    {
+                        action = Some(VerifyAction::Repeat);
+                    }
+                    if ui
+                        .add_enabled(can, egui::Button::new("Use design sections"))
+                        .on_hover_text("Give these frames their design sections without re-analysing (the analysis results are cleared)")
+                        .clicked()
+                    {
+                        let changes: Vec<(FrameId, SectionId)> = c.differences.iter().map(|d| (d.frame, d.to)).collect();
+                        state.edit(&format!("Assigned the design sections of {} frame(s)", changes.len()), |m| {
+                            for (f, sec) in &changes {
+                                if let Some(fr) = m.frames.get_mut(*f) {
+                                    fr.section = *sec;
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        self.open = open;
+        action
     }
 }

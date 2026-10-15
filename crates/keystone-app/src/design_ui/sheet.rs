@@ -7,7 +7,7 @@ use crate::state::State;
 use eframe::egui::{self, Color32, Context, RichText, Ui};
 use keystone_core::*;
 use keystone_design::trace::{CheckTrace, TraceStep, TraceUnit, TraceValue, substitute, symbolic};
-use keystone_design::{CheckStatus, DesignCode, EnvelopeSide, SteelCheckResults};
+use keystone_design::{CheckStatus, DesignCode, EnvelopeSide, SteelCheckResults, member_sets};
 use keystone_solver::AnalysisResults;
 
 /// Summary lines above the calculation record.
@@ -162,9 +162,10 @@ pub(crate) fn run_member(kind: DesignKind, model: &Model, results: &AnalysisResu
     let sources = vec![source];
     let output = match kind {
         DesignKind::Steel => RunOutput::Steel(match settings.steel.code {
-            DesignCode::Aisc360_16 => SteelCheckResults::Aisc360_16(vec![keystone_design::check_frame(model, frame, results, &sources, settings.aisc_params(frame))]),
+            // A frame of a member set is checked with its whole set.
+            DesignCode::Aisc360_16 => SteelCheckResults::Aisc360_16(vec![member_sets::check_frame_aisc(model, frame, results, &sources, &settings.steel)]),
             DesignCode::En1993_1_1 => {
-                SteelCheckResults::En1993_1_1(vec![keystone_design::ec3::check_frame(model, frame, results, &sources, settings.ec3_params(frame))])
+                SteelCheckResults::En1993_1_1(vec![member_sets::check_frame_ec3(model, frame, results, &sources, &settings.steel.ec3)])
             }
         }),
         DesignKind::Concrete => RunOutput::Concrete(vec![keystone_design::concrete::design_frame(model, frame, results, &sources, settings.concrete_params(frame))]),
@@ -206,12 +207,17 @@ pub fn record(state: &State, frame: FrameId) -> Option<(CheckTrace, bool)> {
 pub(crate) fn header(state: &State, run: &DesignRun, row: &MemberRow) -> Header {
     let m = &state.model;
     let u = state.units();
-    let mut rows = vec![
-        ("Member".to_string(), format!("{} ({})", row.frame_name, row.kind.label())),
+    let mut rows = vec![("Member".to_string(), format!("{} ({})", row.frame_name, row.kind.label()))];
+    if let Some(set) = designed_set(m, run.kind, row.frame) {
+        let names: Vec<&str> = set.frames.iter().map(|&f| m.frames.name_of(f)).collect();
+        let len = fmt_value(u.to_display(Quantity::Length, set.layout.length));
+        rows.push(("Member set".into(), format!("{} (frames {}; L = {len} {})", set.name, names.join(", "), u.length.label())));
+    }
+    rows.extend([
         ("Section".into(), row.section_name.clone()),
         ("Design code".into(), run.code.clone()),
         ("Status".into(), row.status.label().to_string()),
-    ];
+    ]);
     if let Some(r) = row.ratio {
         rows.push(("Demand/capacity".into(), format!("{r:.3}")));
     }
@@ -240,6 +246,14 @@ pub(crate) fn header(state: &State, run: &DesignRun, row: &MemberRow) -> Header 
         rows.push(("Reason".into(), reason.to_string()));
     }
     Header { rows, status: Some(row.status.clone()) }
+}
+
+/// The member set a frame is designed with (steel design of a valid set).
+pub(crate) fn designed_set(model: &Model, kind: DesignKind, frame: FrameId) -> Option<member_sets::SetMember> {
+    if kind != DesignKind::Steel {
+        return None;
+    }
+    member_sets::set_member_of(model, frame)?.ok()
 }
 
 /// Opens the check sheet of a frame.
@@ -313,7 +327,11 @@ pub fn show(ctx: &Context, state: &mut State) {
         state.design.sheet.frame = None;
         return;
     }
-    let name = state.model.frames[frame].name.clone();
+    let mut name = state.model.frames[frame].name.clone();
+    let kind = row_of(state, frame).map(|(r, _)| r.kind);
+    if let Some(set) = kind.and_then(|k| designed_set(&state.model, k, frame)) {
+        name = format!("{name} (member set {})", set.name);
+    }
     let mut open = true;
     crate::util::dialog(ctx, format!("Check sheet - frame {name}"))
         .id(egui::Id::unique("design_check_sheet"))
@@ -355,7 +373,7 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
     let at_station = supports_station_traces(state, kind);
     let picked_source = source.or(base_row.source);
     let stations = match (&state.results, picked_source) {
-        (Some(res), Some(src)) if at_station => station_choices(res, src, frame),
+        (Some(res), Some(src)) if at_station => station_choices(&state.model, kind, res, src, frame),
         _ => Vec::new(),
     };
     let mut station = state.design.sheet.station.filter(|s| stations.iter().any(|c| c.0 == *s));
@@ -436,7 +454,19 @@ fn supports_station_traces(state: &State, kind: DesignKind) -> bool {
 }
 
 /// Output stations of a frame for a source: ((side, index), x, is envelope).
-fn station_choices(res: &AnalysisResults, src: ResultSource, frame: FrameId) -> Vec<((EnvelopeSide, usize), f64, bool)> {
+/// A frame designed with its member set has the stations of the whole set.
+fn station_choices(model: &Model, kind: DesignKind, res: &AnalysisResults, src: ResultSource, frame: FrameId) -> Vec<((EnvelopeSide, usize), f64, bool)> {
+    if kind == DesignKind::Steel {
+        let mut out = Vec::new();
+        for side in [EnvelopeSide::Max, EnvelopeSide::Min] {
+            let Some((fr, envelope)) = member_sets::steel_frame_result(model, frame, res, src, side) else { continue };
+            out.extend(fr.stations.iter().enumerate().map(|(k, &x)| ((side, k), x, envelope)));
+            if !envelope {
+                break;
+            }
+        }
+        return out;
+    }
     let Some((max, min)) = res.envelope(src) else { return Vec::new() };
     let envelope = !std::ptr::eq(max, min);
     let sides: &[(EnvelopeSide, &keystone_solver::StaticResult)] = if envelope { &[(EnvelopeSide::Max, max), (EnvelopeSide::Min, min)] } else { &[(EnvelopeSide::Max, max)] };
@@ -455,10 +485,7 @@ fn station_trace(state: &State, kind: DesignKind, frame: FrameId, src: ResultSou
     let run = valid_run(state, kind)?;
     let m = &state.model;
     match kind {
-        DesignKind::Steel => match run.settings.steel.code {
-            DesignCode::Aisc360_16 => keystone_design::check::trace_frame_at(m, frame, res, src, side, k, run.settings.aisc_params(frame)),
-            DesignCode::En1993_1_1 => keystone_design::ec3::trace_frame_at(m, frame, res, src, side, k, run.settings.ec3_params(frame)),
-        },
+        DesignKind::Steel => member_sets::trace_steel_at(m, frame, res, src, side, k, &run.settings.steel),
         DesignKind::Concrete => keystone_design::concrete::trace_frame_at(m, frame, res, src, side, k, run.settings.concrete_params(frame)),
     }
 }

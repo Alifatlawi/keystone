@@ -32,6 +32,7 @@ pub mod design_settings;
 pub mod dispatch;
 pub mod ec3;
 pub mod interaction;
+pub mod member_sets;
 pub mod optimize;
 pub mod params;
 pub mod section;
@@ -50,7 +51,8 @@ pub use interaction::{
     h1_interaction_traced,
 };
 pub use optimize::{
-    IterationSummary, MemberOutcome, OptimizeEnd, OptimizeOptions, OptimizeReport, SectionChange, optimize_steel,
+    IterationSummary, MemberOutcome, OptimizeEnd, OptimizeOptions, OptimizeReport, SectionChange,
+    SectionComparison, compare_sections, optimize_steel,
     optimize_steel_with_progress, section_weight_per_length, sections_by_weight, total_steel_weight,
 };
 pub use params::{DesignCode, DesignMethod, SteelDesignParams, SteelDesignSettings};

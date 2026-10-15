@@ -1213,6 +1213,18 @@
           ]
         }
       }
+    },
+    "member_sets": {
+      "next": 2,
+      "items": {
+        "1": {
+          "name": "MS1",
+          "frames": [
+            1,
+            2
+          ]
+        }
+      }
     }
   },
   "design": {

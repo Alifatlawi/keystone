@@ -267,6 +267,10 @@ pub struct Model {
     /// Auto-select section lists for design optimisation.
     #[serde(default)]
     pub section_lists: Arena<SectionListId, SectionList>,
+    /// Member sets: frames designed together as one continuous member
+    /// (see [`crate::member_set`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub member_sets: Arena<MemberSetId, crate::member_set::MemberSet>,
 }
 
 impl Default for Model {
@@ -312,6 +316,7 @@ impl Model {
             options: AnalysisOptions::default(),
             parameters: std::collections::BTreeMap::new(),
             section_lists: Arena::new(),
+            member_sets: Arena::new(),
         }
     }
 
@@ -403,6 +408,7 @@ impl Model {
             self.frames.remove(*id);
         }
         self.frame_loads.retain(|l| !ids.contains(&l.frame));
+        self.prune_member_sets(ids);
     }
 
     pub fn delete_areas(&mut self, ids: &BTreeSet<AreaId>) {
