@@ -152,6 +152,8 @@ pub enum Cmd {
     DesignLabels,
     CheckSheet,
     OptimiseSteel,
+    DeflectionCheck,
+    DriftCheck,
     // Options
     Colours,
     // Tools
@@ -624,6 +626,8 @@ pub static COMMANDS: &[Command] = &[
         }
     }),
     c(OptimiseSteel, "Optimise steel sections…", "Pick the lightest passing section of each frame's auto-select list, re-analysing until the sections settle").when(idle).run(|a, _| a.section_lists.optimise.open()),
+    c(DeflectionCheck, "Deflection check…", "Member deflections against L/n limits for live and total load, with a results table and ratio colours").run(|a, _| design_ui::service::open_deflection(&mut a.state)),
+    c(DriftCheck, "Storey drift check…", "Storey drifts against wind (H/n) or seismic (amplified drift Cd x d / Ie) limits, with a results table").run(|a, _| design_ui::service::open_drift(&mut a.state)),
     // ---- Options ----
     c(Colours, "Colours…", "Background colour of the model windows").short("Colour options").icon(Icon::Options).run(|a, _| a.edit.colours = true),
     // ---- Tools ----

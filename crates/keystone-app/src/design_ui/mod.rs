@@ -12,6 +12,7 @@
 
 pub mod display;
 pub mod props;
+pub mod service;
 pub mod sheet;
 mod summary;
 pub mod table;
@@ -372,6 +373,8 @@ pub struct DesignState {
     pub combos: Option<DesignKind>,
     pub(crate) combo_draft: Option<(DesignKind, Vec<ResultSource>, bool)>,
     pub sheet: SheetWindow,
+    /// Deflection and storey drift checks.
+    pub service: service::ServiceState,
 }
 
 impl DesignState {
@@ -431,7 +434,8 @@ pub fn row_of(state: &State, frame: FrameId) -> Option<(&DesignRun, &MemberRow)>
 
 /// True when the model windows colour frames by design ratio.
 pub fn display_active(state: &State) -> bool {
-    state.result_view == ResultView::None && DesignKind::ALL.into_iter().any(|k| state.design.shown(k) && valid_run(state, k).is_some())
+    state.result_view == ResultView::None
+        && (service::deflection_shown(state) || DesignKind::ALL.into_iter().any(|k| state.design.shown(k) && valid_run(state, k).is_some()))
 }
 
 /// Number of frames whose material is designed by `kind`.
@@ -501,6 +505,7 @@ pub fn show_ratios(state: &mut State, kind: DesignKind) {
         return;
     }
     state.design.set_shown(kind, true);
+    state.design.service.deflection.show = false;
     state.result_view = ResultView::None;
 }
 
@@ -533,6 +538,7 @@ pub fn update(state: &mut State, ctx: &egui::Context) {
                 state.status = msg;
                 *state.design.slot(kind) = Some(run);
                 state.design.set_shown(kind, true);
+                state.design.service.deflection.show = false;
                 state.design.rev = next_revision();
                 state.result_view = ResultView::None;
             }
@@ -550,6 +556,7 @@ pub fn update(state: &mut State, ctx: &egui::Context) {
 pub fn show_windows(ctx: &egui::Context, state: &mut State) {
     windows::show(ctx, state);
     sheet::show(ctx, state);
+    service::show(ctx, state);
 }
 
 /// The "Design" tab of the object information window.
@@ -599,6 +606,7 @@ pub fn set_display(state: &mut State, on: bool) {
     }
     if on {
         state.result_view = ResultView::None;
+        state.design.service.deflection.show = false;
     }
 }
 

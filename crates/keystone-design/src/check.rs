@@ -1,16 +1,21 @@
 //! Member check driver: evaluates every output station of every requested
 //! result source and reports the governing demand/capacity ratio.
 
-use crate::interaction::{Interaction, cb_for_segment, h1_interaction};
+use crate::interaction::{
+    Interaction, cb_for_segment, cb_for_segment_with, h1_interaction, h1_interaction_with,
+};
 use crate::params::{DesignMethod, SteelDesignParams, SteelDesignSettings};
 use crate::section::{Classification, SteelSection};
 use crate::strength::{
-    BendingAxis, CompressionStrength, FlexureStrength, ShearStrength, TensionStrength, compression,
-    flexure, shear, tension,
+    BendingAxis, CompressionStrength, FlexureStrength, ShearStrength, TensionStrength, Tr,
+    compression, compression_with, flexure, flexure_with, shear, shear_with, tension, tension_with,
 };
+use crate::trace::{CheckTrace, TraceUnit};
 use keystone_core::{FrameId, MaterialKind, Model, ResultSource};
 use keystone_solver::{AnalysisResults, FrameResult};
 use serde::Serialize;
+
+use TraceUnit as U;
 
 /// Which side of an envelope the demands were taken from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -50,6 +55,8 @@ pub struct GoverningPoint {
     pub side: EnvelopeSide,
     /// Distance from joint i, m.
     pub station: f64,
+    /// Index of the station in the frame's output stations (for [`trace_frame_at`]).
+    pub station_index: usize,
     /// Equation of the governing ratio ("H1-1a", "H1-1b", or a shear equation).
     pub equation: String,
     /// Demands [P, V2, V3, T, M2, M3] at the station.
@@ -89,8 +96,9 @@ pub struct MemberCheck {
     pub classification: Option<Classification>,
     pub capacity: Option<MemberCapacity>,
     pub notes: Vec<String>,
-    /// Calculation record at the governing point (for check sheets and reports).
-    pub trace: Option<crate::trace::CheckTrace>,
+    /// Step-by-step calculation at the governing station and result source
+    /// (None when the member was not checked).
+    pub trace: Option<CheckTrace>,
 }
 
 impl MemberCheck {
@@ -145,7 +153,9 @@ pub(crate) fn segments_at(x: f64, length: f64, lb: f64) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// Smallest flexural strength about `axis` over the bracing segments containing `x`.
+/// Smallest flexural strength about `axis` over the bracing segments
+/// containing `x`, with the index of the segment that gives it (the first one
+/// on a tie).
 #[allow(clippy::too_many_arguments)]
 fn flexure_at(
     sec: &SteelSection,
@@ -155,7 +165,7 @@ fn flexure_at(
     segments: &[(f64, f64)],
     stations: &[f64],
     moments: &[f64],
-) -> FlexureStrength {
+) -> (FlexureStrength, usize) {
     segments
         .iter()
         .map(|&(a, b)| {
@@ -165,8 +175,51 @@ fn flexure_at(
             flexure(sec, class, axis, b - a, cb, params.method)
                 .expect("flexure scope verified up front")
         })
-        .min_by(|p, q| p.available.total_cmp(&q.available))
+        .enumerate()
+        .min_by(|p, q| p.1.available.total_cmp(&q.1.available))
+        .map(|(k, f)| (f, k))
         .expect("at least one segment")
+}
+
+/// Static result of `frame_id` for one side of a result source. A source
+/// without an envelope (a static case) has the same result on both sides.
+fn frame_result(
+    results: &AnalysisResults,
+    source: ResultSource,
+    side: EnvelopeSide,
+    frame_id: FrameId,
+) -> Option<(&FrameResult, bool)> {
+    let (max, min) = results.envelope(source)?;
+    let enveloped = !std::ptr::eq(max, min);
+    let r = match side {
+        EnvelopeSide::Max => max,
+        EnvelopeSide::Min => min,
+    };
+    r.frames.get(&frame_id).map(|fr| (fr, enveloped))
+}
+
+/// The steel section of a frame, or why the frame cannot be checked.
+fn steel_section(
+    model: &Model,
+    frame_id: FrameId,
+    params: &SteelDesignParams,
+) -> Result<SteelSection, String> {
+    let frame = model.frames.get(frame_id).ok_or("frame does not exist")?;
+    params
+        .validate()
+        .map_err(|e| format!("invalid design parameters: {e}"))?;
+    let section = model
+        .sections
+        .get(frame.section)
+        .ok_or("frame section is missing")?;
+    let material = model
+        .materials
+        .get(section.material)
+        .ok_or("section material is missing")?;
+    if material.kind != MaterialKind::Steel {
+        return Err(format!("material '{}' is not steel", material.name));
+    }
+    SteelSection::new(&section.shape, material)
 }
 
 /// Checks one frame for the given result sources. Both sides of each
@@ -179,22 +232,7 @@ pub fn check_frame(
     params: &SteelDesignParams,
 ) -> MemberCheck {
     let mut out = MemberCheck::empty(model, frame_id, params.method);
-    let Some(frame) = model.frames.get(frame_id) else {
-        return out.unsupported("frame does not exist");
-    };
-    if let Err(e) = params.validate() {
-        return out.unsupported(format!("invalid design parameters: {e}"));
-    }
-    let Some(section) = model.sections.get(frame.section) else {
-        return out.unsupported("frame section is missing");
-    };
-    let Some(material) = model.materials.get(section.material) else {
-        return out.unsupported("section material is missing");
-    };
-    if material.kind != MaterialKind::Steel {
-        return out.unsupported(format!("material '{}' is not steel", material.name));
-    }
-    let sec = match SteelSection::new(&section.shape, material) {
+    let sec = match steel_section(model, frame_id, params) {
         Ok(s) => s,
         Err(e) => return out.unsupported(e),
     };
@@ -246,9 +284,9 @@ pub fn check_frame(
         for (side, fr) in sides {
             let m3: Vec<f64> = fr.forces.iter().map(|f| f[5]).collect();
             let m2: Vec<f64> = fr.forces.iter().map(|f| f[4]).collect();
-            for (&x, forces) in fr.stations.iter().zip(&fr.forces) {
+            for (index, (&x, forces)) in fr.stations.iter().zip(&fr.forces).enumerate() {
                 let segs = segments_at(x, length, lb);
-                let f33 = flexure_at(
+                let (f33, _) = flexure_at(
                     &sec,
                     &class,
                     BendingAxis::Axis33,
@@ -257,7 +295,7 @@ pub fn check_frame(
                     &fr.stations,
                     &m3,
                 );
-                let f22 = flexure_at(
+                let (f22, _) = flexure_at(
                     &sec,
                     &class,
                     BendingAxis::Axis22,
@@ -292,6 +330,7 @@ pub fn check_frame(
                         source,
                         side,
                         station: x,
+                        station_index: index,
                         equation,
                         forces: *forces,
                         interaction: inter,
@@ -321,6 +360,19 @@ pub fn check_frame(
             ));
         }
     }
+    out.trace = frame_result(results, point.source, point.side, frame_id).and_then(|(fr, env)| {
+        trace_point(
+            model,
+            frame_id,
+            &sec,
+            params,
+            fr,
+            env,
+            point.source,
+            point.side,
+            point.station_index,
+        )
+    });
     out.governing = Some(point);
     out.capacity = Some(MemberCapacity {
         tension: tens,
@@ -331,6 +383,332 @@ pub fn check_frame(
         shear_3,
     });
     out
+}
+
+/// Calculation trace of one frame at one output station of one result
+/// source and envelope side, e.g. for showing the check sheet of a station
+/// other than the governing one. Returns `None` when the frame cannot be
+/// checked (see [`check_frame`]) or has no result at that station. The trace
+/// of the governing point equals [`MemberCheck::trace`].
+pub fn trace_frame_at(
+    model: &Model,
+    frame: FrameId,
+    results: &AnalysisResults,
+    source: ResultSource,
+    side: EnvelopeSide,
+    station_index: usize,
+    params: &SteelDesignParams,
+) -> Option<CheckTrace> {
+    let sec = steel_section(model, frame, params).ok()?;
+    let (fr, enveloped) = frame_result(results, source, side, frame)?;
+    trace_point(
+        model,
+        frame,
+        &sec,
+        params,
+        fr,
+        enveloped,
+        source,
+        side,
+        station_index,
+    )
+}
+
+/// Builds the calculation trace at station `index` of `fr`. Runs the same
+/// strength functions as [`check_frame`] with tracing switched on, so every
+/// traced value equals the corresponding [`MemberCheck`] number.
+#[allow(clippy::too_many_arguments)]
+fn trace_point(
+    model: &Model,
+    frame_id: FrameId,
+    sec: &SteelSection,
+    params: &SteelDesignParams,
+    fr: &FrameResult,
+    enveloped: bool,
+    source: ResultSource,
+    side: EnvelopeSide,
+    index: usize,
+) -> Option<CheckTrace> {
+    let x = *fr.stations.get(index)?;
+    let forces = *fr.forces.get(index)?;
+    let frame = model.frames.get(frame_id)?;
+    let section_name = model
+        .sections
+        .get(frame.section)
+        .map_or("", |s| s.name.as_str());
+    let length = model.frame_length(frame_id);
+    let method = params.method;
+    let side_label = match (enveloped, side) {
+        (false, _) => "",
+        (true, EnvelopeSide::Max) => " (max)",
+        (true, EnvelopeSide::Min) => " (min)",
+    };
+    let mut t = CheckTrace::new(format!(
+        "AISC 360-16 {} — frame {} ({}), {}{}, x = {:.3} m",
+        method.label(),
+        frame.name,
+        section_name,
+        model.source_name(source),
+        side_label,
+        x
+    ));
+
+    // Material and section.
+    let s = t.section("Material and section properties");
+    sec.trace_properties(s);
+    Tr::on(s).given("Member length, joint to joint", "L", length, U::Length);
+    let class = sec.classify_traced(t.section("Local buckling classification (B4.1)"));
+
+    // Demands.
+    let mut tr = Tr::on(t.section("Required strengths at the point"));
+    tr.note(|| {
+        format!(
+            "Forces at x = {x:.3} m from joint i of the result '{}{side_label}', taken directly \
+             from the analysis (second-order effects must be included there). Signs follow \
+             the analysis; the checks use magnitudes, with negative axial force meaning \
+             compression.",
+            model.source_name(source)
+        )
+    });
+    let p = tr.given("Axial force", "Pr", forces[0], U::Force);
+    tr.given("Moment about axis 3", "Mr33", forces[5], U::Moment);
+    tr.given("Moment about axis 2", "Mr22", forces[4], U::Moment);
+    tr.given("Shear along axis 2", "Vr2", forces[1], U::Force);
+    tr.given("Shear along axis 3", "Vr3", forces[2], U::Force);
+    tr.given("Torsional moment", "Tr", forces[3], U::Moment);
+    tr.note(|| "Torsion is not part of the AISC 360-16 member check in Keystone.".into());
+
+    // Lengths, as in check_frame.
+    let lc33 = params.k33 * params.unbraced_length_ratio_major * length;
+    let lc22 = params.k22 * params.unbraced_length_ratio_minor * length;
+    let lb = params.unbraced_length_ratio_ltb * length;
+    let lcz = params.kz * lb;
+    let len_in = ("L", length, U::Length);
+
+    // Axial strength.
+    let pc = if p < 0.0 {
+        let mut tr = Tr::on(t.section("Axial compression strength (E3, E4, E7)"));
+        tr.value(
+            "E2",
+            "Effective length for buckling about axis 3",
+            "Lc33",
+            "{K33}·{L33/L}·{L}",
+            &[
+                ("K33", params.k33, U::Dimensionless),
+                (
+                    "L33/L",
+                    params.unbraced_length_ratio_major,
+                    U::Dimensionless,
+                ),
+                len_in,
+            ],
+            lc33,
+            U::Length,
+        );
+        tr.value(
+            "E2",
+            "Effective length for buckling about axis 2",
+            "Lc22",
+            "{K22}·{L22/L}·{L}",
+            &[
+                ("K22", params.k22, U::Dimensionless),
+                (
+                    "L22/L",
+                    params.unbraced_length_ratio_minor,
+                    U::Dimensionless,
+                ),
+                len_in,
+            ],
+            lc22,
+            U::Length,
+        );
+        let lb_t = tr.value(
+            "E4",
+            "Distance between torsional bracing points",
+            "Lb",
+            "{Lb/L}·{L}",
+            &[
+                ("Lb/L", params.unbraced_length_ratio_ltb, U::Dimensionless),
+                len_in,
+            ],
+            lb,
+            U::Length,
+        );
+        tr.value(
+            "E4",
+            "Effective length for torsional buckling",
+            "Lcz",
+            "{Kz}·{Lb}",
+            &[("Kz", params.kz, U::Dimensionless), ("Lb", lb_t, U::Length)],
+            lcz,
+            U::Length,
+        );
+        let comp = compression_with(sec, &class, lc33, lc22, lcz, method, &mut tr).ok()?;
+        let kl_r = comp.slenderness_33.max(comp.slenderness_22);
+        if kl_r > 200.0 {
+            tr.note(|| format!("Lc/r = {kl_r:.0} is above the recommended maximum of 200 (E2)."));
+        }
+        comp.available
+    } else {
+        let mut tr = Tr::on(t.section("Axial tension strength (D2)"));
+        if p == 0.0 {
+            tr.note(|| {
+                "No axial force at this point: the axial term of the interaction is zero; the \
+                 tensile strength is shown for completeness."
+                    .into()
+            });
+        }
+        tension_with(sec, params.net_area_ratio, method, &mut tr).available
+    };
+
+    // Flexure about both axes, for the bracing segment that governs at x.
+    let mut mc = [0.0; 2];
+    for (k, (axis, heading, column)) in [
+        (BendingAxis::Axis33, "Flexure about axis 3 (F)", 5),
+        (BendingAxis::Axis22, "Flexure about axis 2 (F)", 4),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut tr = Tr::on(t.section(heading));
+        let moments: Vec<f64> = fr.forces.iter().map(|f| f[column]).collect();
+        let segs = segments_at(x, length, lb);
+        let (_, governing) = flexure_at(sec, &class, axis, params, &segs, &fr.stations, &moments);
+        let (a, b) = segs[governing];
+        if segs.len() > 1 {
+            tr.note(|| {
+                "The point lies on a lateral brace; the weaker of the two adjacent segments \
+                 governs."
+                    .into()
+            });
+        }
+        if !(lb > 0.0) || lb >= length * (1.0 - 1e-9) {
+            tr.note(|| "No intermediate lateral bracing: one segment spans the member.".into());
+        } else {
+            tr.note(|| {
+                format!(
+                    "Lateral bracing every {:.3} of the member length; the segment containing \
+                     the point is used.",
+                    params.unbraced_length_ratio_ltb
+                )
+            });
+        }
+        let xa = tr.given("Start of the unbraced segment", "xa", a, U::Length);
+        let xb = tr.given("End of the unbraced segment", "xb", b, U::Length);
+        tr.value(
+            "F1",
+            "Unbraced length of the segment",
+            "Lb",
+            "{xb} − {xa}",
+            &[("xb", xb, U::Length), ("xa", xa, U::Length)],
+            b - a,
+            U::Length,
+        );
+        let cb = match params.cb {
+            Some(cb) => tr.given(
+                "Lateral-torsional buckling modification factor (specified)",
+                "Cb",
+                cb,
+                U::Dimensionless,
+            ),
+            None => cb_for_segment_with(&fr.stations, &moments, a, b, &mut tr),
+        };
+        mc[k] = flexure_with(sec, &class, axis, b - a, cb, method, &mut tr)
+            .ok()?
+            .available;
+    }
+
+    // Shear.
+    let mut shear_ratio = [0.0; 2];
+    for (k, (axis, heading, column, demand, capacity)) in [
+        (
+            BendingAxis::Axis33,
+            "Shear along axis 2 (G)",
+            1,
+            "Vr2",
+            "Vc2",
+        ),
+        (
+            BendingAxis::Axis22,
+            "Shear along axis 3 (G)",
+            2,
+            "Vr3",
+            "Vc3",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut tr = Tr::on(t.section(heading));
+        let sh = shear_with(sec, axis, length, method, &mut tr);
+        let symbol = format!("{demand}/{capacity}");
+        let v = tr.value(
+            "G1",
+            "Shear demand ratio",
+            &symbol,
+            &format!("|{{{demand}}}|/{{{capacity}}}"),
+            &[
+                (demand, forces[column], U::Force),
+                (capacity, sh.available, U::Force),
+            ],
+            forces[column].abs() / sh.available,
+            U::Dimensionless,
+        );
+        tr.check(
+            "G1",
+            "Required shear strength within the available strength",
+            &symbol,
+            v,
+            1.0,
+        );
+        shear_ratio[k] = v;
+    }
+
+    // Combined forces.
+    let mut tr = Tr::on(t.section("Combined axial force and flexure (H1.1)"));
+    let inter = h1_interaction_with(p, pc, forces[5], mc[0], forces[4], mc[1], &mut tr);
+    tr.check(
+        inter.equation,
+        "Interaction of axial force and flexure within 1.0",
+        "ratio(H1)",
+        inter.ratio,
+        1.0,
+    );
+
+    // Governing ratio, chosen as in check_frame.
+    let (v2, v3) = (shear_ratio[0], shear_ratio[1]);
+    let (ratio, equation) = if inter.ratio >= v2 && inter.ratio >= v3 {
+        (inter.ratio, inter.equation)
+    } else if v2 >= v3 {
+        (v2, "shear along axis 2")
+    } else {
+        (v3, "shear along axis 3")
+    };
+    let mut tr = Tr::on(t.section("Governing ratio"));
+    tr.value(
+        "",
+        "Largest demand-to-capacity ratio at the point",
+        "ratio",
+        "max({ratio(H1)}, {Vr2/Vc2}, {Vr3/Vc3})",
+        &[
+            ("ratio(H1)", inter.ratio, U::Dimensionless),
+            ("Vr2/Vc2", v2, U::Dimensionless),
+            ("Vr3/Vc3", v3, U::Dimensionless),
+        ],
+        ratio,
+        U::Dimensionless,
+    );
+    tr.note(|| {
+        format!(
+            "Governed by {equation}: {}.",
+            if ratio <= 1.0 {
+                "the member is adequate"
+            } else {
+                "the member is overstressed"
+            }
+        )
+    });
+    Some(t)
 }
 
 /// Checks every frame whose section material is steel. Shapes outside the

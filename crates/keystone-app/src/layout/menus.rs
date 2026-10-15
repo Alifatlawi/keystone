@@ -182,6 +182,8 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(CheckSheet),
             C(DesignLabels),
             Sep,
+            Sub("Serviceability", &[C(DeflectionCheck), C(DriftCheck)]),
+            Sep,
             Note("Overwrites per member: properties panel, Design group."),
         ],
     ),

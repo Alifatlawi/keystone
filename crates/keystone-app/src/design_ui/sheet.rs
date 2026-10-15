@@ -384,7 +384,7 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
             });
         })
         .response
-        .on_disabled_hover_text("Traces at other stations are not available for this design code yet");
+        .on_hover_text("Trace the check at any output station of the combination");
     });
     state.design.sheet.station = station;
     if let (Some(st), Some(src)) = (station, picked_source) {
@@ -431,8 +431,7 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
 /// True when the design code's engine can trace any station on demand.
 fn supports_station_traces(state: &State, kind: DesignKind) -> bool {
     match kind {
-        DesignKind::Concrete => true,
-        DesignKind::Steel => valid_run(state, kind).is_some_and(|r| r.settings.steel.code == DesignCode::En1993_1_1),
+        DesignKind::Concrete | DesignKind::Steel => valid_run(state, kind).is_some(),
     }
 }
 
@@ -456,7 +455,10 @@ fn station_trace(state: &State, kind: DesignKind, frame: FrameId, src: ResultSou
     let run = valid_run(state, kind)?;
     let m = &state.model;
     match kind {
-        DesignKind::Steel => keystone_design::ec3::trace_frame_at(m, frame, res, src, side, k, run.settings.ec3_params(frame)),
+        DesignKind::Steel => match run.settings.steel.code {
+            DesignCode::Aisc360_16 => keystone_design::check::trace_frame_at(m, frame, res, src, side, k, run.settings.aisc_params(frame)),
+            DesignCode::En1993_1_1 => keystone_design::ec3::trace_frame_at(m, frame, res, src, side, k, run.settings.ec3_params(frame)),
+        },
         DesignKind::Concrete => keystone_design::concrete::trace_frame_at(m, frame, res, src, side, k, run.settings.concrete_params(frame)),
     }
 }

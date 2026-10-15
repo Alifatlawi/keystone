@@ -9,6 +9,7 @@ use eframe::egui::{self, Color32, FontId, Mesh, Pos2, Rect, Shape, Stroke, Strok
 use keystone_core::units::LengthUnit;
 use keystone_core::{FrameId, UnitSystem};
 use keystone_design::CheckStatus;
+use keystone_design::serviceability::MemberDeflection;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -61,11 +62,28 @@ pub fn rgb(c: [u8; 3]) -> Color32 {
 
 fn colors_key(state: &State) -> (u64, u64, bool, bool, bool) {
     let d = &state.design;
-    (d.rev, state.results_rev, d.display.steel, d.display.concrete, display_active(state))
+    let defl = &d.service.deflection;
+    let rev = d.rev ^ defl.rev.rotate_left(17) ^ (super::service::deflection_shown(state) as u64).rotate_left(63);
+    (rev, state.results_rev, d.display.steel, d.display.concrete, display_active(state))
+}
+
+/// Colour of a deflection check.
+fn deflection_rgb(c: &MemberDeflection) -> [u8; 3] {
+    match c.status {
+        CheckStatus::Pass | CheckStatus::Overstressed => ratio_rgb(c.ratio),
+        CheckStatus::NotSupported(_) => NOT_SUPPORTED,
+        CheckStatus::NoResults => NOT_DESIGNED,
+    }
 }
 
 fn build_colors(state: &State) -> ColorOverride {
     let mut frames = HashMap::new();
+    if let Some(checks) = super::service::deflections(state).filter(|_| super::service::deflection_shown(state)) {
+        for c in checks {
+            let [r, g, b] = deflection_rgb(c);
+            frames.insert(c.frame, pack_rgba(r, g, b, 255));
+        }
+    }
     for kind in DesignKind::ALL {
         if !state.design.shown(kind) {
             continue;
@@ -180,6 +198,12 @@ pub fn draw_overlay(painter: &egui::Painter, state: &State, frames: &[(FrameId, 
     if let Some(l) = legend {
         placed.push(l);
     }
+    if super::service::deflection_shown(state) {
+        if state.design.display.labels {
+            deflection_labels(painter, state, frames, rect, colors, &mut placed);
+        }
+        return;
+    }
     if state.design.display.labels {
         let font = FontId::proportional(10.5);
         let shown: Vec<(&MemberRow, Pos2, Pos2)> = frames
@@ -214,6 +238,28 @@ pub fn draw_overlay(painter: &egui::Painter, state: &State, frames: &[(FrameId, 
             painter.rect_stroke(r, 2.0, Stroke::new(1.0, Color32::from_rgb(cr, cg, cb)), StrokeKind::Inside);
             painter.galley(at, galley, colors.text);
         }
+    }
+}
+
+/// Deflection ratio labels of the checked members.
+fn deflection_labels(painter: &egui::Painter, state: &State, frames: &[(FrameId, Pos2, Pos2)], rect: Rect, colors: &OverlayColors, placed: &mut Vec<Rect>) {
+    let Some(checks) = super::service::deflections(state) else { return };
+    let by_frame: HashMap<FrameId, &MemberDeflection> = checks.iter().map(|c| (c.frame, c)).collect();
+    let mut shown: Vec<(&MemberDeflection, Pos2, Pos2)> = frames.iter().filter_map(|(id, a, b)| Some((*by_frame.get(id)?, *a, *b))).filter(|(c, _, _)| c.source.is_some()).collect();
+    shown.sort_by(|a, b| b.0.ratio.total_cmp(&a.0.ratio));
+    for (c, a, b) in shown {
+        let mid = a + (b - a) * 0.5;
+        let galley = painter.layout_no_wrap(format!("{:.2}", c.ratio), FontId::proportional(10.5), colors.text);
+        let size = galley.size();
+        let at = mid + vec2(-size.x / 2.0, -size.y - 4.0);
+        let r = Rect::from_min_size(at, size).expand(2.0);
+        if placed.iter().any(|p| p.intersects(r)) || !rect.contains_rect(r) {
+            continue;
+        }
+        placed.push(r);
+        painter.rect_filled(r, 2.0, colors.background.gamma_multiply(0.78));
+        painter.rect_stroke(r, 2.0, Stroke::new(1.0, rgb(deflection_rgb(c))), StrokeKind::Inside);
+        painter.galley(at, galley, colors.text);
     }
 }
 
@@ -252,10 +298,24 @@ fn swatch(painter: &egui::Painter, r: Rect, s: &Swatch) {
 /// The legend panel at the top right of the window; returns its rectangle.
 pub fn draw_legend(painter: &egui::Painter, state: &State, rect: Rect, colors: &OverlayColors) -> Option<Rect> {
     let runs: Vec<_> = DesignKind::ALL.into_iter().filter(|k| state.design.shown(*k)).filter_map(|k| valid_run(state, k)).collect();
-    if runs.is_empty() {
+    let deflection = super::service::deflections(state).filter(|_| super::service::deflection_shown(state));
+    if runs.is_empty() && deflection.is_none() {
         return None;
     }
     let mut lines: Vec<(Option<Swatch>, String, bool)> = Vec::new();
+    if let Some(checks) = deflection {
+        let p = &state.design.service.deflection.params;
+        lines.push((None, "Deflection / limit".into(), true));
+        lines.push((None, format!("Live L/{}, total L/{}", p.live_divisor, p.total_divisor), false));
+        lines.push((Some(Swatch::Solid(RED)), "> 1.00  over the limit".into(), false));
+        lines.push((Some(Swatch::Ramp(0.9, 1.0)), "0.90 - 1.00".into(), false));
+        lines.push((Some(Swatch::Ramp(0.5, 0.9 - 1e-9)), "0.50 - 0.90".into(), false));
+        lines.push((Some(Swatch::Ramp(0.0, 0.5 - 1e-9)), "0.00 - 0.50".into(), false));
+        lines.push((Some(Swatch::Solid(NOT_DESIGNED)), "Not checked".into(), false));
+        let over = checks.iter().filter(|c| c.status == CheckStatus::Overstressed).count();
+        lines.push((None, format!("{} checked, {over} over", checks.iter().filter(|c| c.source.is_some()).count()), false));
+        return Some(legend_panel(painter, rect, colors, lines));
+    }
     for run in &runs {
         let what = match run.kind {
             DesignKind::Steel => "Steel",
@@ -292,6 +352,10 @@ pub fn draw_legend(painter: &egui::Painter, state: &State, rect: Rect, colors: &
         }
         lines.push((None, text, false));
     }
+    Some(legend_panel(painter, rect, colors, lines))
+}
+
+fn legend_panel(painter: &egui::Painter, rect: Rect, colors: &OverlayColors, lines: Vec<(Option<Swatch>, String, bool)>) -> Rect {
     let font = FontId::proportional(11.0);
     let bold = FontId::proportional(12.0);
     let galleys: Vec<_> = lines
@@ -315,13 +379,16 @@ pub fn draw_legend(painter: &egui::Painter, state: &State, rect: Rect, colors: &
         painter.galley(pos2(x, y), galley, colors.text);
         y += line_h;
     }
-    Some(panel)
+    panel
 }
 
 /// Caption of the model window while design ratios are shown.
 pub fn caption(state: &State) -> Option<String> {
     if !display_active(state) {
         return None;
+    }
+    if super::service::deflection_shown(state) {
+        return Some("Deflection ratios".into());
     }
     let parts: Vec<String> = DesignKind::ALL
         .into_iter()

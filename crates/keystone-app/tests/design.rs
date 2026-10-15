@@ -312,7 +312,7 @@ fn design_overwrites_in_properties_panel() {
     }
     shot(&mut h, "design_06_overwrites_properties");
     // A second selected frame shows the differing values as "varies".
-    let other = h.state().state().model.frames.ids().find(|&f| f != beam && h.state().state().design.settings.steel.overrides.get(&f).is_none()).unwrap();
+    let other = h.state().state().model.frames.ids().find(|&f| f != beam && !h.state().state().design.settings.steel.overrides.contains_key(&f)).unwrap();
     h.state_mut().state_mut().selection.frames.insert(other);
     shot(&mut h, "design_07_overwrites_varies");
 }
@@ -401,4 +401,49 @@ fn design_results_table() {
     assert_eq!(h.state().table_editor().total_rows(), n);
     assert_eq!(h.state().table_editor().headers()[3], "Status");
     shot(&mut h, "design_15_results_table");
+}
+
+#[test]
+fn serviceability_checks_run_from_the_design_state() {
+    let mut s = State::new(steel_building());
+    design_ui::service::run_deflection(&mut s);
+    assert!(s.status.contains("run the analysis"), "no results: nothing to check");
+    analyse(&mut s);
+    design_ui::service::open_deflection(&mut s);
+    // The live-only case is checked against L/360 by default.
+    assert!(s.design.service.deflection.sources.iter().any(|(_, k)| k.is_some()));
+    design_ui::service::run_deflection(&mut s);
+    let checks = design_ui::service::deflections(&s).expect("deflection results");
+    assert!(checks.iter().filter(|c| c.source.is_some()).count() > 10);
+    assert!(design_ui::display_active(&s) && design_ui::display::caption(&s).as_deref() == Some("Deflection ratios"));
+    assert!(design_ui::display::current_colors(&s).is_some_and(|c| !c.frames.is_empty()));
+    design_ui::service::open_drift(&mut s);
+    design_ui::service::run_drift(&mut s);
+    let drift = &s.design.service.drift.results.as_ref().expect("drift results").1;
+    assert!(!drift.storeys.is_empty());
+}
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn design_serviceability_windows() {
+    let mut h = harness(steel_building());
+    {
+        let s = h.state_mut().state_mut();
+        view_3d(s);
+        analyse(s);
+        design_ui::service::open_deflection(s);
+        design_ui::service::run_deflection(s);
+    }
+    h.run_steps(3);
+    h.get_by_label("Check deflections");
+    shot(&mut h, "design_16_deflection_check");
+    {
+        let s = h.state_mut().state_mut();
+        s.design.service.deflection.open = false;
+        design_ui::service::open_drift(s);
+        design_ui::service::run_drift(s);
+    }
+    h.run_steps(3);
+    h.get_by_label("Check storey drift");
+    shot(&mut h, "design_17_storey_drift");
 }
