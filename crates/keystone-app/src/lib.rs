@@ -8,6 +8,7 @@ pub mod layout;
 mod panels;
 pub mod render;
 pub mod state;
+pub mod table_editor;
 mod tables_view;
 mod util;
 pub mod viewport;
