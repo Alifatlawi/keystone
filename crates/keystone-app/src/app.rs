@@ -135,16 +135,21 @@ impl KeystoneApp {
         if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace) {
             self.state.delete_selection();
         }
+        if self.state.tool == Tool::DrawArea && self.state.area_draft.len() >= 3 && pressed(Modifiers::NONE, Key::Enter) {
+            self.state.finish_area();
+        }
         if pressed(Modifiers::NONE, Key::Escape) {
             if self.state.draw_from.is_some() {
                 self.state.draw_from = None;
+            } else if !self.state.area_draft.is_empty() {
+                self.state.area_draft.clear();
             } else if self.state.tool != Tool::Select {
                 self.state.tool = Tool::Select;
             } else {
                 self.state.selection.clear();
             }
         }
-        for (key, tool) in [(Key::S, Tool::Select), (Key::F, Tool::DrawFrame), (Key::J, Tool::DrawJoint)] {
+        for (key, tool) in [(Key::S, Tool::Select), (Key::F, Tool::DrawFrame), (Key::J, Tool::DrawJoint), (Key::A, Tool::DrawArea)] {
             if pressed(Modifiers::NONE, key) {
                 self.set_tool(tool);
             }
@@ -160,6 +165,7 @@ impl KeystoneApp {
     fn set_tool(&mut self, tool: Tool) {
         self.state.tool = tool;
         self.state.draw_from = None;
+        self.state.area_draft.clear();
         if tool != Tool::Select && self.state.results.is_some() {
             self.state.result_view = ResultView::None;
         }
@@ -241,6 +247,14 @@ impl KeystoneApp {
                     self.dialogs.sections.open = true;
                     ui.close();
                 }
+                if ui.button("Shell sections…").clicked() {
+                    self.dialogs.shell_sections.open = true;
+                    ui.close();
+                }
+                if ui.button("Diaphragms…").clicked() {
+                    self.dialogs.diaphragms.open();
+                    ui.close();
+                }
                 ui.separator();
                 if ui.button("Load patterns…").clicked() {
                     self.dialogs.patterns.open();
@@ -261,7 +275,12 @@ impl KeystoneApp {
                 }
             });
             ui.menu_button("Draw", |ui| {
-                for (label, tool) in [("Select (S)", Tool::Select), ("Draw frame (F)", Tool::DrawFrame), ("Add joint (J)", Tool::DrawJoint)] {
+                for (label, tool) in [
+                    ("Select (S)", Tool::Select),
+                    ("Draw frame (F)", Tool::DrawFrame),
+                    ("Draw area (A)", Tool::DrawArea),
+                    ("Add joint (J)", Tool::DrawJoint),
+                ] {
                     if ui.selectable_label(self.state.tool == tool, label).clicked() {
                         self.set_tool(tool);
                         ui.close();
@@ -334,6 +353,7 @@ impl KeystoneApp {
             for (label, tool, tip) in [
                 ("Select", Tool::Select, "Select objects (S)"),
                 ("Frame", Tool::DrawFrame, "Draw frames between grid points/joints (F); right-click ends a chain"),
+                ("Area", Tool::DrawArea, "Draw shell areas by picking 3 or 4 corners (A); right-click or Enter finishes a triangle"),
                 ("Joint", Tool::DrawJoint, "Add joints at grid points (J)"),
             ] {
                 if ui.selectable_label(self.state.tool == tool, label).on_hover_text(tip).clicked() {
@@ -342,6 +362,15 @@ impl KeystoneApp {
             }
             if self.state.tool == Tool::DrawFrame {
                 crate::widgets::pick(ui, "draw_section", &mut self.state.active_section, &self.state.model.sections);
+            }
+            if self.state.tool == Tool::DrawArea {
+                if self.state.model.shell_sections.is_empty() {
+                    if ui.button("Define shell section…").clicked() {
+                        self.dialogs.shell_sections.open = true;
+                    }
+                } else {
+                    crate::widgets::pick(ui, "draw_shell_section", &mut self.state.active_shell_section, &self.state.model.shell_sections);
+                }
             }
             ui.separator();
             let v = self.state.view;
