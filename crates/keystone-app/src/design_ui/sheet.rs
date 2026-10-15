@@ -7,6 +7,7 @@ use crate::state::State;
 use eframe::egui::{self, Color32, Context, RichText, Ui};
 use keystone_core::*;
 use keystone_design::trace::{CheckTrace, TraceStep, TraceUnit, TraceValue, substitute, symbolic};
+use keystone_design::concrete::ConcreteResults;
 use keystone_design::{CheckStatus, DesignCode, EnvelopeSide, SteelCheckResults, member_sets};
 use keystone_solver::AnalysisResults;
 
@@ -168,7 +169,7 @@ pub(crate) fn run_member(kind: DesignKind, model: &Model, results: &AnalysisResu
                 SteelCheckResults::En1993_1_1(vec![member_sets::check_frame_ec3(model, frame, results, &sources, &settings.steel.ec3)])
             }
         }),
-        DesignKind::Concrete => RunOutput::Concrete(vec![keystone_design::concrete::design_frame(model, frame, results, &sources, settings.concrete_params(frame))]),
+        DesignKind::Concrete => RunOutput::Concrete(keystone_design::concrete::design_concrete_frame(model, frame, results, &sources, settings.concrete_code, &settings.concrete)),
     };
     let rows = match &output {
         RunOutput::Steel(c) => super::steel_rows(c),
@@ -191,7 +192,8 @@ pub(crate) fn trace_of(model: &Model, run: &DesignRun, frame: FrameId) -> Option
     let t = match &run.output {
         RunOutput::Steel(SteelCheckResults::Aisc360_16(v)) => summary::aisc(model, v.get(k)?),
         RunOutput::Steel(SteelCheckResults::En1993_1_1(v)) => summary::ec3(model, v.get(k)?),
-        RunOutput::Concrete(v) => summary::concrete(model, v.get(k)?),
+        RunOutput::Concrete(ConcreteResults::Aci318_19(v)) => summary::concrete(model, v.get(k)?),
+        RunOutput::Concrete(ConcreteResults::En1992_1_1(v)) => summary::ec2(model, v.get(k)?),
     }?;
     Some((t, false))
 }
@@ -228,6 +230,11 @@ pub(crate) fn header(state: &State, run: &DesignRun, row: &MemberRow) -> Header 
         if let Some(av) = row.av_s {
             let (v, unit) = super::display::rebar_area_per_length(&u, av);
             rows.push(("Required Av/s".into(), format!("{} {unit}", fmt_value(v))));
+        }
+        if let Some([top, bottom, av]) = row.provided {
+            rows.push(("Provided As top / bottom".into(), format!("{} / {} {unit}", f(Some(top)), f(Some(bottom)))));
+            let (v, unit) = super::display::rebar_area_per_length(&u, av);
+            rows.push(("Provided Av/s".into(), format!("{} {unit}", fmt_value(v))));
         }
     }
     if let Some(rho) = row.rho {
@@ -486,7 +493,9 @@ fn station_trace(state: &State, kind: DesignKind, frame: FrameId, src: ResultSou
     let m = &state.model;
     match kind {
         DesignKind::Steel => member_sets::trace_steel_at(m, frame, res, src, side, k, &run.settings.steel),
-        DesignKind::Concrete => keystone_design::concrete::trace_frame_at(m, frame, res, src, side, k, run.settings.concrete_params(frame)),
+        DesignKind::Concrete => {
+            keystone_design::concrete::trace_concrete_frame_at(m, frame, res, src, side, k, run.settings.concrete_code, &run.settings.concrete)
+        }
     }
 }
 

@@ -57,14 +57,15 @@ Done:
 - [x] Design preferences, design combinations and per-member overwrites, saved in the model file.
 - [x] Auto-select section lists and iterative optimisation using the saved preferences.
 - [x] Member deflection and storey drift checks with input windows and tables.
+- [x] **EN 1992-1-1 concrete:** rectangular beams (bending with the xu/d limit, shear with a variable strut angle, torsion) and rectangular/circular columns (N–M2–M3 by strain compatibility, imperfections, nominal-curvature second order), NDPs with recommended values, traces and check sheets.
+- [x] **Concrete beams with a utilisation ratio:** a check mode for the provided bars (ACI 318-19 and EN 1992-1-1), coloured by the ratio.
 
 Still to do:
 - [x] **Interactive redesign loop:** Design > Verify analysis vs design sections lists the auto-select members whose design section differs from the section analysed; the optimisation window re-analyses and repeats until they match (capped, cancelable, one undo step) or makes one design pass, and keeps the final analysis.
 - [x] **Design groups / member sets:** member sets saved in the model file (continuity checked, model-check issues), commands to create from the selection, dissolve and generate from collinear frames, a member sets table; steel design (AISC 360-16, EN 1993-1-1) of a set as one member with lengths, Cb / C1 and demands over the set and one ratio and check sheet for its frames; optimisation gives a set one section. Concrete design is still per frame.
 - [ ] **Direct Analysis Method (AISC C):** reduced stiffness (0.8 EI and τb) in the analysis, notional loads as their own load patterns.
-- [ ] **EN 1992-1-1 concrete:** beams and columns, with traces.
 - [ ] **More steel shapes:** angles, tees, double angles; AISC H2 and torsion.
-- [ ] **Concrete beams with a utilisation ratio**, not only required steel; T and L beams; sway magnification.
+- [ ] **Concrete:** T and L beams; ACI sway magnification; EN 1992-1-1 nominal-stiffness method and torsion reinforcement of columns.
 - [ ] **Concrete column interaction surface** display.
 - [ ] **Serviceability:** save inputs in the model file; drift colouring.
 - [ ] **CLI:** `keystone design` command, and `keystone check` using the full model check.

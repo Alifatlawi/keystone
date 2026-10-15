@@ -331,8 +331,13 @@ fn design(
         if sources.is_empty() {
             println!("\nConcrete design skipped: no design combinations or static cases");
         } else {
-            let designs =
-                keystone_design::concrete::design_model(&m, &results, &sources, &settings.concrete);
+            let designs = keystone_design::concrete::design_concrete_model(
+                &m,
+                &results,
+                &sources,
+                settings.concrete_code,
+                &settings.concrete,
+            );
             let rows = concrete_rows(&designs, &settings);
             let code = settings.concrete_code.label();
             let t =

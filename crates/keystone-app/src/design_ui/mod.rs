@@ -21,7 +21,7 @@ pub mod windows;
 use crate::state::{ResultView, State, next_revision};
 use eframe::egui;
 use keystone_core::*;
-use keystone_design::concrete::ConcreteDesign;
+use keystone_design::concrete::ConcreteResults;
 use keystone_design::trace::CheckTrace;
 use keystone_design::{CheckStatus, DesignSettings, SteelCheckResults};
 use keystone_solver::AnalysisResults;
@@ -68,7 +68,7 @@ pub use keystone_design::member_rows::{MemberRow, RowKind, concrete_rows, steel_
 #[derive(Debug, Clone)]
 pub enum RunOutput {
     Steel(SteelCheckResults),
-    Concrete(Vec<ConcreteDesign>),
+    Concrete(ConcreteResults),
 }
 
 /// A finished design run.
@@ -99,7 +99,7 @@ impl DesignRun {
         match &self.output {
             RunOutput::Steel(SteelCheckResults::Aisc360_16(v)) => v.get(k)?.trace.as_ref(),
             RunOutput::Steel(SteelCheckResults::En1993_1_1(v)) => v.get(k)?.trace.as_ref(),
-            RunOutput::Concrete(v) => v.get(k)?.trace.as_ref(),
+            RunOutput::Concrete(v) => v.trace(k),
         }
     }
 
@@ -128,7 +128,7 @@ pub fn run_design(kind: DesignKind, model: &Model, results: &AnalysisResults, re
         }
         DesignKind::Concrete => {
             let sources = settings.concrete_sources(model);
-            let designs = keystone_design::concrete::design_model(model, results, &sources, &settings.concrete);
+            let designs = keystone_design::concrete::design_concrete_model(model, results, &sources, settings.concrete_code, &settings.concrete);
             let rows = concrete_rows(&designs, settings);
             (sources, settings.concrete_code.label().to_string(), RunOutput::Concrete(designs), rows)
         }

@@ -8,9 +8,9 @@ use crate::properties::{Shared, num_field, tri_check, varies_text};
 use crate::state::State;
 use eframe::egui::{self, Id, RichText, TextEdit, Ui};
 use keystone_core::*;
-use keystone_design::concrete::{ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType};
+use keystone_design::concrete::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType};
 use keystone_design::ec3::Ec3Params;
-use keystone_design::{CheckStatus, DesignCode, SteelDesignParams};
+use keystone_design::{CheckStatus, ConcreteCode, DesignCode, SteelDesignParams};
 use std::collections::BTreeSet;
 
 type AiscEdit = Box<dyn Fn(&mut SteelDesignParams)>;
@@ -329,6 +329,40 @@ pub(crate) fn design_group(ui: &mut Ui, state: &mut State, selected: &BTreeSet<F
                     edits.aci.push(Box::new(move |p| p.sway = on));
                 }
                 ui.end_row();
+                if s.concrete_code == ConcreteCode::En1992_1_1 {
+                    if let Some(v) = factor_row(ui, "d_phief", "φef", "Effective creep ratio of columns (5.8.4)", Shared::of(&p, |p| p.creep_ratio), &units) {
+                        edits.aci.push(Box::new(move |p| p.creep_ratio = v));
+                    }
+                }
+                ui.label("Beam mode");
+                if let Some(v) = choice(ui, "d_bmode", Shared::of(&p, |p| p.beam_mode), &[BeamMode::Design, BeamMode::Check], |m| super::windows::beam_mode_label(m).to_string()) {
+                    edits.aci.push(Box::new(move |p| p.beam_mode = v));
+                }
+                ui.end_row();
+                if p.iter().any(|p| p.beam_mode == BeamMode::Check) {
+                    let count = |v: f64| v.round().clamp(0.0, 50.0) as u32;
+                    if let Some(v) = factor_row(ui, "d_ntop", "Top bars", "Number of bars along the top face", Shared::of(&p, |p| p.beam_bars.top_count as f64), &units) {
+                        let n = count(v);
+                        edits.aci.push(Box::new(move |p| p.beam_bars.top_count = n));
+                    }
+                    if let Some(v) = length_row(ui, "d_dtop", "Top bar Ø", "Diameter of the top bars", Shared::of(&p, |p| p.beam_bars.top_diameter), &units) {
+                        edits.aci.push(Box::new(move |p| p.beam_bars.top_diameter = v));
+                    }
+                    if let Some(v) = factor_row(ui, "d_nbot", "Bottom bars", "Number of bars along the bottom face", Shared::of(&p, |p| p.beam_bars.bottom_count as f64), &units) {
+                        let n = count(v);
+                        edits.aci.push(Box::new(move |p| p.beam_bars.bottom_count = n));
+                    }
+                    if let Some(v) = length_row(ui, "d_dbot", "Bottom bar Ø", "Diameter of the bottom bars", Shared::of(&p, |p| p.beam_bars.bottom_diameter), &units) {
+                        edits.aci.push(Box::new(move |p| p.beam_bars.bottom_diameter = v));
+                    }
+                    if let Some(v) = factor_row(ui, "d_legs", "Stirrup legs", "Vertical stirrup legs", Shared::of(&p, |p| p.beam_bars.stirrup_legs as f64), &units) {
+                        let n = count(v).max(1);
+                        edits.aci.push(Box::new(move |p| p.beam_bars.stirrup_legs = n));
+                    }
+                    if let Some(v) = length_row(ui, "d_sp", "Stirrup spacing", "Spacing of the stirrups along the beam", Shared::of(&p, |p| p.beam_bars.stirrup_spacing), &units) {
+                        edits.aci.push(Box::new(move |p| p.beam_bars.stirrup_spacing = v));
+                    }
+                }
             });
         }
         let overwritten = all.iter().filter(|&&f| s.has_overwrite(f)).count();

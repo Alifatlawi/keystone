@@ -21,7 +21,7 @@ commercial product.
 | Seismic | Response spectrum analysis: user-defined, ASCE 7 and EN 1998-1 (elastic or design, ground types A–E, types 1/2) spectra; CQC, SRSS or absolute modal combination; SRSS, absolute or 100%+30% directional combination |
 | Time history | Linear time history by modal superposition (exact integration of each mode for loads linear within a step) or direct integration (Newmark / HHT-alpha with Rayleigh damping); ground accelerations in X, Y, Z and time-varying load patterns; time functions (sine, ramp, points, equally spaced tables) with accelerogram import from text files; envelopes of every result, joint displacement and base reaction histories, and a time history plot |
 | Combinations | Linear add, envelope, absolute add and SRSS, nestable; a combination wizard for EN 1990 and ASCE 7-22 (strength, allowable stress, serviceability, seismic and accidental situations) |
-| Design | AISC 360-16 (LRFD/ASD) and EN 1993-1-1 steel checks, ACI 318-19 concrete beams and columns, each with a full calculation trace (formula, substituted values, clause); steel optimisation from auto-select section lists; member deflection and storey drift checks. In the app: preferences and overwrites saved with the model, members coloured by ratio, a design results table and a check sheet per member |
+| Design | AISC 360-16 (LRFD/ASD) and EN 1993-1-1 steel checks, ACI 318-19 and EN 1992-1-1 concrete beams (required steel or utilisation of given bars) and columns, each with a full calculation trace (formula, substituted values, clause); steel optimisation from auto-select section lists; member deflection and storey drift checks. In the app: preferences and overwrites saved with the model, members coloured by ratio, a design results table and a check sheet per member |
 | Workbench | SAP-familiar menus and tiled windows, plus a navigator, docked table editor (editable, with spreadsheet paste), properties panel, model check with one-click fixes, snaps, work planes, guide lines, formulas in input fields, saved views, clipping planes and undo history |
 | Results | Deformed shapes, mode animation, P/V2/V3/T/M2/M3 diagrams, reactions, tables, and CSV/JSON export |
 | Units | Everything is stored in SI and shown in any of 10 unit systems (kN-m, N-mm, kip-in, kip-ft, …) |
@@ -56,7 +56,7 @@ cargo run --release -p keystone-cli -- check model.ksm
 crates/
   keystone-core    model data (joints, frames, materials, sections, loads, cases), units, templates
   keystone-solver  frame and shell elements, skyline LDLᵀ solver with RCM ordering, P-Delta, modal, combinations
-  keystone-design  steel (AISC 360, EN 1993-1-1) and concrete (ACI 318) member design, traces, optimisation, serviceability
+  keystone-design  steel (AISC 360, EN 1993-1-1) and concrete (ACI 318, EN 1992-1-1) member design, traces, optimisation, serviceability
   keystone-io      .ksm model files (JSON, SI units) and result tables / CSV export
   keystone-cli     headless `keystone` command
   keystone-app     egui/wgpu desktop application
