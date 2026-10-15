@@ -42,6 +42,7 @@ enum Template {
     Portal,
     Truss,
     Building,
+    Slab,
 }
 
 fn main() -> ExitCode {
@@ -61,6 +62,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 Template::Beam => templates::continuous_beam(&[6.0, 8.0, 6.0]),
                 Template::Portal => templates::portal_frame_2d(3, 6.0, 4, 3.5),
                 Template::Truss => templates::pratt_truss_2d(8, 3.0, 3.0),
+                Template::Slab => templates::slab_building(3, 6.0, 2, 5.0, 3, 3.5, 4),
                 Template::Building => templates::space_frame(3, 6.0, 3, 6.0, 5, 3.5),
             };
             keystone_io::save_model(&output, &model).map_err(|e| e.to_string())?;

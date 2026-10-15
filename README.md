@@ -9,10 +9,12 @@ commercial product.
 
 | Area | Capability |
 |---|---|
-| Modelling | 3D joints and frame members, grid systems, plan and elevation views, drawing tools, templates (beam, 2D frame, truss, 3D building) |
+| Modelling | 3D joints and frame members, grid systems, plan and elevation views, drawing tools, templates (beam, 2D frame, truss, 3D building, slab building) |
 | Materials | Steel, concrete, aluminum and custom isotropic materials |
 | Sections | I/W, channel, tee, angle, tube, pipe, rectangle, circle and general sections, with computed A, J, I, As, S and Z; property modifiers |
 | Members | Euler-Bernoulli or Timoshenko 3D beam-columns, end releases (static condensation), rigid end offsets, local-axis rotation |
+| Shells | 4-node flat shell (incompatible-mode membrane + MITC4 plate); shell, membrane and plate sections; area loads (pressure, gravity, temperature); area division that splits edge beams along the new edges |
+| Diaphragms | Rigid floor diaphragms: joints of a floor move together in plane (two translations and a rotation about Z) |
 | Supports | Restraints, grounded springs, support settlement, additional joint masses |
 | Loads | Joint forces and moments; uniform, trapezoidal and point member loads in local or global directions; gravity; self-weight; temperature |
 | Analysis | Linear static; P-Delta (iterated geometric stiffness, used by the cases that opt in); modal analysis (subspace iteration) with periods and mass participation |
@@ -82,6 +84,13 @@ The `crates/keystone-solver/tests/verification.rs` suite compares results with c
 - P-Delta against the exact second-order cantilever solution, plus detection of buckling
 - Response spectrum: exact single-mass response, a two-mass column against hand CQC/SRSS, directional combinations, and combinations with D ± E
 - Global equilibrium and load combinations on a 3D frame
+- Shells (`crates/keystone-solver/tests/shells.rs`):
+  - Simply supported and clamped square plates under uniform load against Timoshenko's tables
+  - Membrane cantilever against beam theory
+  - Scordelis–Lo barrel roof
+  - Thermal expansion of a membrane
+  - Rigid diaphragm kinematics and modes
+  - A divided slab on edge beams
 
 ```sh
 cargo test --workspace
@@ -94,7 +103,7 @@ KEYSTONE_UI_SHOTS=./shots cargo test -p keystone-app --test ui_walkthrough -- --
 
 | Phase | Scope |
 |---|---|
-| 3 | Shell elements (membrane + plate), area meshing, area loads, diaphragm constraints |
+| 3 | Shell elements (membrane + plate), area loads and diaphragm constraints are done; area meshing at analysis time and contours in the app are in progress |
 | 4 | Linear time history (modal and direct integration); response spectrum is done |
 | 5 | Automatic seismic and wind loads (ASCE 7, EN 1998 / EN 1991-1-4) |
 | 6 | Steel and concrete member design (AISC 360, ACI 318, EN 1993, EN 1992) with auto-sizing |
