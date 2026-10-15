@@ -39,6 +39,12 @@ pub enum SectionShape {
     /// Single angle: vertical leg `depth` (thickness `web_thickness`), horizontal
     /// leg `width` (thickness `flange_thickness`). Properties use geometric axes.
     Angle { depth: f64, width: f64, flange_thickness: f64, web_thickness: f64 },
+    /// Two equal angles back to back, symmetric about local axis 2: the
+    /// back-to-back legs (`depth`, thickness `web_thickness`) run along local 2
+    /// with `separation` between them (gusset or spacer); the outstanding legs
+    /// (`width` each, thickness `flange_thickness`) lie at the +2 end, like the
+    /// flange of a tee. Properties are for the pair acting together.
+    DoubleAngle { depth: f64, width: f64, flange_thickness: f64, web_thickness: f64, separation: f64 },
     General(SectionProperties),
 }
 
@@ -53,6 +59,7 @@ impl SectionShape {
             Self::Channel { .. } => "Channel",
             Self::Tee { .. } => "Tee",
             Self::Angle { .. } => "Angle",
+            Self::DoubleAngle { .. } => "Double angle",
             Self::General(_) => "General",
         }
     }
@@ -63,6 +70,7 @@ impl SectionShape {
             Self::Rectangle { depth, width } => (depth, width),
             Self::Circle { diameter } | Self::Pipe { diameter, .. } => (diameter, diameter),
             Self::Tube { depth, width, .. } | Self::Angle { depth, width, .. } => (depth, width),
+            Self::DoubleAngle { depth, width, separation, .. } => (depth, 2.0 * width + separation),
             Self::ISection { depth, flange_width, .. }
             | Self::Channel { depth, flange_width, .. }
             | Self::Tee { depth, flange_width, .. } => (depth, flange_width),
@@ -129,6 +137,19 @@ impl SectionShape {
                 pos(tw, "web thickness")?;
                 if tf >= depth || tw >= width {
                     return Err("leg thicknesses too large for the leg lengths".into());
+                }
+                Ok(())
+            }
+            Self::DoubleAngle { depth, width, flange_thickness: tf, web_thickness: tw, separation } => {
+                pos(depth, "depth")?;
+                pos(width, "width")?;
+                pos(tf, "flange thickness")?;
+                pos(tw, "web thickness")?;
+                if tf >= depth || tw >= width {
+                    return Err("leg thicknesses too large for the leg lengths".into());
+                }
+                if !(separation >= 0.0 && separation.is_finite()) {
+                    return Err("separation must be zero or positive".into());
                 }
                 Ok(())
             }
@@ -216,6 +237,11 @@ impl SectionShape {
                         p.as2 = d * tw;
                         p.as3 = b * tf;
                     }
+                    Self::DoubleAngle { depth: d, width: b, flange_thickness: tf, web_thickness: tw, .. } => {
+                        p.torsion = 2.0 * ((d - tf / 2.0) * tw.powi(3) + (b - tw / 2.0) * tf.powi(3)) / 3.0;
+                        p.as2 = 2.0 * d * tw;
+                        p.as3 = 2.0 * b * tf;
+                    }
                     _ => unreachable!(),
                 }
                 p
@@ -253,6 +279,15 @@ impl SectionShape {
             Self::Angle { depth: d, width: b, flange_thickness: tf, web_thickness: tw } => {
                 vec![Rect::new(0.0, d, 0.0, tw), Rect::new(0.0, tf, tw, b)]
             }
+            Self::DoubleAngle { depth: d, width: b, flange_thickness: tf, web_thickness: tw, separation: s } => {
+                let r = b + s; // start of the right-hand angle's back leg
+                vec![
+                    Rect::new(0.0, d, b - tw, b),
+                    Rect::new(d - tf, d, 0.0, b - tw),
+                    Rect::new(0.0, d, r, r + tw),
+                    Rect::new(d - tf, d, r + tw, r + b),
+                ]
+            }
             Self::Circle { .. } | Self::Pipe { .. } | Self::General(_) => Vec::new(),
         }
     }
@@ -265,7 +300,8 @@ impl SectionShape {
 pub struct SectionProfile {
     /// First loop is the outer boundary (counter-clockwise in the y-z plane,
     /// i.e. seen looking back along local axis 1); further loops are holes
-    /// (clockwise).
+    /// (clockwise), except that a double angle has two counter-clockwise
+    /// outer loops (one per angle).
     pub loops: Vec<Vec<[f64; 2]>>,
     /// True when the loops approximate a curve (shade with smooth normals).
     pub smooth: bool,
@@ -406,6 +442,14 @@ impl SectionShape {
             Self::Angle { depth: d, width: b, flange_thickness: tf, web_thickness: tw } => {
                 let outline = vec![[0.0, 0.0], [d, 0.0], [d, tw], [tf, tw], [tf, b], [0.0, b]];
                 (vec![outline], false)
+            }
+            Self::DoubleAngle { depth: d, width: b, flange_thickness: tf, web_thickness: tw, separation: s } => {
+                // Two separate outlines (both counter-clockwise), mirrored about
+                // the centre of the gap.
+                let left = vec![[0.0, b - tw], [0.0, b], [d, b], [d, 0.0], [d - tf, 0.0], [d - tf, b - tw]];
+                let w = 2.0 * b + s;
+                let right: Vec<[f64; 2]> = left.iter().rev().map(|p| [p[0], w - p[1]]).collect();
+                (vec![oriented(left, true), oriented(right, true)], false)
             }
         };
         let mut profile = SectionProfile { loops, smooth };
@@ -591,6 +635,7 @@ mod tests {
             SectionShape::Channel { depth: 0.2, flange_width: 0.075, flange_thickness: 0.0115, web_thickness: 0.0085 },
             SectionShape::Tee { depth: 0.15, flange_width: 0.15, flange_thickness: 0.014, web_thickness: 0.01 },
             SectionShape::Angle { depth: 0.1, width: 0.075, flange_thickness: 0.008, web_thickness: 0.01 },
+            SectionShape::DoubleAngle { depth: 0.1, width: 0.075, flange_thickness: 0.008, web_thickness: 0.009, separation: 0.01 },
             SectionShape::Circle { diameter: 0.4 },
             SectionShape::Pipe { diameter: 0.2191, thickness: 0.0082 },
         ]
@@ -603,7 +648,8 @@ mod tests {
             let (d, b) = shape.outline();
             let size = d.max(b);
             assert!(SectionProfile::loop_area(&prof.loops[0]) > 0.0, "{shape:?}: outer loop not CCW");
-            for hole in &prof.loops[1..] {
+            let holes = if matches!(shape, SectionShape::DoubleAngle { .. }) { &prof.loops[2..] } else { &prof.loops[1..] };
+            for hole in holes {
                 assert!(SectionProfile::loop_area(hole) < 0.0, "{shape:?}: hole not CW");
             }
             let area = prof.area();
@@ -637,7 +683,7 @@ mod tests {
     fn profile_second_moments_match_properties() {
         // Polygon second moments about the centroid confirm the plate layout and
         // orientation (y along local 2, z along local 3).
-        for shape in profile_shapes().into_iter().take(6) {
+        for shape in profile_shapes().into_iter().take(7) {
             let prof = shape.profile();
             let (mut iyy, mut izz) = (0.0, 0.0);
             for l in &prof.loops {
@@ -664,6 +710,27 @@ mod tests {
         assert!(close(hi[0] - lo[0], 0.6, 1e-12));
         assert!(close(hi[1] - lo[1], 0.25, 1e-12));
         assert!(close(prof.area(), props.area, 1e-12));
+    }
+
+    #[test]
+    fn double_angle_is_two_angles() {
+        // 2L 100x75x8 (long legs back to back, 10 mm gap): each angle has a
+        // 100 mm back leg (t = 8) and a 75 mm outstanding leg (t = 8).
+        // A = 2·(0.1·0.008 + 0.067·0.008) = 2·0.001336 = 0.002672 m².
+        let (d, b, t, s) = (0.1, 0.075, 0.008, 0.01);
+        let pair = SectionShape::DoubleAngle { depth: d, width: b, flange_thickness: t, web_thickness: t, separation: s };
+        let single = SectionShape::Angle { depth: d, width: b, flange_thickness: t, web_thickness: t };
+        let (p2, p1) = (pair.properties(), single.properties());
+        assert!(close(p2.area, 0.002672, 1e-12));
+        // Same I33 per angle (the axis is parallel to the outstanding legs).
+        assert!(close(p2.i33, 2.0 * p1.i33, 1e-9));
+        // I22 by the parallel-axis theorem: each angle's centroid sits
+        // s/2 + z̄ from the axis of symmetry, z̄ measured from the back of the leg.
+        let zbar = (d * t * t / 2.0 + (b - t) * t * (t + (b - t) / 2.0)) / p1.area;
+        let i22 = 2.0 * (p1.i22 + p1.area * (s / 2.0 + zbar).powi(2));
+        assert!(close(p2.i22, i22, 1e-9), "{} vs {i22}", p2.i22);
+        assert!(close(p2.torsion, 2.0 * p1.torsion, 1e-12));
+        assert_eq!(pair.outline(), (d, 2.0 * b + s));
     }
 
     #[test]

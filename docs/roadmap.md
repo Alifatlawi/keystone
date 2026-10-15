@@ -59,12 +59,13 @@ Done:
 - [x] Member deflection and storey drift checks with input windows and tables.
 - [x] **EN 1992-1-1 concrete:** rectangular beams (bending with the xu/d limit, shear with a variable strut angle, torsion) and rectangular/circular columns (N–M2–M3 by strain compatibility, imperfections, nominal-curvature second order), NDPs with recommended values, traces and check sheets.
 - [x] **Concrete beams with a utilisation ratio:** a check mode for the provided bars (ACI 318-19 and EN 1992-1-1), coloured by the ratio.
+- [x] **Direct Analysis Method (AISC C):** 0.8·τb·EI and 0.8·EA for steel members in static P-Delta cases (τb iterated from αPr/Pns, or τb = 1 with the extra 0.001·Yi), ASD α = 1.6 on the P-Delta forces, K = 1 in design; notional load patterns (0.002·Yi per joint, computed at analysis time from a gravity pattern) linked to the ASCE 7 combination generator.
+- [x] **More steel shapes:** single angles (E5, F10 principal axes, H2), tees and double angles (E4, F9), G3, shear lag factor U (D3).
 
 Still to do:
 - [x] **Interactive redesign loop:** Design > Verify analysis vs design sections lists the auto-select members whose design section differs from the section analysed; the optimisation window re-analyses and repeats until they match (capped, cancelable, one undo step) or makes one design pass, and keeps the final analysis.
 - [x] **Design groups / member sets:** member sets saved in the model file (continuity checked, model-check issues), commands to create from the selection, dissolve and generate from collinear frames, a member sets table; steel design (AISC 360-16, EN 1993-1-1) of a set as one member with lengths, Cb / C1 and demands over the set and one ratio and check sheet for its frames; optimisation gives a set one section. Concrete design is still per frame.
-- [ ] **Direct Analysis Method (AISC C):** reduced stiffness (0.8 EI and τb) in the analysis, notional loads as their own load patterns.
-- [ ] **More steel shapes:** angles, tees, double angles; AISC H2 and torsion.
+- [ ] **Steel:** AISC torsion; H2 for other shapes; E6 connector checks of double angles; storey-wise Δ2nd/Δ1st ratio for C2.2b(4).
 - [ ] **Concrete:** T and L beams; ACI sway magnification; EN 1992-1-1 nominal-stiffness method and torsion reinforcement of columns.
 - [ ] **Concrete column interaction surface** display.
 - [ ] **Serviceability:** save inputs in the model file; drift colouring.

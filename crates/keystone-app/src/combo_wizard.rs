@@ -50,7 +50,14 @@ impl Default for ComboWizard {
 fn default_category(model: &Model, case: &LoadCase) -> ActionCategory {
     match &case.kind {
         LoadCaseKind::LinearStatic { loads, .. } => {
-            let kind = loads.iter().find(|l| l.factor != 0.0).and_then(|l| model.patterns.get(l.pattern)).map(|p| p.kind);
+            let pattern = loads.iter().find(|l| l.factor != 0.0).and_then(|l| model.patterns.get(l.pattern));
+            // A notional pattern is linked to the case of its gravity pattern.
+            if let Some(n) = pattern.and_then(|p| p.notional) {
+                if let Some(gravity) = notional::case_of_pattern(model, n.gravity) {
+                    return ActionCategory::Notional { gravity: ResultSource::Case(gravity), direction: n.direction };
+                }
+            }
+            let kind = pattern.map(|p| p.kind);
             match kind {
                 Some(PatternType::Dead | PatternType::SuperDead) => ActionCategory::Permanent,
                 Some(PatternType::Live) => ActionCategory::Live,
@@ -59,7 +66,7 @@ fn default_category(model: &Model, case: &LoadCase) -> ActionCategory {
                 Some(PatternType::Wind) => ActionCategory::Wind,
                 Some(PatternType::Quake) => ActionCategory::Seismic,
                 Some(PatternType::Temperature) => ActionCategory::Temperature,
-                Some(PatternType::Other) | None => ActionCategory::Other,
+                Some(PatternType::Other | PatternType::Notional) | None => ActionCategory::Other,
             }
         }
         LoadCaseKind::ResponseSpectrum { .. } | LoadCaseKind::LinearTimeHistory { .. } => ActionCategory::Seismic,
@@ -309,7 +316,9 @@ impl ComboWizard {
             ui.add(egui::DragValue::new(&mut o.max_combos).range(10..=5000));
             ui.end_row();
         });
-        ui.label("Wind and seismic actions are generated with both signs; \u{201c}Lr or S or R\u{201d} are alternatives.");
+        ui.checkbox(&mut o.notional_in_all, "Notional loads in every combination")
+            .on_hover_text("AISC 360-16 C2.2b(4): needed when Δ2nd/Δ1st > 1.7, and with the τb = 1 option of C2.3(c). Otherwise they enter the gravity-only combinations.");
+        ui.label("Wind and seismic actions are generated with both signs; \u{201c}Lr or S or R\u{201d} are alternatives. Notional cases take the factor of their gravity case, in ±X and ±Y.");
     }
 
     fn preview_ui(&mut self, ui: &mut Ui, model: &Model) {

@@ -1,14 +1,16 @@
 //! Member check driver: evaluates every output station of every requested
 //! result source and reports the governing demand/capacity ratio.
 
+use crate::angles::{AngleMember, angle_axes, h2_interaction, h2_interaction_with};
 use crate::interaction::{
     Interaction, cb_for_segment, cb_for_segment_with, h1_interaction, h1_interaction_with,
 };
 use crate::params::{DesignMethod, SteelDesignParams, SteelDesignSettings};
-use crate::section::{Classification, SteelSection};
+use crate::section::{Classification, SteelSection, SteelShape};
 use crate::strength::{
-    BendingAxis, CompressionStrength, FlexureStrength, ShearStrength, TensionStrength, Tr,
-    compression, compression_with, flexure, flexure_with, shear, shear_with, tension, tension_with,
+    BendingAxis, CompressionStrength, FlexureStrength, MomentSense, ShearStrength,
+    TensionStrength, Tr, compression_with, flexure, flexure_for, flexure_with, shear, shear_with,
+    tension_with,
 };
 use crate::trace::{CheckTrace, TraceUnit};
 use keystone_core::{FrameId, MaterialKind, Model, ResultSource};
@@ -155,7 +157,8 @@ pub(crate) fn segments_at(x: f64, length: f64, lb: f64) -> Vec<(f64, f64)> {
 
 /// Smallest flexural strength about `axis` over the bracing segments
 /// containing `x`, with the index of the segment that gives it (the first one
-/// on a tie).
+/// on a tie). `m_point` is the moment at the point; with the moment diagram it
+/// gives the sense of bending for shapes whose strength depends on it.
 #[allow(clippy::too_many_arguments)]
 fn flexure_at(
     sec: &SteelSection,
@@ -165,6 +168,7 @@ fn flexure_at(
     segments: &[(f64, f64)],
     stations: &[f64],
     moments: &[f64],
+    m_point: f64,
 ) -> (FlexureStrength, usize) {
     segments
         .iter()
@@ -172,7 +176,8 @@ fn flexure_at(
             let cb = params
                 .cb
                 .unwrap_or_else(|| cb_for_segment(stations, moments, a, b));
-            flexure(sec, class, axis, b - a, cb, params.method)
+            let sense = MomentSense::of_segment(stations, moments, a, b, m_point);
+            flexure_for(sec, class, axis, b - a, cb, params.method, sense)
                 .expect("flexure scope verified up front")
         })
         .enumerate()
@@ -196,6 +201,36 @@ fn frame_result(
         EnvelopeSide::Min => min,
     };
     r.frames.get(&frame_id).map(|fr| (fr, enveloped))
+}
+
+/// Moment diagrams used for flexure: (M3, M2) for most shapes, the principal
+/// moments (Mw, Mz) for single angles.
+fn design_moments(sec: &SteelSection, fr: &FrameResult) -> (Vec<f64>, Vec<f64>) {
+    let m3: Vec<f64> = fr.forces.iter().map(|f| f[5]).collect();
+    let m2: Vec<f64> = fr.forces.iter().map(|f| f[4]).collect();
+    match angle_axes(sec) {
+        Some(ax) => fr.forces.iter().map(|f| ax.principal_moments(f[4], f[5])).unzip(),
+        None => (m3, m2),
+    }
+}
+
+/// Effective lengths (Lc33, Lc22, Lb, Lcz) of a member of `length`. With the
+/// direct analysis method K = 1 for flexural buckling (AISC 360-16 C3).
+fn effective_lengths(model: &Model, params: &SteelDesignParams, length: f64) -> (f64, f64, f64, f64) {
+    let dam = model.options.direct_analysis().is_some();
+    let (k33, k22) = if dam { (1.0, 1.0) } else { (params.k33, params.k22) };
+    let lb = params.unbraced_length_ratio_ltb * length;
+    (
+        k33 * params.unbraced_length_ratio_major * length,
+        k22 * params.unbraced_length_ratio_minor * length,
+        lb,
+        params.kz * lb,
+    )
+}
+
+/// The E5 description of a single angle member.
+fn angle_member(params: &SteelDesignParams, length: f64) -> AngleMember {
+    AngleMember { length, mode: params.angle_compression, leg: params.angle_connected_leg }
 }
 
 /// The steel section of a frame, or why the frame cannot be checked.
@@ -240,14 +275,15 @@ pub fn check_frame(
     out.classification = Some(class.clone());
 
     let length = out.length;
-    let lc33 = params.k33 * params.unbraced_length_ratio_major * length;
-    let lc22 = params.k22 * params.unbraced_length_ratio_minor * length;
-    let lb = params.unbraced_length_ratio_ltb * length;
-    let lcz = params.kz * lb;
+    let (lc33, lc22, lb, lcz) = effective_lengths(model, params, length);
     let method = params.method;
+    if model.options.direct_analysis().is_some() {
+        out.notes.push("direct analysis method: K = 1 for flexural buckling (C3)".into());
+    }
 
     // Member-level strengths that do not depend on the station.
-    let comp = match compression(&sec, &class, lc33, lc22, lcz, method) {
+    let member = angle_member(params, length);
+    let comp = match compression_with(&sec, &class, lc33, lc22, lcz, method, Some(member), &mut Tr::off()) {
         Ok(c) => c,
         Err(e) => return out.unsupported(e),
     };
@@ -256,7 +292,8 @@ pub fn check_frame(
             return out.unsupported(e);
         }
     }
-    let tens = tension(&sec, params.net_area_ratio, method);
+    let tens = tension_with(&sec, params.net_area_ratio, params.shear_lag_factor, method, &mut Tr::off());
+    let single_angle = matches!(sec.shape, SteelShape::Angle { .. });
     let shear_2 = shear(&sec, BendingAxis::Axis33, length, method);
     let shear_3 = shear(&sec, BendingAxis::Axis22, length, method);
 
@@ -282,8 +319,7 @@ pub fn check_frame(
                 .collect()
         };
         for (side, fr) in sides {
-            let m3: Vec<f64> = fr.forces.iter().map(|f| f[5]).collect();
-            let m2: Vec<f64> = fr.forces.iter().map(|f| f[4]).collect();
+            let (m3, m2) = design_moments(&sec, fr);
             for (index, (&x, forces)) in fr.stations.iter().zip(&fr.forces).enumerate() {
                 let segs = segments_at(x, length, lb);
                 let (f33, _) = flexure_at(
@@ -294,6 +330,7 @@ pub fn check_frame(
                     &segs,
                     &fr.stations,
                     &m3,
+                    m3[index],
                 );
                 let (f22, _) = flexure_at(
                     &sec,
@@ -303,6 +340,7 @@ pub fn check_frame(
                     &segs,
                     &fr.stations,
                     &m2,
+                    m2[index],
                 );
                 let p = forces[0];
                 let pc = if p < 0.0 {
@@ -311,8 +349,11 @@ pub fn check_frame(
                 } else {
                     tens.available
                 };
-                let inter =
-                    h1_interaction(p, pc, forces[5], f33.available, forces[4], f22.available);
+                let inter = if single_angle {
+                    h2_interaction(&sec, p, pc, m3[index], f33.available, m2[index], f22.available)
+                } else {
+                    h1_interaction(p, pc, forces[5], f33.available, forces[4], f22.available)
+                };
                 let v2 = forces[1].abs() / shear_2.available;
                 let v3 = forces[2].abs() / shear_3.available;
                 out.max_interaction = out.max_interaction.max(inter.ratio);
@@ -473,28 +514,66 @@ fn trace_point(
     let p = tr.given("Axial force", "Pr", forces[0], U::Force);
     tr.given("Moment about axis 3", "Mr33", forces[5], U::Moment);
     tr.given("Moment about axis 2", "Mr22", forces[4], U::Moment);
+    let (m_a, m_b) = design_moments(sec, fr);
+    let principal = angle_axes(sec);
+    if let Some(ax) = principal {
+        tr.note(|| {
+            "Single angle: the moments are resolved onto the principal axes, Mw = M2·w2 + \
+             M3·w3 and Mz = M2·z2 + M3·z3 (w, z unit vectors of the principal axes)."
+                .into()
+        });
+        let inputs = [("Mr22", forces[4], U::Moment), ("Mr33", forces[5], U::Moment)];
+        tr.value(
+            "F10",
+            "Moment about the major principal axis",
+            "Mrw",
+            &format!("{{Mr22}}·{:.4} + {{Mr33}}·{:.4}", ax.w[0], ax.w[1]),
+            &inputs,
+            m_a[index],
+            U::Moment,
+        );
+        tr.value(
+            "F10",
+            "Moment about the minor principal axis",
+            "Mrz",
+            &format!("{{Mr22}}·{:.4} + {{Mr33}}·{:.4}", ax.z[0], ax.z[1]),
+            &inputs,
+            m_b[index],
+            U::Moment,
+        );
+    }
     tr.given("Shear along axis 2", "Vr2", forces[1], U::Force);
     tr.given("Shear along axis 3", "Vr3", forces[2], U::Force);
     tr.given("Torsional moment", "Tr", forces[3], U::Moment);
     tr.note(|| "Torsion is not part of the AISC 360-16 member check in Keystone.".into());
 
     // Lengths, as in check_frame.
-    let lc33 = params.k33 * params.unbraced_length_ratio_major * length;
-    let lc22 = params.k22 * params.unbraced_length_ratio_minor * length;
-    let lb = params.unbraced_length_ratio_ltb * length;
-    let lcz = params.kz * lb;
+    let (lc33, lc22, lb, lcz) = effective_lengths(model, params, length);
+    let dam = model.options.direct_analysis().is_some();
+    let (k33, k22) = if dam { (1.0, 1.0) } else { (params.k33, params.k22) };
     let len_in = ("L", length, U::Length);
 
     // Axial strength.
     let pc = if p < 0.0 {
-        let mut tr = Tr::on(t.section("Axial compression strength (E3, E4, E7)"));
+        let mut tr = Tr::on(t.section(if principal.is_some() {
+            "Axial compression strength (E3, E4, E5, E7)"
+        } else {
+            "Axial compression strength (E3, E4, E7)"
+        }));
+        if dam {
+            tr.note(|| {
+                "Direct analysis method (Chapter C): second-order effects and member \
+                 imperfections are in the analysis, so K = 1 for flexural buckling (C3)."
+                    .into()
+            });
+        }
         tr.value(
             "E2",
             "Effective length for buckling about axis 3",
             "Lc33",
             "{K33}·{L33/L}·{L}",
             &[
-                ("K33", params.k33, U::Dimensionless),
+                ("K33", k33, U::Dimensionless),
                 (
                     "L33/L",
                     params.unbraced_length_ratio_major,
@@ -511,7 +590,7 @@ fn trace_point(
             "Lc22",
             "{K22}·{L22/L}·{L}",
             &[
-                ("K22", params.k22, U::Dimensionless),
+                ("K22", k22, U::Dimensionless),
                 (
                     "L22/L",
                     params.unbraced_length_ratio_minor,
@@ -543,7 +622,8 @@ fn trace_point(
             lcz,
             U::Length,
         );
-        let comp = compression_with(sec, &class, lc33, lc22, lcz, method, &mut tr).ok()?;
+        let member = angle_member(params, length);
+        let comp = compression_with(sec, &class, lc33, lc22, lcz, method, Some(member), &mut tr).ok()?;
         let kl_r = comp.slenderness_33.max(comp.slenderness_22);
         if kl_r > 200.0 {
             tr.note(|| format!("Lc/r = {kl_r:.0} is above the recommended maximum of 200 (E2)."));
@@ -558,22 +638,26 @@ fn trace_point(
                     .into()
             });
         }
-        tension_with(sec, params.net_area_ratio, method, &mut tr).available
+        tension_with(sec, params.net_area_ratio, params.shear_lag_factor, method, &mut tr).available
     };
 
     // Flexure about both axes, for the bracing segment that governs at x.
     let mut mc = [0.0; 2];
-    for (k, (axis, heading, column)) in [
-        (BendingAxis::Axis33, "Flexure about axis 3 (F)", 5),
-        (BendingAxis::Axis22, "Flexure about axis 2 (F)", 4),
+    let headings = if principal.is_some() {
+        ["Flexure about the major principal axis w (F10)", "Flexure about the minor principal axis z (F10)"]
+    } else {
+        ["Flexure about axis 3 (F)", "Flexure about axis 2 (F)"]
+    };
+    for (k, (axis, heading, moments)) in [
+        (BendingAxis::Axis33, headings[0], &m_a),
+        (BendingAxis::Axis22, headings[1], &m_b),
     ]
     .into_iter()
     .enumerate()
     {
         let mut tr = Tr::on(t.section(heading));
-        let moments: Vec<f64> = fr.forces.iter().map(|f| f[column]).collect();
         let segs = segments_at(x, length, lb);
-        let (_, governing) = flexure_at(sec, &class, axis, params, &segs, &fr.stations, &moments);
+        let (_, governing) = flexure_at(sec, &class, axis, params, &segs, &fr.stations, moments, moments[index]);
         let (a, b) = segs[governing];
         if segs.len() > 1 {
             tr.note(|| {
@@ -611,9 +695,10 @@ fn trace_point(
                 cb,
                 U::Dimensionless,
             ),
-            None => cb_for_segment_with(&fr.stations, &moments, a, b, &mut tr),
+            None => cb_for_segment_with(&fr.stations, moments, a, b, &mut tr),
         };
-        mc[k] = flexure_with(sec, &class, axis, b - a, cb, method, &mut tr)
+        let sense = MomentSense::of_segment(&fr.stations, moments, a, b, moments[index]);
+        mc[k] = flexure_with(sec, &class, axis, b - a, cb, method, sense, &mut tr)
             .ok()?
             .available;
     }
@@ -665,12 +750,18 @@ fn trace_point(
     }
 
     // Combined forces.
-    let mut tr = Tr::on(t.section("Combined axial force and flexure (H1.1)"));
-    let inter = h1_interaction_with(p, pc, forces[5], mc[0], forces[4], mc[1], &mut tr);
+    let inter = if principal.is_some() {
+        let mut tr = Tr::on(t.section("Combined axial force and flexure (H2)"));
+        h2_interaction_with(sec, p, pc, m_a[index], mc[0], m_b[index], mc[1], &mut tr)
+    } else {
+        let mut tr = Tr::on(t.section("Combined axial force and flexure (H1.1)"));
+        h1_interaction_with(p, pc, forces[5], mc[0], forces[4], mc[1], &mut tr)
+    };
+    let mut tr = Tr::on(t.sections.last_mut().expect("interaction section"));
     tr.check(
         inter.equation,
         "Interaction of axial force and flexure within 1.0",
-        "ratio(H1)",
+        if principal.is_some() { "ratio(H2)" } else { "ratio(H1)" },
         inter.ratio,
         1.0,
     );
@@ -689,9 +780,9 @@ fn trace_point(
         "",
         "Largest demand-to-capacity ratio at the point",
         "ratio",
-        "max({ratio(H1)}, {Vr2/Vc2}, {Vr3/Vc3})",
+        if principal.is_some() { "max({ratio(H2)}, {Vr2/Vc2}, {Vr3/Vc3})" } else { "max({ratio(H1)}, {Vr2/Vc2}, {Vr3/Vc3})" },
         &[
-            ("ratio(H1)", inter.ratio, U::Dimensionless),
+            (if principal.is_some() { "ratio(H2)" } else { "ratio(H1)" }, inter.ratio, U::Dimensionless),
             ("Vr2/Vc2", v2, U::Dimensionless),
             ("Vr3/Vc3", v3, U::Dimensionless),
         ],
@@ -712,8 +803,8 @@ fn trace_point(
 }
 
 /// Checks every frame whose section material is steel. Shapes outside the
-/// implemented scope (angles, tees, general sections) are returned with a
-/// `NotSupported` status rather than skipped silently.
+/// implemented scope (general sections) are returned with a `NotSupported`
+/// status rather than skipped silently.
 pub fn check_model(
     model: &Model,
     results: &AnalysisResults,

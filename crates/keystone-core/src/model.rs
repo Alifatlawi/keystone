@@ -164,11 +164,80 @@ pub struct PDeltaOptions {
     pub max_iterations: usize,
     /// Relative displacement change used as the convergence test.
     pub tolerance: f64,
+    /// AISC 360-16 direct analysis method: reduced stiffness of the steel
+    /// members in the P-Delta stiffness (static P-Delta cases only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_analysis: Option<DirectAnalysis>,
 }
 
 impl Default for PDeltaOptions {
     fn default() -> Self {
-        Self { loads: Vec::new(), max_iterations: 20, tolerance: 1.0e-4 }
+        Self { loads: Vec::new(), max_iterations: 20, tolerance: 1.0e-4, direct_analysis: None }
+    }
+}
+
+/// How the flexural stiffness reduction τb of AISC 360-16 C2.3(b) is applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TauB {
+    /// τb from αPr/Pns of every steel member (C2-2a/b), iterated with the
+    /// P-Delta axial forces.
+    #[default]
+    Iterate,
+    /// τb = 1 for every member; the notional loads must then include the
+    /// additional 0.001·α·Yi of C2.3(c) (the notional load generator uses a
+    /// ratio of 0.003 instead of 0.002).
+    One,
+}
+
+impl TauB {
+    pub const ALL: [TauB; 2] = [Self::Iterate, Self::One];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Iterate => "τb from αPr/Pns (iterated)",
+            Self::One => "τb = 1 with additional notional load 0.001·Yi",
+        }
+    }
+}
+
+/// Direct analysis method settings (AISC 360-16 Chapter C).
+///
+/// In the P-Delta stiffness used by static P-Delta cases, every frame whose
+/// material is steel gets 0.8·EA and 0.8·τb·EI (C2.3); concrete and other
+/// members keep their stiffness. Modal cases keep the unreduced stiffness.
+/// With `asd` the P-Delta loads are taken as ASD-level loads: their axial
+/// forces are multiplied by α = 1.6 for the geometric stiffness and for τb
+/// (C2.1(4): second-order analysis under 1.6 × ASD loads, results / 1.6).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DirectAnalysis {
+    pub tau_b: TauB,
+    /// ASD basis (α = 1.6) instead of LRFD (α = 1.0).
+    pub asd: bool,
+}
+
+impl DirectAnalysis {
+    /// α of C2.2b and C2.3.
+    pub fn alpha(&self) -> f64 {
+        if self.asd { 1.6 } else { 1.0 }
+    }
+
+    /// Notional load ratio Ni/Yi: 0.002 (C2.2b), plus 0.001 when τb = 1 (C2.3(c)).
+    pub fn notional_ratio(&self) -> f64 {
+        match self.tau_b {
+            TauB::Iterate => 0.002,
+            TauB::One => 0.003,
+        }
+    }
+
+    /// Flexural stiffness reduction factor τb for a member with required
+    /// axial compression `pr` (≥ 0) and axial yield strength `pns` (C2-2a/b).
+    pub fn tau_b_factor(&self, pr: f64, pns: f64) -> f64 {
+        if self.tau_b == TauB::One || !(pns > 0.0) {
+            return 1.0;
+        }
+        let r = self.alpha() * pr.max(0.0) / pns;
+        if r <= 0.5 { 1.0 } else { (4.0 * r * (1.0 - r)).max(0.0) }
     }
 }
 
@@ -206,6 +275,13 @@ pub struct AnalysisOptions {
 
 fn default_true() -> bool {
     true
+}
+
+impl AnalysisOptions {
+    /// Direct analysis method settings, when P-Delta is defined and the method is on.
+    pub fn direct_analysis(&self) -> Option<&DirectAnalysis> {
+        self.p_delta.as_ref().and_then(|p| p.direct_analysis.as_ref())
+    }
 }
 
 impl Default for AnalysisOptions {
@@ -457,6 +533,11 @@ impl Model {
 
     pub fn delete_pattern(&mut self, id: PatternId) {
         self.patterns.remove(id);
+        for (_, p) in self.patterns.iter_mut() {
+            if p.notional.is_some_and(|n| n.gravity == id) {
+                p.notional = None;
+            }
+        }
         self.joint_loads.retain(|l| l.pattern != id);
         self.joint_displacements.retain(|l| l.pattern != id);
         self.frame_loads.retain(|l| l.pattern != id);
@@ -584,7 +665,7 @@ impl Model {
     // ---- convenience for building models in code ---------------------------------
 
     pub fn add_pattern(&mut self, name: &str, kind: PatternType, self_weight: f64) -> PatternId {
-        self.patterns.insert(LoadPattern { name: name.to_string(), kind, self_weight })
+        self.patterns.insert(LoadPattern { name: name.to_string(), kind, self_weight, notional: None })
     }
 
     /// Adds a pattern and a linear static case of the same name using it.
@@ -712,6 +793,18 @@ impl Model {
         for (_, f) in self.time_functions.iter() {
             if let Err(e) = f.kind.validate() {
                 err(format!("time function '{}': {e}", f.name));
+            }
+        }
+        for (_, p) in self.patterns.iter() {
+            if let Some(n) = p.notional {
+                match self.patterns.get(n.gravity) {
+                    None => err(format!("notional pattern '{}' references a missing gravity pattern", p.name)),
+                    Some(g) if g.notional.is_some() => {
+                        err(format!("notional pattern '{}' is based on another notional pattern '{}'", p.name, g.name))
+                    }
+                    Some(_) if !n.ratio.is_finite() => err(format!("notional pattern '{}' has an invalid ratio", p.name)),
+                    Some(_) => {}
+                }
             }
         }
         for (_, c) in self.cases.iter() {

@@ -72,6 +72,10 @@ pub fn shear_areas(sec: &SteelSection, eta: f64) -> (f64, f64) {
         SteelShape::Pipe { .. } => (2.0 * a / PI, 2.0 * a / PI),
         // (i) plates and solid bars: A.
         SteelShape::Bar { .. } | SteelShape::Rod { .. } => (a, a),
+        // Not covered by the EN 1993-1-1 checks: the section's shear areas.
+        SteelShape::Angle { .. } | SteelShape::Tee { .. } | SteelShape::DoubleAngle { .. } => {
+            (sec.props.as2, sec.props.as3)
+        }
     }
 }
 
@@ -202,7 +206,12 @@ pub(crate) fn shear_area_moduli(
             rect(2.0, tf, b - 2.0 * tw, b),
         ),
         // Shear area spread over the whole section: reduce the whole modulus.
-        SteelShape::Pipe { .. } | SteelShape::Bar { .. } | SteelShape::Rod { .. } => (w_y, w_z),
+        SteelShape::Pipe { .. }
+        | SteelShape::Bar { .. }
+        | SteelShape::Rod { .. }
+        | SteelShape::Angle { .. }
+        | SteelShape::Tee { .. }
+        | SteelShape::DoubleAngle { .. } => (w_y, w_z),
     };
     (wy.min(w_y), wz.min(w_z))
 }
@@ -331,7 +340,11 @@ pub fn section_check(
                 mn_z_rd = mv_z_rd * f;
                 (ratio(my, mn_y_rd) + ratio(mz, mn_z_rd)).max(n)
             }
-            SteelShape::Channel { .. } | SteelShape::Rod { .. } => {
+            SteelShape::Channel { .. }
+            | SteelShape::Rod { .. }
+            | SteelShape::Angle { .. }
+            | SteelShape::Tee { .. }
+            | SteelShape::DoubleAngle { .. } => {
                 // No 6.2.9.1 formula: the linear criterion of 6.2.1(7).
                 mn_y_rd = mv_y_rd * (1.0 - n);
                 mn_z_rd = mv_z_rd * (1.0 - n);

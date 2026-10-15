@@ -19,6 +19,7 @@ pub struct Dialogs {
     pub cases: CasesDialog,
     pub combos: CombosDialog,
     pub combo_wizard: crate::combo_wizard::ComboWizard,
+    pub notional: NotionalDialog,
     pub options: OptionsDialog,
     pub spectra: SpectraDialog,
     pub time_functions: TimeFunctionsDialog,
@@ -39,6 +40,7 @@ impl Dialogs {
         self.cases.show(ctx, state);
         self.combos.show(ctx, state);
         self.combo_wizard.show(ctx, state);
+        self.notional.show(ctx, state);
         self.options.show(ctx, state);
         self.spectra.show(ctx, state);
         self.time_functions.show(ctx, state);
@@ -396,7 +398,8 @@ impl MaterialsDialog {
 
 // ---- Sections ------------------------------------------------------------------------------------
 
-const SHAPE_KINDS: [&str; 9] = ["I / Wide Flange", "Channel", "Tee", "Angle", "Tube", "Pipe", "Rectangle", "Circle", "General"];
+const SHAPE_KINDS: [&str; 10] =
+    ["I / Wide Flange", "Channel", "Tee", "Angle", "Double angle", "Tube", "Pipe", "Rectangle", "Circle", "General"];
 
 fn default_shape(kind: &str) -> SectionShape {
     match kind {
@@ -404,6 +407,13 @@ fn default_shape(kind: &str) -> SectionShape {
         "Channel" => SectionShape::Channel { depth: 0.2, flange_width: 0.075, flange_thickness: 0.0115, web_thickness: 0.0085 },
         "Tee" => SectionShape::Tee { depth: 0.15, flange_width: 0.15, flange_thickness: 0.012, web_thickness: 0.008 },
         "Angle" => SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01 },
+        "Double angle" => SectionShape::DoubleAngle {
+            depth: 0.1,
+            width: 0.1,
+            flange_thickness: 0.01,
+            web_thickness: 0.01,
+            separation: 0.01,
+        },
         "Tube" => SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.008, web_thickness: 0.008 },
         "Pipe" => SectionShape::Pipe { diameter: 0.168, thickness: 0.007 },
         "Rectangle" => SectionShape::Rectangle { depth: 0.5, width: 0.3 },
@@ -481,6 +491,13 @@ fn shape_fields(ui: &mut Ui, shape: &mut SectionShape, u: &UnitSystem) {
             widgets::quantity_row(ui, "Horizontal leg", width, l, u);
             widgets::quantity_row(ui, "Horizontal leg thickness", flange_thickness, l, u);
             widgets::quantity_row(ui, "Vertical leg thickness", web_thickness, l, u);
+        }
+        SectionShape::DoubleAngle { depth, width, flange_thickness, web_thickness, separation } => {
+            widgets::quantity_row(ui, "Back-to-back leg", depth, l, u);
+            widgets::quantity_row(ui, "Outstanding leg", width, l, u);
+            widgets::quantity_row(ui, "Outstanding leg thickness", flange_thickness, l, u);
+            widgets::quantity_row(ui, "Back-to-back leg thickness", web_thickness, l, u);
+            widgets::quantity_row(ui, "Separation", separation, l, u);
         }
         SectionShape::General(p) => {
             widgets::quantity_row(ui, "Area", &mut p.area, Quantity::Area, u);
@@ -1053,7 +1070,7 @@ impl PatternsDialog {
             ui.horizontal(|ui| {
                 if ui.button("Add pattern").clicked() {
                     let n = self.draft.len() + 1;
-                    self.draft.push((None, LoadPattern { name: format!("PAT{n}"), kind: PatternType::Other, self_weight: 0.0 }));
+                    self.draft.push((None, LoadPattern { name: format!("PAT{n}"), kind: PatternType::Other, self_weight: 0.0, notional: None }));
                 }
                 ui.checkbox(&mut self.auto_case, "Create a load case for new patterns");
             });
@@ -1655,6 +1672,145 @@ impl CombosDialog {
     }
 }
 
+// ---- Notional loads ----------------------------------------------------------------------------
+
+/// Define › Notional loads…: creates one notional pattern (and case) per
+/// gravity pattern and direction (AISC 360-16 C2.2b). The forces are computed
+/// at analysis time from the gravity the pattern puts on each joint, so they
+/// follow later changes of the gravity loads.
+#[derive(Default)]
+pub struct NotionalDialog {
+    pub open: bool,
+    gravity: Vec<(PatternId, bool)>,
+    directions: [bool; 2],
+    ratio: f64,
+    /// Total gravity and notional force per selected pattern (preview).
+    preview: Option<Result<Vec<(String, f64)>, String>>,
+}
+
+impl NotionalDialog {
+    pub fn open(&mut self) {
+        self.open = true;
+        self.gravity.clear();
+        self.preview = None;
+    }
+
+    pub fn show(&mut self, ctx: &Context, state: &mut State) {
+        if !self.open {
+            return;
+        }
+        if self.gravity.is_empty() {
+            let defaults = notional::default_gravity_patterns(&state.model);
+            self.gravity = state
+                .model
+                .patterns
+                .iter()
+                .filter(|(_, p)| p.notional.is_none())
+                .map(|(id, _)| (id, defaults.contains(&id)))
+                .collect();
+            self.directions = [true, true];
+            self.ratio = state.model.options.direct_analysis().map_or(0.002, |d| d.notional_ratio());
+        }
+        let mut open = true;
+        let mut generate = false;
+        crate::util::dialog(ctx, "Notional loads").open(&mut open).default_width(420.0).show(ctx, |ui| {
+            ui.label("AISC 360-16 C2.2b: Ni = ratio · Yi at every joint carrying gravity, in each horizontal direction.");
+            ui.add_space(4.0);
+            ui.label(RichText::new("Gravity patterns").strong());
+            for (id, on) in &mut self.gravity {
+                ui.checkbox(on, state.model.patterns.name_of(*id));
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("Directions");
+                ui.checkbox(&mut self.directions[0], "X");
+                ui.checkbox(&mut self.directions[1], "Y");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Ratio Ni / Yi");
+                ui.add(egui::DragValue::new(&mut self.ratio).speed(0.0001).range(0.0..=0.05).max_decimals(4));
+            })
+            .response
+            .on_hover_text("0.002 (C2.2b, α applied by the analysis for ASD); 0.003 with the τb = 1 option of C2.3(c).");
+            if state.model.options.direct_analysis().is_none() {
+                ui.label(
+                    RichText::new("The direct analysis method is off (Analysis options): notional loads are still generated.")
+                        .small()
+                        .weak(),
+                );
+            }
+            ui.label(
+                RichText::new(
+                    "One pattern and one linear static case per gravity pattern and direction; the combination \
+                     wizard adds them to the ASCE 7 gravity combinations with the factor of their gravity case.",
+                )
+                .small()
+                .weak(),
+            );
+            ui.separator();
+            if ui.button("Preview totals").clicked() {
+                let mut rows = Vec::new();
+                let mut err = None;
+                for &(id, on) in &self.gravity {
+                    if !on {
+                        continue;
+                    }
+                    match keystone_solver::gravity_joint_loads(&state.model, id) {
+                        Ok(y) => rows.push((state.model.patterns.name_of(id).to_string(), y.iter().map(|v| v.1).sum::<f64>())),
+                        Err(e) => err = Some(e.to_string()),
+                    }
+                }
+                self.preview = Some(match err {
+                    Some(e) => Err(e),
+                    None => Ok(rows),
+                });
+            }
+            if let Some(p) = &self.preview {
+                match p {
+                    Ok(rows) => {
+                        let u = &state.model.display_units;
+                        egui::Grid::new("notional_preview").num_columns(3).striped(true).show(ui, |ui| {
+                            ui.strong("Pattern");
+                            ui.strong("ΣYi");
+                            ui.strong("ΣNi");
+                            ui.end_row();
+                            for (name, total) in rows {
+                                ui.label(name);
+                                let force = |v: f64| format!("{} {}", fmt_num(u.to_display(Quantity::Force, v)), Quantity::Force.label(u));
+                                ui.label(force(*total));
+                                ui.label(force(self.ratio * total));
+                                ui.end_row();
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        ui.label(RichText::new(e).color(ui.visuals().error_fg_color));
+                    }
+                }
+            }
+            ui.separator();
+            generate = ui.button("Generate").clicked();
+        });
+        if generate {
+            let spec = notional::NotionalSpec {
+                gravity: self.gravity.iter().filter(|g| g.1).map(|g| g.0).collect(),
+                directions: NotionalDirection::ALL.into_iter().zip(self.directions).filter(|d| d.1).map(|d| d.0).collect(),
+                ratio: self.ratio,
+            };
+            let mut out = notional::NotionalOutcome::default();
+            state.edit("Generated notional loads", |m| out = notional::add_notional_patterns(m, &spec));
+            state.status = format!(
+                "Notional loads: {} pattern(s), {} new case(s), {} updated",
+                out.patterns.len(),
+                out.cases.len(),
+                out.updated
+            );
+            open = false;
+        }
+        self.open = open;
+    }
+}
+
 // ---- Analysis options --------------------------------------------------------------------------
 
 #[derive(Default)]
@@ -1714,6 +1870,39 @@ impl OptionsDialog {
                     ui.add(egui::DragValue::new(&mut pd.tolerance).range(1e-10..=0.1).speed(1e-5));
                 });
                 ui.label(RichText::new("Load cases opt in with “Use P-Delta stiffness”.").small().weak());
+                ui.add_space(4.0);
+                let mut dam = pd.direct_analysis.is_some();
+                if ui
+                    .checkbox(&mut dam, "Direct analysis method (AISC 360-16 Chapter C)")
+                    .on_hover_text(
+                        "Static P-Delta cases use 0.8·τb·EI and 0.8·EA for steel members (C2.3); \
+                         steel design then takes K = 1 (C3). Modal cases keep the full stiffness.",
+                    )
+                    .changed()
+                {
+                    pd.direct_analysis = dam.then(DirectAnalysis::default);
+                }
+                if let Some(da) = &mut pd.direct_analysis {
+                    ui.indent("dam", |ui| {
+                        for t in TauB::ALL {
+                            ui.radio_value(&mut da.tau_b, t, t.label());
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("Design basis");
+                            ui.radio_value(&mut da.asd, false, "LRFD (α = 1.0)");
+                            ui.radio_value(&mut da.asd, true, "ASD (α = 1.6)")
+                                .on_hover_text("P-Delta loads are ASD level; their axial forces are multiplied by 1.6 (C2.1(4)).");
+                        });
+                        ui.label(
+                            RichText::new(format!(
+                                "Notional loads: {} × gravity (Define › Notional loads…).",
+                                da.notional_ratio()
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                    });
+                }
             }
             ui.separator();
             ui.label(RichText::new("Mass source").strong());

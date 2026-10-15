@@ -10,6 +10,9 @@
 //! also records each intermediate quantity in a [`TraceSection`]: the traced
 //! and untraced variants share one implementation, so their results are
 //! identical.
+//!
+//! Single angles, tees and double angles are computed in [`crate::angles`];
+//! the functions here dispatch to it.
 
 use crate::params::DesignMethod;
 use crate::section::{Classification, ElementClass, ElementSlenderness, SteelSection, SteelShape};
@@ -138,7 +141,7 @@ pub(crate) fn available_traced(
 }
 
 /// Records `symbol = min(inputs…)` over the finite candidates.
-fn min_traced(
+pub(crate) fn min_traced(
     tr: &mut Tr,
     clause: &str,
     title: &str,
@@ -168,13 +171,69 @@ fn min_traced(
     tr.value(clause, title, symbol, &expression, &finite, value, unit);
 }
 
-/// Local axis about which a member bends.
+/// Local axis about which a member bends. For single angles the flexural
+/// checks use the principal axes: `Axis33` stands for the major principal
+/// axis w and `Axis22` for the minor principal axis z (see [`crate::angles`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum BendingAxis {
     /// Bending about local 3 (moment M3).
     Axis33,
     /// Bending about local 2 (moment M2).
     Axis22,
+}
+
+/// Sign information of the moment for shapes whose flexural strength depends
+/// on which side is in compression (tees, double angles, single angles).
+/// Positive moments follow the analysis convention (positive M3 compresses
+/// the +2 face); for single angles they are the principal moments Mw, Mz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct MomentSense {
+    /// Sign of the moment at the point: `Some(true)` positive, `Some(false)`
+    /// negative, `None` unknown or zero (the weaker sense governs).
+    pub at_point: Option<bool>,
+    /// The unbraced segment has positive / negative moment somewhere.
+    pub segment_positive: bool,
+    pub segment_negative: bool,
+}
+
+impl MomentSense {
+    /// Nothing known: both senses are checked and the weaker governs.
+    pub const UNKNOWN: MomentSense = MomentSense { at_point: None, segment_positive: true, segment_negative: true };
+
+    /// Sense of a moment diagram on the segment `[a, b]` (`stations`,
+    /// `moments`) at the moment `at` of the point. Values within a small
+    /// fraction of the largest moment of the diagram count as zero.
+    pub fn of_segment(stations: &[f64], moments: &[f64], a: f64, b: f64, at: f64) -> Self {
+        let scale = moments.iter().fold(at.abs(), |m, v| m.max(v.abs()));
+        let tol = 1e-9 * scale.max(1e-300);
+        let ends = [
+            crate::interaction::interpolate(stations, moments, a),
+            crate::interaction::interpolate(stations, moments, b),
+        ];
+        let inside = stations.iter().zip(moments).filter(|(x, _)| **x > a && **x < b).map(|(_, m)| *m);
+        let (mut pos, mut neg) = (false, false);
+        for m in ends.into_iter().chain(inside) {
+            pos |= m > tol;
+            neg |= m < -tol;
+        }
+        let at_point = if at > tol {
+            Some(true)
+        } else if at < -tol {
+            Some(false)
+        } else {
+            None
+        };
+        Self { at_point, segment_positive: pos || at_point == Some(true), segment_negative: neg || at_point == Some(false) }
+    }
+
+    /// The same segment information with the point taken as `positive`.
+    pub(crate) fn with_point(self, positive: bool) -> Self {
+        Self {
+            at_point: Some(positive),
+            segment_positive: self.segment_positive || positive,
+            segment_negative: self.segment_negative || !positive,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -195,9 +254,10 @@ pub struct TensionStrength {
     pub equation: &'static str,
 }
 
-/// AISC 360-16 D2: the smaller available strength of gross yielding and net rupture.
+/// AISC 360-16 D2: the smaller available strength of gross yielding and net
+/// rupture, with `net_area_ratio` = Ae/Ag (no separate shear lag factor).
 pub fn tension(sec: &SteelSection, net_area_ratio: f64, method: DesignMethod) -> TensionStrength {
-    tension_with(sec, net_area_ratio, method, &mut Tr::off())
+    tension_with(sec, net_area_ratio, 1.0, method, &mut Tr::off())
 }
 
 /// [`tension`] that also records the calculation in `trace`.
@@ -207,12 +267,24 @@ pub fn tension_traced(
     method: DesignMethod,
     trace: &mut TraceSection,
 ) -> TensionStrength {
-    tension_with(sec, net_area_ratio, method, &mut Tr::on(trace))
+    tension_with(sec, net_area_ratio, 1.0, method, &mut Tr::on(trace))
+}
+
+/// [`tension`] with the effective net area Ae = U·An of D3: `net_area_ratio`
+/// is An/Ag and `shear_lag` the factor U of Table D3.1.
+pub fn tension_with_shear_lag(
+    sec: &SteelSection,
+    net_area_ratio: f64,
+    shear_lag: f64,
+    method: DesignMethod,
+) -> TensionStrength {
+    tension_with(sec, net_area_ratio, shear_lag, method, &mut Tr::off())
 }
 
 pub(crate) fn tension_with(
     sec: &SteelSection,
     net_area_ratio: f64,
+    shear_lag: f64,
     method: DesignMethod,
     tr: &mut Tr,
 ) -> TensionStrength {
@@ -227,7 +299,37 @@ pub(crate) fn tension_with(
         U::Force,
     );
     // A material without Fu cannot rupture-check; yielding alone then governs.
-    let pn_rupture = if sec.fu > 0.0 {
+    let pn_rupture = if sec.fu > 0.0 && shear_lag != 1.0 {
+        let ae = tr.value(
+            "D3-1",
+            "Effective net area with the shear lag factor",
+            "Ae",
+            "{U}·({An/Ag})·{Ag}",
+            &[
+                ("U", shear_lag, U::Dimensionless),
+                ("An/Ag", net_area_ratio, U::Dimensionless),
+                ("Ag", ag, U::Area),
+            ],
+            shear_lag * net_area_ratio * ag,
+            U::Area,
+        );
+        tr.value(
+            "D2-2",
+            "Nominal strength for rupture of the effective net section",
+            "Pn,r",
+            "{Fu}·{Ae}",
+            &[("Fu", sec.fu, U::Stress), ("Ae", ae, U::Area)],
+            sec.fu * ae,
+            U::Force,
+        )
+    } else if sec.fu > 0.0 {
+        if sec.shape.is_angle_or_tee() {
+            tr.note(|| {
+                "Shear lag factor U = 1 (D3): enter U from Table D3.1 for angles and tees \
+                 connected through one leg or the flange only."
+                    .into()
+            });
+        }
         tr.value(
             "D2-2",
             "Nominal strength for rupture of the effective net section",
@@ -346,7 +448,7 @@ pub struct CompressionStrength {
     pub equation: String,
 }
 
-fn euler_stress(e: f64, slenderness: f64) -> f64 {
+pub(crate) fn euler_stress(e: f64, slenderness: f64) -> f64 {
     if slenderness > 0.0 {
         PI * PI * e / (slenderness * slenderness)
     } else {
@@ -360,7 +462,7 @@ pub fn critical_stress(fy: f64, fe: f64) -> (f64, &'static str) {
     critical_stress_with(fy, fe, &mut Tr::off())
 }
 
-fn critical_stress_with(fy: f64, fe: f64, tr: &mut Tr) -> (f64, &'static str) {
+pub(crate) fn critical_stress_with(fy: f64, fe: f64, tr: &mut Tr) -> (f64, &'static str) {
     let ratio = tr.value(
         "E3",
         "Ratio of the yield stress to the elastic buckling stress",
@@ -418,7 +520,23 @@ pub fn compression(
     lcz: f64,
     method: DesignMethod,
 ) -> Result<CompressionStrength, String> {
-    compression_with(sec, class, lc33, lc22, lcz, method, &mut Tr::off())
+    compression_with(sec, class, lc33, lc22, lcz, method, None, &mut Tr::off())
+}
+
+/// [`compression`] of a single angle evaluated as a member of a truss or an
+/// individual member loaded through one leg (E5), see [`crate::angles::AngleMember`].
+/// Other shapes ignore `member`.
+#[allow(clippy::too_many_arguments)]
+pub fn compression_of_member(
+    sec: &SteelSection,
+    class: &Classification,
+    lc33: f64,
+    lc22: f64,
+    lcz: f64,
+    method: DesignMethod,
+    member: crate::angles::AngleMember,
+) -> Result<CompressionStrength, String> {
+    compression_with(sec, class, lc33, lc22, lcz, method, Some(member), &mut Tr::off())
 }
 
 /// [`compression`] that also records the calculation in `trace`.
@@ -432,7 +550,7 @@ pub fn compression_traced(
     method: DesignMethod,
     trace: &mut TraceSection,
 ) -> Result<CompressionStrength, String> {
-    compression_with(sec, class, lc33, lc22, lcz, method, &mut Tr::on(trace))
+    compression_with(sec, class, lc33, lc22, lcz, method, None, &mut Tr::on(trace))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -443,8 +561,12 @@ pub(crate) fn compression_with(
     lc22: f64,
     lcz: f64,
     method: DesignMethod,
+    member: Option<crate::angles::AngleMember>,
     tr: &mut Tr,
 ) -> Result<CompressionStrength, String> {
+    if matches!(sec.shape, SteelShape::Angle { .. }) {
+        return crate::angles::angle_compression(sec, class, lc33, lc22, lcz, method, member, tr);
+    }
     let p = &sec.props;
     let ag = p.area;
     let (e, fy) = (sec.e, sec.fy);
@@ -611,6 +733,9 @@ pub(crate) fn compression_with(
                 ))
             }
         }
+        SteelShape::Tee { .. } | SteelShape::DoubleAngle { .. } => {
+            Some(crate::angles::singly_symmetric_fe(sec, fe_22, tr))
+        }
         _ => {
             tr.note(|| {
                 "Closed and solid sections are not prone to torsional buckling; only \
@@ -627,7 +752,9 @@ pub(crate) fn compression_with(
         if ft < fe {
             fe = ft;
             mode = match sec.shape {
-                SteelShape::Channel { .. } => "E4 flexural-torsional buckling",
+                SteelShape::Channel { .. } | SteelShape::Tee { .. } | SteelShape::DoubleAngle { .. } => {
+                    "E4 flexural-torsional buckling"
+                }
                 _ => "E4 torsional buckling",
             };
         }
@@ -739,7 +866,7 @@ pub fn effective_width(b: f64, t: f64, lambda_r: f64, c1: f64, c2: f64, fy: f64,
 
 /// [`effective_width`] with trace symbols suffixed by `tag` (e.g. "f", "w").
 #[allow(clippy::too_many_arguments)]
-fn effective_width_with(
+pub(crate) fn effective_width_with(
     b: f64,
     t: f64,
     lambda_r: f64,
@@ -839,7 +966,7 @@ fn effective_width_with(
 
 /// Width lost to local buckling, `(b − be)·t`, of one element.
 #[allow(clippy::too_many_arguments)]
-fn area_loss(
+pub(crate) fn area_loss(
     b: f64,
     t: f64,
     lambda_r: f64,
@@ -876,7 +1003,7 @@ fn area_loss(
 }
 
 /// E7 effective area at the critical stress `fcr`.
-fn effective_area(
+pub(crate) fn effective_area(
     sec: &SteelSection,
     class: &Classification,
     fcr: f64,
@@ -985,6 +1112,10 @@ fn effective_area(
             )
         }
         SteelShape::Bar { .. } | SteelShape::Rod { .. } => ag,
+        SteelShape::Angle { .. } | SteelShape::Tee { .. } | SteelShape::DoubleAngle { .. } => {
+            factors(tr, "Legs, flanges and stems (unstiffened)", UNSTIFFENED);
+            crate::angles::effective_area_open(sec, class, fcr, UNSTIFFENED, tr)
+        }
     };
     Ok(tr.value(
         "E7",
@@ -1022,13 +1153,13 @@ pub struct FlexureStrength {
 
 /// Candidate limit-state values; the smallest governs. Each carries the
 /// trace symbol under which it was recorded.
-struct Limits(Vec<(f64, &'static str, &'static str)>);
+pub(crate) struct Limits(Vec<(f64, &'static str, &'static str)>);
 
 impl Limits {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(Vec::new())
     }
-    fn add(&mut self, value: f64, eq: &'static str, symbol: &'static str) {
+    pub(crate) fn add(&mut self, value: f64, eq: &'static str, symbol: &'static str) {
         self.0.push((value, eq, symbol));
     }
     fn governing(&self) -> (f64, &'static str) {
@@ -1060,7 +1191,23 @@ pub fn flexure(
     cb: f64,
     method: DesignMethod,
 ) -> Result<FlexureStrength, String> {
-    flexure_with(sec, class, axis, lb, cb, method, &mut Tr::off())
+    flexure_with(sec, class, axis, lb, cb, method, MomentSense::UNKNOWN, &mut Tr::off())
+}
+
+/// [`flexure`] for a known sense of the moment (tees, double angles and
+/// single angles depend on which side is in compression; other shapes
+/// ignore `sense`).
+#[allow(clippy::too_many_arguments)]
+pub fn flexure_for(
+    sec: &SteelSection,
+    class: &Classification,
+    axis: BendingAxis,
+    lb: f64,
+    cb: f64,
+    method: DesignMethod,
+    sense: MomentSense,
+) -> Result<FlexureStrength, String> {
+    flexure_with(sec, class, axis, lb, cb, method, sense, &mut Tr::off())
 }
 
 /// [`flexure`] that also records the calculation in `trace`.
@@ -1074,7 +1221,7 @@ pub fn flexure_traced(
     method: DesignMethod,
     trace: &mut TraceSection,
 ) -> Result<FlexureStrength, String> {
-    flexure_with(sec, class, axis, lb, cb, method, &mut Tr::on(trace))
+    flexure_with(sec, class, axis, lb, cb, method, MomentSense::UNKNOWN, &mut Tr::on(trace))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1085,6 +1232,7 @@ pub(crate) fn flexure_with(
     lb: f64,
     cb: f64,
     method: DesignMethod,
+    sense: MomentSense,
     tr: &mut Tr,
 ) -> Result<FlexureStrength, String> {
     let mut out = match (sec.shape, axis) {
@@ -1097,6 +1245,9 @@ pub(crate) fn flexure_with(
         (SteelShape::Tube { .. }, _) => tube(sec, class, axis, lb, cb, tr)?,
         (SteelShape::Pipe { .. }, _) => pipe(sec, class, tr)?,
         (SteelShape::Bar { .. } | SteelShape::Rod { .. }, _) => solid(sec, axis, lb, cb, tr),
+        (SteelShape::Angle { .. } | SteelShape::Tee { .. } | SteelShape::DoubleAngle { .. }, _) => {
+            crate::angles::flexure(sec, class, axis, lb, cb, sense, tr)?
+        }
     };
     out.axis = axis;
     out.lb = lb;
@@ -1118,7 +1269,7 @@ pub(crate) fn flexure_with(
     Ok(out)
 }
 
-fn result(
+pub(crate) fn result(
     mp: f64,
     lp: Option<f64>,
     lr: Option<f64>,
@@ -1157,7 +1308,7 @@ fn result(
 const E_FY: [(&str, TraceUnit); 2] = [("E", U::Stress), ("Fy", U::Stress)];
 
 /// Records the yielding limit state `Mn,Y = {Mp}` (or a capped plastic moment).
-fn yielding(tr: &mut Tr, clause: &str, mp_symbol: &str, value: f64) -> f64 {
+pub(crate) fn yielding(tr: &mut Tr, clause: &str, mp_symbol: &str, value: f64) -> f64 {
     if !tr.is_on() {
         return value;
     }
@@ -1181,7 +1332,7 @@ fn flange_inputs(flange: &ElementSlenderness) -> [(&'static str, f64, TraceUnit)
 }
 
 /// Notes which lateral-torsional buckling range `lb` falls into.
-fn ltb_range_note(tr: &mut Tr, lb: f64, lp: f64, lr: f64, inelastic: &str, elastic: &str) {
+pub(crate) fn ltb_range_note(tr: &mut Tr, lb: f64, lp: f64, lr: f64, inelastic: &str, elastic: &str) {
     tr.note(|| {
         if lb <= lp {
             "Lb does not exceed Lp: lateral-torsional buckling does not reduce the strength."
@@ -2664,7 +2815,7 @@ pub fn cv2(h_t: f64, kv: f64, e: f64, fy: f64) -> f64 {
     cv2_with(h_t, kv, e, fy, &mut Tr::off())
 }
 
-fn cv2_with(h_t: f64, kv: f64, e: f64, fy: f64, tr: &mut Tr) -> f64 {
+pub(crate) fn cv2_with(h_t: f64, kv: f64, e: f64, fy: f64, tr: &mut Tr) -> f64 {
     let a = tr.value(
         "G2.2",
         "Shear buckling slenderness scale",
@@ -2786,6 +2937,10 @@ pub(crate) fn shear_with(
         }
     };
     let fy_in = ("Fy", fy, U::Stress);
+    if sec.shape.is_angle_or_tee() {
+        let (area, cv, vn, equation) = crate::angles::shear(sec, axis, tr);
+        return make(tr, area, cv, vn, 0.90, 1.67, equation);
+    }
     match (sec.shape, axis) {
         (SteelShape::I { d, tw, .. } | SteelShape::Channel { d, tw, .. }, BendingAxis::Axis33) => {
             // G2.1: web shear, Aw = d·tw, no transverse stiffeners (kv = 5.34).
@@ -3117,6 +3272,9 @@ pub(crate) fn shear_with(
                 1.67,
                 "0.6FyAv (solid section, Keystone)",
             )
+        }
+        (SteelShape::Angle { .. } | SteelShape::Tee { .. } | SteelShape::DoubleAngle { .. }, _) => {
+            unreachable!("handled above")
         }
     }
 }

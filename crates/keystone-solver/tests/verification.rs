@@ -347,6 +347,7 @@ fn pdelta_amplification_of_a_cantilever_column() {
         loads: vec![PatternFactor { pattern: gravity, factor: 1.0 }],
         max_iterations: 30,
         tolerance: 1e-8,
+        direct_analysis: None,
     });
     let case = m.cases.insert(LoadCase {
         name: "LAT-PD".into(),

@@ -12,6 +12,6 @@ pub mod shell;
 pub mod skyline;
 pub mod spectrum;
 
-pub use analysis::analyze;
+pub use analysis::{analyze, gravity_joint_loads, pattern_joint_forces};
 pub use error::AnalysisError;
 pub use results::*;

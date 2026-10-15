@@ -1238,7 +1238,10 @@
         "unbraced_length_ratio_minor": 1.0,
         "unbraced_length_ratio_ltb": 1.0,
         "cb": null,
-        "net_area_ratio": 1.0
+        "net_area_ratio": 1.0,
+        "shear_lag_factor": 1.0,
+        "angle_compression": "PlanarTruss",
+        "angle_connected_leg": "Vertical"
       },
       "overrides": {
         "1": {
@@ -1250,7 +1253,10 @@
           "unbraced_length_ratio_minor": 1.0,
           "unbraced_length_ratio_ltb": 0.5,
           "cb": 1.14,
-          "net_area_ratio": 1.0
+          "net_area_ratio": 1.0,
+          "shear_lag_factor": 1.0,
+          "angle_compression": "PlanarTruss",
+          "angle_connected_leg": "Vertical"
         }
       },
       "code": "Aisc360_16",

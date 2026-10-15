@@ -12,6 +12,7 @@ pub mod member_set;
 pub mod model;
 pub mod mesh;
 pub mod model_check;
+pub mod notional;
 pub mod pvec;
 pub mod section;
 pub mod shell;

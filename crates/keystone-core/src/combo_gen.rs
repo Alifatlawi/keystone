@@ -19,7 +19,7 @@
 //!   (the usual practice); `all_subsets` enumerates every subset instead.
 
 use crate::ids::ComboId;
-use crate::loads::{Combination, ComboItem, ComboType, ResultSource};
+use crate::loads::{Combination, ComboItem, ComboType, NotionalDirection, ResultSource};
 use crate::model::Model;
 use std::collections::HashSet;
 
@@ -92,12 +92,16 @@ pub enum ActionCategory {
     Accidental,
     /// Other variable action (EN 1990: own factors; ASCE: rain R).
     Other,
+    /// Notional load (AISC 360-16 C2.2b) derived from the gravity action
+    /// `gravity`, acting in `direction`. In ASCE combinations it takes the
+    /// factor of its gravity action, in both signs; EN 1990 leaves it out.
+    Notional { gravity: ResultSource, direction: NotionalDirection },
 }
 
 impl ActionCategory {
     /// Whether the action is normally applied in both directions.
     pub fn default_both_signs(self) -> bool {
-        matches!(self, Self::Wind | Self::Seismic | Self::Temperature)
+        matches!(self, Self::Wind | Self::Seismic | Self::Temperature | Self::Notional { .. })
     }
 
     pub fn label(self) -> String {
@@ -114,6 +118,7 @@ impl ActionCategory {
             Self::Seismic => "Seismic (E)".into(),
             Self::Accidental => "Accidental (A)".into(),
             Self::Other => "Other variable".into(),
+            Self::Notional { direction, .. } => format!("Notional (N{})", direction.label()),
         }
     }
 
@@ -332,11 +337,16 @@ pub struct Asce7Options {
     /// Load factor on L in LRFD combinations 3, 4 and 5 (1.0; 0.5 where permitted).
     pub live_factor: f64,
     pub max_combos: usize,
+    /// Add the notional loads to every combination, not only to the
+    /// gravity-only ones (AISC 360-16 C2.2b(4): required when the ratio of
+    /// second-order to first-order drift exceeds 1.7, and wanted with the
+    /// τb = 1 option of C2.3(c)).
+    pub notional_in_all: bool,
 }
 
 impl Default for Asce7Options {
     fn default() -> Self {
-        Self { lrfd: true, asd: true, sds: 0.0, rho: 1.0, live_factor: 1.0, max_combos: 500 }
+        Self { lrfd: true, asd: true, sds: 0.0, rho: 1.0, live_factor: 1.0, max_combos: 500, notional_in_all: false }
     }
 }
 
@@ -510,6 +520,7 @@ fn en_label(cat: ActionCategory) -> String {
         ActionCategory::Seismic => "E".into(),
         ActionCategory::Accidental => "A".into(),
         ActionCategory::Other => "Qo".into(),
+        ActionCategory::Notional { direction, .. } => format!("N{}", direction.label()),
     }
 }
 
@@ -534,7 +545,14 @@ fn en_groups(actions: &[Action], params: &En1990Params, keep: &dyn Fn(ActionCate
 }
 
 fn is_en_variable(c: ActionCategory) -> bool {
-    !matches!(c, ActionCategory::Permanent | ActionCategory::Prestress | ActionCategory::Seismic | ActionCategory::Accidental)
+    !matches!(
+        c,
+        ActionCategory::Permanent
+            | ActionCategory::Prestress
+            | ActionCategory::Seismic
+            | ActionCategory::Accidental
+            | ActionCategory::Notional { .. }
+    )
 }
 
 /// Permanent and prestress terms with the given factors.
@@ -652,6 +670,9 @@ pub fn generate_en1990(actions: &[Action], opts: &En1990Options) -> Generated {
     let mut warnings = Vec::new();
     if !actions.iter().any(|a| a.category == ActionCategory::Permanent) {
         warnings.push("No permanent action is defined; the combinations contain variable actions only.".to_string());
+    }
+    if actions.iter().any(|a| matches!(a.category, ActionCategory::Notional { .. })) {
+        warnings.push("Notional loads (AISC 360 direct analysis) are not part of the EN 1990 combinations; they were left out.".to_string());
     }
     let variable = en_groups(actions, p, &is_en_variable);
     let gq = |g: &Group| g.gamma_q;
@@ -797,27 +818,65 @@ pub fn generate_asce7(actions: &[Action], opts: &Asce7Options) -> Generated {
     let lf = opts.live_factor;
     let cat = |t: &[Vec<Term>]| t.iter().flatten().cloned().collect::<Vec<Term>>();
     let opt_term = |o: &Option<Opt>, f: f64| -> Vec<Term> { o.as_ref().map(|o| vec![scaled(o, f)]).unwrap_or_default() };
+    // Notional loads (AISC 360-16 C2.2b): gravity-only combinations, or all of
+    // them with `notional_in_all`, get one variant per direction and sign in
+    // which every notional action takes the factor of its gravity action.
+    let notional: Vec<(&Action, ResultSource, NotionalDirection)> = actions
+        .iter()
+        .filter_map(|a| match a.category {
+            ActionCategory::Notional { gravity, direction } => Some((a, gravity, direction)),
+            _ => None,
+        })
+        .collect();
+    let mut directions: Vec<NotionalDirection> = notional.iter().map(|n| n.2).collect();
+    directions.sort();
+    directions.dedup();
+    let variants = |terms: Vec<Term>, gravity_only: bool| -> Vec<Vec<Term>> {
+        if notional.is_empty() || !(gravity_only || opts.notional_in_all) {
+            return vec![terms];
+        }
+        let mut out = Vec::new();
+        for &dir in &directions {
+            let in_dir: Vec<_> = notional.iter().filter(|n| n.2 == dir).collect();
+            let signs: &[f64] = if in_dir.iter().any(|n| n.0.both_signs) { &[1.0, -1.0] } else { &[1.0] };
+            for &sign in signs {
+                let mut t = terms.clone();
+                for (action, gravity, _) in in_dir.iter().copied() {
+                    let of_gravity: Vec<&Term> = terms.iter().filter(|x| x.source == *gravity).collect();
+                    let factor: f64 = of_gravity.iter().map(|x| x.factor).sum();
+                    if factor != 0.0 {
+                        let label = format!("N{}({})", dir.label(), of_gravity[0].label);
+                        t.push(term(action.source, sign * factor, &label));
+                    }
+                }
+                out.push(t);
+            }
+        }
+        out
+    };
 
     if opts.lrfd {
-        let go = |sink: &mut Sink, n: &str, terms: Vec<Term>| {
+        let go_with = |sink: &mut Sink, n: &str, terms: Vec<Term>, gravity_only: bool| {
             sink.begin("LRFD", "LRFD", &format!("LRFD {n}"));
-            sink.push(terms)
+            variants(terms, gravity_only).into_iter().all(|t| sink.push(t))
         };
+        let go = |sink: &mut Sink, n: &str, terms: Vec<Term>| go_with(sink, n, terms, false);
+        let grav = |sink: &mut Sink, n: &str, terms: Vec<Term>| go_with(sink, n, terms, true);
         'lrfd: {
-            if !go(&mut sink, "1", dead(1.4)) {
+            if !grav(&mut sink, "1", dead(1.4)) {
                 break 'lrfd;
             }
             // 2: 1.2D + 1.6L + 0.5(Lr or S or R)
             if has_live || !lr_s_r.is_empty() {
                 for x in or_none(&lr_s_r) {
-                    if !go(&mut sink, "2", cat(&[dead(1.2), live(1.6), opt_term(&x, 0.5)])) {
+                    if !grav(&mut sink, "2", cat(&[dead(1.2), live(1.6), opt_term(&x, 0.5)])) {
                         break 'lrfd;
                     }
                 }
             }
             // 3: 1.2D + 1.6(Lr or S or R) + (L or 0.5W)
             for x in &lr_s_r {
-                if has_live && !go(&mut sink, "3", cat(&[dead(1.2), vec![scaled(x, 1.6)], live(lf)])) {
+                if has_live && !grav(&mut sink, "3", cat(&[dead(1.2), vec![scaled(x, 1.6)], live(lf)])) {
                     break 'lrfd;
                 }
                 for w in &wind {
@@ -858,28 +917,30 @@ pub fn generate_asce7(actions: &[Action], opts: &Asce7Options) -> Generated {
     }
 
     if opts.asd && !sink.truncated {
-        let go = |sink: &mut Sink, n: &str, terms: Vec<Term>| {
+        let go_with = |sink: &mut Sink, n: &str, terms: Vec<Term>, gravity_only: bool| {
             sink.begin("ASD", "ASD", &format!("ASD {n}"));
-            sink.push(terms)
+            variants(terms, gravity_only).into_iter().all(|t| sink.push(t))
         };
         // Seismic terms follow ASCE 7 12.4.2.3 with E = rho*QE + 0.2*SDS*D (Ev included):
         // 0.7*0.2 = 0.14 on D, 0.75*0.7*0.2 = 0.105 on D with the 0.75 companion-load factor
         // (printed as 0.10 in the 7-16 text), 0.525 = 0.75*0.7 on E, and 0.6 - 0.14*SDS for uplift.
+        let go = |sink: &mut Sink, n: &str, terms: Vec<Term>| go_with(sink, n, terms, false);
+        let grav = |sink: &mut Sink, n: &str, terms: Vec<Term>| go_with(sink, n, terms, true);
         'asd: {
-            if !go(&mut sink, "1", dead(1.0)) {
+            if !grav(&mut sink, "1", dead(1.0)) {
                 break 'asd;
             }
-            if has_live && !go(&mut sink, "2", cat(&[dead(1.0), live(1.0)])) {
+            if has_live && !grav(&mut sink, "2", cat(&[dead(1.0), live(1.0)])) {
                 break 'asd;
             }
             for x in &lr_s_r {
-                if !go(&mut sink, "3", cat(&[dead(1.0), vec![scaled(x, 1.0)]])) {
+                if !grav(&mut sink, "3", cat(&[dead(1.0), vec![scaled(x, 1.0)]])) {
                     break 'asd;
                 }
             }
             if has_live || !lr_s_r.is_empty() {
                 for x in or_none(&lr_s_r) {
-                    if !go(&mut sink, "4", cat(&[dead(1.0), live(0.75), opt_term(&x, 0.75)])) {
+                    if !grav(&mut sink, "4", cat(&[dead(1.0), live(0.75), opt_term(&x, 0.75)])) {
                         break 'asd;
                     }
                 }
@@ -1174,6 +1235,44 @@ mod tests {
         // 1 + 2 + (2 x (1 + 2) = 6) + (2 x 2 = 4 with 2 signs and 2 snow/roof) ... counted by group.
         assert_eq!(g.combos.len(), 1 + 2 + 6 + 4 + 2 + 2 + 2, "{:#?}", names(&g));
         assert!(g.combos.iter().all(|c| c.group == "LRFD"));
+    }
+
+    #[test]
+    fn asce_notional_loads_in_gravity_combinations() {
+        // D, L and W with notional cases of D and L in X (sources 10, 11) and
+        // of D in Y (12).
+        let notional = |name: &str, s: usize, of: usize, direction| {
+            Action::new(name, src(s), ActionCategory::Notional { gravity: src(of), direction })
+        };
+        let actions = vec![
+            Action::new("D", src(0), ActionCategory::Permanent),
+            Action::new("L", src(1), ActionCategory::Live),
+            Action::new("W", src(4), ActionCategory::Wind),
+            notional("NDX", 10, 0, NotionalDirection::X),
+            notional("NLX", 11, 1, NotionalDirection::X),
+            notional("NDY", 12, 0, NotionalDirection::Y),
+        ];
+        let g = generate_asce7(&actions, &lrfd());
+        // Gravity-only combinations: one variant per direction and sign, each
+        // notional case with the factor of its gravity case.
+        assert_eq!(factors(&g, "LRFD 1: 1.4D + 1.4NX(D)"), vec![(0, 1.4), (10, 1.4)]);
+        assert_eq!(factors(&g, "LRFD 1: 1.4D - 1.4NX(D)"), vec![(0, 1.4), (10, -1.4)]);
+        assert_eq!(factors(&g, "LRFD 1: 1.4D - 1.4NY(D)"), vec![(0, 1.4), (12, -1.4)]);
+        assert_eq!(factors(&g, "LRFD 2: 1.2D + 1.6L + 1.2NX(D) + 1.6NX(L)"), vec![(0, 1.2), (1, 1.6), (10, 1.2), (11, 1.6)]);
+        assert_eq!(factors(&g, "LRFD 2: 1.2D + 1.6L + 1.2NY(D)"), vec![(0, 1.2), (1, 1.6), (12, 1.2)]);
+        assert!(!g.combos.iter().any(|c| c.combo.name == "LRFD 1: 1.4D"), "plain gravity combination replaced");
+        // Combinations with lateral load keep no notional load (C2.2b(4)).
+        assert_eq!(factors(&g, "LRFD 4: 1.2D + 1.0W + 1.0L"), vec![(0, 1.2), (1, 1.0), (4, 1.0)]);
+        // 4 variants of LRFD 1 and 2; LRFD 4 and 6 in two signs of W.
+        assert_eq!(g.combos.len(), 4 + 4 + 2 + 2, "{:#?}", names(&g));
+        // Notional loads in every combination when requested.
+        let all = generate_asce7(&actions, &Asce7Options { notional_in_all: true, ..lrfd() });
+        assert_eq!(factors(&all, "LRFD 6: 0.9D + 1.0W - 0.9NY(D)"), vec![(0, 0.9), (4, 1.0), (12, -0.9)]);
+        assert_eq!(all.combos.len(), 4 + 4 + 2 * 4 + 2 * 4);
+        // EN 1990 leaves them out with a warning.
+        let en = generate_en1990(&actions, &En1990Options::default());
+        assert!(en.combos.iter().all(|c| c.combo.items.iter().all(|i| !matches!(i.source, ResultSource::Case(c) if c.0 >= 10))));
+        assert!(en.warnings.iter().any(|w| w.contains("Notional")));
     }
 
     #[test]

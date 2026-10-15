@@ -10,7 +10,7 @@ use eframe::egui::{self, Id, RichText, TextEdit, Ui};
 use keystone_core::*;
 use keystone_design::concrete::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType};
 use keystone_design::ec3::Ec3Params;
-use keystone_design::{CheckStatus, ConcreteCode, DesignCode, SteelDesignParams};
+use keystone_design::{AngleCompression, AngleLeg, CheckStatus, ConcreteCode, DesignCode, SteelDesignParams};
 use std::collections::BTreeSet;
 
 type AiscEdit = Box<dyn Fn(&mut SteelDesignParams)>;
@@ -234,10 +234,24 @@ pub(crate) fn design_group(ui: &mut Ui, state: &mut State, selected: &BTreeSet<F
                             edits.aisc.push(Box::new(move |p| p.cb = v));
                         }
                         ui.end_row();
-                        if let Some(v) = factor_row(ui, "d_ae", "Ae / Ag", "Net area ratio for tensile rupture", Shared::of(&p, |p| p.net_area_ratio), &units) {
+                        if let Some(v) = factor_row(ui, "d_ae", "An / Ag", "Net area ratio for tensile rupture", Shared::of(&p, |p| p.net_area_ratio), &units) {
                             let v = v.clamp(0.05, 1.0);
                             edits.aisc.push(Box::new(move |p| p.net_area_ratio = v));
                         }
+                        if let Some(v) = factor_row(ui, "d_u", "U", "Shear lag factor (D3), Ae = U·An", Shared::of(&p, |p| p.shear_lag_factor), &units) {
+                            let v = v.clamp(0.05, 1.0);
+                            edits.aisc.push(Box::new(move |p| p.shear_lag_factor = v));
+                        }
+                        ui.label("Angle compression").on_hover_text("Single angles: E5 effective slenderness or principal axes");
+                        if let Some(v) = choice(ui, "d_angle", Shared::of(&p, |p| p.angle_compression), &AngleCompression::ALL, |m| m.label().to_string()) {
+                            edits.aisc.push(Box::new(move |p| p.angle_compression = v));
+                        }
+                        ui.end_row();
+                        ui.label("Connected leg").on_hover_text("Leg of a single angle through which it is connected (E5)");
+                        if let Some(v) = choice(ui, "d_leg", Shared::of(&p, |p| p.angle_connected_leg), &AngleLeg::ALL, |l| l.label().to_string()) {
+                            edits.aisc.push(Box::new(move |p| p.angle_connected_leg = v));
+                        }
+                        ui.end_row();
                     });
                 }
                 DesignCode::En1993_1_1 => {

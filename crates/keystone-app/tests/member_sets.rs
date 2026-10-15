@@ -177,12 +177,13 @@ fn navigator_design_nodes_select_their_frames() {
     let (mut m, split) = building();
     member_set::create_member_set(&mut m, &split[0].iter().copied().collect(), Some("B1")).unwrap();
     let steel = m.sections.find("BEAM").map(|_| m.frames.len()).unwrap();
-    let angle = m.sections.insert(FrameSection::new(
-        "L-100",
+    // A general section is outside the AISC 360-16 scope (angles are covered).
+    let general = m.sections.insert(FrameSection::new(
+        "GEN",
         m.materials.find("STEEL").unwrap(),
-        SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01 },
+        SectionShape::General(SectionProperties { area: 2.0e-3, i33: 2.0e-6, i22: 2.0e-6, torsion: 1.0e-8, ..Default::default() }),
     ));
-    let brace = m.add_frame_between([0.0, 0.0, 0.0], [6.0, 0.0, 3.5], angle);
+    let brace = m.add_frame_between([0.0, 0.0, 0.0], [6.0, 0.0, 3.5], general);
     let mut s = State::new(m);
     assert_eq!(navigator::design_frames(&s, Class::SteelDesign).len(), steel + 1);
     assert!(navigator::design_frames(&s, Class::ConcreteDesign).is_empty());
