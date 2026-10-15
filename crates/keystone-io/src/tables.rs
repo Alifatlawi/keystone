@@ -53,7 +53,7 @@ pub fn static_sources(model: &Model, results: &AnalysisResults) -> Vec<(ResultSo
     let cases = model
         .cases
         .iter()
-        .filter(|(id, _)| matches!(results.cases.get(id), Some(CaseResult::Static(_))))
+        .filter(|(id, _)| results.envelope(ResultSource::Case(*id)).is_some())
         .map(|(id, c)| (ResultSource::Case(id), c.name.clone()));
     let combos = model
         .combos
@@ -63,11 +63,12 @@ pub fn static_sources(model: &Model, results: &AnalysisResults) -> Vec<(ResultSo
     cases.chain(combos).collect()
 }
 
-/// (label, result) rows for a source: one row for a case, Max and Min rows for a combination.
+/// (label, result) rows for a source: one row for a static case, Max and Min rows
+/// for combinations and response spectrum cases.
 fn sides(results: &AnalysisResults, src: ResultSource) -> Vec<(&'static str, &StaticResult)> {
     match (src, results.envelope(src)) {
-        (ResultSource::Case(_), Some((r, _))) => vec![("", r)],
-        (ResultSource::Combo(_), Some((max, min))) => vec![("Max", max), ("Min", min)],
+        (ResultSource::Case(id), Some((r, _))) if results.spectrum(id).is_none() => vec![("", r)],
+        (_, Some((max, min))) => vec![("Max", max), ("Min", min)],
         _ => Vec::new(),
     }
 }
@@ -210,6 +211,21 @@ pub fn modal_participation(model: &Model, results: &AnalysisResults) -> Table {
     Table { name: "Modal participating mass ratios", headers, rows }
 }
 
+pub fn spectrum_modes(model: &Model, results: &AnalysisResults) -> Table {
+    let headers = ["Case", "Mode", "Period (s)", "Sa X (g)", "Sa Y (g)", "Sa Z (g)"].map(String::from).to_vec();
+    let mut rows = Vec::new();
+    for (id, case) in model.cases.iter() {
+        if let Some(s) = results.spectrum(id) {
+            for (k, m) in s.modes.iter().enumerate() {
+                let mut row = vec![case.name.clone(), (k + 1).to_string(), fmt_num(m.period)];
+                row.extend(m.acceleration.iter().map(|&a| fmt_num(a)));
+                rows.push(row);
+            }
+        }
+    }
+    Table { name: "Response spectrum accelerations", headers, rows }
+}
+
 pub fn all_tables(model: &Model, results: &AnalysisResults, u: &UnitSystem) -> Vec<Table> {
     let sources = static_sources(model, results);
     vec![
@@ -219,6 +235,7 @@ pub fn all_tables(model: &Model, results: &AnalysisResults, u: &UnitSystem) -> V
         frame_forces(model, results, &sources, u),
         modal_periods(model, results),
         modal_participation(model, results),
+        spectrum_modes(model, results),
     ]
 }
 

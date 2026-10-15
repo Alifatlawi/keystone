@@ -8,6 +8,7 @@ mod modal;
 mod ordering;
 pub mod results;
 pub mod skyline;
+pub mod spectrum;
 
 pub use analysis::analyze;
 pub use error::AnalysisError;

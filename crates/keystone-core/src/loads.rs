@@ -1,6 +1,6 @@
 //! Load patterns, applied loads, load cases and combinations.
 
-use crate::ids::{CaseId, ComboId, FrameId, JointId, Named, PatternId};
+use crate::ids::{CaseId, ComboId, FrameId, JointId, Named, PatternId, SpectrumId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +154,63 @@ pub enum LoadCaseKind {
         #[serde(default)]
         use_pdelta: bool,
     },
+    /// Response spectrum analysis using the modes of `modal_case`.
+    ResponseSpectrum {
+        modal_case: CaseId,
+        loads: Vec<SpectrumLoad>,
+        modal_combination: ModalCombination,
+        directional_combination: DirectionalCombination,
+        /// Modal damping ratio used by CQC (0.05 = 5%).
+        damping: f64,
+    },
+}
+
+/// Ground acceleration in a global direction (0 = X, 1 = Y, 2 = Z):
+/// a(T) = Sa(T) · g · scale.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SpectrumLoad {
+    pub direction: usize,
+    pub function: SpectrumId,
+    pub scale: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModalCombination {
+    Cqc,
+    Srss,
+    Abs,
+}
+
+impl ModalCombination {
+    pub const ALL: [ModalCombination; 3] = [Self::Cqc, Self::Srss, Self::Abs];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cqc => "CQC",
+            Self::Srss => "SRSS",
+            Self::Abs => "Absolute sum",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DirectionalCombination {
+    Srss,
+    Abs,
+    /// 100% of one direction plus 30% of the others, worst case.
+    Percent30,
+}
+
+impl DirectionalCombination {
+    pub const ALL: [DirectionalCombination; 3] = [Self::Srss, Self::Abs, Self::Percent30];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Srss => "SRSS",
+            Self::Abs => "Absolute sum",
+            Self::Percent30 => "100% + 30%",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -173,10 +230,23 @@ impl LoadCase {
         matches!(self.kind, LoadCaseKind::LinearStatic { .. })
     }
 
+    /// Cases whose results can enter load combinations (static and response spectrum).
+    pub fn is_combinable(&self) -> bool {
+        !matches!(self.kind, LoadCaseKind::Modal { .. })
+    }
+
+    pub fn uses_pdelta(&self) -> bool {
+        match self.kind {
+            LoadCaseKind::LinearStatic { use_pdelta, .. } | LoadCaseKind::Modal { use_pdelta, .. } => use_pdelta,
+            LoadCaseKind::ResponseSpectrum { .. } => false,
+        }
+    }
+
     pub fn type_label(&self) -> &'static str {
         match self.kind {
             LoadCaseKind::LinearStatic { .. } => "Linear static",
             LoadCaseKind::Modal { .. } => "Modal",
+            LoadCaseKind::ResponseSpectrum { .. } => "Response spectrum",
         }
     }
 }

@@ -254,6 +254,11 @@ impl KeystoneApp {
                     self.dialogs.combos.open = true;
                     ui.close();
                 }
+                ui.separator();
+                if ui.button("Response spectrum functions…").clicked() {
+                    self.dialogs.spectra.open = true;
+                    ui.close();
+                }
             });
             ui.menu_button("Draw", |ui| {
                 for (label, tool) in [("Select (S)", Tool::Select), ("Draw frame (F)", Tool::DrawFrame), ("Add joint (J)", Tool::DrawJoint)] {

@@ -33,7 +33,7 @@ macro_rules! define_ids {
     )*};
 }
 
-define_ids!(JointId, FrameId, MaterialId, SectionId, PatternId, CaseId, ComboId);
+define_ids!(JointId, FrameId, MaterialId, SectionId, PatternId, CaseId, ComboId, SpectrumId);
 
 /// Entities with a user-visible, unique name.
 pub trait Named {

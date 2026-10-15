@@ -16,6 +16,7 @@ commercial product.
 | Supports | Restraints, grounded springs, support settlement, additional joint masses |
 | Loads | Joint forces and moments; uniform, trapezoidal and point member loads in local or global directions; gravity; self-weight; temperature |
 | Analysis | Linear static; P-Delta (iterated geometric stiffness, used by the cases that opt in); modal analysis (subspace iteration) with periods and mass participation |
+| Seismic | Response spectrum analysis: user-defined, ASCE 7 and EN 1998-1 (elastic or design, ground types A–E, types 1/2) spectra; CQC, SRSS or absolute modal combination; SRSS, absolute or 100%+30% directional combination |
 | Combinations | Linear add, envelope, absolute add and SRSS, nestable; basic US and Eurocode strength combinations |
 | Results | Deformed shapes, mode animation, P/V2/V3/T/M2/M3 diagrams, reactions, tables, and CSV/JSON export |
 | Units | Everything is stored in SI and shown in any of 10 unit systems (kN-m, N-mm, kip-in, kip-ft, …) |
@@ -79,10 +80,14 @@ The `crates/keystone-solver/tests/verification.rs` suite compares results with c
 - Cantilever and simply supported beam frequencies against Euler-Bernoulli theory
 - Mass participation summing to 100%
 - P-Delta against the exact second-order cantilever solution, plus detection of buckling
+- Response spectrum: exact single-mass response, a two-mass column against hand CQC/SRSS, directional combinations, and combinations with D ± E
 - Global equilibrium and load combinations on a 3D frame
 
 ```sh
 cargo test --workspace
+
+# Off-screen UI walkthroughs that save screenshots (needs a GPU)
+KEYSTONE_UI_SHOTS=./shots cargo test -p keystone-app --test ui_walkthrough -- --ignored
 ```
 
 ## Roadmap
@@ -90,7 +95,7 @@ cargo test --workspace
 | Phase | Scope |
 |---|---|
 | 3 | Shell elements (membrane + plate), area meshing, area loads, diaphragm constraints |
-| 4 | Response spectrum (CQC/SRSS) and linear time history |
+| 4 | Linear time history (modal and direct integration); response spectrum is done |
 | 5 | Automatic seismic and wind loads (ASCE 7, EN 1998 / EN 1991-1-4) |
 | 6 | Steel and concrete member design (AISC 360, ACI 318, EN 1993, EN 1992) with auto-sizing |
 | 7 | Nonlinear analysis: large displacement, plastic hinges, pushover, links and isolators, buckling |

@@ -435,3 +435,168 @@ fn deleting_joints_cascades() {
     assert!(m.frames.len() < before);
     assert!(m.validate().iter().all(|i| i.severity != Severity::Error));
 }
+
+// ---- Response spectrum ------------------------------------------------------------------
+
+/// Massless cantilever column(s) with lumped masses; returns (model, joints bottom→top).
+fn lumped_column(heights: &[f64], mass: f64, ei: f64, plane: bool, angle: f64) -> (Model, Vec<JointId>) {
+    let i = ei / E;
+    let (mut m, sec) = setup(props(1.0e3, i, i, 1.0), 0.0);
+    if plane {
+        m.options.active_dofs = AnalysisOptions::PLANE_FRAME_XZ;
+    }
+    let mut js = vec![m.add_joint([0.0, 0.0, 0.0])];
+    for &h in heights {
+        let j = m.add_joint([0.0, 0.0, h]);
+        m.joints[j].mass = [mass, mass, mass, 0.0, 0.0, 0.0];
+        let f = m.add_frame(*js.last().unwrap(), j, sec);
+        m.frames[f].angle = angle;
+        js.push(j);
+    }
+    m.joints[js[0]].restraint = restraint::FIXED;
+    (m, js)
+}
+
+fn constant_spectrum(m: &mut Model, sa: f64) -> SpectrumId {
+    m.spectra.insert(SpectrumFunction { name: "CONST".into(), kind: SpectrumKind::UserDefined { points: vec![[0.0, sa]] } })
+}
+
+fn rs_case(
+    m: &mut Model,
+    modal: CaseId,
+    loads: Vec<SpectrumLoad>,
+    mc: ModalCombination,
+    dc: DirectionalCombination,
+) -> CaseId {
+    m.cases.insert(LoadCase {
+        name: "RS".into(),
+        kind: LoadCaseKind::ResponseSpectrum { modal_case: modal, loads, modal_combination: mc, directional_combination: dc, damping: 0.05 },
+    })
+}
+
+fn spectrum_result(r: &AnalysisResults, case: CaseId) -> &SpectrumResult {
+    r.spectrum(case).expect("spectrum result")
+}
+
+#[test]
+fn spectrum_single_mass_is_exact() {
+    let (l, mass, ei, sa) = (4.0, 2.0e4, 5.0e6, 0.4);
+    let (mut m, js) = lumped_column(&[l], mass, ei, true, 0.0);
+    let modal = m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 4, use_pdelta: false } });
+    let f = constant_spectrum(&mut m, sa);
+    let case = rs_case(&mut m, modal, vec![SpectrumLoad { direction: 0, function: f, scale: 1.0 }], ModalCombination::Cqc, DirectionalCombination::Srss);
+    let r = analyze(&m).unwrap();
+    let s = spectrum_result(&r, case);
+    let k = 3.0 * ei / l.powi(3);
+    let accel = sa * GRAVITY;
+    assert_close(s.max.displacements[&js[1]][0], accel * mass / k, 1e-9, "spectral displacement");
+    assert_close(s.max.base_reaction[0], mass * accel, 1e-9, "base shear");
+    assert_close(s.min.base_reaction[0], -mass * accel, 1e-9, "negative envelope");
+    let fr = s.max.frames.values().next().unwrap();
+    assert_close(fr.forces[0][5].abs(), mass * accel * l, 1e-9, "base moment");
+    assert!(s.max.displacements[&js[1]][2].abs() < 1e-12, "no vertical response to X shaking");
+}
+
+#[test]
+fn spectrum_two_mass_column_matches_hand_cqc_and_srss() {
+    let (h, mass, ei): (f64, f64, f64) = (3.0, 1.0e4, 4.0e6);
+    let spectrum_points = vec![[0.0, 0.3], [0.2, 1.0], [0.6, 1.0], [3.0, 0.2]];
+    // Hand solution from the lateral flexibility matrix of a cantilever.
+    let f11 = h.powi(3) / (3.0 * ei);
+    let f22 = (2.0 * h).powi(3) / (3.0 * ei);
+    let f12 = 5.0 * h.powi(3) / (6.0 * ei);
+    let det = f11 * f22 - f12 * f12;
+    let k = [[f22 / det, -f12 / det], [-f12 / det, f11 / det]];
+    // det(K - w² m I) = 0
+    let tr = (k[0][0] + k[1][1]) / mass;
+    let dt = (k[0][0] * k[1][1] - k[0][1] * k[1][0]) / (mass * mass);
+    let disc = (tr * tr / 4.0 - dt).sqrt();
+    let w2 = [tr / 2.0 - disc, tr / 2.0 + disc];
+    let sa_of = |t: f64| {
+        let p = &spectrum_points;
+        if t <= p[0][0] {
+            return p[0][1];
+        }
+        for w in p.windows(2) {
+            if t <= w[1][0] {
+                return w[0][1] + (w[1][1] - w[0][1]) * (t - w[0][0]) / (w[1][0] - w[0][0]);
+            }
+        }
+        p.last().unwrap()[1]
+    };
+    let mut top = [0.0; 2];
+    let mut omega = [0.0; 2];
+    for n in 0..2 {
+        // Mode shape [1, phi2] from the first row of (K - w² M) φ = 0.
+        let phi2 = -(k[0][0] - w2[n] * mass) / k[0][1];
+        let norm = (mass * (1.0 + phi2 * phi2)).sqrt();
+        let phi = [1.0 / norm, phi2 / norm];
+        let gamma = mass * (phi[0] + phi[1]);
+        omega[n] = w2[n].sqrt();
+        let t = 2.0 * PI / omega[n];
+        top[n] = gamma * sa_of(t) * GRAVITY / w2[n] * phi[1];
+    }
+    let zeta: f64 = 0.05;
+    let b = omega[1] / omega[0];
+    let rho = 8.0 * zeta * zeta * (1.0 + b) * b.powf(1.5) / ((1.0 - b * b).powi(2) + 4.0 * zeta * zeta * b * (1.0 + b).powi(2));
+    let cqc = (top[0] * top[0] + top[1] * top[1] + 2.0 * rho * top[0] * top[1]).sqrt();
+    let srss = (top[0] * top[0] + top[1] * top[1]).sqrt();
+
+    for (method, expected) in [(ModalCombination::Cqc, cqc), (ModalCombination::Srss, srss)] {
+        let (mut m, js) = lumped_column(&[h, 2.0 * h], mass, ei, true, 0.0);
+        let modal = m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 4, use_pdelta: false } });
+        let f = m.spectra.insert(SpectrumFunction { name: "S".into(), kind: SpectrumKind::UserDefined { points: spectrum_points.clone() } });
+        let case = rs_case(&mut m, modal, vec![SpectrumLoad { direction: 0, function: f, scale: 1.0 }], method, DirectionalCombination::Srss);
+        let r = analyze(&m).unwrap();
+        let s = spectrum_result(&r, case);
+        assert_close(s.max.displacements[&js[2]][0], expected, 1e-8, method.label());
+    }
+}
+
+#[test]
+fn spectrum_directional_combinations() {
+    let (l, mass, ei, sa) = (3.0, 5.0e3, 2.0e6, 0.5);
+    let v = mass * sa * GRAVITY;
+    let component = v * l / 2f64.sqrt();
+    for (dc, expected) in [
+        (DirectionalCombination::Srss, v * l),
+        (DirectionalCombination::Abs, 2.0 * component),
+        (DirectionalCombination::Percent30, 1.3 * component),
+    ] {
+        // Square column with local axes at 45°: X and Y shaking each load both M2 and M3.
+        let (mut m, _) = lumped_column(&[l], mass, ei, false, 45.0);
+        let modal = m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 6, use_pdelta: false } });
+        let f = constant_spectrum(&mut m, sa);
+        let loads = vec![
+            SpectrumLoad { direction: 0, function: f, scale: 1.0 },
+            SpectrumLoad { direction: 1, function: f, scale: 1.0 },
+        ];
+        let case = rs_case(&mut m, modal, loads, ModalCombination::Cqc, dc);
+        let r = analyze(&m).unwrap();
+        let fr = spectrum_result(&r, case).max.frames.values().next().unwrap().clone();
+        // Two equal periods: eigenvector convergence limits agreement to ~1e-8.
+        assert_close(fr.forces[0][5], expected, 1e-6, dc.label());
+        assert_close(fr.forces[0][4], expected, 1e-6, dc.label());
+    }
+}
+
+#[test]
+fn spectrum_cases_enter_combinations() {
+    let (mut m, js) = lumped_column(&[4.0], 1.0e4, 5.0e6, true, 0.0);
+    let (pat, dead) = m.add_pattern_with_case("LAT", PatternType::Other, 0.0);
+    m.add_joint_load(pat, js[1], [1.0e3, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    let modal = m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 2, use_pdelta: false } });
+    let f = constant_spectrum(&mut m, 0.2);
+    let rs = rs_case(&mut m, modal, vec![SpectrumLoad { direction: 0, function: f, scale: 1.0 }], ModalCombination::Srss, DirectionalCombination::Srss);
+    let combo = m.add_combo("D+E", ComboType::LinearAdd, &[(ResultSource::Case(dead), 1.0), (ResultSource::Case(rs), 1.0)]);
+    let r = analyze(&m).unwrap();
+    let d = static_result(&r, dead).displacements[&js[1]][0];
+    let e = spectrum_result(&r, rs).max.displacements[&js[1]][0];
+    let c = &r.combos[&combo];
+    assert_close(c.max.displacements[&js[1]][0], d + e, 1e-12, "D+E max");
+    assert_close(c.min.displacements[&js[1]][0], d - e, 1e-12, "D+E min");
+    // Deleting the modal case removes the dependent spectrum case and its combo items.
+    m.delete_case(modal);
+    assert!(m.cases.get(rs).is_none());
+    assert!(m.validate().iter().all(|i| i.severity != Severity::Error));
+}

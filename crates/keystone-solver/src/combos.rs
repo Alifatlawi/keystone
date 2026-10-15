@@ -11,6 +11,7 @@ pub fn evaluate_combinations(
 ) -> Result<BTreeMap<ComboId, ComboResult>, AnalysisError> {
     let Some(template) = cases.values().find_map(|c| match c {
         CaseResult::Static(s) => Some(s),
+        CaseResult::Spectrum(s) => Some(&s.max),
         CaseResult::Modal(_) => None,
     }) else {
         return Ok(BTreeMap::new());
@@ -59,9 +60,10 @@ impl Context<'_> {
                         let v = s.flatten();
                         (v.clone(), v)
                     }
+                    Some(CaseResult::Spectrum(s)) => (s.max.flatten(), s.min.flatten()),
                     _ => {
                         return Err(AnalysisError::Combination(format!(
-                            "'{}' includes a case that is not a static case",
+                            "'{}' includes a modal case, which cannot be combined",
                             combo.name
                         )));
                     }

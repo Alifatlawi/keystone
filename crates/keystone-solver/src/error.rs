@@ -12,6 +12,8 @@ pub enum AnalysisError {
     PDeltaNotConverged(usize),
     #[error("modal analysis failed: {0}")]
     Modal(String),
+    #[error("response spectrum analysis failed: {0}")]
+    Spectrum(String),
     #[error("load combination error: {0}")]
     Combination(String),
 }

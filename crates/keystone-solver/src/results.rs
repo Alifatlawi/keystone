@@ -76,25 +76,25 @@ impl StaticResult {
         out
     }
 
-    /// Zeroes values that are pure round-off: smaller than `1e-11` times the
+    /// Zeroes values that are pure round-off: smaller than `relative` times the
     /// largest value of the same kind (translations, rotations, forces, moments).
-    pub fn clean_roundoff(&mut self) {
-        fn chop<'a>(values: impl Iterator<Item = &'a mut f64>) {
+    pub fn clean_roundoff(&mut self, relative: f64) {
+        let chop = |values: &mut dyn Iterator<Item = &mut f64>| {
             let mut v: Vec<&mut f64> = values.collect();
             let max = v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
             for x in v.iter_mut() {
-                if x.abs() <= 1e-11 * max {
+                if x.abs() <= relative * max {
                     **x = 0.0;
                 }
             }
-        }
-        chop(self.displacements.values_mut().flat_map(|d| d[..3].iter_mut()));
-        chop(self.displacements.values_mut().flat_map(|d| d[3..].iter_mut()));
-        chop(self.reactions.values_mut().flat_map(|r| r[..3].iter_mut()).chain(self.base_reaction[..3].iter_mut()));
-        chop(self.reactions.values_mut().flat_map(|r| r[3..].iter_mut()).chain(self.base_reaction[3..].iter_mut()));
-        chop(self.frames.values_mut().flat_map(|f| f.forces.iter_mut().flat_map(|s| s[..3].iter_mut())));
-        chop(self.frames.values_mut().flat_map(|f| f.forces.iter_mut().flat_map(|s| s[3..].iter_mut())));
-        chop(self.frames.values_mut().flat_map(|f| f.deflections.iter_mut().flat_map(|d| d.iter_mut())));
+        };
+        chop(&mut self.displacements.values_mut().flat_map(|d| d[..3].iter_mut()));
+        chop(&mut self.displacements.values_mut().flat_map(|d| d[3..].iter_mut()));
+        chop(&mut self.reactions.values_mut().flat_map(|r| r[..3].iter_mut()).chain(self.base_reaction[..3].iter_mut()));
+        chop(&mut self.reactions.values_mut().flat_map(|r| r[3..].iter_mut()).chain(self.base_reaction[3..].iter_mut()));
+        chop(&mut self.frames.values_mut().flat_map(|f| f.forces.iter_mut().flat_map(|s| s[..3].iter_mut())));
+        chop(&mut self.frames.values_mut().flat_map(|f| f.forces.iter_mut().flat_map(|s| s[3..].iter_mut())));
+        chop(&mut self.frames.values_mut().flat_map(|f| f.deflections.iter_mut().flat_map(|d| d.iter_mut())));
     }
 
     /// Largest absolute joint translation, useful for scaling plots.
@@ -126,9 +126,25 @@ pub struct ModalResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SpectrumModeRow {
+    pub period: f64,
+    /// Spectral acceleration applied in X, Y, Z for this mode, in g (scale included).
+    pub acceleration: [f64; 3],
+}
+
+/// Peak response of a response spectrum case: `max` holds +R and `min` holds -R.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SpectrumResult {
+    pub max: StaticResult,
+    pub min: StaticResult,
+    pub modes: Vec<SpectrumModeRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum CaseResult {
     Static(StaticResult),
     Modal(ModalResult),
+    Spectrum(SpectrumResult),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -161,6 +177,7 @@ impl AnalysisResults {
         match source {
             ResultSource::Case(id) => match self.cases.get(&id)? {
                 CaseResult::Static(r) => Some((r, r)),
+                CaseResult::Spectrum(s) => Some((&s.max, &s.min)),
                 CaseResult::Modal(_) => None,
             },
             ResultSource::Combo(id) => self.combos.get(&id).map(|c| (&c.max, &c.min)),
@@ -170,7 +187,14 @@ impl AnalysisResults {
     pub fn modal(&self, id: CaseId) -> Option<&ModalResult> {
         match self.cases.get(&id)? {
             CaseResult::Modal(m) => Some(m),
-            CaseResult::Static(_) => None,
+            _ => None,
+        }
+    }
+
+    pub fn spectrum(&self, id: CaseId) -> Option<&SpectrumResult> {
+        match self.cases.get(&id)? {
+            CaseResult::Spectrum(s) => Some(s),
+            _ => None,
         }
     }
 }

@@ -96,3 +96,36 @@ fn ui_walkthrough() {
     h.get_by_label("Frame sections…").click();
     shot(&mut h, "11_sections_dialog");
 }
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn ui_response_spectrum() {
+    std::fs::create_dir_all(out_dir()).unwrap();
+    let mut h = Harness::builder().with_size([1440.0, 900.0]).with_accessibility_check(false).wgpu().build_eframe(|_cc| KeystoneApp::new(None));
+    h.get_by_label("New").click();
+    h.run_steps(2);
+    h.get_by_label("3D frame").click();
+    h.run_steps(2);
+    h.get_by_label("Create").click();
+    h.run_steps(2);
+
+    h.get_by_label("Define").click();
+    h.run_steps(2);
+    h.get_by_label("Response spectrum functions…").click();
+    shot(&mut h, "20_spectrum_functions");
+    h.get_by_label("Add Eurocode 8").click();
+    shot(&mut h, "21_spectrum_ec8");
+
+    h.get_by_label("Run").click();
+    wait_for_results(&mut h);
+    assert!(h.state().state().results.is_some(), "analysis failed: {:?}", h.state().state().messages);
+    let rsx = h.state().state().model.cases.find("RSX").unwrap();
+    {
+        let s = h.state_mut().state_mut();
+        s.show_messages = false;
+        s.result_view = ResultView::Forces(ResultSource::Case(rsx), 5);
+    }
+    shot(&mut h, "22_rsx_moment");
+    h.get_by_label("Tables").click();
+    shot(&mut h, "23_rsx_tables");
+}

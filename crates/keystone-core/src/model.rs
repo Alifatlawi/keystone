@@ -4,6 +4,7 @@ use crate::ids::*;
 use crate::loads::*;
 use crate::material::Material;
 use crate::section::FrameSection;
+use crate::spectrum::SpectrumFunction;
 use crate::units::UnitSystem;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -196,6 +197,8 @@ pub struct Model {
     pub frames: Arena<FrameId, Frame>,
     pub patterns: Arena<PatternId, LoadPattern>,
     #[serde(default)]
+    pub spectra: Arena<SpectrumId, SpectrumFunction>,
+    #[serde(default)]
     pub joint_loads: Vec<JointLoad>,
     #[serde(default)]
     pub joint_displacements: Vec<JointDisplacement>,
@@ -236,6 +239,7 @@ impl Model {
             joints: Arena::new(),
             frames: Arena::new(),
             patterns: Arena::new(),
+            spectra: Arena::new(),
             joint_loads: Vec::new(),
             joint_displacements: Vec::new(),
             frame_loads: Vec::new(),
@@ -382,6 +386,16 @@ impl Model {
 
     pub fn delete_case(&mut self, id: CaseId) {
         self.cases.remove(id);
+        // Response spectrum cases that used this modal case are removed too.
+        let dependents: Vec<CaseId> = self
+            .cases
+            .iter()
+            .filter(|(_, c)| matches!(c.kind, LoadCaseKind::ResponseSpectrum { modal_case, .. } if modal_case == id))
+            .map(|(cid, _)| cid)
+            .collect();
+        for d in dependents {
+            self.delete_case(d);
+        }
         for (_, combo) in self.combos.iter_mut() {
             combo.items.retain(|it| it.source != ResultSource::Case(id));
         }
@@ -392,6 +406,13 @@ impl Model {
         for (_, combo) in self.combos.iter_mut() {
             combo.items.retain(|it| it.source != ResultSource::Combo(id));
         }
+    }
+
+    pub fn spectrum_in_use(&self, id: SpectrumId) -> bool {
+        self.cases.values().any(|c| match &c.kind {
+            LoadCaseKind::ResponseSpectrum { loads, .. } => loads.iter().any(|l| l.function == id),
+            _ => false,
+        })
     }
 
     pub fn section_in_use(&self, id: SectionId) -> bool {
@@ -488,6 +509,11 @@ impl Model {
                 err("a frame load references a missing frame or pattern".into());
             }
         }
+        for (_, f) in self.spectra.iter() {
+            if let Err(e) = f.kind.validate() {
+                err(format!("spectrum function '{}': {e}", f.name));
+            }
+        }
         for (_, c) in self.cases.iter() {
             match &c.kind {
                 LoadCaseKind::LinearStatic { loads, use_pdelta } => {
@@ -506,17 +532,36 @@ impl Model {
                         err(format!("modal case '{}' uses P-Delta stiffness but P-Delta is not defined", c.name));
                     }
                 }
+                LoadCaseKind::ResponseSpectrum { modal_case, loads, damping, .. } => {
+                    if !self.cases.get(*modal_case).is_some_and(|m| matches!(m.kind, LoadCaseKind::Modal { .. })) {
+                        err(format!("response spectrum case '{}' must refer to a modal case", c.name));
+                    }
+                    if loads.is_empty() {
+                        err(format!("response spectrum case '{}' has no spectrum loads", c.name));
+                    }
+                    for l in loads {
+                        if !self.spectra.contains(l.function) {
+                            err(format!("response spectrum case '{}' references a missing spectrum function", c.name));
+                        }
+                        if l.direction > 2 {
+                            err(format!("response spectrum case '{}': direction must be X, Y or Z", c.name));
+                        }
+                    }
+                    if !(*damping >= 0.0 && *damping < 1.0) {
+                        err(format!("response spectrum case '{}': damping must be between 0 and 1", c.name));
+                    }
+                }
             }
         }
         for (_, c) in self.combos.iter() {
             for it in &c.items {
                 let ok = match it.source {
-                    ResultSource::Case(id) => self.cases.get(id).is_some_and(|c| c.is_static()),
+                    ResultSource::Case(id) => self.cases.get(id).is_some_and(|c| c.is_combinable()),
                     ResultSource::Combo(id) => self.combos.contains(id),
                 };
                 if !ok {
                     err(format!(
-                        "combination '{}' references a missing or non-static case/combination",
+                        "combination '{}' references a missing or modal case/combination",
                         c.name
                     ));
                 }

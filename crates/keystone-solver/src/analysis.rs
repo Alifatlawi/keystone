@@ -28,12 +28,9 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
     };
 
     let zero_axial = vec![0.0; prepared.elements.len()];
-    let needs_pdelta = model.cases.values().any(|c| match c.kind {
-        LoadCaseKind::LinearStatic { use_pdelta, .. } | LoadCaseKind::Modal { use_pdelta, .. } => use_pdelta,
-    });
-    let needs_base = model.cases.values().any(|c| match c.kind {
-        LoadCaseKind::LinearStatic { use_pdelta, .. } | LoadCaseKind::Modal { use_pdelta, .. } => !use_pdelta,
-    });
+    let solved = |c: &&LoadCase| !matches!(c.kind, LoadCaseKind::ResponseSpectrum { .. });
+    let needs_pdelta = model.cases.values().filter(solved).any(|c| c.uses_pdelta());
+    let needs_base = model.cases.values().filter(solved).any(|c| !c.uses_pdelta());
 
     let base = if needs_base { Some(prepared.factorize(&zero_axial, &mut warnings, false)?) } else { None };
     if let Some(b) = &base {
@@ -65,8 +62,28 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
                 let state = pick(*use_pdelta);
                 CaseResult::Modal(prepared.modal(state, *modes, &mut warnings, &case.name)?)
             }
+            LoadCaseKind::ResponseSpectrum { .. } => continue,
         };
         cases.insert(id, result);
+    }
+
+    // Response spectrum cases use the modal results computed above.
+    for (id, case) in model.cases.iter() {
+        if let LoadCaseKind::ResponseSpectrum { modal_case, loads, modal_combination, directional_combination, damping } = &case.kind {
+            let Some(CaseResult::Modal(modal)) = cases.get(modal_case) else {
+                return Err(AnalysisError::Spectrum(format!("case '{}': its modal case has no results", case.name)));
+            };
+            let r = crate::spectrum::response_spectrum(
+                model,
+                &case.name,
+                modal,
+                loads,
+                *modal_combination,
+                *directional_combination,
+                *damping,
+            )?;
+            cases.insert(id, CaseResult::Spectrum(r));
+        }
     }
 
     let combos = evaluate_combinations(model, &cases)?;
@@ -551,7 +568,7 @@ impl<'a> Prepared<'a> {
             frames,
             base_reaction: base,
         };
-        result.clean_roundoff();
+        result.clean_roundoff(1e-11);
         result
     }
 
