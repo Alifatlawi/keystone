@@ -4,6 +4,7 @@
 
 use keystone_core::Model;
 use keystone_design::concrete::{ConcreteDesign, ConcreteMemberKind};
+use keystone_design::ec2::Ec2Design;
 use keystone_design::ec3::Ec3MemberCheck;
 use keystone_design::trace::{CheckTrace, Comparison, TraceUnit};
 use keystone_design::{DesignMethod, EnvelopeSide, MemberCheck};
@@ -230,6 +231,41 @@ pub fn concrete(model: &Model, d: &ConcreteDesign) -> Option<CheckTrace> {
             s.check("22.4", "P-M2-M3 capacity ratio", "D/C", c.ratio, Comparison::LessOrEqual, 1.0);
         }
         None => {}
+    }
+    if !d.notes.is_empty() {
+        let s = t.section("Notes");
+        for n in &d.notes {
+            s.note(n.clone());
+        }
+    }
+    Some(t)
+}
+
+/// EN 1992-1-1 summary: required reinforcement or utilisation of a beam, the resistance of a column.
+pub fn ec2(model: &Model, d: &Ec2Design) -> Option<CheckTrace> {
+    let g = d.governing.as_ref()?;
+    let mut t = CheckTrace::new(format!("EN 1992-1-1 - frame {} ({}), {}, x = {:.3} m", d.frame_name, d.section_name, model.source_name(g.source), g.station));
+    {
+        let s = t.section("Governing point");
+        s.note(format!("{} governs: combination {} ({} side), x = {:.3} m.", g.item, model.source_name(g.source), side(g.side), g.station));
+        s.value("", "Design axial force (compression +)", "NEd", "{NEd}", &[("NEd", g.design[0], Force)], g.design[0], Force);
+        s.value("", "Design moment about 3", "MEd3", "{MEd3}", &[("MEd3", g.design[2], Moment)], g.design[2], Moment);
+        s.value("", "Design moment about 2", "MEd2", "{MEd2}", &[("MEd2", g.design[1], Moment)], g.design[1], Moment);
+    }
+    if let Some(b) = &d.beam {
+        let s = t.section("Beam reinforcement (envelope over all stations)");
+        s.value("9.2.1.1", "Required top steel (-M3)", "As,top", "{As}", &[("As", b.max_as_top, Area)], b.max_as_top, Area);
+        s.value("9.2.1.1", "Required bottom steel (+M3)", "As,bot", "{As}", &[("As", b.max_as_bottom, Area)], b.max_as_bottom, Area);
+        s.value("6.2.3", "Required shear links", "Asw/s", "{Asw/s}", &[("Asw/s", b.max_asw_s, AreaPerLength)], b.max_asw_s, AreaPerLength);
+        if let Some(r) = b.ratio {
+            s.check("6.1, 6.2", "Utilisation of the provided bars", "ratio", r, Comparison::LessOrEqual, 1.0);
+        }
+    }
+    if let Some(c) = &d.column {
+        let s = t.section("Column resistance (6.1)");
+        s.value("9.5.2", "Longitudinal steel", "As", "{n}·{Ab}", &[("n", c.bar_count as f64, Dimensionless), ("Ab", c.bar_area, Area)], c.as_total, Area);
+        s.value("6.1", "Resistance in pure compression", "NRd,0", "{NRd,0}", &[("NRd,0", c.n_rd0, Force)], c.n_rd0, Force);
+        s.check("6.1", "N-M2-M3 utilisation", "ratio", c.ratio, Comparison::LessOrEqual, 1.0);
     }
     if !d.notes.is_empty() {
         let s = t.section("Notes");

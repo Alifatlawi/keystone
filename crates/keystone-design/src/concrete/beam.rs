@@ -1159,3 +1159,261 @@ pub(crate) fn design_torsion_rect_traced(
     }
     out
 }
+
+/// Flexural check of a rectangular beam with the provided bars.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FlexureCheck {
+    /// |Mu|, N·m.
+    pub mu: f64,
+    pub d: f64,
+    pub d_prime: f64,
+    /// Provided steel on the tension and on the compression face, m².
+    pub as_tension: f64,
+    pub as_compression: f64,
+    pub capacity: FlexuralCapacity,
+    /// Mu/φMn.
+    pub ratio: f64,
+    /// The provided tension steel is below As,min of 9.6.1.2.
+    pub below_min: bool,
+}
+
+/// Flexural check of given steel: φMn by strain compatibility
+/// ([`rect_flexural_strength`]) and the ratio Mu/φMn.
+#[allow(clippy::too_many_arguments)]
+pub fn check_flexure(
+    b: f64,
+    h: f64,
+    d: f64,
+    as_t: f64,
+    d_prime: f64,
+    as_c: f64,
+    mu: f64,
+    mat: &ConcreteMaterial,
+) -> FlexureCheck {
+    check_flexure_traced(b, h, d, as_t, d_prime, as_c, mu, mat, &mut Rec::off())
+}
+
+/// [`check_flexure`] recording its steps in `tr`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_flexure_traced(
+    b: f64,
+    h: f64,
+    d: f64,
+    as_t: f64,
+    d_prime: f64,
+    as_c: f64,
+    mu: f64,
+    mat: &ConcreteMaterial,
+    tr: &mut Rec,
+) -> FlexureCheck {
+    let mu = mu.abs();
+    let cap = rect_flexural_strength(b, h, d, as_t, d_prime, as_c, mat);
+    tr.given("", "Provided tension steel", "As,prov", as_t, U::Area);
+    tr.given("", "Provided compression-face steel", "A's,prov", as_c, U::Area);
+    tr.note(|| {
+        "neutral axis from force equilibrium 0.85·f'c·b·a + A's·f's,net = As·fs with εcu = 0.003 \
+         at the compression face (22.2.1, 22.2.2)"
+            .into()
+    });
+    let c = tr.given(aci!("22.2.1"), "Neutral-axis depth (force equilibrium)", "c", cap.c, U::Length);
+    let a = tr.value(
+        aci!("22.2.2.4.1"),
+        "Stress-block depth",
+        "a",
+        "{β1}·{c}",
+        &[("β1", mat.beta1, U::Dimensionless), ("c", c, U::Length)],
+        cap.a,
+        U::Length,
+    );
+    let eps_t = tr.value(
+        aci!("22.2.1.2"),
+        "Net tensile strain in the tension steel",
+        "εt",
+        "{εcu}·({d} − {c})/{c}",
+        &[("εcu", EPS_CU, U::Dimensionless), ("d", d, U::Length), ("c", c, U::Length)],
+        cap.eps_t,
+        U::Dimensionless,
+    );
+    tr.given(aci!("20.2.2.1"), "Tension steel stress, at most fy", "fs", cap.fs, U::Stress);
+    let displaced = d_prime <= cap.a;
+    let net = if displaced {
+        tr.value(
+            aci!("22.2"),
+            "Compression steel stress less the displaced concrete",
+            "f's,net",
+            "{f's} − 0.85·{f'c}",
+            &[("f's", cap.fs_compression, U::Stress), ("f'c", mat.fc, U::Stress)],
+            cap.fs_compression - 0.85 * mat.fc,
+            U::Stress,
+        )
+    } else {
+        tr.given(aci!("20.2.2.1"), "Compression-face steel stress (outside the block)", "f's,net", cap.fs_compression, U::Stress)
+    };
+    let mn = tr.value(
+        aci!("22.2"),
+        "Nominal moment (about the tension steel)",
+        "Mn",
+        "0.85·{f'c}·{b}·{a}·({d} − {a}/2) + {A's,prov}·{f's,net}·({d} − {d'})",
+        &[
+            ("f'c", mat.fc, U::Stress),
+            ("b", b, U::Length),
+            ("a", a, U::Length),
+            ("d", d, U::Length),
+            ("A's,prov", as_c, U::Area),
+            ("f's,net", net, U::Stress),
+            ("d'", d_prime, U::Length),
+        ],
+        cap.mn,
+        U::Moment,
+    );
+    let phi = tr.given(aci!("Table 21.2.2"), "Strength reduction factor from εt", "φ", cap.phi, U::Dimensionless);
+    let phi_mn = tr.value(
+        aci!("9.5.1.1"),
+        "Design flexural strength",
+        "φMn",
+        "{φ}·{Mn}",
+        &[("φ", phi, U::Dimensionless), ("Mn", mn, U::Moment)],
+        cap.phi_mn,
+        U::Moment,
+    );
+    let ratio = tr.value(
+        aci!("9.5.1.1"),
+        "Flexural demand/capacity",
+        "Mu/φMn",
+        "{Mu}/{φMn}",
+        &[("Mu", mu, U::Moment), ("φMn", phi_mn, U::Moment)],
+        if phi_mn > 0.0 { mu / phi_mn } else { f64::INFINITY },
+        U::Dimensionless,
+    );
+    tr.check(aci!("9.5.1.1"), "Flexural strength", "Mu/φMn", ratio, Comparison::LessOrEqual, 1.0);
+    if eps_t < 0.004 {
+        tr.note(|| format!("εt = {eps_t:.4} is below 0.004: the beam does not satisfy 9.3.3.1"));
+    }
+    let as_min = ((0.25 * (mat.fc / 1.0e6).sqrt()).max(1.4) / (mat.fy / 1.0e6)) * b * d;
+    let below_min = mu > 0.0 && as_t < as_min;
+    if below_min {
+        tr.note(|| format!("the provided tension steel is below As,min = {:.0} mm² (9.6.1.2)", as_min * 1e6));
+    }
+    FlexureCheck {
+        mu,
+        d,
+        d_prime,
+        as_tension: as_t,
+        as_compression: as_c,
+        capacity: cap,
+        ratio,
+        below_min,
+    }
+}
+
+/// Shear check of a beam with the provided stirrups.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ShearCheck {
+    pub vu: f64,
+    /// Provided Av/s (all legs), m²/m.
+    pub av_s: f64,
+    /// Stirrup strength Av/s·fyt·d and its upper limit 0.66·√f'c·bw·d (22.5.1.2), N.
+    pub vs: f64,
+    pub vs_max: f64,
+    pub phi_vn: f64,
+    /// Vu/φVn.
+    pub ratio: f64,
+    /// (Av/s + 2·At/s) required over (Av/s) provided where torsion must be designed (9.5.4.3).
+    pub torsion_ratio: Option<f64>,
+    pub below_min: bool,
+}
+
+/// Shear check: φVn = φ·(Vc + min(Av/s·fyt·d, 0.66·√f'c·bw·d)) with Vc of
+/// the design `shear` (22.5.1.1, 22.5.8.5.3); with torsion, the stirrups
+/// must carry Av/s + 2·At/s of the design.
+pub(crate) fn check_shear_traced(
+    shear: &ShearDesign,
+    torsion: Option<&TorsionDesign>,
+    av_s: f64,
+    mat: &ConcreteMaterial,
+    tr: &mut Rec,
+) -> ShearCheck {
+    let (bw, d) = (shear.bw, shear.d);
+    let sqrt_fc = mat.sqrt_fc_mpa_shear() * 1.0e6;
+    let fyt = mat.fyt_shear();
+    tr.given("", "Provided stirrups (all legs)", "Av/s,prov", av_s, U::AreaPerLength);
+    let vs = tr.value(
+        aci!("22.5.8.5.3"),
+        "Strength of the provided stirrups",
+        "Vs",
+        "{Av/s,prov}·{fyt}·{d}",
+        &[("Av/s,prov", av_s, U::AreaPerLength), ("fyt", fyt, U::Stress), ("d", d, U::Length)],
+        av_s * fyt * d,
+        U::Force,
+    );
+    let vs_max = tr.value(
+        aci!("22.5.1.2"),
+        "Largest stirrup contribution",
+        "Vs,max",
+        "0.66·{√f'c}·{bw}·{d}",
+        &[("√f'c", sqrt_fc, U::Stress), ("bw", bw, U::Length), ("d", d, U::Length)],
+        0.66 * sqrt_fc * bw * d,
+        U::Force,
+    );
+    let phi_vn = tr.value(
+        aci!("22.5.1.1"),
+        "Design shear strength",
+        "φVn",
+        "{φ}·({Vc} + min({Vs}, {Vs,max}))",
+        &[
+            ("φ", PHI_SHEAR, U::Dimensionless),
+            ("Vc", shear.vc, U::Force),
+            ("Vs", vs, U::Force),
+            ("Vs,max", vs_max, U::Force),
+        ],
+        PHI_SHEAR * (shear.vc + vs.min(vs_max)),
+        U::Force,
+    );
+    let ratio = tr.value(
+        aci!("9.5.1.1"),
+        "Shear demand/capacity",
+        "Vu/φVn",
+        "{Vu}/{φVn}",
+        &[("Vu", shear.vu, U::Force), ("φVn", phi_vn, U::Force)],
+        if phi_vn > 0.0 { shear.vu / phi_vn } else { f64::INFINITY },
+        U::Dimensionless,
+    );
+    tr.check(aci!("9.5.1.1"), "Shear strength", "Vu/φVn", ratio, Comparison::LessOrEqual, 1.0);
+    let below_min = shear.min_required && av_s < shear.av_s_min;
+    if below_min {
+        tr.note(|| format!("the provided stirrups are below Av,min/s = {:.0} mm²/m (9.6.3.4)", shear.av_s_min * 1e6));
+    }
+    let torsion_ratio = torsion.filter(|t| t.required).map(|t| {
+        let need = tr.value(
+            aci!("9.5.4.3"),
+            "Stirrups needed for shear and torsion (two legs of the closed stirrup)",
+            "(Av + 2At)/s",
+            "{Av/s} + 2·{At/s}",
+            &[("Av/s", shear.av_s_strength, U::AreaPerLength), ("At/s", t.at_s, U::AreaPerLength)],
+            shear.av_s_strength + 2.0 * t.at_s,
+            U::AreaPerLength,
+        );
+        let r = tr.value(
+            aci!("9.5.4.3"),
+            "Stirrup demand/capacity for shear and torsion",
+            "ratio,T",
+            "{(Av + 2At)/s}/{Av/s,prov}",
+            &[("(Av + 2At)/s", need, U::AreaPerLength), ("Av/s,prov", av_s, U::AreaPerLength)],
+            if av_s > 0.0 { need / av_s } else { f64::INFINITY },
+            U::Dimensionless,
+        );
+        tr.check(aci!("9.5.4.3"), "Closed stirrups for shear and torsion", "ratio,T", r, Comparison::LessOrEqual, 1.0);
+        tr.note(|| "the longitudinal torsion steel Al is reported, not checked against the provided bars".into());
+        r
+    });
+    ShearCheck {
+        vu: shear.vu,
+        av_s,
+        vs,
+        vs_max,
+        phi_vn,
+        ratio,
+        torsion_ratio,
+        below_min,
+    }
+}

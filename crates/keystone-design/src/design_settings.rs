@@ -17,14 +17,16 @@ use serde::{Deserialize, Serialize};
 pub enum ConcreteCode {
     #[default]
     Aci318_19,
+    En1992_1_1,
 }
 
 impl ConcreteCode {
-    pub const ALL: [ConcreteCode; 1] = [Self::Aci318_19];
+    pub const ALL: [ConcreteCode; 2] = [Self::Aci318_19, Self::En1992_1_1];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Aci318_19 => "ACI 318-19",
+            Self::En1992_1_1 => "EN 1992-1-1",
         }
     }
 }

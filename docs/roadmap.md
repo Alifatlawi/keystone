@@ -57,14 +57,15 @@ Done:
 - [x] Design preferences, design combinations and per-member overwrites, saved in the model file.
 - [x] Auto-select section lists and iterative optimisation using the saved preferences.
 - [x] Member deflection and storey drift checks with input windows and tables.
+- [x] **EN 1992-1-1 concrete:** rectangular beams (bending with the xu/d limit, shear with a variable strut angle, torsion) and rectangular/circular columns (N–M2–M3 by strain compatibility, imperfections, nominal-curvature second order), NDPs with recommended values, traces and check sheets.
+- [x] **Concrete beams with a utilisation ratio:** a check mode for the provided bars (ACI 318-19 and EN 1992-1-1), coloured by the ratio.
 
 Still to do:
 - [ ] **Interactive redesign loop:** after optimisation, show where design sections differ from analysis sections, re-run analysis, and repeat until they match (SAP's "verify analysis vs design section").
 - [ ] **Design groups / member sets:** design a continuous member made of several frame objects as one, with unbraced lengths taken from the set.
 - [ ] **Direct Analysis Method (AISC C):** reduced stiffness (0.8 EI and τb) in the analysis, notional loads as their own load patterns.
-- [ ] **EN 1992-1-1 concrete:** beams and columns, with traces.
 - [ ] **More steel shapes:** angles, tees, double angles; AISC H2 and torsion.
-- [ ] **Concrete beams with a utilisation ratio**, not only required steel; T and L beams; sway magnification.
+- [ ] **Concrete:** T and L beams; ACI sway magnification; EN 1992-1-1 nominal-stiffness method and torsion reinforcement of columns.
 - [ ] **Concrete column interaction surface** display.
 - [ ] **Serviceability:** save inputs in the model file; drift colouring.
 - [ ] **CLI:** `keystone design` command, and `keystone check` using the full model check.

@@ -175,7 +175,8 @@ pub fn label_text(units: &UnitSystem, row: &MemberRow) -> Option<String> {
         };
     }
     match row.kind {
-        RowKind::ConcreteBeam => Some(format!("T {}  B {}", fmt_rebar(units, row.as_top?), fmt_rebar(units, row.as_bottom?))),
+        // Beams in design mode show the required steel; in check mode the ratio.
+        RowKind::ConcreteBeam if row.ratio.is_none() => Some(format!("T {}  B {}", fmt_rebar(units, row.as_top?), fmt_rebar(units, row.as_bottom?))),
         _ => row.ratio.map(|r| format!("{r:.2}")),
     }
 }
@@ -333,9 +334,9 @@ pub fn draw_legend(painter: &egui::Painter, state: &State, rect: Rect, colors: &
         lines.push((Some(Swatch::Solid(NOT_SUPPORTED)), "Not supported".into(), false));
     }
     lines.push((Some(Swatch::Solid(NOT_DESIGNED)), "Not designed".into(), false));
-    if any(&|r| r.kind == RowKind::ConcreteBeam) {
+    if any(&|r| r.kind == RowKind::ConcreteBeam && r.is_checked() && r.ratio.is_none()) {
         let (_, unit) = rebar_area(&state.units(), 0.0);
-        lines.push((None, "Concrete beams: As,req / As,max".into(), false));
+        lines.push((None, "Designed beams: As,req / As,max".into(), false));
         if state.design.display.labels {
             lines.push((None, format!("Labels: top / bottom As ({unit})"), false));
         }
@@ -409,7 +410,7 @@ pub fn tooltip_line(state: &State, id: FrameId) -> Option<String> {
     Some(match (&row.status, row.kind) {
         (CheckStatus::NotSupported(r), _) => format!("Design: not supported ({r})"),
         (CheckStatus::NoResults, _) => "Design: no results".into(),
-        (_, RowKind::ConcreteBeam) => {
+        (_, RowKind::ConcreteBeam) if row.ratio.is_none() => {
             let (_, unit) = rebar_area(&units, 0.0);
             format!(
                 "Design: As top {} / bottom {} {unit}{}",
