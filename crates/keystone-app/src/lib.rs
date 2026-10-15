@@ -3,9 +3,12 @@
 pub mod app;
 mod camera;
 mod dialogs;
+pub mod drawing;
+mod drawing_ui;
 mod edit_dialogs;
 mod issues_view;
 mod history_window;
+pub mod expr;
 pub mod layout;
 mod panels;
 mod properties;

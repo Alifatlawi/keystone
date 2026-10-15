@@ -66,13 +66,21 @@ pub struct SnapOptions {
     pub grid: bool,
     /// Frame end points and midpoints.
     pub ends_mid: bool,
-    /// Crossings of frames with each other.
+    /// Crossings of frames with each other and with grid lines.
     pub intersections: bool,
+    /// Foot of the perpendicular from the previous point onto a frame.
+    pub perpendicular: bool,
+    /// Nearest point on a frame.
+    pub on_line: bool,
+    /// Midpoints of area edges.
+    pub area_mid: bool,
+    /// Guide lines: points on them and their crossings.
+    pub guides: bool,
 }
 
 impl Default for SnapOptions {
     fn default() -> Self {
-        Self { joints: true, grid: true, ends_mid: false, intersections: false }
+        Self { joints: true, grid: true, ends_mid: true, intersections: true, perpendicular: true, on_line: false, area_mid: false, guides: true }
     }
 }
 
@@ -294,6 +302,8 @@ pub struct State {
     /// Named views of this model (View > Save view). Kept for the session of
     /// the model: cleared on New/Open and not written to the model file.
     pub saved_views: Vec<crate::views::SavedView>,
+    /// Work plane, guide lines and drawing input (not saved in the model file).
+    pub aids: crate::drawing::DrawingAids,
 }
 
 impl State {
@@ -338,6 +348,7 @@ impl State {
             visibility: Default::default(),
             clip: Default::default(),
             saved_views: Vec::new(),
+            aids: Default::default(),
         }
     }
 

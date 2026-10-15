@@ -1198,6 +1198,7 @@
       },
       "output_stations": 11,
       "auto_mesh_frames": true
-    }
+    },
+    "parameters": {}
   }
 }
