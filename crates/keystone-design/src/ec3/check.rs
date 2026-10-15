@@ -113,6 +113,8 @@ pub struct Ec3MemberCheck {
     pub section: Option<SectionDetail>,
     pub member: Option<MemberDetail>,
     pub notes: Vec<String>,
+    /// Calculation record at the governing point (for check sheets and reports).
+    pub trace: Option<crate::trace::CheckTrace>,
 }
 
 impl Ec3MemberCheck {
@@ -142,6 +144,7 @@ impl Ec3MemberCheck {
             section: None,
             member: None,
             notes: Vec::new(),
+            trace: None,
         }
     }
 

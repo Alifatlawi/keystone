@@ -129,6 +129,8 @@ pub struct ConcreteDesign {
     pub beam: Option<BeamDesign>,
     pub column: Option<ColumnDesign>,
     pub notes: Vec<String>,
+    /// Calculation record at the governing point (for check sheets and reports).
+    pub trace: Option<crate::trace::CheckTrace>,
 }
 
 impl ConcreteDesign {
@@ -154,6 +156,7 @@ impl ConcreteDesign {
             beam: None,
             column: None,
             notes: Vec::new(),
+            trace: None,
         }
     }
 

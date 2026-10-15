@@ -142,9 +142,10 @@ impl KeystoneApp {
     }
 
     fn open_path(&mut self, path: PathBuf) {
-        match keystone_io::load_model(&path) {
-            Ok(m) => {
-                self.state.replace_model(m, Some(path.clone()));
+        match keystone_io::load_document(&path) {
+            Ok(doc) => {
+                self.state.replace_model(doc.model, Some(path.clone()));
+                self.state.design.settings = doc.design;
                 self.state.status = format!("Opened {}", path.display());
             }
             Err(e) => self.state.status = format!("Could not open {}: {e}", path.display()),
@@ -181,7 +182,8 @@ impl KeystoneApp {
                 .save_file(),
         };
         let Some(path) = path else { return false };
-        match keystone_io::save_model(&path, &self.state.model) {
+        self.state.design.settings.prune(&self.state.model);
+        match keystone_io::save_document(&path, &self.state.model, &self.state.design.settings) {
             Ok(()) => {
                 self.state.status = format!("Saved {}", path.display());
                 self.state.path = Some(path);
@@ -370,6 +372,7 @@ impl eframe::App for KeystoneApp {
         }
         self.state.gpu = self.gfx.is_some();
         self.state.poll_analysis();
+        crate::design_ui::update(&mut self.state, &ctx);
         crate::widgets::set_parameters(&ctx, &self.state.model.parameters);
         self.table_editor.take_escape(&ctx);
         self.shortcuts(&ctx);
@@ -413,6 +416,7 @@ impl eframe::App for KeystoneApp {
         let active_window = format!("window {} ({})", self.windows.active + 1, self.windows.title(&self.state, self.windows.active));
         self.view_tools.show(&ctx, &mut self.state, &active_window);
         self.info.show(&ctx, &mut self.state);
+        crate::design_ui::show_windows(&ctx, &mut self.state);
         info_popup::context_menu(&ctx, self);
         crate::issues_view::show(&ctx, &mut self.state);
         self.confirm_window(&ctx);

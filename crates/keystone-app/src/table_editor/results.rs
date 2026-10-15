@@ -23,8 +23,31 @@ pub fn available(m: &Model, r: &AnalysisResults) -> Vec<ResultTable> {
             }
             ResultTable::SpectrumModes => any(&|c| r.spectrum(c).is_some()),
             ResultTable::JointTimeHistories => any(&|c| r.time_history(c).is_some()),
+            // Needs the design runs: see `available_in`.
+            ResultTable::Design => false,
         })
         .collect()
+}
+
+/// The result tables with content, including the design table when a design ran.
+pub fn available_in(state: &crate::state::State) -> Vec<ResultTable> {
+    let Some(r) = &state.results else { return Vec::new() };
+    let mut v = available(&state.model, r);
+    if crate::design_ui::table::available(state) {
+        v.push(ResultTable::Design);
+    }
+    v
+}
+
+/// The design results table.
+pub fn design(state: &crate::state::State, u: &UnitSystem) -> (Vec<String>, Vec<Row>) {
+    let (headers, rows) = crate::design_ui::table::build(state, u);
+    let rows = rows
+        .into_iter()
+        .enumerate()
+        .map(|(k, (frame, cells))| Row { key: RowKey::Result(k), obj: Some(ObjRef::Frame(frame)), cells })
+        .collect();
+    (headers, rows)
 }
 
 /// Headers and rows of a result table. `source` limits per-case tables to one
@@ -53,6 +76,7 @@ pub fn build(
         ResultTable::ModalParticipation => (tables::modal_participation(m, r), None),
         ResultTable::SpectrumModes => (tables::spectrum_modes(m, r), None),
         ResultTable::JointTimeHistories => (tables::joint_time_histories(m, r, None, u), Some(2)),
+        ResultTable::Design => (tables::Table { name: "Design", headers: Vec::new(), rows: Vec::new() }, None),
     };
     let lookup: Option<HashMap<&str, ObjRef>> = obj_col.map(|_| match t {
         ResultTable::FrameForces => m

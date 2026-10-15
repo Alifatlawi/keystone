@@ -43,6 +43,8 @@ struct CacheKey {
     has_results: bool,
     units: UnitSystem,
     source: Option<ResultSource>,
+    /// Changes when design results arrive or are cleared.
+    design_rev: u64,
 }
 
 struct Cache {
@@ -274,12 +276,18 @@ impl TableEditor {
             has_results: state.results.is_some(),
             units: state.units(),
             source,
+            design_rev: state.design.rev,
         }
     }
 
     fn rebuild(&mut self, state: &State, key: CacheKey) {
         let units = key.units;
         let (headers, kinds, rows): (Vec<String>, Vec<ColKind>, Vec<Row>) = match self.table {
+            TableId::Result(ResultTable::Design) => {
+                let (h, rows) = results::design(state, &units);
+                let kinds = vec![ColKind::Fixed; h.len()];
+                (h, kinds, rows)
+            }
             TableId::Result(rt) => match &state.results {
                 Some(r) => {
                     let (h, rows) = results::build(&state.model, r, &units, rt, key.source);
@@ -878,11 +886,7 @@ impl TableEditor {
     }
 
     fn tab_bar(&mut self, ui: &mut Ui, state: &State) {
-        let available = state
-            .results
-            .as_ref()
-            .map(|r| results::available(&state.model, r))
-            .unwrap_or_default();
+        let available = results::available_in(state);
         ui.horizontal(|ui| {
             // Right end first (close, collapse, last message); the tabs scroll in the rest.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

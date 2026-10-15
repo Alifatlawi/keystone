@@ -1467,11 +1467,15 @@ fn results_tab(ui: &mut Ui, app: &mut KeystoneApp) {
         _ => sources.first().map(|x| x.0),
     };
     let mut view = s.result_view;
+    let design_on = crate::design_ui::display_active(s);
+    let has_design = crate::design_ui::valid_runs(s).next().is_some();
+    let mut design_pick = None;
 
     heading(ui, "Show");
     let radio = |ui: &mut Ui, on: bool, enabled: bool, text: &str| ui.add_enabled(enabled, egui::RadioButton::new(on, text)).clicked();
-    if radio(ui, view == ResultView::None, true, "Undeformed model") {
+    if radio(ui, view == ResultView::None && !design_on, true, "Undeformed model") {
         view = ResultView::None;
+        design_pick = Some(false);
     }
     if let Some(src) = src {
         if radio(ui, matches!(view, ResultView::Deformed(_)), true, "Deformed shape") {
@@ -1491,6 +1495,10 @@ fn results_tab(ui: &mut Ui, app: &mut KeystoneApp) {
         if radio(ui, matches!(view, ResultView::Mode(..)), true, "Mode shapes") {
             view = ResultView::Mode(*case, 0);
         }
+    }
+    if has_design && radio(ui, design_on && view == ResultView::None, true, "Design ratios") {
+        view = ResultView::None;
+        design_pick = Some(true);
     }
 
     match &mut view {
@@ -1583,6 +1591,13 @@ fn results_tab(ui: &mut Ui, app: &mut KeystoneApp) {
         ui.add(egui::Slider::new(&mut s.display.scale, 0.05..=20.0).logarithmic(true));
     }
     s.result_view = view;
+    if let Some(on) = design_pick {
+        crate::design_ui::set_display(s, on);
+    }
+    if crate::design_ui::display_active(s) && crate::design_ui::navigator_section(ui, s) {
+        app.table_editor.open = true;
+        app.table_editor.set_table(crate::table_editor::schema::TableId::Result(crate::table_editor::schema::ResultTable::Design));
+    }
 }
 
 #[cfg(test)]

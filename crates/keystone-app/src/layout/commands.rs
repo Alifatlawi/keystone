@@ -6,6 +6,7 @@
 use super::icons::Icon;
 use super::windows::WindowArrangement;
 use crate::app::{KeystoneApp, Pending};
+use crate::design_ui::{self, DesignKind};
 use crate::state::{DisplayMode, ResultView, State, Tool, ViewPlane};
 use eframe::egui::{Context, Key, KeyboardShortcut, Modifiers};
 use keystone_core::{ResultSource, restraint};
@@ -134,10 +135,19 @@ pub enum Cmd {
     SectionLabels,
     LocalAxes,
     // Design
-    SteelCheck,
-    ConcreteDesign,
-    DesignCombos,
-    DesignPreferences,
+    SteelPreferences,
+    SteelCombos,
+    SteelStart,
+    SteelDisplay,
+    SteelClear,
+    ConcretePreferences,
+    ConcreteCombos,
+    ConcreteStart,
+    ConcreteDisplay,
+    ConcreteClear,
+    DesignTable,
+    DesignLabels,
+    CheckSheet,
     // Options
     Colours,
     // Tools
@@ -277,6 +287,15 @@ fn has_static_results(s: &State) -> bool {
 }
 fn has_modal_results(s: &State) -> bool {
     first_modal(s).is_some()
+}
+fn design_idle(s: &State) -> bool {
+    s.design.busy_with().is_none()
+}
+fn has_design(s: &State, kind: DesignKind) -> bool {
+    design_ui::valid_run(s, kind).is_some()
+}
+fn one_designed_frame(s: &State) -> bool {
+    s.selection.frames.len() == 1 && s.selection.frames.iter().all(|&f| design_ui::row_of(s, f).is_some())
 }
 fn has_shell_results(s: &State) -> bool {
     has_static_results(s) && !s.model.areas.is_empty()
@@ -577,10 +596,26 @@ pub static COMMANDS: &[Command] = &[
     c(SectionLabels, "Section names", "Show the section of each frame and area").check(|a| a.state.display.section_labels).run(|a, _| a.state.display.section_labels = !a.state.display.section_labels),
     c(LocalAxes, "Frame local axes", "Show local axis arrows on frames").check(|a| a.state.display.local_axes).run(|a, _| a.state.display.local_axes = !a.state.display.local_axes),
     // ---- Design ----
-    planned(SteelCheck, "Steel frame check"),
-    planned(ConcreteDesign, "Concrete frame design"),
-    planned(DesignCombos, "Design combinations…"),
-    planned(DesignPreferences, "Design preferences…"),
+    c(SteelPreferences, "Steel design preferences…", "Steel design code (AISC 360-16 LRFD/ASD, EN 1993-1-1 with NDPs) and default member parameters").run(|a, _| design_ui::windows::open_preferences(&mut a.state, DesignKind::Steel)),
+    c(SteelCombos, "Select steel design combinations…", "Load combinations the steel design checks").run(|a, _| design_ui::windows::open_combinations(&mut a.state, DesignKind::Steel)),
+    c(SteelStart, "Start steel design/check", "Check every steel frame (runs the analysis first when needed)").when(design_idle).run(|a, ctx| design_ui::start(&mut a.state, DesignKind::Steel, ctx)),
+    c(SteelDisplay, "Display steel design ratios", "Colour steel frames by demand/capacity ratio").when(|s| has_design(s, DesignKind::Steel)).check(|a| design_ui::display_active(&a.state) && a.state.design.display.steel).run(|a, _| design_ui::show_ratios(&mut a.state, DesignKind::Steel)),
+    c(SteelClear, "Clear steel design results", "Remove the steel design results").when(|s| s.design.steel.is_some()).run(|a, _| design_ui::clear(&mut a.state, DesignKind::Steel)),
+    c(ConcretePreferences, "Concrete design preferences…", "Concrete design code (ACI 318-19), covers, bar strengths, column layout and default member parameters").run(|a, _| design_ui::windows::open_preferences(&mut a.state, DesignKind::Concrete)),
+    c(ConcreteCombos, "Select concrete design combinations…", "Load combinations the concrete design uses").run(|a, _| design_ui::windows::open_combinations(&mut a.state, DesignKind::Concrete)),
+    c(ConcreteStart, "Start concrete design", "Design every concrete frame: required steel of beams, capacity of columns (runs the analysis first when needed)").when(design_idle).run(|a, ctx| design_ui::start(&mut a.state, DesignKind::Concrete, ctx)),
+    c(ConcreteDisplay, "Display concrete design results", "Colour concrete frames by ratio; label beams with the required steel").when(|s| has_design(s, DesignKind::Concrete)).check(|a| design_ui::display_active(&a.state) && a.state.design.display.concrete).run(|a, _| design_ui::show_ratios(&mut a.state, DesignKind::Concrete)),
+    c(ConcreteClear, "Clear concrete design results", "Remove the concrete design results").when(|s| s.design.concrete.is_some()).run(|a, _| design_ui::clear(&mut a.state, DesignKind::Concrete)),
+    c(DesignTable, "Design results table", "Ratios, governing combinations and required steel of the designed members in the table editor").when(design_ui::table::available).run(|a, _| {
+        a.table_editor.open = true;
+        a.table_editor.set_table(crate::table_editor::schema::TableId::Result(crate::table_editor::schema::ResultTable::Design));
+    }),
+    c(DesignLabels, "Design labels", "Show ratios and required steel on the members while design results are displayed").check(|a| a.state.design.display.labels).run(|a, _| a.state.design.display.labels = !a.state.design.display.labels),
+    c(CheckSheet, "Check sheet…", "Calculation record of the selected member's design check").when(one_designed_frame).run(|a, _| {
+        if let Some(&f) = a.state.selection.frames.iter().next() {
+            design_ui::sheet::open(&mut a.state, f);
+        }
+    }),
     // ---- Options ----
     c(Colours, "Colours…", "Background colour of the model windows").short("Colour options").icon(Icon::Options).run(|a, _| a.edit.colours = true),
     // ---- Tools ----

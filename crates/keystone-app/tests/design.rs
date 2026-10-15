@@ -1,0 +1,404 @@
+//! Design workflow: steel and concrete frame design after the analysis,
+//! ratio colours in the solid and wireframe views, preferences, per-member
+//! overwrites, the check sheet and the design results table.
+//!
+//! The screenshot tests need a GPU adapter, so they are ignored by default:
+//! `KEYSTONE_UI_SHOTS=/some/dir cargo test -p keystone-app --test design -- --ignored --test-threads=1`
+
+use eframe::egui;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use keystone_app::KeystoneApp;
+use keystone_app::design_ui::{self, DesignKind, RowKind};
+use keystone_app::state::{DisplayMode, ResultView, State};
+use keystone_app::table_editor::schema::{ResultTable, TableId};
+use keystone_core::*;
+use keystone_design::{CheckStatus, SteelCodeChoice};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+fn out_dir() -> PathBuf {
+    std::env::var("KEYSTONE_UI_SHOTS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-shots"))
+}
+
+fn shot(h: &mut Harness<'_, KeystoneApp>, name: &str) {
+    h.run_steps(4);
+    let img = h.render().expect("render failed");
+    img.save(out_dir().join(format!("{name}.png"))).expect("save failed");
+}
+
+fn harness(m: Model) -> Harness<'static, KeystoneApp> {
+    std::fs::create_dir_all(out_dir()).unwrap();
+    let mut h = Harness::builder()
+        .with_size([1440.0, 900.0])
+        .with_step_dt(0.05)
+        .with_accessibility_check(false)
+        .wgpu()
+        .build_eframe(|_cc| KeystoneApp::new(None));
+    h.state_mut().state_mut().replace_model(m, None);
+    h.run_steps(3);
+    h
+}
+
+/// Steel building: 3 x 2 bays, 3 storeys, light roof beams along X (some
+/// overstressed), round HSS braces (checked) and angle braces (not supported).
+fn steel_building() -> Model {
+    let mut m = templates::space_frame(3, 6.0, 2, 5.0, 3, 3.5);
+    let steel = m.materials.find("STEEL").unwrap();
+    let light = m.sections.insert(FrameSection::new(
+        "W-LIGHT",
+        steel,
+        SectionShape::ISection { depth: 0.25, flange_width: 0.125, flange_thickness: 0.009, web_thickness: 0.006 },
+    ));
+    let angle = m.sections.insert(FrameSection::new(
+        "L-100",
+        steel,
+        SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01 },
+    ));
+    let pipe = m.sections.find("PIPE").unwrap();
+    let roof: Vec<FrameId> = m
+        .frames
+        .ids()
+        .filter(|&f| {
+            let (a, b) = m.frame_endpoints(f);
+            a[2] > 10.0 && b[2] > 10.0 && (a[1] - b[1]).abs() < 1e-9
+        })
+        .collect();
+    for f in roof {
+        m.frames[f].section = light;
+    }
+    // Braces in the end bays of the Y = 0 elevation.
+    m.add_frame_between([0.0, 0.0, 0.0], [6.0, 0.0, 3.5], pipe);
+    m.add_frame_between([18.0, 0.0, 0.0], [12.0, 0.0, 3.5], pipe);
+    m.add_frame_between([0.0, 10.0, 0.0], [6.0, 10.0, 3.5], angle);
+    m
+}
+
+/// The slab building with concrete columns and beams.
+fn concrete_building() -> Model {
+    let mut m = templates::slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2);
+    let conc = m.materials.find("CONC").unwrap();
+    for (name, shape) in [("COL", SectionShape::Rectangle { depth: 0.45, width: 0.45 }), ("BEAM", SectionShape::Rectangle { depth: 0.55, width: 0.3 })] {
+        let id = m.sections.find(name).unwrap();
+        m.sections[id].material = conc;
+        m.sections[id].shape = shape;
+    }
+    m
+}
+
+/// Runs the analysis (synchronously) so the design can start at once.
+fn analyse(state: &mut State) {
+    let res = keystone_solver::analyze(&state.model).expect("analysis");
+    state.results = Some(Arc::new(res));
+    state.results_rev = keystone_app::state::next_revision();
+    state.result_view = ResultView::None;
+}
+
+/// Starts a design and steps the app until it has finished.
+fn design(h: &mut Harness<'_, KeystoneApp>, kind: DesignKind) {
+    let ctx = h.ctx.clone();
+    design_ui::start(h.state_mut().state_mut(), kind, &ctx);
+    let t0 = Instant::now();
+    while h.state().state().design.busy_with().is_some() || h.state().state().job.is_some() {
+        assert!(t0.elapsed() < Duration::from_secs(120), "design did not finish");
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+    h.run_steps(3);
+    assert!(design_ui::valid_run(h.state().state(), kind).is_some(), "{kind:?} design results");
+}
+
+fn view_3d(s: &mut State) {
+    s.camera.set_view(-58.0, 26.0);
+    s.fit_requested = true;
+}
+
+/// The beam with the largest ratio that passes, and the column with the largest ratio.
+fn governing(s: &State, kind: DesignKind) -> (FrameId, FrameId) {
+    let run = design_ui::valid_run(s, kind).unwrap();
+    let horizontal = |f: FrameId| {
+        let (a, b) = s.model.frame_endpoints(f);
+        (a[2] - b[2]).abs() < 1e-6
+    };
+    let vertical = |f: FrameId| {
+        let (a, b) = s.model.frame_endpoints(f);
+        (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6
+    };
+    let best = |pred: &dyn Fn(FrameId) -> bool| {
+        run.rows
+            .iter()
+            .filter(|r| pred(r.frame) && r.is_checked())
+            .max_by(|a, b| a.color_ratio.unwrap_or(0.0).total_cmp(&b.color_ratio.unwrap_or(0.0)))
+            .map(|r| r.frame)
+            .unwrap()
+    };
+    (best(&horizontal), best(&vertical))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Without a GPU
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn design_runs_in_the_background_and_follows_the_results() {
+    let mut s = State::new(steel_building());
+    assert!(!design_ui::display_active(&s));
+    assert!(design_ui::valid_run(&s, DesignKind::Steel).is_none());
+    // Starting without results runs the analysis first, then the design.
+    let ctx = egui::Context::default();
+    design_ui::start(&mut s, DesignKind::Steel, &ctx);
+    assert_eq!(s.design.busy_with(), Some(DesignKind::Steel));
+    let t0 = Instant::now();
+    while s.design.busy_with().is_some() {
+        assert!(t0.elapsed() < Duration::from_secs(120));
+        std::thread::sleep(Duration::from_millis(10));
+        s.poll_analysis();
+        design_ui::update(&mut s, &ctx);
+    }
+    let run = design_ui::valid_run(&s, DesignKind::Steel).expect("steel run");
+    assert_eq!(run.rows.len(), design_ui::member_count(&s.model, DesignKind::Steel));
+    let unsupported: Vec<_> = run.rows.iter().filter(|r| matches!(r.status, CheckStatus::NotSupported(_))).collect();
+    assert_eq!(unsupported.len(), 1, "the angle brace is outside the AISC scope");
+    assert!(unsupported[0].ratio.is_none() && unsupported[0].reason().is_some());
+    assert!(run.rows.iter().any(|r| r.status == CheckStatus::Overstressed), "light roof beams are overstressed");
+    assert!(run.rows.iter().filter(|r| r.status == CheckStatus::Pass).count() > 20);
+    assert!(design_ui::display_active(&s), "ratios are shown when the design finishes");
+    // Every steel frame gets a colour; the unsupported one is grey.
+    let colors = design_ui::display::current_colors(&s).unwrap();
+    assert_eq!(colors.frames.len(), run.rows.len());
+    let [r, g, b, _] = colors.frames[&unsupported[0].frame].to_le_bytes();
+    assert_eq!([r, g, b], design_ui::display::NOT_SUPPORTED);
+    // The table lists every designed member.
+    let (headers, rows) = design_ui::table::build(&s, &s.units());
+    assert_eq!(headers[0], "Frame");
+    assert_eq!(rows.len(), run.rows.len());
+    // Other result views hide the ratios; an edit clears results and the design with them.
+    s.result_view = ResultView::Deformed(ResultSource::Combo(s.model.combos.first_id().unwrap()));
+    assert!(!design_ui::display_active(&s));
+    s.result_view = ResultView::None;
+    let f = s.model.frames.first_id().unwrap();
+    s.edit("Moved", |m| m.frames[f].angle = 10.0);
+    assert!(design_ui::valid_run(&s, DesignKind::Steel).is_none());
+    assert!(!design_ui::display_active(&s) && !design_ui::table::available(&s));
+}
+
+#[test]
+fn concrete_design_reports_required_steel_and_column_ratios() {
+    let mut s = State::new(concrete_building());
+    analyse(&mut s);
+    let rev = s.results_rev;
+    let res = s.results.clone().unwrap();
+    let run = design_ui::run_design(DesignKind::Concrete, &s.model, &res, rev, &s.design.settings);
+    let beams: Vec<_> = run.rows.iter().filter(|r| r.kind == RowKind::ConcreteBeam).collect();
+    let columns: Vec<_> = run.rows.iter().filter(|r| r.kind == RowKind::ConcreteColumn).collect();
+    assert!(!beams.is_empty() && !columns.is_empty());
+    assert!(beams.iter().all(|b| b.as_top.is_some_and(|a| a > 0.0) && b.as_bottom.is_some_and(|a| a > 0.0) && b.ratio.is_none()));
+    assert!(columns.iter().all(|c| c.ratio.is_some_and(|r| r > 0.0) && c.rho.is_some()));
+    let label = design_ui::display::label_text(&s.units(), beams[0]).unwrap();
+    assert!(label.starts_with("T ") && label.contains(" B "), "{label}");
+    // A steel design of this model has nothing to check.
+    assert_eq!(design_ui::member_count(&s.model, DesignKind::Steel), 0);
+    let ctx = egui::Context::default();
+    design_ui::start(&mut s, DesignKind::Steel, &ctx);
+    assert!(s.design.busy_with().is_none() && s.status.contains("no steel frames"));
+}
+
+#[test]
+fn check_sheet_lines_use_display_units() {
+    let mut s = State::new(steel_building());
+    analyse(&mut s);
+    let res = s.results.clone().unwrap();
+    let run = design_ui::run_design(DesignKind::Steel, &s.model, &res, s.results_rev, &s.design.settings);
+    s.design.steel = Some(run);
+    let (beam, _) = governing(&s, DesignKind::Steel);
+    // The engine's detailed record, or a summary built from the check results.
+    let (trace, _detailed) = design_ui::sheet::record(&s, beam).expect("a calculation record");
+    let lines = design_ui::sheet::lines(&trace, &s.units());
+    assert!(lines.iter().any(|l| matches!(l, design_ui::sheet::Line::Heading(_))));
+    assert!(lines.iter().any(|l| matches!(l, design_ui::sheet::Line::Check { .. })));
+    assert!(lines.iter().any(|l| matches!(l, design_ui::sheet::Line::Result(r) if r.contains("kN"))), "values in display units");
+    let text = design_ui::sheet::plain_text(&trace.title, &[("Member".into(), "x".into())], &lines);
+    assert!(text.starts_with(&trace.title) && text.lines().count() > 10);
+    // Not supported members have no record but do not fail.
+    let run = design_ui::valid_run(&s, DesignKind::Steel).unwrap();
+    let angle = run.rows.iter().find(|r| matches!(r.status, CheckStatus::NotSupported(_))).unwrap().frame;
+    assert!(design_ui::sheet::record(&s, angle).is_none());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Screenshots
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn design_steel_building_aisc() {
+    let mut h = harness(steel_building());
+    {
+        let s = h.state_mut().state_mut();
+        view_3d(s);
+        s.display_mode = DisplayMode::Extruded;
+    }
+    // Start without results: the analysis runs first.
+    design(&mut h, DesignKind::Steel);
+    assert!(h.state().gpu_available(), "the solid view needs a GPU");
+    assert!(design_ui::display_active(h.state().state()));
+    shot(&mut h, "design_01_steel_aisc_solid");
+    h.state_mut().state_mut().display_mode = DisplayMode::Wireframe;
+    shot(&mut h, "design_02_steel_aisc_wire");
+    // Navigator results tab with the design entry.
+    h.get_by_label("Results tab").click();
+    h.run_steps(3);
+    h.get_by_label("Design ratios");
+    h.state_mut().state_mut().display_mode = DisplayMode::Extruded;
+    shot(&mut h, "design_03_steel_navigator");
+}
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn design_ec3_preferences_and_check() {
+    let mut h = harness(steel_building());
+    {
+        let s = h.state_mut().state_mut();
+        s.design.settings.set_steel_choice(SteelCodeChoice::En1993);
+        s.design.settings.steel.ec3.defaults.gamma_m1 = 1.1;
+        design_ui::windows::open_preferences(s, DesignKind::Steel);
+        view_3d(s);
+    }
+    h.run_steps(3);
+    h.get_by_label("γM1");
+    shot(&mut h, "design_04_ec3_preferences");
+    h.state_mut().state_mut().design.prefs = None;
+    analyse(h.state_mut().state_mut());
+    design(&mut h, DesignKind::Steel);
+    let s = h.state().state();
+    let run = design_ui::valid_run(s, DesignKind::Steel).unwrap();
+    assert_eq!(run.code, "EN 1993-1-1");
+    assert!(run.rows.iter().filter(|r| r.is_checked()).count() > 20);
+    shot(&mut h, "design_05_ec3_ratios");
+}
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn design_overwrites_in_properties_panel() {
+    let mut h = harness(steel_building());
+    analyse(h.state_mut().state_mut());
+    design(&mut h, DesignKind::Steel);
+    let (beam, _) = governing(h.state().state(), DesignKind::Steel);
+    {
+        let s = h.state_mut().state_mut();
+        view_3d(s);
+        s.selection.frames.insert(beam);
+    }
+    h.run_steps(3);
+    h.get_by_label("K33").focus();
+    h.run_steps(2);
+    h.get_by_label("K33").type_text("1.5");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    h.get_by_label("Lb / L (LTB)").focus();
+    h.run_steps(2);
+    h.get_by_label("Lb / L (LTB)").type_text("0.5");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    {
+        let s = h.state().state();
+        let p = s.design.settings.steel.overrides.get(&beam).expect("overwrite stored");
+        assert_eq!((p.k33, p.unbraced_length_ratio_ltb), (1.5, 0.5));
+        assert_eq!(s.design.settings.steel.overrides.len(), 1, "only the selected frame");
+        assert!(s.dirty, "overwrites are saved with the model");
+    }
+    shot(&mut h, "design_06_overwrites_properties");
+    // A second selected frame shows the differing values as "varies".
+    let other = h.state().state().model.frames.ids().find(|&f| f != beam && h.state().state().design.settings.steel.overrides.get(&f).is_none()).unwrap();
+    h.state_mut().state_mut().selection.frames.insert(other);
+    shot(&mut h, "design_07_overwrites_varies");
+}
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn design_check_sheets() {
+    let mut h = harness(steel_building());
+    analyse(h.state_mut().state_mut());
+    design(&mut h, DesignKind::Steel);
+    let (beam, column) = governing(h.state().state(), DesignKind::Steel);
+    {
+        let s = h.state_mut().state_mut();
+        view_3d(s);
+        s.selection.frames.insert(beam);
+        design_ui::sheet::open(s, beam);
+    }
+    h.run_steps(4);
+    h.get_by_label("Copy as text");
+    shot(&mut h, "design_08_check_sheet_beam");
+    {
+        let s = h.state_mut().state_mut();
+        s.selection.frames = [column].into();
+        design_ui::sheet::open(s, column);
+    }
+    shot(&mut h, "design_09_check_sheet_column");
+    // Another combination re-traces the member.
+    {
+        let s = h.state_mut().state_mut();
+        let first = s.model.combos.first_id().unwrap();
+        s.design.sheet.source = Some(ResultSource::Combo(first));
+    }
+    shot(&mut h, "design_10_check_sheet_other_combo");
+    // The information window's design tab.
+    {
+        let s = h.state_mut().state_mut();
+        s.design.sheet.frame = None;
+    }
+    h.run_steps(2);
+}
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn design_concrete_slab_building() {
+    let mut h = harness(concrete_building());
+    {
+        let s = h.state_mut().state_mut();
+        view_3d(s);
+        s.display_mode = DisplayMode::Extruded;
+    }
+    analyse(h.state_mut().state_mut());
+    design(&mut h, DesignKind::Concrete);
+    shot(&mut h, "design_11_concrete_solid");
+    h.state_mut().state_mut().display_mode = DisplayMode::Wireframe;
+    shot(&mut h, "design_12_concrete_wire");
+    let (beam, column) = governing(h.state().state(), DesignKind::Concrete);
+    {
+        let s = h.state_mut().state_mut();
+        s.selection.frames.insert(beam);
+        design_ui::sheet::open(s, beam);
+    }
+    shot(&mut h, "design_13_concrete_sheet_beam");
+    {
+        let s = h.state_mut().state_mut();
+        s.selection.frames = [column].into();
+        design_ui::sheet::open(s, column);
+    }
+    shot(&mut h, "design_14_concrete_sheet_column");
+}
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn design_results_table() {
+    let mut h = harness(steel_building());
+    analyse(h.state_mut().state_mut());
+    design(&mut h, DesignKind::Steel);
+    view_3d(h.state_mut().state_mut());
+    h.get_by_label("Design").click();
+    h.run_steps(2);
+    h.get_by_label("Design results table").click();
+    h.run_steps(4);
+    let (ed, s) = h.state_mut().table_editor_mut();
+    assert_eq!(ed.table(), TableId::Result(ResultTable::Design));
+    let n = design_ui::valid_run(s, DesignKind::Steel).unwrap().rows.len();
+    h.run_steps(2);
+    assert_eq!(h.state().table_editor().total_rows(), n);
+    assert_eq!(h.state().table_editor().headers()[3], "Status");
+    shot(&mut h, "design_15_results_table");
+}

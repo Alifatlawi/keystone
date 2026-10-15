@@ -1,0 +1,382 @@
+//! Design results in the model windows: frame colours by demand/capacity
+//! ratio (shared by the solid and wireframe views), the legend and the ratio
+//! or required-steel labels.
+
+use super::{DesignKind, MemberRow, RowKind, display_active, valid_run};
+use crate::render::mesh_builder::{ColorOverride, pack_rgba};
+use crate::state::State;
+use eframe::egui::{self, Color32, FontId, Mesh, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
+use keystone_core::units::LengthUnit;
+use keystone_core::{FrameId, UnitSystem};
+use keystone_design::CheckStatus;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// Colour of members outside the implemented scope.
+pub const NOT_SUPPORTED: [u8; 3] = [128, 128, 132];
+/// Colour of members the shown designs do not cover (other material, no results).
+pub const NOT_DESIGNED: [u8; 3] = [78, 84, 96];
+
+const BLUE: [f32; 3] = [45.0, 95.0, 220.0];
+const CYAN: [f32; 3] = [40.0, 190.0, 225.0];
+const GREEN: [f32; 3] = [60.0, 185.0, 85.0];
+const YELLOW: [f32; 3] = [232.0, 214.0, 48.0];
+const ORANGE_LO: [f32; 3] = [250.0, 168.0, 40.0];
+const ORANGE_HI: [f32; 3] = [240.0, 118.0, 30.0];
+const RED: [u8; 3] = [222, 38, 38];
+
+fn mix(a: [f32; 3], b: [f32; 3], t: f64) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0) as f32;
+    std::array::from_fn(|i| (a[i] + (b[i] - a[i]) * t).round() as u8)
+}
+
+/// Colour of a demand/capacity ratio: 0–0.5 cool (blue to cyan), 0.5–0.9
+/// green to yellow, 0.9–1.0 orange, above 1.0 red.
+pub fn ratio_rgb(r: f64) -> [u8; 3] {
+    if !r.is_finite() || r > 1.0 {
+        RED
+    } else if r < 0.5 {
+        mix(BLUE, CYAN, r.max(0.0) / 0.5)
+    } else if r < 0.9 {
+        mix(GREEN, YELLOW, (r - 0.5) / 0.4)
+    } else {
+        mix(ORANGE_LO, ORANGE_HI, (r - 0.9) / 0.1)
+    }
+}
+
+/// Colour of a design row.
+pub fn row_rgb(row: &MemberRow) -> [u8; 3] {
+    match (&row.status, row.color_ratio) {
+        (CheckStatus::Overstressed, r) => ratio_rgb(r.unwrap_or(f64::INFINITY).max(1.0 + 1e-9)),
+        (CheckStatus::Pass, Some(r)) => ratio_rgb(r),
+        (CheckStatus::Pass, None) => ratio_rgb(0.0),
+        (CheckStatus::NotSupported(_), _) => NOT_SUPPORTED,
+        (CheckStatus::NoResults, _) => NOT_DESIGNED,
+    }
+}
+
+pub fn rgb(c: [u8; 3]) -> Color32 {
+    Color32::from_rgb(c[0], c[1], c[2])
+}
+
+fn colors_key(state: &State) -> (u64, u64, bool, bool, bool) {
+    let d = &state.design;
+    (d.rev, state.results_rev, d.display.steel, d.display.concrete, display_active(state))
+}
+
+fn build_colors(state: &State) -> ColorOverride {
+    let mut frames = HashMap::new();
+    for kind in DesignKind::ALL {
+        if !state.design.shown(kind) {
+            continue;
+        }
+        if let Some(run) = valid_run(state, kind) {
+            for row in &run.rows {
+                let [r, g, b] = row_rgb(row);
+                frames.insert(row.frame, pack_rgba(r, g, b, 255));
+            }
+        }
+    }
+    let [r, g, b] = NOT_DESIGNED;
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        colors_key(state).hash(&mut h);
+        h.finish()
+    };
+    ColorOverride { key, frames, other: pack_rgba(r, g, b, 255) }
+}
+
+/// Keeps the cached frame colours in step with the runs and the display.
+pub(crate) fn update_colors(state: &mut State) {
+    let key = colors_key(state);
+    if state.design.colors_key == Some(key) {
+        return;
+    }
+    state.design.colors_key = Some(key);
+    state.design.colors = key.4.then(|| Arc::new(build_colors(state)));
+}
+
+/// Frame colours while design ratios are shown (`None` otherwise).
+pub fn current_colors(state: &State) -> Option<Arc<ColorOverride>> {
+    if !display_active(state) {
+        return None;
+    }
+    match (&state.design.colors, state.design.colors_key) {
+        (Some(c), Some(k)) if k == colors_key(state) => Some(c.clone()),
+        // Changed earlier in this frame: build once without caching.
+        _ => Some(Arc::new(build_colors(state))),
+    }
+}
+
+/// Wireframe colour of a frame while design ratios are shown.
+pub fn frame_color(state: &State, id: FrameId) -> Option<Color32> {
+    let colors = current_colors(state)?;
+    let c = colors.frames.get(&id).copied().unwrap_or(colors.other);
+    let [r, g, b, _] = c.to_le_bytes();
+    Some(Color32::from_rgb(r, g, b))
+}
+
+/// Reinforcement area in the customary unit of the display length unit
+/// (mm² for metric units, in² for imperial ones).
+pub fn rebar_area(units: &UnitSystem, si: f64) -> (f64, &'static str) {
+    match units.length {
+        LengthUnit::In | LengthUnit::Ft => (si / 0.0254f64.powi(2), "in²"),
+        LengthUnit::Cm => (si * 1.0e4, "cm²"),
+        _ => (si * 1.0e6, "mm²"),
+    }
+}
+
+/// Shear reinforcement Av/s in the customary unit (mm²/m, cm²/m or in²/ft).
+pub fn rebar_area_per_length(units: &UnitSystem, si: f64) -> (f64, &'static str) {
+    match units.length {
+        LengthUnit::In | LengthUnit::Ft => (si / 0.0254f64.powi(2) * 0.3048, "in²/ft"),
+        LengthUnit::Cm => (si * 1.0e4, "cm²/m"),
+        _ => (si * 1.0e6, "mm²/m"),
+    }
+}
+
+/// Short display of a reinforcement area (no unit).
+pub fn fmt_rebar(units: &UnitSystem, si: f64) -> String {
+    let (v, _) = rebar_area(units, si);
+    if v >= 100.0 {
+        format!("{v:.0}")
+    } else if v >= 10.0 {
+        format!("{v:.1}")
+    } else {
+        format!("{v:.2}")
+    }
+}
+
+/// Text of a member label: the ratio, or the required top / bottom steel of a concrete beam.
+pub fn label_text(units: &UnitSystem, row: &MemberRow) -> Option<String> {
+    if !row.is_checked() {
+        return match row.status {
+            CheckStatus::NotSupported(_) => Some("n/s".into()),
+            _ => None,
+        };
+    }
+    match row.kind {
+        RowKind::ConcreteBeam => Some(format!("T {}  B {}", fmt_rebar(units, row.as_top?), fmt_rebar(units, row.as_bottom?))),
+        _ => row.ratio.map(|r| format!("{r:.2}")),
+    }
+}
+
+/// Colours the overlay uses (from the model window palette).
+pub struct OverlayColors {
+    pub text: Color32,
+    pub background: Color32,
+    pub frame: Color32,
+}
+
+/// Ratio labels and the legend, drawn over the model window.
+pub fn draw_overlay(painter: &egui::Painter, state: &State, frames: &[(FrameId, Pos2, Pos2)], rect: Rect, colors: &OverlayColors) {
+    if !display_active(state) {
+        return;
+    }
+    let units = state.units();
+    let mut placed: Vec<Rect> = Vec::new();
+    let legend = draw_legend(painter, state, rect, colors);
+    if let Some(l) = legend {
+        placed.push(l);
+    }
+    if state.design.display.labels {
+        let font = FontId::proportional(10.5);
+        let shown: Vec<(&MemberRow, Pos2, Pos2)> = frames
+            .iter()
+            .filter_map(|(id, a, b)| {
+                let row = DesignKind::ALL.into_iter().filter(|k| state.design.shown(*k)).find_map(|k| valid_run(state, k)?.row(*id))?;
+                Some((row, *a, *b))
+            })
+            .collect();
+        // Overstressed and high ratios are placed first so they win overlaps.
+        let mut order: Vec<usize> = (0..shown.len()).collect();
+        order.sort_by(|&i, &j| shown[j].0.color_ratio.unwrap_or(-1.0).total_cmp(&shown[i].0.color_ratio.unwrap_or(-1.0)));
+        for k in order {
+            let (row, a, b) = shown[k];
+            let Some(text) = label_text(&units, row) else { continue };
+            let mid = a + (b - a) * 0.5;
+            if !rect.contains(mid) {
+                continue;
+            }
+            let galley = painter.layout_no_wrap(text, font.clone(), colors.text);
+            let size = galley.size();
+            let d = b - a;
+            // Vertical members: label beside the line; others above it.
+            let at = if d.x.abs() < d.y.abs() * 0.35 { mid + vec2(5.0, -size.y / 2.0) } else { mid + vec2(-size.x / 2.0, -size.y - 4.0) };
+            let r = Rect::from_min_size(at, size).expand(2.0);
+            if placed.iter().any(|p| p.intersects(r)) || !rect.contains_rect(r) {
+                continue;
+            }
+            placed.push(r);
+            let [cr, cg, cb] = row_rgb(row);
+            painter.rect_filled(r, 2.0, colors.background.gamma_multiply(0.78));
+            painter.rect_stroke(r, 2.0, Stroke::new(1.0, Color32::from_rgb(cr, cg, cb)), StrokeKind::Inside);
+            painter.galley(at, galley, colors.text);
+        }
+    }
+}
+
+/// One line of the legend.
+enum Swatch {
+    Solid([u8; 3]),
+    /// Gradient over a ratio range.
+    Ramp(f64, f64),
+}
+
+fn swatch(painter: &egui::Painter, r: Rect, s: &Swatch) {
+    match s {
+        Swatch::Solid(c) => {
+            painter.rect_filled(r, 1.0, rgb(*c));
+        }
+        Swatch::Ramp(lo, hi) => {
+            let mut mesh = Mesh::default();
+            let steps = 12;
+            for k in 0..=steps {
+                let f = k as f64 / steps as f64;
+                let x = r.left() + r.width() * f as f32;
+                let c = rgb(ratio_rgb(lo + (hi - lo) * f));
+                mesh.colored_vertex(pos2(x, r.top()), c);
+                mesh.colored_vertex(pos2(x, r.bottom()), c);
+                if k > 0 {
+                    let i = 2 * k as u32;
+                    mesh.add_triangle(i - 2, i - 1, i + 1);
+                    mesh.add_triangle(i - 2, i + 1, i);
+                }
+            }
+            painter.add(Shape::mesh(mesh));
+        }
+    }
+}
+
+/// The legend panel at the top right of the window; returns its rectangle.
+pub fn draw_legend(painter: &egui::Painter, state: &State, rect: Rect, colors: &OverlayColors) -> Option<Rect> {
+    let runs: Vec<_> = DesignKind::ALL.into_iter().filter(|k| state.design.shown(*k)).filter_map(|k| valid_run(state, k)).collect();
+    if runs.is_empty() {
+        return None;
+    }
+    let mut lines: Vec<(Option<Swatch>, String, bool)> = Vec::new();
+    for run in &runs {
+        let what = match run.kind {
+            DesignKind::Steel => "Steel",
+            DesignKind::Concrete => "Concrete",
+        };
+        lines.push((None, format!("{what}: {}", run.code), true));
+    }
+    lines.push((None, "Demand / capacity".into(), false));
+    lines.push((Some(Swatch::Solid(RED)), "> 1.00  overstressed".into(), false));
+    lines.push((Some(Swatch::Ramp(0.9, 1.0)), "0.90 - 1.00".into(), false));
+    lines.push((Some(Swatch::Ramp(0.5, 0.9 - 1e-9)), "0.50 - 0.90".into(), false));
+    lines.push((Some(Swatch::Ramp(0.0, 0.5 - 1e-9)), "0.00 - 0.50".into(), false));
+    let any = |f: &dyn Fn(&MemberRow) -> bool| runs.iter().any(|r| r.rows.iter().any(f));
+    if any(&|r| matches!(r.status, CheckStatus::NotSupported(_))) {
+        lines.push((Some(Swatch::Solid(NOT_SUPPORTED)), "Not supported".into(), false));
+    }
+    lines.push((Some(Swatch::Solid(NOT_DESIGNED)), "Not designed".into(), false));
+    if any(&|r| r.kind == RowKind::ConcreteBeam) {
+        let (_, unit) = rebar_area(&state.units(), 0.0);
+        lines.push((None, "Concrete beams: As,req / As,max".into(), false));
+        if state.design.display.labels {
+            lines.push((None, format!("Labels: top / bottom As ({unit})"), false));
+        }
+    }
+    for run in &runs {
+        let (pass, over, other) = run.counts();
+        let what = match run.kind {
+            DesignKind::Steel => "Steel",
+            DesignKind::Concrete => "Concrete",
+        };
+        let mut text = format!("{what}: {pass} OK, {over} over");
+        if other > 0 {
+            text.push_str(&format!(", {other} n/d"));
+        }
+        lines.push((None, text, false));
+    }
+    let font = FontId::proportional(11.0);
+    let bold = FontId::proportional(12.0);
+    let galleys: Vec<_> = lines
+        .iter()
+        .map(|(s, text, title)| (s, painter.layout_no_wrap(text.clone(), if *title { bold.clone() } else { font.clone() }, colors.text)))
+        .collect();
+    let sw = 22.0;
+    let width = galleys.iter().map(|(s, g)| g.size().x + if s.is_some() { sw + 6.0 } else { 0.0 }).fold(0.0, f32::max) + 20.0;
+    let line_h = 16.0;
+    let height = galleys.len() as f32 * line_h + 14.0;
+    let panel = Rect::from_min_size(pos2(rect.right() - 12.0 - width, rect.top() + 34.0), vec2(width, height));
+    painter.rect(panel, 4.0, colors.background.gamma_multiply(0.92), Stroke::new(1.0, colors.frame), StrokeKind::Inside);
+    let mut y = panel.top() + 8.0;
+    for (s, galley) in galleys {
+        let mut x = panel.left() + 10.0;
+        if let Some(s) = s {
+            let r = Rect::from_min_size(pos2(x, y + 3.0), vec2(sw, 10.0));
+            swatch(painter, r, s);
+            x += sw + 6.0;
+        }
+        painter.galley(pos2(x, y), galley, colors.text);
+        y += line_h;
+    }
+    Some(panel)
+}
+
+/// Caption of the model window while design ratios are shown.
+pub fn caption(state: &State) -> Option<String> {
+    if !display_active(state) {
+        return None;
+    }
+    let parts: Vec<String> = DesignKind::ALL
+        .into_iter()
+        .filter(|k| state.design.shown(*k))
+        .filter_map(|k| valid_run(state, k))
+        .map(|r| match r.kind {
+            DesignKind::Steel => format!("Steel design ratios ({})", r.code),
+            DesignKind::Concrete => format!("Concrete design ({})", r.code),
+        })
+        .collect();
+    Some(parts.join(" + "))
+}
+
+/// Tooltip line for a frame while design results exist.
+pub fn tooltip_line(state: &State, id: FrameId) -> Option<String> {
+    let (_, row) = super::row_of(state, id)?;
+    let units = state.units();
+    Some(match (&row.status, row.kind) {
+        (CheckStatus::NotSupported(r), _) => format!("Design: not supported ({r})"),
+        (CheckStatus::NoResults, _) => "Design: no results".into(),
+        (_, RowKind::ConcreteBeam) => {
+            let (_, unit) = rebar_area(&units, 0.0);
+            format!(
+                "Design: As top {} / bottom {} {unit}{}",
+                fmt_rebar(&units, row.as_top.unwrap_or(0.0)),
+                fmt_rebar(&units, row.as_bottom.unwrap_or(0.0)),
+                if row.status == CheckStatus::Overstressed { " (overstressed)" } else { "" }
+            )
+        }
+        (status, _) => format!("Design: D/C {:.3} {} ({})", row.ratio.unwrap_or(0.0), status.label(), row.governing),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ramp_bands() {
+        assert_eq!(ratio_rgb(0.0), [45, 95, 220]);
+        assert!(ratio_rgb(0.7)[1] > 150, "green-yellow");
+        let o = ratio_rgb(0.95);
+        assert!(o[0] > 230 && o[1] > 100 && o[1] < 170 && o[2] < 60, "orange {o:?}");
+        assert_eq!(ratio_rgb(1.0001), RED);
+        assert_eq!(ratio_rgb(f64::NAN), RED);
+        // Cool below 0.5: blue dominates red.
+        let c = ratio_rgb(0.3);
+        assert!(c[2] > c[0]);
+    }
+
+    #[test]
+    fn rebar_units() {
+        assert_eq!(rebar_area(&UnitSystem::KN_M_C, 1.0e-3), (1000.0, "mm²"));
+        let (v, u) = rebar_area(&UnitSystem::KIP_IN_F, 0.0254 * 0.0254);
+        assert!((v - 1.0).abs() < 1e-12 && u == "in²");
+        assert_eq!(fmt_rebar(&UnitSystem::KN_M_C, 1.2345e-3), "1235");
+    }
+}

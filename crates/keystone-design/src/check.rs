@@ -89,6 +89,8 @@ pub struct MemberCheck {
     pub classification: Option<Classification>,
     pub capacity: Option<MemberCapacity>,
     pub notes: Vec<String>,
+    /// Calculation record at the governing point (for check sheets and reports).
+    pub trace: Option<crate::trace::CheckTrace>,
 }
 
 impl MemberCheck {
@@ -116,6 +118,7 @@ impl MemberCheck {
             classification: None,
             capacity: None,
             notes: Vec::new(),
+            trace: None,
         }
     }
 
