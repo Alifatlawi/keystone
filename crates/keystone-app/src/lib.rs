@@ -5,6 +5,7 @@ mod camera;
 mod dialogs;
 mod edit_dialogs;
 pub mod layout;
+pub mod navigator;
 mod panels;
 pub mod render;
 pub mod state;

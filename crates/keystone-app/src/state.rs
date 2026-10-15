@@ -193,6 +193,26 @@ pub struct DisplayOptions {
     pub animate: bool,
     pub fill_diagrams: bool,
     pub show_values: bool,
+    /// Frames are drawn.
+    pub show_frames: bool,
+    /// Areas are drawn.
+    pub show_areas: bool,
+    /// Support symbols are drawn.
+    pub show_supports: bool,
+    /// How frames and areas are coloured.
+    pub color_mode: ColorMode,
+}
+
+/// How frames and areas are coloured in the model windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ColorMode {
+    /// One colour per frame section and per shell section.
+    #[default]
+    Section,
+    /// One colour per material.
+    Material,
+    /// Columns, beams, braces, slabs and walls.
+    ObjectType,
 }
 
 impl Default for DisplayOptions {
@@ -208,6 +228,10 @@ impl Default for DisplayOptions {
             animate: true,
             fill_diagrams: true,
             show_values: true,
+            show_frames: true,
+            show_areas: true,
+            show_supports: true,
+            color_mode: ColorMode::Section,
         }
     }
 }
@@ -262,6 +286,10 @@ pub struct State {
     pub fly_speed: f64,
     /// The selection before the last change (Select > Previous selection).
     pub previous_selection: Selection,
+    /// Objects hidden from the model windows (navigator "Hide" / "Show only these").
+    pub hidden: Selection,
+    /// Changes whenever `hidden` changes.
+    pub hidden_rev: u64,
 }
 
 impl State {
@@ -302,6 +330,8 @@ impl State {
             flying: false,
             fly_speed: 0.0,
             previous_selection: Selection::default(),
+            hidden: Selection::default(),
+            hidden_rev: next_revision(),
         }
     }
 

@@ -13,7 +13,8 @@
 
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Vec3};
-use keystone_core::{AreaId, FrameId, JointId, Model, SectionId, SectionProfile, ShellSectionId};
+use crate::state::{ColorMode, Selection};
+use keystone_core::{AreaId, FrameId, JointId, MaterialId, Model, SectionId, SectionProfile, ShellSectionId};
 use keystone_solver::FrameResult;
 use keystone_solver::element::local_axes;
 use std::collections::BTreeMap;
@@ -169,6 +170,118 @@ pub fn section_color(id: SectionId) -> u32 {
 pub fn shell_color(id: ShellSectionId) -> u32 {
     let [r, g, b] = PALETTE[(id.0 as usize + 3) % PALETTE.len()];
     pack_rgba(r, g, b, 255)
+}
+
+/// Colour of a material (shared by its frames and areas).
+pub fn material_color(id: MaterialId) -> u32 {
+    let [r, g, b] = PALETTE[(id.0 as usize + 1) % PALETTE.len()];
+    pack_rgba(r, g, b, 255)
+}
+
+/// Structural role of a frame or area, from its orientation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectType {
+    Column,
+    Beam,
+    Brace,
+    Slab,
+    Wall,
+}
+
+impl ObjectType {
+    pub const ALL: [ObjectType; 5] = [Self::Column, Self::Beam, Self::Brace, Self::Slab, Self::Wall];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Column => "Columns",
+            Self::Beam => "Beams",
+            Self::Brace => "Braces",
+            Self::Slab => "Slabs",
+            Self::Wall => "Walls",
+        }
+    }
+
+    pub fn color(self) -> u32 {
+        let [r, g, b] = match self {
+            Self::Column => [205, 125, 110],
+            Self::Beam => [110, 160, 210],
+            Self::Brace => [150, 190, 120],
+            Self::Slab => [196, 175, 120],
+            Self::Wall => [170, 140, 200],
+        };
+        pack_rgba(r, g, b, 255)
+    }
+
+    /// Vertical members are columns, members within 10 degrees of horizontal beams.
+    pub fn of_frame(a: [f64; 3], b: [f64; 3]) -> Self {
+        let d = DVec3::from_array(b) - DVec3::from_array(a);
+        let len = d.length();
+        if len <= 0.0 {
+            return Self::Beam;
+        }
+        let rise = d.z.abs() / len;
+        if rise >= 0.985 {
+            Self::Column
+        } else if rise <= 0.174 {
+            Self::Beam
+        } else {
+            Self::Brace
+        }
+    }
+
+    /// Areas facing up or down are slabs, the others walls.
+    pub fn of_area(points: &[[f64; 3]]) -> Self {
+        if points.len() < 3 {
+            return Self::Slab;
+        }
+        let p = |k: usize| DVec3::from_array(points[k]);
+        let n = if points.len() >= 4 { (p(2) - p(0)).cross(p(3) - p(1)) } else { (p(1) - p(0)).cross(p(2) - p(0)) };
+        if n.length() > 0.0 && (n.z / n.length()).abs() < 0.5 { Self::Wall } else { Self::Slab }
+    }
+}
+
+/// Colour of frame `id` in `mode` (`None` for a frame with missing data).
+pub fn frame_color(model: &Model, id: FrameId, mode: ColorMode) -> Option<u32> {
+    let f = model.frames.get(id)?;
+    Some(match mode {
+        ColorMode::Section => section_color(f.section),
+        ColorMode::Material => material_color(model.sections.get(f.section)?.material),
+        ColorMode::ObjectType => {
+            let (a, b) = (model.joints.get(f.joint_i)?.position, model.joints.get(f.joint_j)?.position);
+            ObjectType::of_frame(a, b).color()
+        }
+    })
+}
+
+/// Colour of area `id` in `mode` (`None` for an area with missing data).
+pub fn area_color(model: &Model, id: AreaId, mode: ColorMode) -> Option<u32> {
+    let a = model.areas.get(id)?;
+    Some(match mode {
+        ColorMode::Section => shell_color(a.section),
+        ColorMode::Material => material_color(model.shell_sections.get(a.section)?.material),
+        ColorMode::ObjectType => {
+            let pts = a.joints.iter().map(|&j| model.joints.get(j).map(|j| j.position)).collect::<Option<Vec<_>>>()?;
+            ObjectType::of_area(&pts).color()
+        }
+    })
+}
+
+/// Which objects the scene contains and how they are coloured.
+#[derive(Debug, Clone, Copy)]
+pub struct SceneStyle<'a> {
+    pub colors: ColorMode,
+    pub frames: bool,
+    pub areas: bool,
+    /// Objects left out of the scene.
+    pub hidden: Option<&'a Selection>,
+    /// Changes whenever anything above changes (the scene is rebuilt).
+    pub key: u64,
+}
+
+impl Default for SceneStyle<'_> {
+    fn default() -> Self {
+        Self { colors: ColorMode::Section, frames: true, areas: true, hidden: None, key: 0 }
+    }
 }
 
 // ---- prototypes -------------------------------------------------------------
@@ -485,14 +598,22 @@ pub struct SceneMeshes {
 /// Builds the instanced meshes of a model with positions relative to `origin`.
 /// Frames or areas with missing joints/sections or degenerate geometry are skipped.
 pub fn build_scene(model: &Model, origin: DVec3) -> SceneMeshes {
+    build_scene_styled(model, origin, &SceneStyle::default())
+}
+
+/// [`build_scene`] leaving out hidden objects and colouring by `style.colors`.
+pub fn build_scene_styled(model: &Model, origin: DVec3, style: &SceneStyle<'_>) -> SceneMeshes {
     let pos = |j: JointId| model.joints.get(j).map(|jt| DVec3::from_array(jt.position));
+    let hidden_frame = |id: FrameId| !style.frames || style.hidden.is_some_and(|h| h.frames.contains(&id));
+    let hidden_area = |id: AreaId| !style.areas || style.hidden.is_some_and(|h| h.areas.contains(&id));
     let mut by_section: BTreeMap<SectionId, Vec<FrameInstance>> = BTreeMap::new();
     for (id, f) in model.frames.iter() {
-        if model.sections.get(f.section).is_none() {
+        if model.sections.get(f.section).is_none() || hidden_frame(id) {
             continue;
         }
         let (Some(pi), Some(pj)) = (pos(f.joint_i), pos(f.joint_j)) else { continue };
-        if let Some(inst) = FrameInstance::new(id, pi, pj, f.angle, origin, section_color(f.section)) {
+        let color = frame_color(model, id, style.colors).unwrap_or_else(|| section_color(f.section));
+        if let Some(inst) = FrameInstance::new(id, pi, pj, f.angle, origin, color) {
             by_section.entry(f.section).or_default().push(inst);
         }
     }
@@ -514,7 +635,7 @@ pub fn build_scene(model: &Model, origin: DVec3) -> SceneMeshes {
     let mut area_instances = Vec::new();
     for (id, a) in model.areas.iter() {
         let n = a.joints.len();
-        if !(3..=4).contains(&n) {
+        if !(3..=4).contains(&n) || hidden_area(id) {
             continue;
         }
         let Some(section) = model.shell_sections.get(a.section) else { continue };
@@ -522,7 +643,7 @@ pub fn build_scene(model: &Model, origin: DVec3) -> SceneMeshes {
         let mut inst = AreaInstance {
             p: [[0.0; 3]; 4],
             thickness: section.thickness as f32,
-            color: shell_color(a.section),
+            color: area_color(model, id, style.colors).unwrap_or_else(|| shell_color(a.section)),
             object: id.0,
             joint_idx: [0; 4],
             _pad: 0,
@@ -814,5 +935,33 @@ mod tests {
         assert!(resample_deflections(&FrameResult { stations: vec![], forces: vec![], deflections: vec![] }, 1.0, 3)
             .iter()
             .all(|v| *v == [0.0; 4]));
+    }
+
+    #[test]
+    fn styled_scene_leaves_out_hidden_objects_and_recolours() {
+        let m = keystone_core::templates::slab_building(1, 6.0, 1, 5.0, 1, 3.5, 1);
+        let full = build_scene(&m, DVec3::ZERO);
+        let mut hidden = Selection::default();
+        let first = m.frames.first_id().unwrap();
+        hidden.frames.insert(first);
+        let style = SceneStyle { colors: ColorMode::ObjectType, areas: false, hidden: Some(&hidden), ..SceneStyle::default() };
+        let scene = build_scene_styled(&m, DVec3::ZERO, &style);
+        assert_eq!(scene.frame_instances.len(), full.frame_instances.len() - 1);
+        assert!(scene.area_instances.is_empty());
+        assert!(instance_frames(&scene).all(|f| f != first));
+        for (inst, f) in scene.frame_instances.iter().zip(instance_frames(&scene)) {
+            let (a, b) = m.frame_endpoints(f);
+            assert_eq!(inst.color, ObjectType::of_frame(a, b).color());
+        }
+        // Columns and beams are told apart; slabs face up.
+        assert_eq!(ObjectType::of_frame([0.0; 3], [0.0, 0.0, 3.0]), ObjectType::Column);
+        assert_eq!(ObjectType::of_frame([0.0; 3], [6.0, 0.0, 0.1]), ObjectType::Beam);
+        assert_eq!(ObjectType::of_frame([0.0; 3], [3.0, 0.0, 3.0]), ObjectType::Brace);
+        assert_eq!(ObjectType::of_area(&[[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]), ObjectType::Slab);
+        assert_eq!(ObjectType::of_area(&[[0.0; 3], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]]), ObjectType::Wall);
+        // By material: the slab and the concrete frames share a colour.
+        let slab = m.areas.first_id().unwrap();
+        let conc = m.shell_sections[m.areas[slab].section].material;
+        assert_eq!(area_color(&m, slab, ColorMode::Material), Some(material_color(conc)));
     }
 }

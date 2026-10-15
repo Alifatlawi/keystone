@@ -34,8 +34,8 @@ pub struct TileEvents {
 pub struct Viewport {
     box_start: Option<Pos2>,
     last_rect: Option<Rect>,
-    /// Picking geometry for (model revision, view plane).
-    pick: Option<((u64, ViewPlane), PickScene)>,
+    /// Picking geometry for (model revision, view plane, visibility key).
+    pick: Option<((u64, ViewPlane, u64), PickScene)>,
 }
 
 /// Picking hit-test tolerance for centre lines, in pixels.
@@ -44,7 +44,7 @@ const PICK_PIXELS: f64 = 6.0;
 impl Viewport {
     /// Picking geometry of the objects shown in the current view.
     fn pick_scene(&mut self, state: &State) -> &PickScene {
-        let key = (state.model_rev, state.view);
+        let key = (state.model_rev, state.view, visibility_key(state));
         if self.pick.as_ref().is_none_or(|(k, _)| *k != key) {
             let model = &state.model;
             let (view, tol) = (state.view, model.merge_tolerance());
@@ -52,14 +52,35 @@ impl Viewport {
             let scene = PickScene::from_model_where(model, |o| match o {
                 ObjectRef::Frame(f) => {
                     let (a, b) = model.frame_endpoints(f);
-                    inside(a) && inside(b)
+                    frame_shown(state, f) && inside(a) && inside(b)
                 }
-                ObjectRef::Area(a) => model.area_points(a).iter().all(|p| inside(*p)),
+                ObjectRef::Area(a) => area_shown(state, a) && model.area_points(a).iter().all(|p| inside(*p)),
             });
             self.pick = Some((key, scene));
         }
         &self.pick.as_ref().expect("pick scene").1
     }
+}
+
+/// Changes whenever the hidden objects, the shown classes or the colours change.
+fn visibility_key(state: &State) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let d = &state.display;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (state.hidden_rev, d.show_frames, d.show_areas, d.color_mode).hash(&mut h);
+    h.finish()
+}
+
+fn frame_shown(state: &State, id: FrameId) -> bool {
+    state.display.show_frames && !state.hidden.frames.contains(&id)
+}
+
+fn area_shown(state: &State, id: AreaId) -> bool {
+    state.display.show_areas && !state.hidden.areas.contains(&id)
+}
+
+fn joint_shown(state: &State, id: JointId) -> bool {
+    !state.hidden.joints.contains(&id)
 }
 
 /// Frame or area under the pointer ray. Solid views pick the nearest visible
@@ -152,7 +173,7 @@ const SECTION_COLORS: [Color32; 8] = [
     Color32::from_rgb(200, 190, 100),
 ];
 
-fn section_color(id: SectionId) -> Color32 {
+pub(crate) fn section_color(id: SectionId) -> Color32 {
     SECTION_COLORS[id.0 as usize % SECTION_COLORS.len()]
 }
 
@@ -165,8 +186,29 @@ const SHELL_COLORS: [Color32; 6] = [
     Color32::from_rgb(175, 130, 115),
 ];
 
-fn shell_color(id: ShellSectionId) -> Color32 {
+pub(crate) fn shell_color(id: ShellSectionId) -> Color32 {
     SHELL_COLORS[id.0 as usize % SHELL_COLORS.len()]
+}
+
+fn unpack(c: u32) -> Color32 {
+    let [r, g, b, _] = c.to_le_bytes();
+    Color32::from_rgb(r, g, b)
+}
+
+/// Wireframe colour of a frame in the current colour mode.
+fn frame_color(state: &State, id: FrameId) -> Color32 {
+    match state.display.color_mode {
+        ColorMode::Section => section_color(state.model.frames[id].section),
+        mode => render::mesh_builder::frame_color(&state.model, id, mode).map_or(Color32::GRAY, unpack),
+    }
+}
+
+/// Wireframe colour of an area in the current colour mode.
+fn area_color(state: &State, id: AreaId) -> Color32 {
+    match state.display.color_mode {
+        ColorMode::Section => shell_color(state.model.areas[id].section),
+        mode => render::mesh_builder::area_color(&state.model, id, mode).map_or(Color32::GRAY, unpack),
+    }
 }
 
 struct AreaGeom {
@@ -300,6 +342,9 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         .frames
         .iter()
         .filter_map(|(id, _)| {
+            if !frame_shown(state, id) {
+                return None;
+            }
             let (a, b) = model.frame_endpoints(id);
             if !(view.contains(&model.grid, a, tol) && view.contains(&model.grid, b, tol)) {
                 return None;
@@ -316,12 +361,13 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     let joints: Vec<(JointId, Pos2)> = model
         .joints
         .iter()
-        .filter(|(_, j)| view.contains(&model.grid, j.position, tol) && in_front(j.position))
+        .filter(|(id, j)| joint_shown(state, *id) && view.contains(&model.grid, j.position, tol) && in_front(j.position))
         .map(|(id, j)| (id, project(j.position)))
         .collect();
     let areas: Vec<AreaGeom> = model
         .areas
         .ids()
+        .filter(|&id| area_shown(state, id))
         .filter_map(|id| {
             let pts = model.area_points(id);
             (pts.len() >= 3 && pts.iter().all(|p| view.contains(&model.grid, *p, tol) && in_front(*p)))
@@ -407,6 +453,13 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                 deform_scale: solid.scale,
                 contour_range: contour_data.as_ref().map(|(_, range)| *range),
                 fade: solid.fade,
+                style: render::mesh_builder::SceneStyle {
+                    colors: state.display.color_mode,
+                    frames: state.display.show_frames,
+                    areas: state.display.show_areas,
+                    hidden: Some(&state.hidden),
+                    key: visibility_key(state),
+                },
             };
             gfx.render_window(key, &params)
         }
@@ -423,7 +476,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     draw_grid(&painter, state, rect, &pal, !solid);
     if !solid {
         for (id, sa, sb) in &clipped_frames {
-            let color = if result_view != ResultView::None { pal.faint } else { section_color(model.frames[*id].section) };
+            let color = if result_view != ResultView::None { pal.faint } else { frame_color(state, *id) };
             painter.line_segment([*sa, *sb], Stroke::new(2.0, color));
         }
     }
@@ -444,7 +497,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         let area = &model.areas[a.id];
         let selected = state.selection.areas.contains(&a.id);
         let hovered = hovered_area == Some(a.id);
-        let base = if showing_results { pal.faint } else { shell_color(area.section) };
+        let base = if showing_results { pal.faint } else { area_color(state, a.id) };
         if !contours && !solid {
             let fill = if selected {
                 pal.selected.gamma_multiply(0.35)
@@ -485,7 +538,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     for f in &frames {
         let frame = &model.frames[f.id];
         let selected = state.selection.frames.contains(&f.id);
-        let color = if showing_results { pal.faint } else { section_color(frame.section) };
+        let color = if showing_results { pal.faint } else { frame_color(state, f.id) };
         let width = if f.id == hovered_frame.unwrap_or(FrameId(0)) { 3.0 } else { 2.0 };
         if solid {
             // Drawn on the GPU.
@@ -538,13 +591,15 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             if state.display.show_joints || selected {
                 painter.circle_filled(*p, r, if selected { pal.selected } else { pal.joint });
             }
-            draw_support(&painter, *p, joint, &pal);
+            if state.display.show_supports {
+                draw_support(&painter, *p, joint, &pal);
+            }
             if state.display.joint_labels {
                 painter.text(*p + vec2(5.0, -5.0), Align2::LEFT_BOTTOM, &joint.name, FontId::proportional(11.0), pal.grid_text);
             }
         }
     } else {
-        for (id, p) in &joints {
+        for (id, p) in joints.iter().filter(|_| state.display.show_supports) {
             draw_support(&painter, *p, &model.joints[*id], &pal);
         }
     }
@@ -1177,7 +1232,7 @@ fn draw_loads(painter: &egui::Painter, state: &State, pattern: PatternId, frames
     let font = FontId::proportional(10.5);
     for l in m.joint_loads.iter().filter(|l| l.pattern == pattern) {
         let Some(j) = m.joints.get(l.joint) else { continue };
-        if !state.view.contains(&m.grid, j.position, tol) || cam.depth(rect, j.position) < cam.near_depth(rect) {
+        if !joint_shown(state, l.joint) || !state.view.contains(&m.grid, j.position, tol) || cam.depth(rect, j.position) < cam.near_depth(rect) {
             continue;
         }
         let at = cam.project(rect, j.position);
