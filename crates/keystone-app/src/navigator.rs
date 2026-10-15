@@ -19,6 +19,7 @@ use crate::dialogs::DefineItem;
 use crate::layout::icons::{Icon, IconStyle, paint_icon};
 use crate::render::mesh_builder::{self, ObjectType};
 use crate::state::*;
+use crate::views::ObjectSet;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Modifiers, Rect, RichText, Role, Sense, Stroke, Ui, Vec2,
     WidgetInfo, pos2, vec2,
@@ -503,65 +504,23 @@ fn count(s: &Selection) -> usize {
     s.joints.len() + s.frames.len() + s.areas.len()
 }
 
-/// Joints that carry frames or areas, all of which are hidden.
-fn stranded_joints(m: &Model, hidden: &Selection) -> Vec<JointId> {
-    let mut shown: HashSet<JointId> = HashSet::new();
-    let mut attached: HashSet<JointId> = HashSet::new();
-    for (id, f) in m.frames.iter() {
-        attached.extend([f.joint_i, f.joint_j]);
-        if !hidden.frames.contains(&id) {
-            shown.extend([f.joint_i, f.joint_j]);
-        }
-    }
-    for (id, a) in m.areas.iter() {
-        attached.extend(a.joints.iter().copied());
-        if !hidden.areas.contains(&id) {
-            shown.extend(a.joints.iter().copied());
-        }
-    }
-    attached.into_iter().filter(|j| !shown.contains(j)).collect()
-}
+// Hiding goes through the active window's partial view (`state.visibility`),
+// the same mask as View > Show only selection / Hide selection / Show all.
 
-/// Hides everything except `keep` (joints of kept frames and areas stay too).
+/// Shows only `keep` in the active window (and the joints of its frames and areas).
 pub fn show_only(state: &mut State, keep: &Selection) {
-    let m = &state.model;
-    let mut hidden = Selection {
-        joints: Default::default(),
-        frames: m.frames.ids().filter(|f| !keep.frames.contains(f)).collect(),
-        areas: m.areas.ids().filter(|a| !keep.areas.contains(a)).collect(),
-    };
-    hidden.joints.extend(stranded_joints(m, &hidden));
-    if keep.frames.is_empty() && keep.areas.is_empty() {
-        // Only joints were asked for: hide the other joints as well.
-        hidden.joints = m.joints.ids().filter(|j| !keep.joints.contains(j)).collect();
-    }
-    for j in &keep.joints {
-        hidden.joints.remove(j);
-    }
-    set_hidden(state, hidden);
+    let set = ObjectSet { joints: keep.joints.clone(), frames: keep.frames.clone(), areas: keep.areas.clone() };
+    state.visibility.show_only(&state.model, &set);
 }
 
-/// Hides `objects` (and joints left without a visible frame or area).
+/// Hides `objects` in the active window (and joints left without a visible frame or area).
 pub fn hide(state: &mut State, objects: &Selection) {
-    let mut hidden = state.hidden.clone();
-    hidden.joints.extend(objects.joints.iter().copied());
-    hidden.frames.extend(objects.frames.iter().copied());
-    hidden.areas.extend(objects.areas.iter().copied());
-    let stranded = stranded_joints(&state.model, &hidden);
-    hidden.joints.extend(stranded);
-    set_hidden(state, hidden);
+    state.visibility.hide_selection(&state.model, objects);
 }
 
-/// Shows every object again.
+/// Shows every object of the active window again.
 pub fn show_all(state: &mut State) {
-    set_hidden(state, Selection::default());
-}
-
-fn set_hidden(state: &mut State, hidden: Selection) {
-    if state.hidden != hidden {
-        state.hidden = hidden;
-        state.hidden_rev = next_revision();
-    }
+    state.visibility.show_all();
 }
 
 /// Points the active window's camera at `sel` with some room around it.
@@ -973,11 +932,11 @@ fn is_selected(state: &State, nav: &Navigator, item: Item) -> bool {
 }
 
 fn is_hidden(state: &State, item: Item) -> bool {
-    let (h, d) = (&state.hidden, &state.display);
+    let (v, d) = (&state.visibility, &state.display);
     match item {
-        Item::Joint(id) => h.joints.contains(&id),
-        Item::Frame(id) => !d.show_frames || h.frames.contains(&id),
-        Item::Area(id) => !d.show_areas || h.areas.contains(&id),
+        Item::Joint(id) => !v.joint_visible(id),
+        Item::Frame(id) => !d.show_frames || !v.frame_visible(id),
+        Item::Area(id) => !d.show_areas || !v.area_visible(id),
         _ => false,
     }
 }
@@ -1158,7 +1117,7 @@ fn context_menu(ui: &mut Ui, state: &State, entry: Entry, actions: &mut Vec<Acti
     ui.separator();
     item(ui, count(&objs) > 0, "Show only these", "Hide every other object in the model windows", MenuCommand::ShowOnly);
     item(ui, count(&objs) > 0, "Hide these", "Hide these objects in the model windows", MenuCommand::Hide);
-    item(ui, !state.hidden.is_empty(), "Show all", "Show every hidden object again", MenuCommand::ShowAll);
+    item(ui, !state.visibility.is_empty(), "Show all", "Show every hidden object again", MenuCommand::ShowAll);
 }
 
 fn apply(app: &mut KeystoneApp, nav: &mut Navigator, action: Action) {
@@ -1417,11 +1376,11 @@ fn display_tab(ui: &mut Ui, s: &mut State) {
     }
 
     heading(ui, "Hidden objects");
-    if s.hidden.is_empty() {
-        ui.label(RichText::new("Nothing hidden. Right-click a tree entry to hide objects or show only some.").weak());
+    if s.visibility.is_empty() {
+        ui.label(RichText::new("Nothing hidden in the active window. Right-click a tree entry to hide objects or show only some.").weak());
     } else {
-        let h = &s.hidden;
-        ui.label(format!("{} joint(s), {} frame(s), {} area(s) hidden", h.joints.len(), h.frames.len(), h.areas.len()));
+        let (j, f, a) = s.visibility.hidden_counts();
+        ui.label(format!("{j} joint(s), {f} frame(s), {a} area(s) hidden in the active window"));
         if ui.button("Show all objects").clicked() {
             show_all(s);
         }
@@ -1454,7 +1413,28 @@ fn views_tab(ui: &mut Ui, app: &mut KeystoneApp) {
     ui.label(RichText::new("Commands, display options and the drawing tools work on the active window.").weak());
 
     heading(ui, "Saved views");
-    ui.label(RichText::new("Coming soon: named views with their camera, plane and visible objects.").weak());
+    let mut restore = None;
+    for (k, v) in app.state.saved_views.iter().enumerate() {
+        let detail = v.view_plane.label(&app.state.model.grid, &app.state.units());
+        let resp = named(list_row(ui, false, &v.name, &detail, 0.0), &format!("Restore view {}", v.name), false);
+        if resp.on_hover_text("Click to show this view in the active window").clicked() {
+            restore = Some(k);
+        }
+    }
+    if let Some(k) = restore {
+        app.state.restore_view(k);
+    }
+    if app.state.saved_views.is_empty() {
+        ui.label(RichText::new("None yet. A saved view keeps the camera, plane, display options, partial view and clipping of a window.").weak());
+    }
+    ui.horizontal(|ui| {
+        if ui.button("Save current view…").on_hover_text("Save the active window's view under a name").clicked() {
+            app.view_tools.open_save(&app.state);
+        }
+        if ui.add_enabled(!app.state.saved_views.is_empty(), egui::Button::new("Manage…")).on_hover_text("Rename or delete saved views").clicked() {
+            app.view_tools.manager_open = true;
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1672,7 +1652,7 @@ mod tests {
 
     #[test]
     fn large_classes_build_quickly() {
-        let m = templates::slab_building(8, 6.0, 8, 5.0, 6, 3.5, 2);
+        let m = templates::slab_building(10, 6.0, 10, 5.0, 8, 3.5, 2);
         assert!(m.frames.len() > 2000 && m.areas.len() > 1000 && m.joints.len() > 1500, "{} {} {}", m.frames.len(), m.areas.len(), m.joints.len());
         let t = std::time::Instant::now();
         let rows = build_tree(&m, &open_all(&m), "");
@@ -1702,21 +1682,23 @@ mod tests {
         let mut s = State::new(slab());
         let sec = s.model.frames.values().next().unwrap().section;
         let keep = objects(&s.model, Entry::Node(Node::FramesOf(sec)));
-        let rev = s.hidden_rev;
+        let rev = s.visibility.rev();
         show_only(&mut s, &keep);
-        assert_ne!(s.hidden_rev, rev);
-        assert_eq!(s.hidden.frames.len(), s.model.frames.len() - keep.frames.len());
-        assert_eq!(s.hidden.areas.len(), s.model.areas.len());
+        assert_ne!(s.visibility.rev(), rev);
+        let (_, nf, na) = s.visibility.hidden_counts();
+        assert_eq!(nf, s.model.frames.len() - keep.frames.len());
+        assert_eq!(na, s.model.areas.len());
         // Joints of the kept frames stay visible.
         for &f in &keep.frames {
-            assert!(!s.hidden.joints.contains(&s.model.frames[f].joint_i));
+            assert!(s.visibility.joint_visible(s.model.frames[f].joint_i));
         }
         show_all(&mut s);
-        assert!(s.hidden.is_empty());
+        assert!(s.visibility.is_empty());
         let areas = objects(&s.model, Entry::Node(Node::Class(Class::Areas)));
         hide(&mut s, &areas);
-        assert_eq!(s.hidden.areas.len(), s.model.areas.len());
-        assert!(s.hidden.frames.is_empty());
+        let (_, nf, na) = s.visibility.hidden_counts();
+        assert_eq!(na, s.model.areas.len());
+        assert_eq!(nf, 0);
     }
 
     #[test]

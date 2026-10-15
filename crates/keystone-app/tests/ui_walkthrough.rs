@@ -252,6 +252,9 @@ fn ui_shells() {
         s.selection.areas.insert(last);
     }
     h.run_steps(2);
+    // The assign forms live under the collapsed "Assign tools" header below the properties.
+    h.get_by_label("Assign tools").click();
+    h.run_steps(2);
     h.get_by_label("Divide").click();
     h.run_steps(2);
     h.get_by_label("Divide 1 quadrilateral area(s)").click();

@@ -45,3 +45,8 @@ Status: approved for implementation (phase after shells). Original artwork and w
 
 ## Risks
 sRGB view/MSAA support (probe, fall back to gamma-in-shader, MSAA 1); GL/low limits → wireframe; adapter pixel differences in tests (compare with tolerance); overlay alignment (pixel-aligned rects, Nearest filter); points behind the eye in fly mode (`project_checked`); whole-model clone per edit will not scale to 100k (needs command-based undo later).
+
+## View management (phase 6): saved views, clipping, partial views
+- Per window, checked out into `State` like the view plane and camera: `state.visibility` (hidden joint/frame/area id sets with a revision key) and `state.clip` (three axis-aligned planes keeping `p[axis] <= v` or `>= v`, plus a section box). Logic and tests in `keystone-app/src/views.rs`; windows in `views_ui.rs`.
+- GPU: hidden objects get flag bit 1 in the shared instance-flag buffer (re-uploaded per window, with a submit before the write when windows differ); clip planes and box are uniforms, fragments outside are discarded and back faces seen through a cut are shaded flat as a section cap. Overlays, labels, loads, reactions and joints use `ViewFilter`; wireframe centre lines and area outlines are clipped exactly (Liang-Barsky / Sutherland-Hodgman). Picking scenes omit hidden objects and objects wholly outside the region, and pick rays start where they enter the region.
+- Saved views (`state.saved_views: Vec<SavedView>`): view plane, camera, display mode and options, visibility, clipping and result view; restored into the active window. They last for the session of the model (cleared on New/Open) and are not written to the model file.

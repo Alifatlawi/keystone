@@ -2,11 +2,12 @@
 
 use crate::dialogs::Dialogs;
 use crate::edit_dialogs::EditDialogs;
+use crate::history_window::HistoryWindow;
 use crate::layout::commands::shortcut_commands;
 use crate::layout::info_popup::{self, InfoPopup};
 use crate::layout::windows::Windows;
 use crate::layout::{menus, status_bar, toolbars};
-use crate::panels::{self, Inspector};
+use crate::panels::Inspector;
 use crate::render::{Gfx, GfxStats};
 use crate::state::*;
 use crate::tables_view::TablesView;
@@ -30,6 +31,8 @@ pub struct KeystoneApp {
     pub(crate) info: InfoPopup,
     pub(crate) navigator: crate::navigator::Navigator,
     /// The navigator panel on the left (View > Navigator).
+    pub(crate) history: HistoryWindow,
+    pub(crate) view_tools: crate::views_ui::ViewTools,
     pub(crate) show_explorer: bool,
     pub(crate) show_inspector: bool,
     pending: Option<Pending>,
@@ -55,6 +58,8 @@ impl KeystoneApp {
             tables: TablesView::default(),
             info: InfoPopup::default(),
             navigator: crate::navigator::Navigator::default(),
+            history: HistoryWindow::default(),
+            view_tools: Default::default(),
             show_explorer: true,
             show_inspector: true,
             pending: None,
@@ -173,16 +178,6 @@ impl KeystoneApp {
                 false
             }
         }
-    }
-
-    pub(crate) fn check_model(&mut self) {
-        let issues = self.state.model.validate();
-        self.state.messages = if issues.is_empty() {
-            vec!["No problems found.".into()]
-        } else {
-            issues.iter().map(|i| format!("{:?}: {}", i.severity, i.message)).collect()
-        };
-        self.state.show_messages = true;
     }
 
     pub(crate) fn model_statistics(&mut self) {
@@ -376,7 +371,7 @@ impl eframe::App for KeystoneApp {
             egui::Panel::left("navigator").default_size(240.0).min_size(200.0).show(ui, |ui| crate::navigator::show(ui, self));
         }
         if self.show_inspector {
-            egui::Panel::right("inspector").default_size(310.0).show(ui, |ui| panels::inspector(ui, &mut self.state, &mut self.inspector));
+            egui::Panel::right("inspector").default_size(310.0).show(ui, |ui| crate::properties::panel(ui, &mut self.state, &mut self.inspector));
         }
         let mut request = None;
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
@@ -391,8 +386,12 @@ impl eframe::App for KeystoneApp {
         }
         self.edit.show(&ctx, &mut self.state);
         self.tables.show(&ctx, &mut self.state);
+        self.history.show(&ctx, &mut self.state);
+        let active_window = format!("window {} ({})", self.windows.active + 1, self.windows.title(&self.state, self.windows.active));
+        self.view_tools.show(&ctx, &mut self.state, &active_window);
         self.info.show(&ctx, &mut self.state);
         info_popup::context_menu(&ctx, self);
+        crate::issues_view::show(&ctx, &mut self.state);
         self.confirm_window(&ctx);
 
         if let Some(gfx) = &mut self.gfx {

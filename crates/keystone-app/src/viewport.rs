@@ -3,6 +3,7 @@
 use crate::render::picking::{ObjectRef, PickMode, PickScene};
 use crate::render::{self, Gfx, GridLine, SceneResults, ViewColors, ViewParams};
 use crate::state::*;
+use crate::views::{ClipState, ViewFilter};
 use eframe::egui::{self, Align2, Color32, FontId, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use keystone_core::*;
 use keystone_io::tables::fmt_num;
@@ -30,21 +31,27 @@ pub struct TileEvents {
     pub hovered: bool,
 }
 
+/// What the picking geometry was built for: model revision, view plane, and the
+/// visibility and clipping keys of the window.
+type PickKey = (u64, ViewPlane, (u64, u64), u64);
+
 #[derive(Default)]
 pub struct Viewport {
     box_start: Option<Pos2>,
     last_rect: Option<Rect>,
-    /// Picking geometry for (model revision, view plane, visibility key).
-    pick: Option<((u64, ViewPlane, u64), PickScene)>,
+    /// Picking geometry for (model revision, view plane, visibility and clipping).
+    pick: Option<(PickKey, PickScene)>,
 }
 
 /// Picking hit-test tolerance for centre lines, in pixels.
 const PICK_PIXELS: f64 = 6.0;
 
 impl Viewport {
-    /// Picking geometry of the objects shown in the current view.
+    /// Picking geometry of the objects shown in the current view (hidden objects
+    /// and objects wholly outside the clip region are left out).
     fn pick_scene(&mut self, state: &State) -> &PickScene {
-        let key = (state.model_rev, state.view, visibility_key(state));
+        let filter = ViewFilter::of(state);
+        let key = (state.model_rev, state.view, filter.key(), scene_style(state).key());
         if self.pick.as_ref().is_none_or(|(k, _)| *k != key) {
             let model = &state.model;
             let (view, tol) = (state.view, model.merge_tolerance());
@@ -52,9 +59,12 @@ impl Viewport {
             let scene = PickScene::from_model_where(model, |o| match o {
                 ObjectRef::Frame(f) => {
                     let (a, b) = model.frame_endpoints(f);
-                    frame_shown(state, f) && inside(a) && inside(b)
+                    state.display.show_frames && inside(a) && inside(b) && filter.frame(f, a, b)
                 }
-                ObjectRef::Area(a) => area_shown(state, a) && model.area_points(a).iter().all(|p| inside(*p)),
+                ObjectRef::Area(a) => {
+                    let pts = model.area_points(a);
+                    state.display.show_areas && pts.iter().all(|p| inside(*p)) && filter.area(a, &pts)
+                }
             });
             self.pick = Some((key, scene));
         }
@@ -62,38 +72,27 @@ impl Viewport {
     }
 }
 
-/// Changes whenever the hidden objects, the shown classes or the colours change.
-fn visibility_key(state: &State) -> u64 {
-    use std::hash::{Hash, Hasher};
+/// The classes shown and the colour mode (Display options), for the GPU scene.
+fn scene_style(state: &State) -> render::mesh_builder::SceneStyle {
     let d = &state.display;
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    (state.hidden_rev, d.show_frames, d.show_areas, d.color_mode).hash(&mut h);
-    h.finish()
-}
-
-fn frame_shown(state: &State, id: FrameId) -> bool {
-    state.display.show_frames && !state.hidden.frames.contains(&id)
-}
-
-fn area_shown(state: &State, id: AreaId) -> bool {
-    state.display.show_areas && !state.hidden.areas.contains(&id)
-}
-
-fn joint_shown(state: &State, id: JointId) -> bool {
-    !state.hidden.joints.contains(&id)
+    render::mesh_builder::SceneStyle { colors: d.color_mode, frames: d.show_frames, areas: d.show_areas }
 }
 
 /// Frame or area under the pointer ray. Solid views pick the nearest visible
 /// solid (falling back to a centre-line tolerance for thin members); wireframe
-/// views prefer frames within the pixel tolerance, then areas.
-fn pick_object(pick: &PickScene, ray: &crate::camera::Ray, scale: f64, solid: bool) -> Option<ObjectRef> {
+/// views prefer frames within the pixel tolerance, then areas. With clipping
+/// the ray starts where it enters the clip region and hits beyond it are ignored.
+fn pick_object(pick: &PickScene, ray: &crate::camera::Ray, scale: f64, solid: bool, clip: &ClipState) -> Option<ObjectRef> {
     let radius = PICK_PIXELS / scale.max(1e-9);
+    let (ray, reach) = clip.clip_ray(ray)?;
+    let ray = &ray;
+    let within = |h: Option<(ObjectRef, f64)>| h.filter(|h| h.1 <= reach + radius);
     let is_frame = |o: ObjectRef| matches!(o, ObjectRef::Frame(_));
     let is_area = |o: ObjectRef| matches!(o, ObjectRef::Area(_));
     let hit = if solid {
-        pick.ray_pick(ray, PickMode::Solid).or_else(|| pick.ray_pick_where(ray, PickMode::Wire { radius }, is_frame))
+        within(pick.ray_pick(ray, PickMode::Solid)).or_else(|| within(pick.ray_pick_where(ray, PickMode::Wire { radius }, is_frame)))
     } else {
-        pick.ray_pick_where(ray, PickMode::Wire { radius }, is_frame).or_else(|| pick.ray_pick_where(ray, PickMode::Wire { radius }, is_area))
+        within(pick.ray_pick_where(ray, PickMode::Wire { radius }, is_frame)).or_else(|| within(pick.ray_pick_where(ray, PickMode::Wire { radius }, is_area)))
     };
     hit.map(|h| h.0)
 }
@@ -333,6 +332,9 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     let in_front = |p: [f64; 3]| cam.depth(rect, p) >= cam.near_depth(rect);
     let model = &state.model;
     let view = state.view;
+    // Partial view and clipping of this window (also applied by the GPU view).
+    let filter = ViewFilter::of(state);
+    let clip = state.clip;
 
     // ---- visible geometry -------------------------------------------------------------
     // Frames wholly in front of the eye get overlays; the others are only drawn
@@ -342,16 +344,17 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         .frames
         .iter()
         .filter_map(|(id, _)| {
-            if !frame_shown(state, id) {
+            if !state.display.show_frames {
                 return None;
             }
             let (a, b) = model.frame_endpoints(id);
-            if !(view.contains(&model.grid, a, tol) && view.contains(&model.grid, b, tol)) {
+            if !(view.contains(&model.grid, a, tol) && view.contains(&model.grid, b, tol)) || !filter.frame(id, a, b) {
                 return None;
             }
             if in_front(a) && in_front(b) {
                 return Some(FrameGeom { id, a, b, sa: project(a), sb: project(b) });
             }
+            let (a, b) = clip.clip_segment(a, b).unwrap_or((a, b));
             if let Some((sa, sb)) = cam.project_segment(rect, a, b) {
                 clipped_frames.push((id, sa, sb));
             }
@@ -361,16 +364,16 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     let joints: Vec<(JointId, Pos2)> = model
         .joints
         .iter()
-        .filter(|(id, j)| joint_shown(state, *id) && view.contains(&model.grid, j.position, tol) && in_front(j.position))
+        .filter(|(id, j)| view.contains(&model.grid, j.position, tol) && in_front(j.position) && filter.joint(*id, j.position))
         .map(|(id, j)| (id, project(j.position)))
         .collect();
     let areas: Vec<AreaGeom> = model
         .areas
         .ids()
-        .filter(|&id| area_shown(state, id))
+        .filter(|_| state.display.show_areas)
         .filter_map(|id| {
             let pts = model.area_points(id);
-            (pts.len() >= 3 && pts.iter().all(|p| view.contains(&model.grid, *p, tol) && in_front(*p)))
+            (pts.len() >= 3 && pts.iter().all(|p| view.contains(&model.grid, *p, tol) && in_front(*p)) && filter.area(id, &pts))
                 .then(|| AreaGeom { id, screen: pts.iter().map(|p| project(*p)).collect(), pts })
         })
         .collect();
@@ -386,7 +389,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             .map(|(id, _)| id)
     });
     let hovered_object = match (hovered_joint, hover) {
-        (None, Some(h)) => pick_object(vp.pick_scene(state), &cam.ray(rect, h), cam.scale, want_solid),
+        (None, Some(h)) => pick_object(vp.pick_scene(state), &cam.ray(rect, h), cam.scale, want_solid, &clip),
         _ => None,
     };
     let hovered_frame = match hovered_object {
@@ -453,13 +456,9 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                 deform_scale: solid.scale,
                 contour_range: contour_data.as_ref().map(|(_, range)| *range),
                 fade: solid.fade,
-                style: render::mesh_builder::SceneStyle {
-                    colors: state.display.color_mode,
-                    frames: state.display.show_frames,
-                    areas: state.display.show_areas,
-                    hidden: Some(&state.hidden),
-                    key: visibility_key(state),
-                },
+                style: scene_style(state),
+                visibility: &state.visibility,
+                clip,
             };
             gfx.render_window(key, &params)
         }
@@ -498,16 +497,21 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         let selected = state.selection.areas.contains(&a.id);
         let hovered = hovered_area == Some(a.id);
         let base = if showing_results { pal.faint } else { area_color(state, a.id) };
+        // The part inside the clip region (the whole area without clipping).
+        let shown: Vec<Pos2> = if clip.is_active() && !solid { clip.clip_polygon(&a.pts).into_iter().map(project).collect() } else { a.screen.clone() };
+        if shown.len() < 3 {
+            continue;
+        }
         if !contours && !solid {
             let fill = if selected {
                 pal.selected.gamma_multiply(0.35)
             } else {
                 base.gamma_multiply(if hovered { 0.45 } else if showing_results { 0.18 } else { 0.28 })
             };
-            fill_polygon(&painter, &a.screen, fill);
+            fill_polygon(&painter, &shown, fill);
         }
-        let mut outline = a.screen.clone();
-        outline.push(a.screen[0]);
+        let mut outline = shown.clone();
+        outline.push(shown[0]);
         if solid {
             // Drawn on the GPU.
         } else if selected {
@@ -540,12 +544,17 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         let selected = state.selection.frames.contains(&f.id);
         let color = if showing_results { pal.faint } else { frame_color(state, f.id) };
         let width = if f.id == hovered_frame.unwrap_or(FrameId(0)) { 3.0 } else { 2.0 };
+        // The part of the centre line inside the clip region.
+        let (la, lb) = match clip.clip_segment(f.a, f.b) {
+            Some((a, b)) if clip.is_active() => (project(a), project(b)),
+            _ => (f.sa, f.sb),
+        };
         if solid {
             // Drawn on the GPU.
         } else if selected {
-            painter.add(Shape::dashed_line(&[f.sa, f.sb], Stroke::new(3.0, pal.selected), 8.0, 4.0));
+            painter.add(Shape::dashed_line(&[la, lb], Stroke::new(3.0, pal.selected), 8.0, 4.0));
         } else {
-            painter.line_segment([f.sa, f.sb], Stroke::new(width, color));
+            painter.line_segment([la, lb], Stroke::new(width, color));
         }
         if frame.releases.any() && !showing_results {
             let dir = (f.sb - f.sa).normalized();
@@ -646,6 +655,10 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                 }
             }
         }
+    }
+
+    if clip.is_active() {
+        draw_clip_outlines(&painter, state, rect);
     }
 
     // ---- interaction --------------------------------------------------------------------
@@ -1232,7 +1245,7 @@ fn draw_loads(painter: &egui::Painter, state: &State, pattern: PatternId, frames
     let font = FontId::proportional(10.5);
     for l in m.joint_loads.iter().filter(|l| l.pattern == pattern) {
         let Some(j) = m.joints.get(l.joint) else { continue };
-        if !joint_shown(state, l.joint) || !state.view.contains(&m.grid, j.position, tol) || cam.depth(rect, j.position) < cam.near_depth(rect) {
+        if !state.view.contains(&m.grid, j.position, tol) || cam.depth(rect, j.position) < cam.near_depth(rect) || !ViewFilter::of(state).joint(l.joint, j.position) {
             continue;
         }
         let at = cam.project(rect, j.position);
@@ -1366,7 +1379,7 @@ fn draw_deformed(painter: &egui::Painter, state: &State, frames: &[FrameGeom], a
     let tol = state.model.merge_tolerance();
     for (id, d) in &r.displacements {
         let j = &state.model.joints[*id];
-        if state.view.contains(&state.model.grid, j.position, tol) && state.display.show_joints {
+        if state.view.contains(&state.model.grid, j.position, tol) && state.display.show_joints && ViewFilter::of(state).joint(*id, j.position) {
             if let Some(p) = cam.project_checked(rect, add(j.position, [d[0], d[1], d[2]], scale)) {
                 painter.circle_filled(p, 2.0, stroke.color);
             }
@@ -1481,7 +1494,7 @@ fn draw_reactions(painter: &egui::Painter, state: &State, r: &StaticResult, cam:
     let mut placed = Vec::new();
     for (id, v) in &r.reactions {
         let j = &state.model.joints[*id];
-        if !state.view.contains(&state.model.grid, j.position, tol) || cam.depth(rect, j.position) < cam.near_depth(rect) {
+        if !state.view.contains(&state.model.grid, j.position, tol) || cam.depth(rect, j.position) < cam.near_depth(rect) || !ViewFilter::of(state).joint(*id, j.position) {
             continue;
         }
         let at = cam.project(rect, j.position);
@@ -1699,6 +1712,55 @@ fn caption(state: &State) -> Option<String> {
         s.push_str(&extra);
     }
     (!s.is_empty()).then_some(s)
+}
+
+// ---- clipping overlay ------------------------------------------------------------------
+
+/// Colour of the clip plane and section box outlines.
+const CLIP_COLOR: Color32 = Color32::from_rgb(70, 200, 235);
+
+/// Outlines of the active clip planes (rectangles over the model extents) and
+/// of the section box, dashed.
+fn draw_clip_outlines(painter: &egui::Painter, state: &State, rect: Rect) {
+    let cam = &state.camera;
+    let clip = &state.clip;
+    let (mut lo, mut hi) = state.model.bounds();
+    if !lo.iter().chain(&hi).all(|v| v.is_finite()) {
+        (lo, hi) = ([0.0; 3], [1.0; 3]);
+    }
+    let pad = 0.04 * keystone_core::distance(lo, hi).max(1.0);
+    let stroke = Stroke::new(1.5, CLIP_COLOR);
+    let dashed = |a: [f64; 3], b: [f64; 3]| {
+        if let Some((sa, sb)) = cam.project_segment(rect, a, b) {
+            painter.add(Shape::dashed_line(&[sa, sb], stroke, 7.0, 4.0));
+        }
+    };
+    for p in clip.planes.iter().filter(|p| p.enabled) {
+        let axis = p.axis.min(2);
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        let corner = |su: f64, sv: f64| {
+            let mut c = [0.0; 3];
+            c[axis] = p.value;
+            c[u] = su;
+            c[v] = sv;
+            c
+        };
+        let (u0, u1, v0, v1) = (lo[u] - pad, hi[u] + pad, lo[v] - pad, hi[v] + pad);
+        let c = [corner(u0, v0), corner(u1, v0), corner(u1, v1), corner(u0, v1)];
+        for k in 0..4 {
+            dashed(c[k], c[(k + 1) % 4]);
+        }
+        if let Some(at) = cam.project_checked(rect, c[2]) {
+            let side = if p.keep_above { ">" } else { "<" };
+            let value = fmt_num(state.units().to_display(Quantity::Length, p.value));
+            painter.text(at + vec2(4.0, -4.0), Align2::LEFT_BOTTOM, format!("{} {side} {value}", ["X", "Y", "Z"][axis]), FontId::proportional(11.0), CLIP_COLOR);
+        }
+    }
+    if clip.section_box.enabled {
+        for (a, b) in clip.section_box.edges() {
+            dashed(a, b);
+        }
+    }
 }
 
 fn draw_axes_triad(painter: &egui::Painter, rect: Rect, cam: &crate::camera::Camera) {

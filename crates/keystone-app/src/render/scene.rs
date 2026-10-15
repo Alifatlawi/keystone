@@ -8,6 +8,7 @@
 use super::mesh_builder::{self, FRAME_SEGMENTS, Prototype, SceneMeshes, SceneStyle};
 use super::picking::ObjectRef;
 use crate::state::Selection;
+use crate::views::Visibility;
 use eframe::egui_wgpu::wgpu;
 use eframe::egui_wgpu::wgpu::util::DeviceExt;
 use glam::DVec3;
@@ -72,7 +73,8 @@ pub struct GpuScene {
     area_ids: Vec<AreaId>,
     joints: Vec<JointId>,
     flags: wgpu::Buffer,
-    flags_key: Option<u64>,
+    /// Key of the uploaded flags (selection and the visibility of the window last drawn).
+    flags_key: std::cell::Cell<Option<u64>>,
     deflections: wgpu::Buffer,
     joint_disp: wgpu::Buffer,
     area_values: wgpu::Buffer,
@@ -100,16 +102,23 @@ pub fn selection_key(sel: &Selection) -> u64 {
     h.finish()
 }
 
-/// Per-instance flags (bit 0 = selected): frames first, then areas.
-pub fn selection_flags(frames: &[FrameId], areas: &[AreaId], sel: &Selection) -> Vec<u32> {
-    let mut out: Vec<u32> = frames.iter().map(|f| sel.frames.contains(f) as u32).collect();
-    out.extend(areas.iter().map(|a| sel.areas.contains(a) as u32));
+/// Key of the instance flags: the selection and the window's visibility mask.
+pub fn flags_key(sel: &Selection, vis: &Visibility) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (selection_key(sel), vis.rev()).hash(&mut h);
+    h.finish()
+}
+
+/// Per-instance flags (bit 0 = selected, bit 1 = hidden): frames first, then areas.
+pub fn selection_flags(frames: &[FrameId], areas: &[AreaId], sel: &Selection, vis: &Visibility) -> Vec<u32> {
+    let mut out: Vec<u32> = frames.iter().map(|f| sel.frames.contains(f) as u32 | (!vis.frame_visible(*f) as u32) << 1).collect();
+    out.extend(areas.iter().map(|a| sel.areas.contains(a) as u32 | (!vis.area_visible(*a) as u32) << 1));
     out
 }
 
 impl GpuScene {
     #[allow(clippy::too_many_arguments)]
-    pub fn build(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, ramp: &wgpu::TextureView, sampler: &wgpu::Sampler, model: &Model, model_rev: u64, origin: DVec3, style: &SceneStyle<'_>) -> Self {
+    pub fn build(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, ramp: &wgpu::TextureView, sampler: &wgpu::Sampler, model: &Model, model_rev: u64, origin: DVec3, style: &SceneStyle) -> Self {
         let t0 = Instant::now();
         let meshes: SceneMeshes = mesh_builder::build_scene_styled(model, origin, style);
         let build_ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -144,7 +153,7 @@ impl GpuScene {
         Self {
             model_rev,
             origin,
-            style_key: style.key,
+            style_key: style.key(),
             batches,
             frame_instances,
             n_frames,
@@ -156,7 +165,7 @@ impl GpuScene {
             area_ids: mesh_builder::instance_areas(&meshes).collect(),
             joints: meshes.joints,
             flags,
-            flags_key: None,
+            flags_key: std::cell::Cell::new(None),
             deflections,
             joint_disp,
             area_values,
@@ -167,14 +176,19 @@ impl GpuScene {
         }
     }
 
-    /// Uploads the selection flags if the selection changed. Returns true when it did.
-    pub fn update_selection(&mut self, queue: &wgpu::Queue, sel: &Selection) -> bool {
-        let key = selection_key(sel);
-        if self.flags_key == Some(key) {
+    /// True when the flags for `key` (see [`flags_key`]) are uploaded.
+    pub fn flags_current(&self, key: u64) -> bool {
+        self.flags_key.get() == Some(key)
+    }
+
+    /// Uploads the selection and visibility flags if their key changed. Returns true when it did.
+    pub fn update_flags(&self, queue: &wgpu::Queue, sel: &Selection, vis: &Visibility) -> bool {
+        let key = flags_key(sel, vis);
+        if self.flags_current(key) {
             return false;
         }
-        self.flags_key = Some(key);
-        let flags = selection_flags(&self.frame_ids, &self.area_ids, sel);
+        self.flags_key.set(Some(key));
+        let flags = selection_flags(&self.frame_ids, &self.area_ids, sel, vis);
         if !flags.is_empty() {
             queue.write_buffer(&self.flags, 0, bytemuck::cast_slice(&flags));
         }
@@ -252,7 +266,8 @@ mod tests {
             frames: [FrameId(1)].into_iter().collect(),
             areas: [AreaId(4)].into_iter().collect(),
         };
-        assert_eq!(selection_flags(&frames, &areas, &sel), vec![0, 1, 0, 0, 1]);
+        let vis = Visibility::default();
+        assert_eq!(selection_flags(&frames, &areas, &sel, &vis), vec![0, 1, 0, 0, 1]);
         let mut other = sel.clone();
         assert_eq!(selection_key(&sel), selection_key(&other));
         other.frames.insert(FrameId(2));
@@ -261,6 +276,24 @@ mod tests {
         let mut joints = sel.clone();
         joints.joints.insert(JointId(9));
         assert_eq!(selection_key(&sel), selection_key(&joints));
+        assert_eq!(flags_key(&sel, &vis), flags_key(&joints, &vis));
+    }
+
+    #[test]
+    fn hidden_objects_get_bit_one() {
+        let mut m = Model::new("v");
+        let mat = m.materials.insert(keystone_core::Material::steel("S", 355e6, 510e6));
+        let sec = m.sections.insert(keystone_core::FrameSection::new("R", mat, keystone_core::SectionShape::Rectangle { depth: 0.4, width: 0.2 }));
+        let f1 = m.add_frame_between([0.0; 3], [5.0, 0.0, 0.0], sec);
+        let f2 = m.add_frame_between([0.0; 3], [0.0, 5.0, 0.0], sec);
+        let sel = Selection { frames: [f1].into_iter().collect(), ..Default::default() };
+        let mut vis = Visibility::default();
+        let key = flags_key(&sel, &vis);
+        vis.hide_selection(&m, &sel);
+        assert_ne!(flags_key(&sel, &vis), key);
+        assert_eq!(selection_flags(&[f1, f2], &[], &sel, &vis), vec![3, 0]);
+        vis.show_only_selection(&m, &Selection { frames: [f2].into_iter().collect(), ..Default::default() });
+        assert_eq!(selection_flags(&[f1, f2], &[], &Selection::default(), &vis), vec![2, 0]);
     }
 
     #[test]

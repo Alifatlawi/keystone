@@ -13,7 +13,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Vec3};
-use crate::state::{ColorMode, Selection};
+use crate::state::ColorMode;
 use keystone_core::{AreaId, FrameId, JointId, MaterialId, Model, SectionId, SectionProfile, ShellSectionId};
 use keystone_solver::FrameResult;
 use keystone_solver::element::local_axes;
@@ -266,21 +266,30 @@ pub fn area_color(model: &Model, id: AreaId, mode: ColorMode) -> Option<u32> {
     })
 }
 
-/// Which objects the scene contains and how they are coloured.
-#[derive(Debug, Clone, Copy)]
-pub struct SceneStyle<'a> {
+/// Which classes the scene contains and how they are coloured (objects hidden
+/// in a window are flagged per instance instead; see `views::Visibility`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SceneStyle {
     pub colors: ColorMode,
     pub frames: bool,
     pub areas: bool,
-    /// Objects left out of the scene.
-    pub hidden: Option<&'a Selection>,
-    /// Changes whenever anything above changes (the scene is rebuilt).
-    pub key: u64,
 }
 
-impl Default for SceneStyle<'_> {
+impl Default for SceneStyle {
     fn default() -> Self {
-        Self { colors: ColorMode::Section, frames: true, areas: true, hidden: None, key: 0 }
+        Self { colors: ColorMode::Section, frames: true, areas: true }
+    }
+}
+
+impl SceneStyle {
+    /// Changes whenever the style changes (the scene is rebuilt).
+    pub fn key(&self) -> u64 {
+        let mode = match self.colors {
+            ColorMode::Section => 0,
+            ColorMode::Material => 1,
+            ColorMode::ObjectType => 2,
+        };
+        mode | (self.frames as u64) << 2 | (self.areas as u64) << 3
     }
 }
 
@@ -601,14 +610,12 @@ pub fn build_scene(model: &Model, origin: DVec3) -> SceneMeshes {
     build_scene_styled(model, origin, &SceneStyle::default())
 }
 
-/// [`build_scene`] leaving out hidden objects and colouring by `style.colors`.
-pub fn build_scene_styled(model: &Model, origin: DVec3, style: &SceneStyle<'_>) -> SceneMeshes {
+/// [`build_scene`] leaving out switched-off classes and colouring by `style.colors`.
+pub fn build_scene_styled(model: &Model, origin: DVec3, style: &SceneStyle) -> SceneMeshes {
     let pos = |j: JointId| model.joints.get(j).map(|jt| DVec3::from_array(jt.position));
-    let hidden_frame = |id: FrameId| !style.frames || style.hidden.is_some_and(|h| h.frames.contains(&id));
-    let hidden_area = |id: AreaId| !style.areas || style.hidden.is_some_and(|h| h.areas.contains(&id));
     let mut by_section: BTreeMap<SectionId, Vec<FrameInstance>> = BTreeMap::new();
     for (id, f) in model.frames.iter() {
-        if model.sections.get(f.section).is_none() || hidden_frame(id) {
+        if model.sections.get(f.section).is_none() || !style.frames {
             continue;
         }
         let (Some(pi), Some(pj)) = (pos(f.joint_i), pos(f.joint_j)) else { continue };
@@ -635,7 +642,7 @@ pub fn build_scene_styled(model: &Model, origin: DVec3, style: &SceneStyle<'_>) 
     let mut area_instances = Vec::new();
     for (id, a) in model.areas.iter() {
         let n = a.joints.len();
-        if !(3..=4).contains(&n) || hidden_area(id) {
+        if !(3..=4).contains(&n) || !style.areas {
             continue;
         }
         let Some(section) = model.shell_sections.get(a.section) else { continue };
@@ -938,17 +945,14 @@ mod tests {
     }
 
     #[test]
-    fn styled_scene_leaves_out_hidden_objects_and_recolours() {
+    fn styled_scene_leaves_out_classes_and_recolours() {
         let m = keystone_core::templates::slab_building(1, 6.0, 1, 5.0, 1, 3.5, 1);
         let full = build_scene(&m, DVec3::ZERO);
-        let mut hidden = Selection::default();
-        let first = m.frames.first_id().unwrap();
-        hidden.frames.insert(first);
-        let style = SceneStyle { colors: ColorMode::ObjectType, areas: false, hidden: Some(&hidden), ..SceneStyle::default() };
+        let style = SceneStyle { colors: ColorMode::ObjectType, areas: false, ..SceneStyle::default() };
+        assert_ne!(style.key(), SceneStyle::default().key());
         let scene = build_scene_styled(&m, DVec3::ZERO, &style);
-        assert_eq!(scene.frame_instances.len(), full.frame_instances.len() - 1);
+        assert_eq!(scene.frame_instances.len(), full.frame_instances.len());
         assert!(scene.area_instances.is_empty());
-        assert!(instance_frames(&scene).all(|f| f != first));
         for (inst, f) in scene.frame_instances.iter().zip(instance_frames(&scene)) {
             let (a, b) = m.frame_endpoints(f);
             assert_eq!(inst.color, ObjectType::of_frame(a, b).color());

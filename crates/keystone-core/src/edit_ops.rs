@@ -1,5 +1,5 @@
 //! Model-editing operations: move, replicate (linear / radial / mirror), divide,
-//! merge, extrude and delete. Everything is SI and operates on [`Model`] in place.
+//! join, merge, extrude and delete. Everything is SI and operates on [`Model`] in place.
 //!
 //! Conventions
 //! * Replication skips a frame (or area) when an identical one already exists
@@ -508,6 +508,218 @@ pub fn divide_frames_at_intersections(model: &mut Model, frames: &BTreeSet<Frame
     created
 }
 
+// ---- 3b. join ---------------------------------------------------------------------
+
+/// Joins chains of consecutive collinear frames back into single frames (the
+/// inverse of dividing a frame). Two of the given frames are joined at a joint
+/// when one ends there and the other starts there (same orientation), they are
+/// collinear, have the same section, angle and rigid-end factor, neither has a
+/// release or end offset at that joint, their temperature loads agree (so a
+/// uniform temperature on the joined frame stays exact) and no other of the given
+/// frames ends there (so with every frame given, a joint where a column or a
+/// cross beam frames in stays a member boundary; frames that are not given do
+/// not block a join).
+///
+/// The joined frame keeps the id, name and i-end releases and offset of the first
+/// frame of the chain and the j-end releases and offset of the last. Loads are
+/// mapped to the joined frame's relative coordinates exactly; distributed loads
+/// that continue across a joint with the same intensity and slope become one
+/// load again. Interior joints that nothing else uses (no other frame, area,
+/// support, spring, mass, diaphragm or load, and not lying on another frame) are
+/// removed; joints that remain are still connected by the analysis (see
+/// `AnalysisOptions::auto_mesh_frames`). Returns the number of frames removed.
+pub fn join_collinear_frames(model: &mut Model, frames: &BTreeSet<FrameId>) -> usize {
+    let tol = model.merge_tolerance();
+    let ids: Vec<FrameId> = frames.iter().copied().filter(|f| model.frames.contains(*f)).collect();
+    let mut at_joint: BTreeMap<JointId, Vec<FrameId>> = BTreeMap::new();
+    for &f in &ids {
+        let fr = &model.frames[f];
+        if fr.joint_i == fr.joint_j {
+            continue;
+        }
+        at_joint.entry(fr.joint_i).or_default().push(f);
+        at_joint.entry(fr.joint_j).or_default().push(f);
+    }
+    let temperatures = |model: &Model, f: FrameId| -> BTreeMap<PatternId, f64> {
+        let mut out: BTreeMap<PatternId, f64> = BTreeMap::new();
+        for l in model.frame_loads.iter().filter(|l| l.frame == f) {
+            if let FrameLoadKind::Temperature { delta } = l.kind {
+                *out.entry(l.pattern).or_default() += delta;
+            }
+        }
+        out.retain(|_, d| *d != 0.0);
+        out
+    };
+    // next[a] = b when a's j end joins b's i end.
+    let mut next: BTreeMap<FrameId, FrameId> = BTreeMap::new();
+    for (&j, list) in &at_joint {
+        if list.len() != 2 {
+            continue;
+        }
+        let (a, b) = if model.frames[list[0]].joint_j == j { (list[0], list[1]) } else { (list[1], list[0]) };
+        let (fa, fb) = (&model.frames[a], &model.frames[b]);
+        if fa.joint_j != j || fb.joint_i != j {
+            continue;
+        }
+        let compatible = fa.section == fb.section
+            && (fa.angle - fb.angle).abs() <= 1e-9
+            && fa.releases.j.iter().chain(&fb.releases.i).all(|r| !r)
+            && fa.offsets.j == 0.0
+            && fb.offsets.i == 0.0
+            && fa.offsets.rigid_factor == fb.offsets.rigid_factor
+            && temperatures(model, a) == temperatures(model, b);
+        if !compatible {
+            continue;
+        }
+        let p = model.joints[fa.joint_i].position;
+        let q = model.joints[fb.joint_j].position;
+        let m = model.joints[j].position;
+        let pq = sub(q, p);
+        let len = norm(pq);
+        let t = dot(sub(m, p), pq) / (len * len);
+        if t * len > tol && (1.0 - t) * len > tol && distance(lerp(p, q, t), m) <= tol {
+            next.insert(a, b);
+        }
+    }
+    let has_prev: BTreeSet<FrameId> = next.values().copied().collect();
+    let mut removed = 0;
+    let mut interior_joints = BTreeSet::new();
+    for &head in &ids {
+        if has_prev.contains(&head) || !next.contains_key(&head) {
+            continue;
+        }
+        let mut chain = vec![head];
+        while let Some(&n) = next.get(chain.last().unwrap()) {
+            if chain.contains(&n) {
+                break;
+            }
+            chain.push(n);
+        }
+        // Positions of the pieces along the chain.
+        let lengths: Vec<f64> = chain.iter().map(|&f| model.frame_length(f)).collect();
+        let total: f64 = lengths.iter().sum();
+        let mut starts = Vec::with_capacity(chain.len());
+        let mut s = 0.0;
+        for l in &lengths {
+            starts.push(s);
+            s += l;
+        }
+        let map = |k: usize, r: f64| (starts[k] + r * lengths[k]) / total;
+        let members: BTreeSet<FrameId> = chain.iter().copied().collect();
+        let mut loads = Vec::new();
+        for l in model.frame_loads.iter().filter(|l| members.contains(&l.frame)) {
+            let k = chain.iter().position(|&f| f == l.frame).unwrap();
+            let kind = match l.kind {
+                FrameLoadKind::Distributed { direction, start, end, value_start, value_end } => {
+                    FrameLoadKind::Distributed { direction, start: map(k, start), end: map(k, end), value_start, value_end }
+                }
+                FrameLoadKind::Point { direction, at, value } => FrameLoadKind::Point { direction, at: map(k, at), value },
+                // Equal on every piece (checked above): keep the first piece's.
+                FrameLoadKind::Temperature { .. } if k > 0 => continue,
+                FrameLoadKind::Temperature { delta } => FrameLoadKind::Temperature { delta },
+            };
+            loads.push(crate::loads::FrameLoad { pattern: l.pattern, frame: head, kind });
+        }
+        let loads = merge_continuous_loads(loads);
+        model.frame_loads.retain(|l| !members.contains(&l.frame));
+        let last = model.frames[*chain.last().unwrap()].clone();
+        for &f in &chain[..chain.len() - 1] {
+            interior_joints.insert(model.frames[f].joint_j);
+        }
+        let rest: BTreeSet<FrameId> = chain[1..].iter().copied().collect();
+        model.delete_frames(&rest);
+        let f = &mut model.frames[head];
+        f.joint_j = last.joint_j;
+        f.releases.j = last.releases.j;
+        f.offsets.j = last.offsets.j;
+        model.frame_loads.extend(loads);
+        removed += rest.len();
+    }
+
+    // Remove interior joints that nothing uses any more.
+    let mut used: BTreeSet<JointId> = model.frames.values().flat_map(|f| [f.joint_i, f.joint_j]).collect();
+    used.extend(model.areas.values().flat_map(|a| a.joints.iter().copied()));
+    used.extend(model.joint_loads.iter().map(|l| l.joint));
+    used.extend(model.joint_displacements.iter().map(|l| l.joint));
+    let unused: Vec<JointId> = interior_joints
+        .into_iter()
+        .filter(|&j| {
+            let jt = &model.joints[j];
+            let assigned = jt.is_supported()
+                || jt.spring.iter().chain(&jt.mass).any(|&v| v != 0.0)
+                || jt.diaphragm.is_some();
+            !used.contains(&j) && !assigned
+        })
+        .collect();
+    let lying_on_frames: Vec<JointId> = unused
+        .iter()
+        .copied()
+        .filter(|&j| {
+            let m = model.joints[j].position;
+            let on: usize = model
+                .frames
+                .ids()
+                .filter(|&f| {
+                    let (p, q) = model.frame_endpoints(f);
+                    let pq = sub(q, p);
+                    let len = norm(pq);
+                    let t = dot(sub(m, p), pq) / (len * len);
+                    t * len > tol && (1.0 - t) * len > tol && distance(lerp(p, q, t), m) <= tol
+                })
+                .count();
+            // Each joint lies on the frame it was joined into; a second frame
+            // through it would make it a connection point.
+            on >= 2
+        })
+        .collect();
+    for j in unused {
+        if !lying_on_frames.contains(&j) {
+            model.joints.remove(j);
+        }
+    }
+    removed
+}
+
+/// Merges distributed loads that continue one another (same pattern and
+/// direction, adjacent ranges, equal intensity at the common point and the same
+/// slope) into one load. The result is exactly equivalent.
+fn merge_continuous_loads(mut loads: Vec<crate::loads::FrameLoad>) -> Vec<crate::loads::FrameLoad> {
+    let start_of = |l: &crate::loads::FrameLoad| match l.kind {
+        FrameLoadKind::Distributed { start, end, .. } => start.min(end),
+        _ => f64::NEG_INFINITY,
+    };
+    loads.sort_by(|a, b| start_of(a).total_cmp(&start_of(b)));
+    let mut out: Vec<crate::loads::FrameLoad> = Vec::with_capacity(loads.len());
+    let close = |a: f64, b: f64, scale: f64| (a - b).abs() <= 1e-9 * scale.max(1e-300);
+    for l in loads {
+        if let FrameLoadKind::Distributed { direction, start, end, value_start, value_end } = l.kind {
+            let mut merged = false;
+            for prev in out.iter_mut().filter(|p| p.pattern == l.pattern) {
+                let FrameLoadKind::Distributed { direction: d0, start: s0, end: e0, value_start: v0, value_end: v1 } = &mut prev.kind else {
+                    continue;
+                };
+                if *d0 != direction || !(end > start && *e0 > *s0) || !close(*e0, start, 1.0) {
+                    continue;
+                }
+                let scale = v0.abs().max(v1.abs()).max(value_start.abs()).max(value_end.abs());
+                let slope_prev = (*v1 - *v0) / (*e0 - *s0);
+                let slope = (value_end - value_start) / (end - start);
+                if close(*v1, value_start, scale) && close(slope_prev, slope, scale) {
+                    *e0 = end;
+                    *v1 = value_end;
+                    merged = true;
+                    break;
+                }
+            }
+            if merged {
+                continue;
+            }
+        }
+        out.push(l);
+    }
+    out
+}
+
 // ---- 4. merge ---------------------------------------------------------------------
 
 /// Merges joints closer than `tolerance`. The lowest id survives; restraints are
@@ -997,6 +1209,142 @@ mod tests {
         // Running again changes nothing.
         let sel = all_frames(&f.m).frames;
         assert!(divide_frames_at_intersections(&mut f.m, &sel).is_empty());
+    }
+
+    /// Resultant of every frame load in `pattern` on frames along global X from
+    /// x = 0: (distributed force, its moment about x = 0, point force, its
+    /// moment, temperature sum per frame-metre).
+    fn load_resultants(m: &Model) -> (f64, f64, f64, f64, f64) {
+        let mut r = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for l in &m.frame_loads {
+            let (a, _) = m.frame_endpoints(l.frame);
+            let len = m.frame_length(l.frame);
+            match l.kind {
+                FrameLoadKind::Distributed { start, end, value_start: w0, value_end: w1, .. } => {
+                    let (x0, x1) = (a[0] + start * len, a[0] + end * len);
+                    let h = x1 - x0;
+                    r.0 += 0.5 * (w0 + w1) * h;
+                    // ∫ w(x)·x dx for a linear w over [x0, x1].
+                    r.1 += h * (w0 * (2.0 * x0 + x1) + w1 * (x0 + 2.0 * x1)) / 6.0;
+                }
+                FrameLoadKind::Point { at, value, .. } => {
+                    r.2 += value;
+                    r.3 += value * (a[0] + at * len);
+                }
+                FrameLoadKind::Temperature { delta } => r.4 += delta * len,
+            }
+        }
+        r
+    }
+
+    #[test]
+    fn join_restores_divided_frame_and_conserves_loads() {
+        let mut f = fx();
+        let fr = f.m.add_frame_between([0.0; 3], [8.0, 0.0, 0.0], f.sec);
+        f.m.frames[fr].releases.i = [false, false, false, false, true, true];
+        f.m.frames[fr].offsets = crate::model::EndOffsets { i: 0.2, j: 0.3, rigid_factor: 0.5 };
+        let g = LoadDirection::Gravity;
+        f.m.add_frame_load(f.pat, fr, FrameLoadKind::Distributed { direction: g, start: 0.1, end: 0.9, value_start: 2.0, value_end: 10.0 });
+        f.m.add_frame_load(f.pat, fr, FrameLoadKind::uniform(g, 4.0));
+        f.m.add_frame_load(f.pat, fr, FrameLoadKind::Point { direction: g, at: 0.3, value: 9.0 });
+        f.m.add_frame_load(f.pat, fr, FrameLoadKind::Point { direction: g, at: 0.5, value: 5.0 });
+        f.m.add_frame_load(f.pat, fr, FrameLoadKind::Temperature { delta: 25.0 });
+        let before = load_resultants(&f.m);
+        let parts = divide_frame(&mut f.m, fr, 4);
+        assert_eq!(f.m.frames.len(), 4);
+        let divided = load_resultants(&f.m);
+        let removed = join_collinear_frames(&mut f.m, &parts.iter().copied().collect());
+        assert_eq!(removed, 3);
+        assert_eq!(f.m.frames.len(), 1);
+        assert_eq!(f.m.joints.len(), 2, "interior joints are removed");
+        let joined = &f.m.frames[fr];
+        assert!((f.m.frame_length(fr) - 8.0).abs() < 1e-12);
+        assert_eq!(joined.releases.i, [false, false, false, false, true, true]);
+        assert_eq!(joined.releases.j, [false; 6]);
+        assert_eq!(joined.offsets, crate::model::EndOffsets { i: 0.2, j: 0.3, rigid_factor: 0.5 });
+        let after = load_resultants(&f.m);
+        for (x, y, z) in [(before.0, divided.0, after.0), (before.1, divided.1, after.1), (before.2, divided.2, after.2), (before.3, divided.3, after.3), (before.4, divided.4, after.4)] {
+            assert!((x - y).abs() < 1e-9 && (x - z).abs() < 1e-9, "{x} {y} {z}");
+        }
+        // The split pieces of each distributed load become one load again.
+        let dist: Vec<_> = f.m.frame_loads.iter().filter(|l| matches!(l.kind, FrameLoadKind::Distributed { .. })).collect();
+        assert_eq!(dist.len(), 2);
+        assert_eq!(f.m.frame_loads.len(), 5);
+        let trapezoid = dist
+            .iter()
+            .find_map(|l| match l.kind {
+                FrameLoadKind::Distributed { start, end, value_start, value_end, .. } if value_start != value_end => {
+                    Some((start, end, value_start, value_end))
+                }
+                _ => None,
+            })
+            .unwrap();
+        let (s, e, w0, w1) = trapezoid;
+        assert!((s - 0.1).abs() < 1e-12 && (e - 0.9).abs() < 1e-12 && (w0 - 2.0).abs() < 1e-9 && (w1 - 10.0).abs() < 1e-9);
+        assert_valid(&f.m);
+    }
+
+    #[test]
+    fn join_respects_releases_sections_and_used_joints() {
+        let mut f = fx();
+        let a = f.m.add_frame_between([0.0; 3], [2.0, 0.0, 0.0], f.sec);
+        let b = f.m.add_frame_between([2.0, 0.0, 0.0], [4.0, 0.0, 0.0], f.sec);
+        let c = f.m.add_frame_between([4.0, 0.0, 0.0], [6.0, 0.0, 0.0], f.sec);
+        let d = f.m.add_frame_between([6.0, 0.0, 0.0], [8.0, 0.0, 0.0], f.sec);
+        // A support under the second joint: kept (the analysis connects it).
+        let j2 = f.m.joint_at([2.0, 0.0, 0.0], 1e-9).unwrap();
+        f.m.joints[j2].restraint = [false, false, true, false, false, false];
+        // An interior release between c and d blocks that join.
+        f.m.frames[c].releases.j[5] = true;
+        let n = join_collinear_frames(&mut f.m, &BTreeSet::from([a, b, c, d]));
+        assert_eq!(n, 2);
+        assert_eq!(f.m.frames.len(), 2);
+        assert!(f.m.joints.contains(j2));
+        assert!((f.m.frame_length(a) - 6.0).abs() < 1e-12);
+        assert!(f.m.frames[a].releases.j[5]);
+        assert!(f.m.frames.contains(d));
+        assert_eq!(f.m.joints.len(), 4);
+
+        // A different section, or a non-collinear or reversed frame, is not joined.
+        let mut f = fx();
+        let other = f.m.sections.insert(FrameSection::new("C", f.m.sections[f.sec].material, SectionShape::Rectangle { depth: 0.4, width: 0.4 }));
+        let p = f.m.add_frame_between([0.0; 3], [2.0, 0.0, 0.0], f.sec);
+        let q = f.m.add_frame_between([2.0, 0.0, 0.0], [4.0, 0.0, 0.0], other);
+        let r = f.m.add_frame_between([4.0, 0.0, 0.0], [6.0, 0.0, 1.0], other);
+        let s = f.m.add_frame_between([8.0, 0.0, 2.0], [6.0, 0.0, 1.0], other);
+        assert_eq!(join_collinear_frames(&mut f.m, &BTreeSet::from([p, q, r, s])), 0);
+        assert_eq!(f.m.frames.len(), 4);
+    }
+
+    #[test]
+    fn join_stops_where_selected_members_meet_and_keeps_slab_joints() {
+        let mut f = fx();
+        // Two collinear beams with a column below their common joint.
+        let b1 = f.m.add_frame_between([0.0, 0.0, 3.0], [4.0, 0.0, 3.0], f.sec);
+        let b2 = f.m.add_frame_between([4.0, 0.0, 3.0], [8.0, 0.0, 3.0], f.sec);
+        let col = f.m.add_frame_between([4.0, 0.0, 0.0], [4.0, 0.0, 3.0], f.sec);
+        // Everything selected: the column ends at the joint, so it stays a boundary.
+        assert_eq!(join_collinear_frames(&mut f.m, &BTreeSet::from([b1, b2, col])), 0);
+        // Only the beams selected: they are joined across the column, which stays.
+        assert_eq!(join_collinear_frames(&mut f.m, &BTreeSet::from([b1, b2])), 1);
+        assert!(f.m.frame_endpoints(b1).1 == [8.0, 0.0, 3.0]);
+        assert!(f.m.joint_at([4.0, 0.0, 3.0], 1e-9).is_some());
+
+        // A slab divided with its edge beam split, then joined: the mesh joints stay.
+        let mut f = fx();
+        let js: Vec<JointId> = [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 3.0, 0.0], [0.0, 3.0, 0.0]].iter().map(|&p| f.m.add_joint(p)).collect();
+        let area = f.m.add_area(js.clone(), f.shell);
+        let beam = f.m.add_frame(js[0], js[1], f.sec);
+        f.m.add_frame_load(f.pat, beam, FrameLoadKind::uniform(LoadDirection::Gravity, 3.0));
+        mesh::divide_area_with(&mut f.m, area, 4, 3, true);
+        assert_eq!(f.m.frames.len(), 4);
+        let joints = f.m.joints.len();
+        let all = all_frames(&f.m).frames;
+        assert_eq!(join_collinear_frames(&mut f.m, &all), 3);
+        assert_eq!(f.m.frames.len(), 1);
+        assert_eq!(f.m.joints.len(), joints);
+        assert_eq!(f.m.frame_loads.len(), 1);
+        assert_valid(&f.m);
     }
 
     #[test]

@@ -55,7 +55,13 @@ fn class_row(h: &Harness<'_, KeystoneApp>, label: &str, n: usize) -> String {
 
 fn is_selected(h: &Harness<'_, KeystoneApp>, label: &str) -> bool {
     // egui reports a selected tree row as "toggled on".
-    h.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    // (The properties panel may show the same name; take the tree row.)
+    h.get_all_by_label(label)
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::TreeItem)
+        .expect("tree row")
+        .accesskit_node()
+        .toggled()
+        == Some(egui::accesskit::Toggled::True)
 }
 
 #[test]
@@ -153,8 +159,9 @@ fn ui_navigator_tree_and_selection_sync() {
     h.run_steps(3);
     {
         let s = h.state().state();
-        assert_eq!(s.hidden.frames.len(), n_frames, "every frame should be hidden");
-        assert!(s.hidden.areas.iter().all(|&a| s.model.areas[a].section != slab));
+        // The navigator hides through the active window's partial view.
+        assert!(s.model.frames.ids().all(|f| !s.visibility.frame_visible(f)), "every frame should be hidden");
+        assert!(s.model.areas.iter().all(|(a, x)| s.visibility.area_visible(a) == (x.section == slab)));
     }
     shot(&mut h, "nav_06_show_only_slabs");
 
@@ -174,7 +181,7 @@ fn ui_navigator_tree_and_selection_sync() {
     shot(&mut h, "nav_07_display_tab");
     h.get_by_label("Show all objects").click();
     h.run_steps(2);
-    assert!(h.state().state().hidden.is_empty());
+    assert!(h.state().state().visibility.is_empty());
     h.state_mut().state_mut().selection.clear();
     h.get_by_label("By object type").click();
     shot(&mut h, "nav_08_colour_by_type");
@@ -185,7 +192,7 @@ fn ui_navigator_tree_and_selection_sync() {
     h.run_steps(2);
     h.get_by_label("Hide these").click();
     h.run_steps(2);
-    assert_eq!(h.state().state().hidden.areas.len(), n_slab);
+    assert_eq!(h.state().state().visibility.hidden_counts().2, n_slab);
     h.state_mut().state_mut().display_mode = DisplayMode::Wireframe;
     h.get_by_label("Display tab").click();
     shot(&mut h, "nav_08b_wireframe_by_type_slabs_hidden");
@@ -201,6 +208,19 @@ fn ui_navigator_tree_and_selection_sync() {
     h.get_by_label(&format!("2  {title}")).click();
     h.run_steps(2);
     assert_eq!(h.state().windows().active, 1);
+    // Saved views: save the plan, change the view, restore it from the list.
+    h.get_by_label("Save current view…").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    assert_eq!(h.state().state().saved_views.len(), 1);
+    let saved = h.state().state().view;
+    h.state_mut().state_mut().view = keystone_app::state::ViewPlane::ThreeD;
+    h.run_steps(2);
+    h.get_by_label("Restore view View 1").click();
+    h.run_steps(2);
+    assert_eq!(h.state().state().view, saved);
+    shot(&mut h, "nav_09b_saved_views");
 
     // Results tab after an analysis.
     h.get_by_label("Results tab").click();
@@ -266,7 +286,7 @@ fn ui_navigator_tree_and_selection_sync() {
 #[ignore = "renders with wgpu; run explicitly with --ignored"]
 fn ui_navigator_large_model() {
     let mut h = harness();
-    load(&mut h, templates::slab_building(8, 6.0, 8, 5.0, 6, 3.5, 2));
+    load(&mut h, templates::slab_building(10, 6.0, 10, 5.0, 8, 3.5, 2));
     let (n_frames, n_beams, last_beam) = {
         let m = &h.state().state().model;
         let beam = m.sections.find("BEAM").unwrap();

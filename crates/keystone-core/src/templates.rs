@@ -205,7 +205,8 @@ pub fn space_frame(nx: usize, dx: f64, ny: usize, dy: f64, stories: usize, dz: f
 
 /// Concrete slab building: the `space_frame` layout plus a 0.2 m shell slab in every
 /// bay of every floor (each divided `mesh` x `mesh`), area loads and one rigid
-/// diaphragm per floor.
+/// diaphragm per floor. Each beam spans one bay as a single frame; the analysis
+/// connects it to the slab mesh joints along it.
 pub fn slab_building(nx: usize, dx: f64, ny: usize, dy: f64, stories: usize, dz: f64, mesh: usize) -> Model {
     let mut m = Model::new("Slab building");
     let d = add_defaults(&mut m);
@@ -326,8 +327,9 @@ mod tests {
         let m = slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2);
         // 9 base joints + 5 x 5 joints per floor (2 bays x 2 mesh cells each way)
         assert_eq!(m.joints.len(), 9 + 2 * 25);
-        // columns 9 x 2; per floor beams: x-direction 3 lines x 4 pieces, y-direction 3 lines x 4 pieces
-        assert_eq!(m.frames.len(), 18 + 2 * 24);
+        // columns 9 x 2; per floor one beam per bay edge: x-direction 3 lines x 2 bays,
+        // y-direction 3 lines x 2 bays (the slab mesh does not split them)
+        assert_eq!(m.frames.len(), 18 + 2 * 12);
         assert_eq!(m.areas.len(), 2 * 4 * 4);
         assert_eq!(m.diaphragms.len(), 2);
     }
