@@ -1,0 +1,560 @@
+//! The command table: every menu item, toolbar button and keyboard shortcut of
+//! the workbench is one [`Command`] (label, tooltip, optional shortcut, optional
+//! icon, enabled test, execute function). Commands without an execute function
+//! are planned features: they are listed, disabled and explained as "Planned".
+
+use super::icons::Icon;
+use super::windows::WindowArrangement;
+use crate::app::{KeystoneApp, Pending};
+use crate::state::{DisplayMode, ResultView, State, Tool, ViewPlane};
+use eframe::egui::{Context, Key, KeyboardShortcut, Modifiers};
+use keystone_core::{ResultSource, restraint};
+
+/// Identifies a command; the discriminant indexes [`COMMANDS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Cmd {
+    // File
+    New,
+    Open,
+    Save,
+    SaveAs,
+    ImportSections,
+    ExportCsv,
+    ExportPicture,
+    Quit,
+    // Edit
+    Undo,
+    Redo,
+    Delete,
+    Move,
+    Replicate,
+    Mirror,
+    DivideFrames,
+    MergeJoints,
+    Extrude,
+    RemoveUnusedJoints,
+    // View
+    View3D,
+    ViewPlan,
+    ViewXZ,
+    ViewYZ,
+    GridUp,
+    GridDown,
+    Fit,
+    FitAll,
+    ZoomIn,
+    ZoomOut,
+    Perspective,
+    SetViewAngles,
+    Solid,
+    Wire,
+    FlyThrough,
+    OneWindow,
+    TwoSideBySide,
+    TwoStacked,
+    FourWindows,
+    ToggleExplorer,
+    ToggleInspector,
+    // Define
+    Grid,
+    Materials,
+    FrameSections,
+    ShellSections,
+    Diaphragms,
+    LoadPatterns,
+    LoadCases,
+    Combinations,
+    Spectra,
+    TimeFunctions,
+    Groups,
+    SectionCuts,
+    // Draw
+    ToolSelect,
+    ToolJoint,
+    ToolFrame,
+    ToolArea,
+    SnapJoints,
+    SnapGrid,
+    SnapEndsMid,
+    SnapIntersections,
+    QuickDraw,
+    // Select
+    SelectAll,
+    ClearSelection,
+    PreviousSelection,
+    InvertSelection,
+    SelectBySection,
+    SelectByShellSection,
+    SelectSupports,
+    SelectGroup,
+    // Assign
+    SupportFixed,
+    SupportPinned,
+    SupportRoller,
+    SupportFree,
+    AssignSection,
+    AssignShellSection,
+    PropertyModifiers,
+    InsertionPoint,
+    // Analyze
+    AnalysisOptions,
+    Run,
+    CheckModel,
+    Messages,
+    Buckling,
+    // Display
+    ShowModel,
+    ShowDeformed,
+    ShowForces,
+    ShowReactions,
+    ShowModes,
+    ShowShellForces,
+    Tables,
+    TimeHistoryPlot,
+    ShowJoints,
+    JointLabels,
+    FrameLabels,
+    SectionLabels,
+    LocalAxes,
+    // Design
+    SteelCheck,
+    ConcreteDesign,
+    DesignCombos,
+    DesignPreferences,
+    // Options
+    Colours,
+    // Tools
+    ModelStatistics,
+    ScriptConsole,
+    // Help
+    Shortcuts,
+    Documentation,
+    About,
+}
+
+pub type Exec = fn(&mut KeystoneApp, &Context);
+
+pub struct Command {
+    pub id: Cmd,
+    /// Menu text.
+    pub label: &'static str,
+    /// Accessible label of the toolbar button (empty: the menu text).
+    pub short: &'static str,
+    pub tooltip: &'static str,
+    pub shortcut: Option<KeyboardShortcut>,
+    pub icon: Option<Icon>,
+    pub enabled: fn(&State) -> bool,
+    /// Shown as a toggle when present.
+    pub checked: Option<fn(&KeystoneApp) -> bool>,
+    /// `None` for planned features.
+    pub execute: Option<Exec>,
+    /// Bare-key shortcut that is disabled while flying through the model.
+    pub tool_key: bool,
+}
+
+impl Command {
+    /// Accessible label for toolbar buttons.
+    pub fn button_label(&self) -> &'static str {
+        if self.short.is_empty() { self.label } else { self.short }
+    }
+
+    pub fn is_planned(&self) -> bool {
+        self.execute.is_none()
+    }
+
+    pub fn is_enabled(&self, state: &State) -> bool {
+        !self.is_planned() && (self.enabled)(state)
+    }
+
+    pub fn is_checked(&self, app: &KeystoneApp) -> bool {
+        self.checked.is_some_and(|f| f(app))
+    }
+
+    /// Tooltip including the shortcut, or "Planned".
+    pub fn hover_text(&self, ctx: &Context) -> String {
+        if self.is_planned() {
+            return format!("{}: Planned", self.label.trim_end_matches('…'));
+        }
+        match &self.shortcut {
+            Some(s) => format!("{} ({})", self.tooltip, ctx.format_shortcut(s)),
+            None => self.tooltip.to_string(),
+        }
+    }
+
+    const fn short(mut self, s: &'static str) -> Self {
+        self.short = s;
+        self
+    }
+
+    const fn key(mut self, m: Modifiers, k: Key) -> Self {
+        self.shortcut = Some(KeyboardShortcut::new(m, k));
+        self
+    }
+
+    const fn tool_key(mut self, k: Key) -> Self {
+        self.shortcut = Some(KeyboardShortcut::new(Modifiers::NONE, k));
+        self.tool_key = true;
+        self
+    }
+
+    const fn icon(mut self, i: Icon) -> Self {
+        self.icon = Some(i);
+        self
+    }
+
+    const fn when(mut self, f: fn(&State) -> bool) -> Self {
+        self.enabled = f;
+        self
+    }
+
+    const fn check(mut self, f: fn(&KeystoneApp) -> bool) -> Self {
+        self.checked = Some(f);
+        self
+    }
+
+    const fn run(mut self, f: Exec) -> Self {
+        self.execute = Some(f);
+        self
+    }
+}
+
+fn always(_: &State) -> bool {
+    true
+}
+
+const fn c(id: Cmd, label: &'static str, tooltip: &'static str) -> Command {
+    Command { id, label, short: "", tooltip, shortcut: None, icon: None, enabled: always, checked: None, execute: None, tool_key: false }
+}
+
+/// A planned feature (listed, disabled).
+const fn planned(id: Cmd, label: &'static str) -> Command {
+    c(id, label, "Planned")
+}
+
+fn has_selection(s: &State) -> bool {
+    !s.selection.is_empty()
+}
+fn has_results(s: &State) -> bool {
+    s.results.is_some()
+}
+fn idle(s: &State) -> bool {
+    s.job.is_none()
+}
+fn has_joints_selected(s: &State) -> bool {
+    !s.selection.joints.is_empty()
+}
+fn has_frames_selected(s: &State) -> bool {
+    !s.selection.frames.is_empty()
+}
+fn has_areas_selected(s: &State) -> bool {
+    !s.selection.areas.is_empty()
+}
+fn is_2d_view(s: &State) -> bool {
+    s.view != ViewPlane::ThreeD
+}
+fn has_time_history(s: &State) -> bool {
+    s.results.as_ref().is_some_and(|r| r.cases.values().any(|c| matches!(c, keystone_solver::CaseResult::TimeHistory(_))))
+}
+fn has_static_results(s: &State) -> bool {
+    first_source(s).is_some()
+}
+fn has_modal_results(s: &State) -> bool {
+    first_modal(s).is_some()
+}
+fn has_shell_results(s: &State) -> bool {
+    has_static_results(s) && !s.model.areas.is_empty()
+}
+
+/// The result source currently shown, or the first static one.
+pub(crate) fn first_source(s: &State) -> Option<ResultSource> {
+    let res = s.results.as_ref()?;
+    match s.result_view {
+        ResultView::Deformed(src) | ResultView::Forces(src, _) | ResultView::Reactions(src) | ResultView::AreaForces(src, _) => Some(src),
+        _ => keystone_io::tables::static_sources(&s.model, res).first().map(|x| x.0),
+    }
+}
+
+fn first_modal(s: &State) -> Option<keystone_core::CaseId> {
+    let res = s.results.as_ref()?;
+    s.model.cases.ids().find(|&id| res.modal(id).is_some())
+}
+
+fn show_result(app: &mut KeystoneApp, f: impl Fn(ResultSource) -> ResultView) {
+    if let Some(src) = first_source(&app.state) {
+        app.state.result_view = f(src);
+    }
+}
+
+fn plan_level(s: &State) -> usize {
+    match s.view {
+        ViewPlane::Plan(k) => k,
+        _ => s.model.grid.z.len().saturating_sub(1),
+    }
+}
+
+fn level(view: ViewPlane) -> usize {
+    match view {
+        ViewPlane::Plan(k) | ViewPlane::ElevationXZ(k) | ViewPlane::ElevationYZ(k) => k,
+        ViewPlane::ThreeD => 0,
+    }
+}
+
+fn restrain(app: &mut KeystoneApp, r: [bool; 6], what: &str) {
+    let joints = app.state.selection.joints.clone();
+    app.state.edit(&format!("Assigned {what} to {} joint(s)", joints.len()), |m| {
+        for j in &joints {
+            m.joints[*j].restraint = r;
+        }
+    });
+}
+
+fn zoom(app: &mut KeystoneApp, factor: f64) {
+    let r = app.state.viewport_rect;
+    if r.is_positive() {
+        app.state.camera.zoom_at(r, r.center(), factor);
+    }
+}
+
+use Cmd::*;
+
+/// Every command, in [`Cmd`] order.
+pub static COMMANDS: &[Command] = &[
+    // ---- File ----
+    c(New, "New model…", "Start a new model from a template").short("New").key(Modifiers::COMMAND, Key::N).icon(Icon::New).run(|a, _| a.dialogs.new_model.open = true),
+    c(Open, "Open…", "Open a model file").short("Open").key(Modifiers::COMMAND, Key::O).icon(Icon::Open).run(|a, _| a.request(Pending::Open)),
+    c(Save, "Save", "Save the model").short("Save").key(Modifiers::COMMAND, Key::S).icon(Icon::Save).run(|a, _| {
+        a.save(false);
+    }),
+    c(SaveAs, "Save as…", "Save the model under a new name").key(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S).run(|a, _| {
+        a.save(true);
+    }),
+    c(ImportSections, "Import frame sections from CSV…", "Read section shapes from a CSV table (opens the frame sections window)").run(|a, _| {
+        a.dialogs.sections.open = true;
+        a.dialogs.sections.start_import(&mut a.state);
+    }),
+    c(ExportCsv, "Export results to CSV…", "Open the results tables to export them as CSV").when(has_results).run(|a, _| a.tables.open = true),
+    planned(ExportPicture, "Export picture…"),
+    c(Quit, "Quit", "Close Keystone").run(|a, _| a.request(Pending::Quit)),
+    // ---- Edit ----
+    c(Undo, "Undo", "Undo the last change").short("Undo").key(Modifiers::COMMAND, Key::Z).icon(Icon::Undo).when(State::can_undo).run(|a, _| a.state.undo()),
+    c(Redo, "Redo", "Redo the change undone last").short("Redo").key(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z).icon(Icon::Redo).when(State::can_redo).run(|a, _| a.state.redo()),
+    c(Delete, "Delete selection", "Delete the selected objects").key(Modifiers::NONE, Key::Delete).when(has_selection).run(|a, _| a.state.delete_selection()),
+    c(Move, "Move…", "Move the selected objects by an offset").short("Move objects").icon(Icon::Move).when(has_selection).run(|a, _| a.edit.open_move()),
+    c(Replicate, "Replicate…", "Copy the selection along a line, around an axis or through a mirror plane").short("Replicate objects").icon(Icon::Replicate).when(has_selection).run(|a, _| a.edit.open_replicate(0)),
+    c(Mirror, "Mirror…", "Mirror a copy of the selection through a plane").short("Mirror objects").icon(Icon::Mirror).when(has_selection).run(|a, _| a.edit.open_replicate(2)),
+    c(DivideFrames, "Divide frames…", "Split the selected frames into equal parts or where they cross").short("Divide frames into parts").icon(Icon::Divide).when(has_frames_selected).run(|a, _| a.edit.open_divide()),
+    c(MergeJoints, "Merge joints…", "Merge joints that are closer than a tolerance").run(|a, _| a.edit.open_merge(&a.state)),
+    c(Extrude, "Extrude…", "Sweep selected joints into frames or selected frames into areas").short("Extrude objects").icon(Icon::Extrude).when(has_selection).run(|a, _| a.edit.open_extrude()),
+    c(RemoveUnusedJoints, "Remove unused joints", "Delete joints that no frame or area uses and that carry nothing").run(|a, _| a.state.edit("Removed unused joints", |m| m.delete_orphan_joints())),
+    // ---- View ----
+    c(View3D, "3D view", "Three-dimensional view").short("3D").icon(Icon::View3D).check(|a| a.state.view == ViewPlane::ThreeD).run(|a, _| a.set_view(ViewPlane::ThreeD)),
+    c(ViewPlan, "Plan (XY)", "Plan view at a grid level").short("XY").icon(Icon::ViewXY).check(|a| matches!(a.state.view, ViewPlane::Plan(_))).run(|a, _| {
+        let k = plan_level(&a.state);
+        a.set_view(ViewPlane::Plan(k));
+    }),
+    c(ViewXZ, "Elevation (XZ)", "Elevation along X at a grid line").short("XZ").icon(Icon::ViewXZ).check(|a| matches!(a.state.view, ViewPlane::ElevationXZ(_))).run(|a, _| {
+        let k = level(a.state.view).min(a.state.model.grid.y.len().saturating_sub(1));
+        a.set_view(ViewPlane::ElevationXZ(k));
+    }),
+    c(ViewYZ, "Elevation (YZ)", "Elevation along Y at a grid line").short("YZ").icon(Icon::ViewYZ).check(|a| matches!(a.state.view, ViewPlane::ElevationYZ(_))).run(|a, _| {
+        let k = level(a.state.view).min(a.state.model.grid.x.len().saturating_sub(1));
+        a.set_view(ViewPlane::ElevationYZ(k));
+    }),
+    c(GridUp, "Next grid line", "Move the plan or elevation to the next grid line").short("Grid up").key(Modifiers::NONE, Key::PageUp).icon(Icon::GridUp).when(is_2d_view).run(|a, _| {
+        let grid = a.state.model.grid.clone();
+        a.state.view.step(&grid, 1);
+    }),
+    c(GridDown, "Previous grid line", "Move the plan or elevation to the previous grid line").short("Grid down").key(Modifiers::NONE, Key::PageDown).icon(Icon::GridDown).when(is_2d_view).run(|a, _| {
+        let grid = a.state.model.grid.clone();
+        a.state.view.step(&grid, -1);
+    }),
+    c(Fit, "Zoom to fit", "Zoom the active window to the model extents").short("Fit").icon(Icon::Fit).run(|a, _| a.state.fit_requested = true),
+    c(FitAll, "Zoom all windows to fit", "Zoom every window to the model extents").run(|a, _| a.windows.fit_all(&mut a.state)),
+    c(ZoomIn, "Zoom in", "Zoom in one step").short("Zoom in").icon(Icon::ZoomIn).run(|a, _| zoom(a, 1.25)),
+    c(ZoomOut, "Zoom out", "Zoom out one step").short("Zoom out").icon(Icon::ZoomOut).run(|a, _| zoom(a, 0.8)),
+    c(Perspective, "Perspective", "Perspective projection in the active window").short("Perspective").icon(Icon::Perspective).check(|a| a.state.camera.perspective).run(|a, _| a.state.camera.perspective = !a.state.camera.perspective),
+    planned(SetViewAngles, "Set view angles…"),
+    c(Solid, "Solid members", "Solid members and slabs (hardware 3D view)").short("Solid").icon(Icon::Solid).when(|s| s.gpu).check(|a| a.state.gpu && a.state.display_mode == DisplayMode::Extruded).run(|a, _| a.state.display_mode = DisplayMode::Extruded),
+    c(Wire, "Wireframe", "Centre-line wireframe").short("Wire").icon(Icon::Wireframe).check(|a| !(a.state.gpu && a.state.display_mode == DisplayMode::Extruded)).run(|a, _| a.state.display_mode = DisplayMode::Wireframe),
+    c(FlyThrough, "Fly-through", "Walk through the model: W/A/S/D/Q/E move, right-drag looks, Esc leaves").short("Fly through").icon(Icon::FlyThrough).check(|a| a.state.flying).run(|a, _| a.toggle_fly()),
+    c(OneWindow, "One window", "Show a single model window").short("One window").icon(Icon::Layout1).check(|a| a.windows.arrangement == WindowArrangement::Single).run(|a, _| a.windows.set_arrangement(&mut a.state, WindowArrangement::Single)),
+    c(TwoSideBySide, "Two windows side by side", "3D view and plan side by side").short("Two windows").icon(Icon::Layout2).check(|a| a.windows.arrangement == WindowArrangement::TwoVertical).run(|a, _| a.windows.set_arrangement(&mut a.state, WindowArrangement::TwoVertical)),
+    c(TwoStacked, "Two windows stacked", "Two model windows one above the other").check(|a| a.windows.arrangement == WindowArrangement::TwoHorizontal).run(|a, _| a.windows.set_arrangement(&mut a.state, WindowArrangement::TwoHorizontal)),
+    c(FourWindows, "Four windows", "3D view, plan and both elevations").short("Four windows").icon(Icon::Layout4).check(|a| a.windows.arrangement == WindowArrangement::FourGrid).run(|a, _| a.windows.set_arrangement(&mut a.state, WindowArrangement::FourGrid)),
+    c(ToggleExplorer, "Model explorer panel", "Show or hide the model explorer on the left").check(|a| a.show_explorer).run(|a, _| a.show_explorer = !a.show_explorer),
+    c(ToggleInspector, "Inspector panel", "Show or hide the inspector on the right").check(|a| a.show_inspector).run(|a, _| a.show_inspector = !a.show_inspector),
+    // ---- Define ----
+    c(Grid, "Grid…", "Edit the grid lines").run(|a, _| a.dialogs.grid.open()),
+    c(Materials, "Materials…", "Define materials").short("Materials").icon(Icon::Materials).run(|a, _| a.dialogs.materials.open = true),
+    c(FrameSections, "Frame sections…", "Define frame sections").short("Frame sections").icon(Icon::FrameSections).run(|a, _| a.dialogs.sections.open = true),
+    c(ShellSections, "Shell sections…", "Define shell sections").short("Shell sections").icon(Icon::ShellSections).run(|a, _| a.dialogs.shell_sections.open = true),
+    c(Diaphragms, "Diaphragms…", "Define rigid floor diaphragms").short("Diaphragms").icon(Icon::Diaphragm).run(|a, _| a.dialogs.diaphragms.open()),
+    c(LoadPatterns, "Load patterns…", "Define load patterns").short("Load patterns").icon(Icon::LoadPatterns).run(|a, _| a.dialogs.patterns.open()),
+    c(LoadCases, "Load cases…", "Define load cases").short("Load cases").icon(Icon::LoadCases).run(|a, _| a.dialogs.cases.open = true),
+    c(Combinations, "Load combinations…", "Define load combinations").short("Combinations").icon(Icon::Combinations).run(|a, _| a.dialogs.combos.open = true),
+    c(Spectra, "Response spectrum functions…", "Define response spectrum functions").short("Response spectra").icon(Icon::Spectrum).run(|a, _| a.dialogs.spectra.open = true),
+    c(TimeFunctions, "Time functions…", "Define time functions and ground motion records").run(|a, _| a.dialogs.time_functions.open()),
+    planned(Groups, "Groups…"),
+    planned(SectionCuts, "Section cuts…"),
+    // ---- Draw ----
+    c(ToolSelect, "Select objects", "Select objects by clicking or dragging a window").short("Select").tool_key(Key::S).icon(Icon::Select).check(|a| a.state.tool == Tool::Select).run(|a, _| a.set_tool(Tool::Select)),
+    c(ToolJoint, "Add joint", "Add joints at snap points").short("Joint").tool_key(Key::J).icon(Icon::DrawJoint).check(|a| a.state.tool == Tool::DrawJoint).run(|a, _| a.set_tool(Tool::DrawJoint)),
+    c(ToolFrame, "Draw frame", "Draw frames between snap points; right-click ends a chain").short("Frame").tool_key(Key::F).icon(Icon::DrawFrame).check(|a| a.state.tool == Tool::DrawFrame).run(|a, _| a.set_tool(Tool::DrawFrame)),
+    c(ToolArea, "Draw area", "Draw shell areas by picking 3 or 4 corners; right-click or Enter finishes a triangle").short("Area").tool_key(Key::A).icon(Icon::DrawArea).check(|a| a.state.tool == Tool::DrawArea).run(|a, _| a.set_tool(Tool::DrawArea)),
+    c(SnapJoints, "Snap to joints", "Drawing tools snap to existing joints").short("Snap to joints").icon(Icon::SnapJoints).check(|a| a.state.snap.joints).run(|a, _| a.state.snap.joints = !a.state.snap.joints),
+    c(SnapGrid, "Snap to grid points", "Drawing tools snap to grid line intersections").short("Snap to grid").icon(Icon::SnapGrid).check(|a| a.state.snap.grid).run(|a, _| a.state.snap.grid = !a.state.snap.grid),
+    c(SnapEndsMid, "Snap to frame ends and midpoints", "Drawing tools snap to frame end points and midpoints").short("Snap to ends and midpoints").icon(Icon::SnapEndsMid).check(|a| a.state.snap.ends_mid).run(|a, _| a.state.snap.ends_mid = !a.state.snap.ends_mid),
+    c(SnapIntersections, "Snap to frame crossings", "Drawing tools snap to points where frames cross").short("Snap to intersections").icon(Icon::SnapIntersections).check(|a| a.state.snap.intersections).run(|a, _| a.state.snap.intersections = !a.state.snap.intersections),
+    planned(QuickDraw, "Quick draw in grid cells"),
+    // ---- Select ----
+    c(SelectAll, "Select all in view", "Select every object shown in the active window").short("Select all").key(Modifiers::COMMAND, Key::A).icon(Icon::SelectAll).run(|a, _| a.state.select_all()),
+    c(ClearSelection, "Clear selection", "Deselect everything").short("Clear selection").icon(Icon::ClearSelection).when(has_selection).run(|a, _| a.state.selection.clear()),
+    c(PreviousSelection, "Previous selection", "Restore the selection before the last change").short("Previous selection").icon(Icon::PreviousSelection).when(|s| !s.previous_selection.is_empty()).run(|a, _| {
+        let mut prev = a.state.previous_selection.clone();
+        prev.prune(&a.state.model);
+        a.state.selection = prev;
+    }),
+    c(InvertSelection, "Invert selection", "Select what is not selected (all objects)").run(|a, _| {
+        let s = &mut a.state;
+        let m = &s.model;
+        s.selection.joints = m.joints.ids().filter(|j| !s.selection.joints.contains(j)).collect();
+        s.selection.frames = m.frames.ids().filter(|f| !s.selection.frames.contains(f)).collect();
+        s.selection.areas = m.areas.ids().filter(|x| !s.selection.areas.contains(x)).collect();
+    }),
+    c(SelectBySection, "Frames with the drawing section", "Select every frame that uses the current drawing section").when(|s| s.active_section.is_some()).run(|a, _| {
+        let s = &mut a.state;
+        let sec = s.active_section;
+        s.selection.clear();
+        s.selection.frames = s.model.frames.iter().filter(|(_, f)| Some(f.section) == sec).map(|(id, _)| id).collect();
+    }),
+    c(SelectByShellSection, "Areas with the drawing shell section", "Select every area that uses the current shell section").when(|s| s.active_shell_section.is_some()).run(|a, _| {
+        let s = &mut a.state;
+        let sec = s.active_shell_section;
+        s.selection.clear();
+        s.selection.areas = s.model.areas.iter().filter(|(_, x)| Some(x.section) == sec).map(|(id, _)| id).collect();
+    }),
+    c(SelectSupports, "Supported joints", "Select every joint with a restraint or spring").run(|a, _| {
+        let s = &mut a.state;
+        s.selection.clear();
+        s.selection.joints = s.model.joints.iter().filter(|(_, j)| j.is_supported()).map(|(id, _)| id).collect();
+    }),
+    planned(SelectGroup, "By group…"),
+    // ---- Assign ----
+    c(SupportFixed, "Fixed support", "Restrain all six degrees of freedom of the selected joints").short("Fixed support").icon(Icon::SupportFixed).when(has_joints_selected).run(|a, _| restrain(a, restraint::FIXED, "fixed supports")),
+    c(SupportPinned, "Pinned support", "Restrain the translations of the selected joints").short("Pinned support").icon(Icon::SupportPinned).when(has_joints_selected).run(|a, _| restrain(a, restraint::PINNED, "pinned supports")),
+    c(SupportRoller, "Roller support", "Restrain the vertical translation of the selected joints").short("Roller support").icon(Icon::SupportRoller).when(has_joints_selected).run(|a, _| restrain(a, restraint::ROLLER_Z, "roller supports")),
+    c(SupportFree, "Remove supports", "Release every restraint of the selected joints").short("Free joint").icon(Icon::SupportFree).when(has_joints_selected).run(|a, _| restrain(a, restraint::FREE, "no restraints")),
+    c(AssignSection, "Drawing section to frames", "Give the selected frames the current drawing section").when(|s| has_frames_selected(s) && s.active_section.is_some()).run(|a, _| {
+        let (frames, sec) = (a.state.selection.frames.clone(), a.state.active_section);
+        if let Some(sec) = sec {
+            a.state.edit("Assigned section", |m| frames.iter().for_each(|f| m.frames[*f].section = sec));
+        }
+    }),
+    c(AssignShellSection, "Drawing shell section to areas", "Give the selected areas the current shell section").when(|s| has_areas_selected(s) && s.active_shell_section.is_some()).run(|a, _| {
+        let (areas, sec) = (a.state.selection.areas.clone(), a.state.active_shell_section);
+        if let Some(sec) = sec {
+            a.state.edit("Assigned shell section", |m| areas.iter().for_each(|x| m.areas[*x].section = sec));
+        }
+    }),
+    planned(PropertyModifiers, "Property modifiers…"),
+    planned(InsertionPoint, "Insertion point…"),
+    // ---- Analyze ----
+    c(AnalysisOptions, "Analysis options…", "Degrees of freedom, P-Delta and solver settings").run(|a, _| a.dialogs.options.open()),
+    c(Run, "Run analysis", "Run the analysis").short("Run").key(Modifiers::NONE, Key::F5).icon(Icon::Run).when(idle).run(|a, ctx| a.state.run_analysis(ctx)),
+    c(CheckModel, "Check model", "Look for problems before running").run(|a, _| a.check_model()),
+    c(Messages, "Show messages", "Show the messages of the last analysis or check").when(|s| !s.messages.is_empty()).run(|a, _| a.state.show_messages = true),
+    planned(Buckling, "Buckling analysis"),
+    // ---- Display ----
+    c(ShowModel, "Undeformed model", "Show the model without results").short("Show model").icon(Icon::Undeformed).when(has_results).check(|a| a.state.results.is_some() && a.state.result_view == ResultView::None).run(|a, _| a.state.result_view = ResultView::None),
+    c(ShowDeformed, "Deformed shape", "Show the deformed shape").short("Show deformed shape").icon(Icon::Deformed).when(has_static_results).check(|a| matches!(a.state.result_view, ResultView::Deformed(_))).run(|a, _| show_result(a, ResultView::Deformed)),
+    c(ShowForces, "Frame force diagrams", "Show internal force diagrams (M3 first)").short("Show force diagram").icon(Icon::ForceDiagram).when(has_static_results).check(|a| matches!(a.state.result_view, ResultView::Forces(..))).run(|a, _| show_result(a, |s| ResultView::Forces(s, 5))),
+    c(ShowReactions, "Support reactions", "Show support reactions").short("Show reactions").icon(Icon::Reactions).when(has_static_results).check(|a| matches!(a.state.result_view, ResultView::Reactions(_))).run(|a, _| show_result(a, ResultView::Reactions)),
+    c(ShowModes, "Mode shapes", "Show the vibration mode shapes").short("Show mode shape").icon(Icon::ModeShape).when(has_modal_results).check(|a| matches!(a.state.result_view, ResultView::Mode(..))).run(|a, _| {
+        if let Some(case) = first_modal(&a.state) {
+            a.state.result_view = ResultView::Mode(case, 0);
+        }
+    }),
+    c(ShowShellForces, "Shell force contours", "Contours of shell forces and moments").when(has_shell_results).check(|a| matches!(a.state.result_view, ResultView::AreaForces(..))).run(|a, _| show_result(a, |s| ResultView::AreaForces(s, 3))),
+    c(Tables, "Results tables…", "Results tables with filtering and CSV export").short("Tables").icon(Icon::Tables).when(has_results).run(|a, _| a.tables.open = true),
+    c(TimeHistoryPlot, "Time history plot…", "Plot responses of a time history case").when(has_time_history).run(|a, _| a.dialogs.time_history_plot.open = true),
+    c(ShowJoints, "Joints", "Draw joints as dots").check(|a| a.state.display.show_joints).run(|a, _| a.state.display.show_joints = !a.state.display.show_joints),
+    c(JointLabels, "Joint labels", "Show joint names").check(|a| a.state.display.joint_labels).run(|a, _| a.state.display.joint_labels = !a.state.display.joint_labels),
+    c(FrameLabels, "Frame and area labels", "Show frame and area names").check(|a| a.state.display.frame_labels).run(|a, _| a.state.display.frame_labels = !a.state.display.frame_labels),
+    c(SectionLabels, "Section names", "Show the section of each frame and area").check(|a| a.state.display.section_labels).run(|a, _| a.state.display.section_labels = !a.state.display.section_labels),
+    c(LocalAxes, "Frame local axes", "Show local axis arrows on frames").check(|a| a.state.display.local_axes).run(|a, _| a.state.display.local_axes = !a.state.display.local_axes),
+    // ---- Design ----
+    planned(SteelCheck, "Steel frame check"),
+    planned(ConcreteDesign, "Concrete frame design"),
+    planned(DesignCombos, "Design combinations…"),
+    planned(DesignPreferences, "Design preferences…"),
+    // ---- Options ----
+    c(Colours, "Colours…", "Background colour of the model windows").short("Colour options").icon(Icon::Options).run(|a, _| a.edit.colours = true),
+    // ---- Tools ----
+    c(ModelStatistics, "Model statistics", "Counts of objects, loads and cases").run(|a, _| a.model_statistics()),
+    planned(ScriptConsole, "Script console"),
+    // ---- Help ----
+    c(Shortcuts, "Keyboard shortcuts", "List of keyboard shortcuts and mouse controls").run(|a, _| a.edit.shortcuts = true),
+    planned(Documentation, "User guide"),
+    c(About, "About Keystone", "Version and licence").icon(Icon::Help).run(|a, _| a.dialogs.about = true),
+];
+
+/// The command with id `id`.
+pub fn command(id: Cmd) -> &'static Command {
+    &COMMANDS[id as usize]
+}
+
+/// Commands with a keyboard shortcut, the ones with more modifiers first (so
+/// Ctrl+Shift+Z is seen before Ctrl+Z).
+pub fn shortcut_commands() -> Vec<&'static Command> {
+    let mut v: Vec<&Command> = COMMANDS.iter().filter(|c| c.shortcut.is_some()).collect();
+    let weight = |c: &Command| {
+        let m = c.shortcut.unwrap().modifiers;
+        m.shift as u8 + m.alt as u8 + m.command as u8 + m.ctrl as u8 + m.mac_cmd as u8
+    };
+    v.sort_by_key(|c| std::cmp::Reverse(weight(c)));
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn table_is_in_enum_order() {
+        for (k, c) in COMMANDS.iter().enumerate() {
+            assert_eq!(c.id as usize, k, "{:?} is out of place", c.id);
+        }
+    }
+
+    #[test]
+    fn labels_are_latin1_and_unique() {
+        let mut seen = HashSet::new();
+        for c in COMMANDS {
+            for s in [c.label, c.short, c.tooltip] {
+                assert!(s.chars().all(|ch| (ch as u32) < 256 || ch == '…'), "{s:?} is not Latin-1");
+            }
+            assert!(seen.insert(c.label), "duplicate menu label {}", c.label);
+        }
+    }
+
+    #[test]
+    fn toolbar_labels_are_unique() {
+        let mut seen = HashSet::new();
+        for c in COMMANDS.iter().filter(|c| c.icon.is_some()) {
+            assert!(seen.insert(c.button_label()), "duplicate button label {}", c.button_label());
+        }
+    }
+
+    #[test]
+    fn shortcuts_are_unique() {
+        let mut seen = HashSet::new();
+        for c in shortcut_commands() {
+            assert!(seen.insert(c.shortcut.unwrap()), "{:?} reuses a shortcut", c.id);
+        }
+        let order: Vec<Cmd> = shortcut_commands().iter().map(|c| c.id).collect();
+        let redo = order.iter().position(|&c| c == Redo).unwrap();
+        let undo = order.iter().position(|&c| c == Undo).unwrap();
+        assert!(redo < undo);
+    }
+}

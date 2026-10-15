@@ -1,0 +1,271 @@
+//! The menu bar, built from the command table.
+
+use super::commands::{Cmd, Cmd::*, command};
+use crate::app::KeystoneApp;
+use eframe::egui::{self, RichText, Role, Ui, WidgetInfo};
+use keystone_core::UnitSystem;
+
+/// One line of a menu.
+pub enum Entry {
+    Cmd(Cmd),
+    Sep,
+    Sub(&'static str, &'static [Entry]),
+    /// Content that depends on the model (lists of patterns, unit presets, ...).
+    Custom(fn(&mut Ui, &mut KeystoneApp)),
+    /// A short explanatory line.
+    Note(&'static str),
+}
+
+use Entry::{Cmd as C, Custom, Note, Sep, Sub};
+
+pub static MENUS: &[(&str, &[Entry])] = &[
+    ("File", &[C(New), C(Open), Sep, C(Save), C(SaveAs), Sep, C(ImportSections), C(ExportCsv), C(ExportPicture), Sep, C(Quit)]),
+    (
+        "Edit",
+        &[
+            C(Undo),
+            C(Redo),
+            Sep,
+            C(Delete),
+            Sep,
+            C(Move),
+            C(Replicate),
+            C(Mirror),
+            C(DivideFrames),
+            C(MergeJoints),
+            C(Extrude),
+            Sep,
+            C(RemoveUnusedJoints),
+        ],
+    ),
+    (
+        "View",
+        &[
+            C(View3D),
+            C(ViewPlan),
+            C(ViewXZ),
+            C(ViewYZ),
+            C(GridUp),
+            C(GridDown),
+            Sep,
+            C(Fit),
+            C(FitAll),
+            C(ZoomIn),
+            C(ZoomOut),
+            C(Perspective),
+            C(SetViewAngles),
+            Sep,
+            C(Solid),
+            C(Wire),
+            C(FlyThrough),
+            Sep,
+            Sub("Windows", &[C(OneWindow), C(TwoSideBySide), C(TwoStacked), C(FourWindows)]),
+            C(ToggleExplorer),
+            C(ToggleInspector),
+            Sep,
+            Note("Display options and results apply to all windows."),
+        ],
+    ),
+    (
+        "Define",
+        &[
+            C(Grid),
+            C(Materials),
+            C(FrameSections),
+            C(ShellSections),
+            C(Diaphragms),
+            Sep,
+            C(LoadPatterns),
+            C(LoadCases),
+            C(Combinations),
+            Sep,
+            C(Spectra),
+            C(TimeFunctions),
+            Sep,
+            C(Groups),
+            C(SectionCuts),
+        ],
+    ),
+    (
+        "Draw",
+        &[C(ToolSelect), C(ToolJoint), C(ToolFrame), C(ToolArea), C(QuickDraw), Sep, C(SnapJoints), C(SnapGrid), C(SnapEndsMid), C(SnapIntersections), Sep, Custom(drawing_sections)],
+    ),
+    (
+        "Select",
+        &[
+            C(SelectAll),
+            C(ClearSelection),
+            C(PreviousSelection),
+            C(InvertSelection),
+            Sep,
+            C(SelectBySection),
+            C(SelectByShellSection),
+            C(SelectSupports),
+            C(SelectGroup),
+        ],
+    ),
+    (
+        "Assign",
+        &[
+            Sub("Joint supports", &[C(SupportFixed), C(SupportPinned), C(SupportRoller), C(SupportFree)]),
+            C(AssignSection),
+            C(AssignShellSection),
+            C(PropertyModifiers),
+            C(InsertionPoint),
+            Sep,
+            Note("Releases, springs, masses and loads: inspector panel."),
+        ],
+    ),
+    ("Analyze", &[C(AnalysisOptions), C(Run), Sep, C(CheckModel), C(Messages), Sep, C(Buckling)]),
+    (
+        "Display",
+        &[
+            C(ShowModel),
+            C(ShowDeformed),
+            C(ShowForces),
+            C(ShowReactions),
+            C(ShowModes),
+            C(ShowShellForces),
+            Sep,
+            C(Tables),
+            C(TimeHistoryPlot),
+            Sep,
+            Sub("Loads", &[Custom(load_patterns)]),
+            C(ShowJoints),
+            C(JointLabels),
+            C(FrameLabels),
+            C(SectionLabels),
+            C(LocalAxes),
+        ],
+    ),
+    ("Design", &[C(SteelCheck), C(ConcreteDesign), Sep, C(DesignCombos), C(DesignPreferences)]),
+    ("Options", &[C(Colours), Sub("Units", &[Custom(units)])]),
+    ("Tools", &[C(CheckModel), C(ModelStatistics), C(MergeJoints), C(RemoveUnusedJoints), Sep, C(ScriptConsole)]),
+    ("Help", &[C(Shortcuts), C(Documentation), Sep, C(About)]),
+];
+
+/// The drawing section pickers.
+fn drawing_sections(ui: &mut Ui, app: &mut KeystoneApp) {
+    let s = &mut app.state;
+    ui.horizontal(|ui| {
+        ui.label("Frame section");
+        crate::widgets::pick(ui, "menu_draw_section", &mut s.active_section, &s.model.sections);
+    });
+    if !s.model.shell_sections.is_empty() {
+        ui.horizontal(|ui| {
+            ui.label("Shell section");
+            crate::widgets::pick(ui, "menu_draw_shell", &mut s.active_shell_section, &s.model.shell_sections);
+        });
+    }
+}
+
+/// One entry per load pattern: show its loads in every window.
+fn load_patterns(ui: &mut Ui, app: &mut KeystoneApp) {
+    let s = &mut app.state;
+    if ui.add(egui::Button::selectable(s.display.loads.is_none(), "None")).clicked() {
+        s.display.loads = None;
+        ui.close();
+    }
+    for (id, p) in s.model.patterns.iter() {
+        if ui.add(egui::Button::selectable(s.display.loads == Some(id), &p.name)).clicked() {
+            s.display.loads = Some(id);
+            ui.close();
+        }
+    }
+}
+
+fn units(ui: &mut Ui, app: &mut KeystoneApp) {
+    let current = app.state.units();
+    for u in UnitSystem::PRESETS {
+        if ui.add(egui::Button::selectable(current == u, u.to_string())).clicked() {
+            app.state.set_units(u);
+            ui.close();
+        }
+    }
+}
+
+pub(crate) fn entries(ui: &mut Ui, app: &mut KeystoneApp, list: &[Entry]) {
+    let ctx = ui.ctx().clone();
+    for e in list {
+        match e {
+            Entry::Cmd(id) => {
+                let c = command(*id);
+                let enabled = c.is_enabled(&app.state);
+                let mut button = match c.checked {
+                    Some(_) => egui::Button::selectable(c.is_checked(app), c.label),
+                    None => egui::Button::new(c.label),
+                };
+                if let Some(s) = &c.shortcut {
+                    button = button.shortcut_text(ctx.format_shortcut(s));
+                }
+                let r = ui.add_enabled(enabled, button);
+                let tip = c.hover_text(&ctx);
+                let r = r.on_hover_text(&tip).on_disabled_hover_text(&tip);
+                if r.clicked() {
+                    if let Some(f) = c.execute {
+                        f(app, &ctx);
+                    }
+                    ui.close();
+                }
+            }
+            Sep => {
+                ui.separator();
+            }
+            Sub(title, list) => {
+                ui.menu_button(*title, |ui| entries(ui, app, list));
+            }
+            Custom(f) => f(ui, app),
+            Note(text) => {
+                ui.label(RichText::new(*text).size(11.5).weak());
+            }
+        }
+    }
+}
+
+/// The menu bar.
+pub fn menu_bar(ui: &mut Ui, app: &mut KeystoneApp) {
+    egui::MenuBar::new().ui(ui, |ui| {
+        for (title, list) in MENUS {
+            let r = ui.menu_button(*title, |ui| {
+                ui.set_min_width(220.0);
+                entries(ui, app, list);
+            });
+            if *title == "Select" {
+                // The tool strip's "Select" button keeps that accessible name.
+                r.response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Select menu"));
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::commands::COMMANDS;
+    use std::collections::HashSet;
+
+    fn collect(list: &[Entry], out: &mut HashSet<Cmd>) {
+        for e in list {
+            match e {
+                Entry::Cmd(c) => {
+                    out.insert(*c);
+                }
+                Sub(_, l) => collect(l, out),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn every_command_is_in_a_menu() {
+        let mut seen = HashSet::new();
+        for (_, list) in MENUS {
+            collect(list, &mut seen);
+        }
+        for c in COMMANDS {
+            assert!(seen.contains(&c.id), "{:?} is in no menu", c.id);
+        }
+        let titles: Vec<&str> = MENUS.iter().map(|m| m.0).collect();
+        assert_eq!(titles, ["File", "Edit", "View", "Define", "Draw", "Select", "Assign", "Analyze", "Display", "Design", "Options", "Tools", "Help"]);
+    }
+}

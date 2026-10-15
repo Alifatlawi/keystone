@@ -246,6 +246,52 @@ impl Camera {
         self.target = t.to_array();
     }
 
+    /// Distance of `p` in front of the eye along the view direction (m).
+    pub fn depth(&self, rect: Rect, p: [f64; 3]) -> f64 {
+        self.eye_distance(rect) - (v3(p) - self.target_v()).dot(self.basis().toward_eye)
+    }
+
+    /// Nearest depth at which overlays are drawn (perspective near plane).
+    pub fn near_depth(&self, rect: Rect) -> f64 {
+        if self.perspective { (self.eye_distance(rect) * 1e-3).max(1e-6) } else { f64::NEG_INFINITY }
+    }
+
+    /// Screen segment of the world segment `a`-`b`, clipped at the near plane;
+    /// `None` when it lies entirely behind the eye.
+    pub fn project_segment(&self, rect: Rect, a: [f64; 3], b: [f64; 3]) -> Option<(Pos2, Pos2)> {
+        let near = self.near_depth(rect);
+        let (da, db) = (self.depth(rect, a), self.depth(rect, b));
+        if da < near && db < near {
+            return None;
+        }
+        let cut = |p: [f64; 3], dp: f64, q: [f64; 3], dq: f64| -> [f64; 3] {
+            if dp >= near {
+                return p;
+            }
+            let t = (near - dp) / (dq - dp);
+            (v3(p) + (v3(q) - v3(p)) * t).to_array()
+        };
+        let (a2, b2) = (cut(a, da, b, db), cut(b, db, a, da));
+        Some((self.project(rect, a2), self.project(rect, b2)))
+    }
+
+    /// Fly-through: moves eye and target together by `right`, `forward` (along
+    /// the view direction) and `up` (global Z) metres.
+    pub fn fly_move(&mut self, right: f64, forward: f64, up: f64) {
+        let b = self.basis();
+        let t = self.target_v() + b.right * right - b.toward_eye * forward + DVec3::Z * up;
+        self.target = t.to_array();
+    }
+
+    /// Fly-through: turns the view about the eye (the eye stays in place).
+    pub fn fly_look(&mut self, rect: Rect, dx: f32, dy: f32) {
+        let eye = self.eye(rect);
+        self.yaw -= dx as f64 * 0.004;
+        self.pitch = (self.pitch + dy as f64 * 0.004).clamp(-89.0f64.to_radians(), 89.0f64.to_radians());
+        let t = eye - self.basis().toward_eye * self.eye_distance(rect);
+        self.target = t.to_array();
+    }
+
     /// Frames the given points in the rectangle.
     pub fn fit(&mut self, rect: Rect, points: &[[f64; 3]]) {
         if points.is_empty() {
@@ -462,6 +508,31 @@ mod tests {
         assert!(cam.project_checked(r, (eye - toward).to_array()).is_some());
         let ortho = Camera::default();
         assert!(ortho.project_checked(r, (eye + toward).to_array()).is_some());
+    }
+
+    #[test]
+    fn segments_are_clipped_at_the_near_plane() {
+        let cam = Camera { perspective: true, ..Camera::default() };
+        let r = rect();
+        let eye = cam.eye(r);
+        let toward = cam.basis().toward_eye;
+        let behind = (eye + toward * 2.0).to_array();
+        let front = (eye - toward * 5.0 + cam.basis().right * 0.5).to_array();
+        let (a, b) = cam.project_segment(r, behind, front).expect("partly visible");
+        assert!((b - cam.project(r, front)).length() < 1e-3);
+        assert!(a.x.is_finite() && a.y.is_finite());
+        assert!(cam.project_segment(r, behind, (eye + toward).to_array()).is_none());
+    }
+
+    #[test]
+    fn fly_look_keeps_the_eye_in_place() {
+        let mut cam = Camera { perspective: true, ..Camera::default() };
+        let r = rect();
+        let eye = cam.eye(r);
+        cam.fly_look(r, 40.0, -25.0);
+        assert!((cam.eye(r) - eye).length() < 1e-9);
+        cam.fly_move(1.0, 2.0, 3.0);
+        assert!((cam.eye(r) - eye).length() > 1.0);
     }
 
     #[test]

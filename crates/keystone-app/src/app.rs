@@ -1,48 +1,65 @@
-//! Application shell: menus, toolbar, status bar, panels and file handling.
+//! Application shell: menus, toolbars, status bar, panels, model windows and file handling.
 
 use crate::dialogs::Dialogs;
+use crate::edit_dialogs::EditDialogs;
+use crate::layout::commands::shortcut_commands;
+use crate::layout::info_popup::{self, InfoPopup};
+use crate::layout::windows::Windows;
+use crate::layout::{menus, status_bar, toolbars};
 use crate::panels::{self, Inspector};
+use crate::render::{Gfx, GfxStats};
 use crate::state::*;
 use crate::tables_view::TablesView;
-use crate::render::{Gfx, GfxStats};
-use crate::viewport::{self, Viewport};
-use eframe::egui::{self, Key, Modifiers, RichText, Ui};
-use keystone_core::{Model, UnitSystem, templates};
+use eframe::egui::{self, Key, Modifiers, Ui};
+use keystone_core::{Model, templates};
 use std::path::PathBuf;
 
-enum Pending {
+pub(crate) enum Pending {
     Replace(Box<Model>, Option<PathBuf>),
     Open,
     Quit,
 }
 
 pub struct KeystoneApp {
-    state: State,
-    dialogs: Dialogs,
-    inspector: Inspector,
-    viewport: Viewport,
-    tables: TablesView,
+    pub(crate) state: State,
+    pub(crate) dialogs: Dialogs,
+    pub(crate) edit: EditDialogs,
+    pub(crate) inspector: Inspector,
+    pub(crate) windows: Windows,
+    pub(crate) tables: TablesView,
+    pub(crate) info: InfoPopup,
+    pub(crate) show_explorer: bool,
+    pub(crate) show_inspector: bool,
     pending: Option<Pending>,
     last_title: String,
     allow_close: bool,
     /// Hardware 3D view; `None` without a usable wgpu device (wireframe only).
     gfx: Option<Gfx>,
     gfx_probed: bool,
+    /// Selection seen at the end of the last frame (for "Previous selection").
+    last_selection: Selection,
 }
 
 impl KeystoneApp {
     pub fn new(path: Option<PathBuf>) -> Self {
+        let mut state = State::new(templates::portal_frame_2d(3, 6.0, 4, 3.5));
+        let windows = Windows::new(&mut state);
         let mut app = Self {
-            state: State::new(templates::portal_frame_2d(3, 6.0, 4, 3.5)),
+            state,
             dialogs: Dialogs::default(),
+            edit: EditDialogs::default(),
             inspector: Inspector::default(),
-            viewport: Viewport::default(),
+            windows,
             tables: TablesView::default(),
+            info: InfoPopup::default(),
+            show_explorer: true,
+            show_inspector: true,
             pending: None,
             last_title: String::new(),
             allow_close: false,
             gfx: None,
             gfx_probed: false,
+            last_selection: Selection::default(),
         };
         if let Some(p) = path {
             app.open_path(p);
@@ -58,6 +75,15 @@ impl KeystoneApp {
         &mut self.state
     }
 
+    /// The tiled model windows (the active one is checked out into the state).
+    pub fn windows(&self) -> &Windows {
+        &self.windows
+    }
+
+    pub fn windows_mut(&mut self) -> (&mut Windows, &mut State) {
+        (&mut self.windows, &mut self.state)
+    }
+
     /// True once the hardware 3D view has been set up on a wgpu device.
     pub fn gpu_available(&self) -> bool {
         self.gfx.is_some()
@@ -68,17 +94,19 @@ impl KeystoneApp {
         self.gfx.as_ref().map(|g| g.stats)
     }
 
-    /// Display-mode buttons (and menu entries) for the model view.
-    fn display_mode_buttons(&mut self, ui: &mut Ui) {
-        let gpu = self.gfx.is_some();
-        let mode = &mut self.state.display_mode;
-        let solid_tip = if gpu { "Solid members and slabs (hardware 3D view)" } else { "Hardware 3D view unavailable on this device" };
-        if ui.add_enabled(gpu, egui::Button::selectable(*mode == DisplayMode::Extruded, "Solid")).on_hover_text(solid_tip).on_disabled_hover_text(solid_tip).clicked() {
-            *mode = DisplayMode::Extruded;
-        }
-        if ui.selectable_label(*mode == DisplayMode::Wireframe, "Wire").on_hover_text("Centre-line wireframe").clicked() {
-            *mode = DisplayMode::Wireframe;
-        }
+    /// Number of model windows holding GPU render targets.
+    pub fn gpu_window_count(&self) -> usize {
+        self.gfx.as_ref().map_or(0, |g| g.window_count())
+    }
+
+    /// The object shown in the information window, if open.
+    pub fn info_target(&self) -> Option<crate::viewport::Picked> {
+        self.info.target
+    }
+
+    /// True while the empty-space context menu is open.
+    pub fn context_menu_open(&self) -> bool {
+        self.info.menu.is_some()
     }
 
     fn open_path(&mut self, path: PathBuf) {
@@ -92,7 +120,7 @@ impl KeystoneApp {
     }
 
     /// Runs `p` now if there are no unsaved changes, otherwise asks first.
-    fn request(&mut self, p: Pending) {
+    pub(crate) fn request(&mut self, p: Pending) {
         if self.state.dirty {
             self.pending = Some(p);
         } else {
@@ -112,7 +140,7 @@ impl KeystoneApp {
         }
     }
 
-    fn save(&mut self, save_as: bool) -> bool {
+    pub(crate) fn save(&mut self, save_as: bool) -> bool {
         let path = match (&self.state.path, save_as) {
             (Some(p), false) => Some(p.clone()),
             _ => rfd::FileDialog::new()
@@ -135,40 +163,120 @@ impl KeystoneApp {
         }
     }
 
+    pub(crate) fn check_model(&mut self) {
+        let issues = self.state.model.validate();
+        self.state.messages = if issues.is_empty() {
+            vec!["No problems found.".into()]
+        } else {
+            issues.iter().map(|i| format!("{:?}: {}", i.severity, i.message)).collect()
+        };
+        self.state.show_messages = true;
+    }
+
+    pub(crate) fn model_statistics(&mut self) {
+        let m = &self.state.model;
+        let loads = m.joint_loads.len() + m.frame_loads.len() + m.area_loads.len();
+        self.state.messages = vec![
+            format!("Model: {}", m.title),
+            format!("{} joints, {} frames, {} areas", m.joints.len(), m.frames.len(), m.areas.len()),
+            format!("{} materials, {} frame sections, {} shell sections", m.materials.len(), m.sections.len(), m.shell_sections.len()),
+            format!("{} load patterns with {loads} loads, {} load cases, {} combinations", m.patterns.len(), m.cases.len(), m.combos.len()),
+            format!("Grid: {} x {} x {} lines", m.grid.x.len(), m.grid.y.len(), m.grid.z.len()),
+        ];
+        self.state.show_messages = true;
+    }
+
+    pub(crate) fn set_tool(&mut self, tool: Tool) {
+        self.state.tool = tool;
+        self.state.draw_from = None;
+        self.state.area_draft.clear();
+        if tool != Tool::Select && self.state.results.is_some() {
+            self.state.result_view = ResultView::None;
+        }
+    }
+
+    pub(crate) fn set_view(&mut self, view: ViewPlane) {
+        self.state.view = view;
+        self.state.fit_requested = true;
+        if view != ViewPlane::ThreeD {
+            self.state.flying = false;
+        }
+    }
+
+    /// Starts or ends fly-through navigation in the active window.
+    pub(crate) fn toggle_fly(&mut self) {
+        let s = &mut self.state;
+        if s.flying {
+            s.flying = false;
+            s.status = "Fly-through ended".into();
+            return;
+        }
+        if s.view != ViewPlane::ThreeD {
+            s.view = ViewPlane::ThreeD;
+            s.fit_requested = true;
+        }
+        s.camera.perspective = true;
+        // Start near eye level rather than looking straight down.
+        if s.camera.pitch.abs() > 45f64.to_radians() {
+            s.camera.pitch = 15f64.to_radians();
+        }
+        let (lo, hi) = s.model.bounds();
+        s.fly_speed = (keystone_core::distance(lo, hi) * 0.25).max(0.5);
+        s.flying = true;
+        s.status = "Fly-through: W/A/S/D/Q/E move, right-drag looks, wheel sets speed, Esc leaves".into();
+    }
+
+    /// Moves the fly-through camera with the keys held down.
+    fn fly_keys(&mut self, ctx: &egui::Context) {
+        if !self.state.flying || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.state.flying = false;
+            self.state.status = "Fly-through ended".into();
+            return;
+        }
+        let (dt, keys) = ctx.input(|i| (i.stable_dt.min(0.1) as f64, [Key::W, Key::S, Key::A, Key::D, Key::Q, Key::E].map(|k| i.key_down(k))));
+        if keys.iter().any(|&k| k) {
+            let step = self.state.fly_speed * dt;
+            let axis = |pos: bool, neg: bool| (pos as i32 - neg as i32) as f64 * step;
+            let [w, s, a, d, q, e] = keys;
+            self.state.camera.fly_move(axis(d, a), axis(w, s), axis(e, q));
+            ctx.request_repaint();
+        }
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let typing = ctx.egui_wants_keyboard_input();
-        let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) {
-            self.state.redo();
-        } else if pressed(Modifiers::COMMAND, Key::Z) {
-            self.state.undo();
-        }
-        if pressed(Modifiers::COMMAND, Key::S) {
-            self.save(false);
-        }
-        if pressed(Modifiers::COMMAND, Key::O) {
-            self.request(Pending::Open);
-        }
-        if pressed(Modifiers::COMMAND, Key::N) {
-            self.dialogs.new_model.open = true;
+        self.fly_keys(ctx);
+        let flying = self.state.flying;
+        for c in shortcut_commands() {
+            let sc = c.shortcut.expect("shortcut");
+            // Bare keys are for the model view, not for text fields.
+            if (typing && !sc.modifiers.command) || (flying && c.tool_key) || !c.is_enabled(&self.state) {
+                continue;
+            }
+            if ctx.input_mut(|i| i.consume_shortcut(&sc)) {
+                if let Some(f) = c.execute {
+                    f(self, ctx);
+                }
+            }
         }
         if typing {
             return;
         }
-        if pressed(Modifiers::COMMAND, Key::A) {
-            self.state.select_all();
-        }
-        if pressed(Modifiers::NONE, Key::F5) {
-            self.state.run_analysis(ctx);
-        }
-        if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace) {
+        let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        if !flying && pressed(Modifiers::NONE, Key::Backspace) {
             self.state.delete_selection();
         }
         if self.state.tool == Tool::DrawArea && self.state.area_draft.len() >= 3 && pressed(Modifiers::NONE, Key::Enter) {
             self.state.finish_area();
         }
-        if pressed(Modifiers::NONE, Key::Escape) {
-            if self.state.draw_from.is_some() {
+        // Escape closes open menus and popups first (egui handles those).
+        if !egui::Popup::is_any_open(ctx) && pressed(Modifiers::NONE, Key::Escape) {
+            if self.info.menu.is_some() {
+                self.info.menu = None;
+            } else if self.state.draw_from.is_some() {
                 self.state.draw_from = None;
             } else if !self.state.area_draft.is_empty() {
                 self.state.area_draft.clear();
@@ -178,304 +286,6 @@ impl KeystoneApp {
                 self.state.selection.clear();
             }
         }
-        for (key, tool) in [(Key::S, Tool::Select), (Key::F, Tool::DrawFrame), (Key::J, Tool::DrawJoint), (Key::A, Tool::DrawArea)] {
-            if pressed(Modifiers::NONE, key) {
-                self.set_tool(tool);
-            }
-        }
-        if pressed(Modifiers::NONE, Key::PageUp) {
-            self.state.view.step(&self.state.model.grid, 1);
-        }
-        if pressed(Modifiers::NONE, Key::PageDown) {
-            self.state.view.step(&self.state.model.grid, -1);
-        }
-    }
-
-    fn set_tool(&mut self, tool: Tool) {
-        self.state.tool = tool;
-        self.state.draw_from = None;
-        self.state.area_draft.clear();
-        if tool != Tool::Select && self.state.results.is_some() {
-            self.state.result_view = ResultView::None;
-        }
-    }
-
-    fn set_view(&mut self, view: ViewPlane) {
-        self.state.view = view;
-        self.state.fit_requested = true;
-    }
-
-    fn menu_bar(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                if ui.button("New model…").clicked() {
-                    self.dialogs.new_model.open = true;
-                    ui.close();
-                }
-                if ui.button("Open…").clicked() {
-                    self.request(Pending::Open);
-                    ui.close();
-                }
-                if ui.button("Save").clicked() {
-                    self.save(false);
-                    ui.close();
-                }
-                if ui.button("Save as…").clicked() {
-                    self.save(true);
-                    ui.close();
-                }
-                ui.separator();
-                if ui.add_enabled(self.state.results.is_some(), egui::Button::new("Export results to CSV…")).clicked() {
-                    self.tables.open = true;
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Quit").clicked() {
-                    self.request(Pending::Quit);
-                    ui.close();
-                }
-            });
-            ui.menu_button("Edit", |ui| {
-                if ui.add_enabled(self.state.can_undo(), egui::Button::new("Undo")).clicked() {
-                    self.state.undo();
-                    ui.close();
-                }
-                if ui.add_enabled(self.state.can_redo(), egui::Button::new("Redo")).clicked() {
-                    self.state.redo();
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Select all").clicked() {
-                    self.state.select_all();
-                    ui.close();
-                }
-                if ui.button("Clear selection").clicked() {
-                    self.state.selection.clear();
-                    ui.close();
-                }
-                if ui.add_enabled(!self.state.selection.is_empty(), egui::Button::new("Delete selection")).clicked() {
-                    self.state.delete_selection();
-                    ui.close();
-                }
-                if ui.button("Remove unused joints").clicked() {
-                    self.state.edit("Removed unused joints", |m| m.delete_orphan_joints());
-                    ui.close();
-                }
-            });
-            ui.menu_button("Define", |ui| {
-                if ui.button("Grid…").clicked() {
-                    self.dialogs.grid.open();
-                    ui.close();
-                }
-                if ui.button("Materials…").clicked() {
-                    self.dialogs.materials.open = true;
-                    ui.close();
-                }
-                if ui.button("Frame sections…").clicked() {
-                    self.dialogs.sections.open = true;
-                    ui.close();
-                }
-                if ui.button("Shell sections…").clicked() {
-                    self.dialogs.shell_sections.open = true;
-                    ui.close();
-                }
-                if ui.button("Diaphragms…").clicked() {
-                    self.dialogs.diaphragms.open();
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Load patterns…").clicked() {
-                    self.dialogs.patterns.open();
-                    ui.close();
-                }
-                if ui.button("Load cases…").clicked() {
-                    self.dialogs.cases.open = true;
-                    ui.close();
-                }
-                if ui.button("Load combinations…").clicked() {
-                    self.dialogs.combos.open = true;
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Response spectrum functions…").clicked() {
-                    self.dialogs.spectra.open = true;
-                    ui.close();
-                }
-                if ui.button("Time functions…").clicked() {
-                    self.dialogs.time_functions.open();
-                    ui.close();
-                }
-            });
-            ui.menu_button("Draw", |ui| {
-                for (label, tool) in [
-                    ("Select (S)", Tool::Select),
-                    ("Draw frame (F)", Tool::DrawFrame),
-                    ("Draw area (A)", Tool::DrawArea),
-                    ("Add joint (J)", Tool::DrawJoint),
-                ] {
-                    if ui.selectable_label(self.state.tool == tool, label).clicked() {
-                        self.set_tool(tool);
-                        ui.close();
-                    }
-                }
-            });
-            ui.menu_button("View", |ui| {
-                self.display_mode_buttons(ui);
-            });
-            ui.menu_button("Analyze", |ui| {
-                if ui.button("Options…").clicked() {
-                    self.dialogs.options.open();
-                    ui.close();
-                }
-                if ui.add_enabled(self.state.job.is_none(), egui::Button::new("Run analysis (F5)")).clicked() {
-                    self.state.run_analysis(&ctx);
-                    ui.close();
-                }
-                if ui.button("Check model").clicked() {
-                    let issues = self.state.model.validate();
-                    self.state.messages = if issues.is_empty() {
-                        vec!["No problems found.".into()]
-                    } else {
-                        issues.iter().map(|i| format!("{:?}: {}", i.severity, i.message)).collect()
-                    };
-                    self.state.show_messages = true;
-                    ui.close();
-                }
-                if ui.add_enabled(!self.state.messages.is_empty(), egui::Button::new("Show messages")).clicked() {
-                    self.state.show_messages = true;
-                    ui.close();
-                }
-            });
-            ui.menu_button("Display", |ui| {
-                if ui.add_enabled(self.state.results.is_some(), egui::Button::new("Results tables…")).clicked() {
-                    self.tables.open = true;
-                    ui.close();
-                }
-                let has_th = self.state.results.as_ref().is_some_and(|r| r.cases.values().any(|c| matches!(c, keystone_solver::CaseResult::TimeHistory(_))));
-                if ui.add_enabled(has_th, egui::Button::new("Time history plot…")).clicked() {
-                    self.dialogs.time_history_plot.open = true;
-                    ui.close();
-                }
-                ui.checkbox(&mut self.state.display.joint_labels, "Joint labels");
-                ui.checkbox(&mut self.state.display.frame_labels, "Frame labels");
-                ui.checkbox(&mut self.state.display.section_labels, "Section names");
-                ui.checkbox(&mut self.state.display.local_axes, "Frame local axes");
-            });
-            ui.menu_button("Help", |ui| {
-                if ui.button("About Keystone").clicked() {
-                    self.dialogs.about = true;
-                    ui.close();
-                }
-            });
-        });
-    }
-
-    fn toolbar(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("New").on_hover_text("New model (Cmd/Ctrl+N)").clicked() {
-                self.dialogs.new_model.open = true;
-            }
-            if ui.button("Open").clicked() {
-                self.request(Pending::Open);
-            }
-            if ui.button("Save").clicked() {
-                self.save(false);
-            }
-            ui.separator();
-            if ui.add_enabled(self.state.can_undo(), egui::Button::new("Undo")).on_hover_text("Undo").clicked() {
-                self.state.undo();
-            }
-            if ui.add_enabled(self.state.can_redo(), egui::Button::new("Redo")).on_hover_text("Redo").clicked() {
-                self.state.redo();
-            }
-            ui.separator();
-            for (label, tool, tip) in [
-                ("Select", Tool::Select, "Select objects (S)"),
-                ("Frame", Tool::DrawFrame, "Draw frames between grid points/joints (F); right-click ends a chain"),
-                ("Area", Tool::DrawArea, "Draw shell areas by picking 3 or 4 corners (A); right-click or Enter finishes a triangle"),
-                ("Joint", Tool::DrawJoint, "Add joints at grid points (J)"),
-            ] {
-                if ui.selectable_label(self.state.tool == tool, label).on_hover_text(tip).clicked() {
-                    self.set_tool(tool);
-                }
-            }
-            if self.state.tool == Tool::DrawFrame {
-                crate::widgets::pick(ui, "draw_section", &mut self.state.active_section, &self.state.model.sections);
-            }
-            if self.state.tool == Tool::DrawArea {
-                if self.state.model.shell_sections.is_empty() {
-                    if ui.button("Define shell section…").clicked() {
-                        self.dialogs.shell_sections.open = true;
-                    }
-                } else {
-                    crate::widgets::pick(ui, "draw_shell_section", &mut self.state.active_shell_section, &self.state.model.shell_sections);
-                }
-            }
-            ui.separator();
-            let v = self.state.view;
-            let level = |view: ViewPlane| match view {
-                ViewPlane::Plan(k) | ViewPlane::ElevationXZ(k) | ViewPlane::ElevationYZ(k) => k,
-                ViewPlane::ThreeD => 0,
-            };
-            if ui.selectable_label(v == ViewPlane::ThreeD, "3D").clicked() {
-                self.set_view(ViewPlane::ThreeD);
-            }
-            if ui.selectable_label(matches!(v, ViewPlane::Plan(_)), "XY").on_hover_text("Plan view").clicked() {
-                let k = if matches!(v, ViewPlane::Plan(_)) { level(v) } else { self.state.model.grid.z.len().saturating_sub(1) };
-                self.set_view(ViewPlane::Plan(k));
-            }
-            if ui.selectable_label(matches!(v, ViewPlane::ElevationXZ(_)), "XZ").on_hover_text("Elevation along X").clicked() {
-                self.set_view(ViewPlane::ElevationXZ(level(v).min(self.state.model.grid.y.len().saturating_sub(1))));
-            }
-            if ui.selectable_label(matches!(v, ViewPlane::ElevationYZ(_)), "YZ").on_hover_text("Elevation along Y").clicked() {
-                self.set_view(ViewPlane::ElevationYZ(level(v).min(self.state.model.grid.x.len().saturating_sub(1))));
-            }
-            if v != ViewPlane::ThreeD {
-                if ui.small_button("Next").on_hover_text("Next grid line (PageUp)").clicked() {
-                    self.state.view.step(&self.state.model.grid, 1);
-                }
-                if ui.small_button("Prev").on_hover_text("Previous grid line (PageDown)").clicked() {
-                    self.state.view.step(&self.state.model.grid, -1);
-                }
-            }
-            if ui.button("Fit").on_hover_text("Zoom to extents").clicked() {
-                self.state.fit_requested = true;
-            }
-            self.display_mode_buttons(ui);
-            ui.separator();
-            let running = self.state.job.is_some();
-            let run = ui.add_enabled(!running, egui::Button::new(RichText::new("Run").strong())).on_hover_text("Run analysis (F5)");
-            if run.clicked() {
-                self.state.run_analysis(&ctx);
-            }
-            if let Some(job) = &self.state.job {
-                ui.spinner();
-                ui.label(format!("{:.1} s", job.started.elapsed().as_secs_f32()));
-            }
-            if ui.add_enabled(self.state.results.is_some(), egui::Button::new("Tables")).clicked() {
-                self.tables.open = true;
-            }
-        });
-    }
-
-    fn status_bar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label(&self.state.status);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let mut units = self.state.units();
-                egui::ComboBox::from_label("Units").selected_text(units.to_string()).show_ui(ui, |ui| {
-                    for u in UnitSystem::PRESETS {
-                        ui.selectable_value(&mut units, u, u.to_string());
-                    }
-                });
-                self.state.set_units(units);
-                if self.state.results.is_some() {
-                    ui.label(RichText::new("Analysed").color(egui::Color32::from_rgb(70, 180, 100)));
-                }
-            });
-        });
     }
 
     fn confirm_window(&mut self, ctx: &egui::Context) {
@@ -483,7 +293,7 @@ impl KeystoneApp {
             return;
         }
         let mut choice = None;
-        egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        crate::util::dialog(ctx, "Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             ui.label("The model has unsaved changes.");
             ui.horizontal(|ui| {
                 if ui.button("Save").clicked() {
@@ -514,6 +324,16 @@ impl KeystoneApp {
             None => {}
         }
     }
+
+    /// Remembers the selection before each change (Select > Previous selection).
+    fn track_selection(&mut self) {
+        if self.state.selection != self.last_selection {
+            if !self.last_selection.is_empty() {
+                self.state.previous_selection = self.last_selection.clone();
+            }
+            self.last_selection = self.state.selection.clone();
+        }
+    }
 }
 
 impl eframe::App for KeystoneApp {
@@ -523,6 +343,7 @@ impl eframe::App for KeystoneApp {
             self.gfx_probed = true;
             self.gfx = frame.wgpu_render_state().and_then(Gfx::try_new);
         }
+        self.state.gpu = self.gfx.is_some();
         self.state.poll_analysis();
         self.shortcuts(&ctx);
 
@@ -534,22 +355,38 @@ impl eframe::App for KeystoneApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
-        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
-        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        egui::Panel::left("explorer").default_size(240.0).show(ui, |ui| panels::explorer(ui, &mut self.state));
-        egui::Panel::right("inspector").default_size(310.0).show(ui, |ui| panels::inspector(ui, &mut self.state, &mut self.inspector));
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| viewport::show(ui, &mut self.state, &mut self.viewport, self.gfx.as_mut()));
+        egui::Panel::top("menu").show(ui, |ui| menus::menu_bar(ui, self));
+        egui::Panel::top("toolbar").show(ui, |ui| toolbars::top(ui, self));
+        egui::Panel::bottom("status").show(ui, |ui| status_bar::show(ui, self));
+        crate::util::set_workspace(&ctx, ui.available_rect_before_wrap());
+        egui::Panel::left("tool_strip").resizable(false).exact_size(36.0).show(ui, |ui| toolbars::strip(ui, self));
+        if self.show_explorer {
+            egui::Panel::left("explorer").default_size(240.0).show(ui, |ui| panels::explorer(ui, &mut self.state));
+        }
+        if self.show_inspector {
+            egui::Panel::right("inspector").default_size(310.0).show(ui, |ui| panels::inspector(ui, &mut self.state, &mut self.inspector));
+        }
+        let mut request = None;
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+            request = self.windows.show(ui, &mut self.state, self.gfx.as_mut());
+        });
+        if let Some(r) = request {
+            self.info.open(r.pos, r.picked, ctx.cumulative_frame_nr());
+        }
 
         if let Some(m) = self.dialogs.show(&ctx, &mut self.state) {
             self.request(Pending::Replace(Box::new(m), None));
         }
+        self.edit.show(&ctx, &mut self.state);
         self.tables.show(&ctx, &mut self.state);
+        self.info.show(&ctx, &mut self.state);
+        info_popup::context_menu(&ctx, self);
         self.confirm_window(&ctx);
 
         if let Some(gfx) = &mut self.gfx {
             gfx.end_frame();
         }
+        self.track_selection();
         let title = self.state.title();
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

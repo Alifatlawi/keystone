@@ -80,11 +80,14 @@ pub enum Icon {
     Extrude,
     Options,
     Help,
+    WindowMaximize,
+    WindowRestore,
+    WindowClose,
 }
 
 impl Icon {
     /// All icons, in toolbar order.
-    pub const ALL: [Icon; 66] = [
+    pub const ALL: [Icon; 69] = [
         Icon::New,
         Icon::Open,
         Icon::Save,
@@ -151,6 +154,9 @@ impl Icon {
         Icon::Extrude,
         Icon::Options,
         Icon::Help,
+        Icon::WindowMaximize,
+        Icon::WindowRestore,
+        Icon::WindowClose,
     ];
 
     /// Stable identifier, also used as the default accessible label.
@@ -222,6 +228,9 @@ impl Icon {
             Icon::Extrude => "Extrude",
             Icon::Options => "Options",
             Icon::Help => "Help",
+            Icon::WindowMaximize => "Maximise window",
+            Icon::WindowRestore => "Restore windows",
+            Icon::WindowClose => "Close window",
         }
     }
 }
@@ -902,14 +911,32 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, style: &IconStyle) 
             pen.line(&pts, accent);
             pen.dot((10.0, 15.2), 1.2, accent);
         }
+        Icon::WindowMaximize => {
+            pen.rect_fill((3.0, 4.0), (17.0, 7.0), accent);
+            pen.rect((3.0, 4.0), (17.0, 16.0), fg);
+        }
+        Icon::WindowRestore => {
+            pen.line(&[(7.0, 6.0), (7.0, 3.0), (17.0, 3.0), (17.0, 12.0), (14.0, 12.0)], muted);
+            pen.rect_fill((3.0, 7.0), (14.0, 9.5), accent);
+            pen.rect((3.0, 7.0), (14.0, 17.0), fg);
+        }
+        Icon::WindowClose => {
+            pen.line_w(&[(5.0, 5.0), (15.0, 15.0)], fg, 1.2);
+            pen.line_w(&[(15.0, 5.0), (5.0, 15.0)], fg, 1.2);
+        }
     }
 }
 
 /// A 26×26 toolbar button showing `icon`. `label` is the accessible name
 /// (what `get_by_label` finds), `tooltip` the hover text.
 pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str, tooltip: &str, selected: bool, enabled: bool) -> Response {
+    icon_button_sized(ui, icon, label, tooltip, selected, enabled, 26.0)
+}
+
+/// [`icon_button`] with a square of `size` points (the icon is scaled to fit).
+pub fn icon_button_sized(ui: &mut Ui, icon: Icon, label: &str, tooltip: &str, selected: bool, enabled: bool, size: f32) -> Response {
     let response = ui.add_enabled(enabled, |ui: &mut Ui| {
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
         if ui.is_rect_visible(rect) {
             let visuals = ui.visuals();
             let painter = ui.painter();
@@ -925,7 +952,8 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str, tooltip: &str, selected
             if !enabled {
                 style = style.disabled();
             }
-            paint_icon(painter, Rect::from_center_size(rect.center(), Vec2::splat(20.0)), icon, &style);
+            let side = (size * 20.0 / 26.0).round();
+            paint_icon(painter, Rect::from_center_size(rect.center(), Vec2::splat(side)), icon, &style);
         }
         response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, selected, label));
         response
