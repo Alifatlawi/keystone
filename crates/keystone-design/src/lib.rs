@@ -26,8 +26,10 @@ pub mod design_settings;
 pub mod dispatch;
 pub mod ec3;
 pub mod interaction;
+pub mod optimize;
 pub mod params;
 pub mod section;
+pub mod serviceability;
 pub mod strength;
 pub mod trace;
 
@@ -38,6 +40,10 @@ pub use check::{
 pub use design_settings::{ConcreteCode, DesignSettings, SteelCodeChoice};
 pub use dispatch::{SteelCheckResults, check_steel_model};
 pub use interaction::{Interaction, cb_for_segment, cb_from_moments, h1_interaction};
+pub use optimize::{
+    IterationSummary, MemberOutcome, OptimizeEnd, OptimizeOptions, OptimizeReport, SectionChange, optimize_steel,
+    optimize_steel_with_progress, section_weight_per_length, sections_by_weight, total_steel_weight,
+};
 pub use params::{DesignCode, DesignMethod, SteelDesignParams, SteelDesignSettings};
 pub use section::{Classification, ElementClass, ElementSlenderness, SteelSection, SteelShape};
 pub use strength::{

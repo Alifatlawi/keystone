@@ -346,6 +346,8 @@ pub struct SheetWindow {
     pub frame: Option<FrameId>,
     /// Result source picked for re-tracing (`None`: the governing one).
     pub source: Option<ResultSource>,
+    /// Envelope side and output station traced on demand (`None`: the governing point).
+    pub station: Option<(keystone_design::EnvelopeSide, usize)>,
     /// Re-traced member check for (frame, source, results_rev, design rev).
     pub(crate) cache: Option<SheetCache>,
 }

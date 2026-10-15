@@ -1720,6 +1720,7 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
                 angle: 0.0,
                 releases: Releases::NONE,
                 offsets: EndOffsets::default(),
+                auto_select: None,
             })
         }
         TableId::Areas => {
@@ -1985,9 +1986,7 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
             RowKey::Material(id) => {
                 m.materials.remove(id);
             }
-            RowKey::Section(id) => {
-                m.sections.remove(id);
-            }
+            RowKey::Section(id) => m.delete_section(id),
             RowKey::Shell(id) => {
                 m.shell_sections.remove(id);
             }

@@ -71,11 +71,13 @@ pub enum Cmd {
     Grid,
     Materials,
     FrameSections,
+    SectionLists,
     ShellSections,
     Diaphragms,
     LoadPatterns,
     LoadCases,
     Combinations,
+    ComboWizard,
     Spectra,
     TimeFunctions,
     Groups,
@@ -112,6 +114,7 @@ pub enum Cmd {
     SupportFree,
     AssignSection,
     AssignShellSection,
+    AutoSelectList,
     PropertyModifiers,
     InsertionPoint,
     // Analyze
@@ -148,6 +151,7 @@ pub enum Cmd {
     DesignTable,
     DesignLabels,
     CheckSheet,
+    OptimiseSteel,
     // Options
     Colours,
     // Tools
@@ -486,11 +490,13 @@ pub static COMMANDS: &[Command] = &[
     c(Grid, "Grid…", "Edit the grid lines").run(|a, _| a.dialogs.grid.open()),
     c(Materials, "Materials…", "Define materials").short("Materials").icon(Icon::Materials).run(|a, _| a.dialogs.materials.open = true),
     c(FrameSections, "Frame sections…", "Define frame sections").short("Frame sections").icon(Icon::FrameSections).run(|a, _| a.dialogs.sections.open = true),
+    c(SectionLists, "Section lists…", "Auto-select lists of frame sections for steel optimisation").run(|a, _| a.section_lists.lists_open = true),
     c(ShellSections, "Shell sections…", "Define shell sections").short("Shell sections").icon(Icon::ShellSections).run(|a, _| a.dialogs.shell_sections.open = true),
     c(Diaphragms, "Diaphragms…", "Define rigid floor diaphragms").short("Diaphragms").icon(Icon::Diaphragm).run(|a, _| a.dialogs.diaphragms.open()),
     c(LoadPatterns, "Load patterns…", "Define load patterns").short("Load patterns").icon(Icon::LoadPatterns).run(|a, _| a.dialogs.patterns.open()),
     c(LoadCases, "Load cases…", "Define load cases").short("Load cases").icon(Icon::LoadCases).run(|a, _| a.dialogs.cases.open = true),
     c(Combinations, "Load combinations…", "Define load combinations").short("Combinations").icon(Icon::Combinations).run(|a, _| a.dialogs.combos.open = true),
+    c(ComboWizard, "Combination wizard…", "Generate EN 1990 or ASCE 7 load combinations from action categories").run(|a, _| a.dialogs.combo_wizard.open()),
     c(Spectra, "Response spectrum functions…", "Define response spectrum functions").short("Response spectra").icon(Icon::Spectrum).run(|a, _| a.dialogs.spectra.open = true),
     c(TimeFunctions, "Time functions…", "Define time functions and ground motion records").run(|a, _| a.dialogs.time_functions.open()),
     planned(Groups, "Groups…"),
@@ -564,6 +570,7 @@ pub static COMMANDS: &[Command] = &[
             a.state.edit("Assigned shell section", |m| areas.iter().for_each(|x| m.areas[*x].section = sec));
         }
     }),
+    c(AutoSelectList, "Auto-select list…", "Give the selected frames an auto-select section list for steel optimisation").when(has_frames_selected).run(|a, _| a.section_lists.open_assign(&a.state)),
     planned(PropertyModifiers, "Property modifiers…"),
     planned(InsertionPoint, "Insertion point…"),
     // ---- Analyze ----
@@ -616,6 +623,7 @@ pub static COMMANDS: &[Command] = &[
             design_ui::sheet::open(&mut a.state, f);
         }
     }),
+    c(OptimiseSteel, "Optimise steel sections…", "Pick the lightest passing section of each frame's auto-select list, re-analysing until the sections settle").when(idle).run(|a, _| a.section_lists.optimise.open()),
     // ---- Options ----
     c(Colours, "Colours…", "Background colour of the model windows").short("Colour options").icon(Icon::Options).run(|a, _| a.edit.colours = true),
     // ---- Tools ----

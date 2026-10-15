@@ -6,6 +6,7 @@
 //! load with default design settings; it is written only when the settings
 //! differ from the defaults.
 
+pub mod design_tables;
 pub mod section_import;
 pub mod tables;
 

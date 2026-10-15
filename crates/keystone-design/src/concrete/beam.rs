@@ -5,6 +5,8 @@
 use super::params::{
     ConcreteMaterial, Confinement, EPS_CU, ES, PHI_SHEAR, PHI_TENSION, phi_from_strain,
 };
+use super::trace::Rec;
+use crate::trace::{Comparison, TraceUnit as U};
 use serde::Serialize;
 
 /// Required flexural reinforcement for one moment demand.
@@ -67,12 +69,49 @@ pub fn design_flexure(
     four_thirds_rule: bool,
     rho_max: f64,
 ) -> FlexureDesign {
+    design_flexure_traced(
+        b,
+        d,
+        d_prime,
+        mu,
+        mat,
+        four_thirds_rule,
+        rho_max,
+        &mut Rec::off(),
+    )
+}
+
+/// [`design_flexure`] recording its steps in `tr`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn design_flexure_traced(
+    b: f64,
+    d: f64,
+    d_prime: f64,
+    mu: f64,
+    mat: &ConcreteMaterial,
+    four_thirds_rule: bool,
+    rho_max: f64,
+    tr: &mut Rec,
+) -> FlexureDesign {
     let mu = mu.abs();
     let fc = mat.fc;
     let fy = mat.fy;
     let fc_mpa = fc / 1.0e6;
     let fy_mpa = fy / 1.0e6;
-    let as_min = (0.25 * fc_mpa.sqrt()).max(1.4) / fy_mpa * b * d;
+    let as_min = tr.value(
+        aci!("9.6.1.2"),
+        "Minimum flexural reinforcement (SI form, f'c and fy in MPa)",
+        "As,min",
+        "max(0.25·√{f'c}, 1.4)/{fy}·{b}·{d}",
+        &[
+            ("f'c", fc, U::Stress),
+            ("fy", fy, U::Stress),
+            ("b", b, U::Length),
+            ("d", d, U::Length),
+        ],
+        (0.25 * fc_mpa.sqrt()).max(1.4) / fy_mpa * b * d,
+        U::Area,
+    );
     let mut out = FlexureDesign {
         mu,
         d,
@@ -90,24 +129,175 @@ pub fn design_flexure(
         failure: None,
     };
     if mu <= 0.0 {
+        tr.note(|| "no moment of this sign: no flexural steel is required for strength".into());
         return out;
     }
     let phi = PHI_TENSION;
     let eps_ty = mat.eps_ty();
-    let c_tc = EPS_CU / (EPS_CU + eps_ty + 0.003) * d;
-    let a_tc = mat.beta1 * c_tc;
-    let mn_tc = 0.85 * fc * b * a_tc * (d - a_tc / 2.0);
-    if mu <= phi * mn_tc {
-        let a = d - (d * d - 2.0 * mu / (phi * 0.85 * fc * b)).sqrt();
-        out.as_strength = 0.85 * fc * b * a / fy;
-        out.c = a / mat.beta1;
-        out.eps_t = Some(EPS_CU * (d - out.c) / out.c);
+    tr.note(|| {
+        "the section is designed tension-controlled (εt ≥ εty + 0.003), so φ = 0.90 \
+         (ACI 318-19 Table 21.2.2); stress block 0.85·f'c over a = β1·c, εcu = 0.003 (22.2.2)"
+            .into()
+    });
+    let c_tc = tr.value(
+        aci!("21.2.2"),
+        "Neutral-axis depth at the tension-controlled limit",
+        "c,tc",
+        "{εcu}/({εcu} + {εty} + 0.003)·{d}",
+        &[
+            ("εcu", EPS_CU, U::Dimensionless),
+            ("εty", eps_ty, U::Dimensionless),
+            ("d", d, U::Length),
+        ],
+        EPS_CU / (EPS_CU + eps_ty + 0.003) * d,
+        U::Length,
+    );
+    let a_tc = tr.value(
+        aci!("22.2.2.4.1"),
+        "Stress-block depth at the tension-controlled limit",
+        "a,tc",
+        "{β1}·{c,tc}",
+        &[
+            ("β1", mat.beta1, U::Dimensionless),
+            ("c,tc", c_tc, U::Length),
+        ],
+        mat.beta1 * c_tc,
+        U::Length,
+    );
+    let mn_tc = tr.value(
+        aci!("22.2"),
+        "Nominal moment of the concrete block at the tension-controlled limit",
+        "Mn,tc",
+        "0.85·{f'c}·{b}·{a,tc}·({d} − {a,tc}/2)",
+        &[
+            ("f'c", fc, U::Stress),
+            ("b", b, U::Length),
+            ("a,tc", a_tc, U::Length),
+            ("d", d, U::Length),
+        ],
+        0.85 * fc * b * a_tc * (d - a_tc / 2.0),
+        U::Moment,
+    );
+    let phi_mn_tc = tr.value(
+        aci!("21.2.2"),
+        "Largest moment of a singly reinforced tension-controlled section",
+        "φMn,tc",
+        "{φ}·{Mn,tc}",
+        &[("φ", phi, U::Dimensionless), ("Mn,tc", mn_tc, U::Moment)],
+        phi * mn_tc,
+        U::Moment,
+    );
+    if mu <= phi_mn_tc {
+        tr.note(|| "Mu ≤ φMn,tc: singly reinforced".into());
+        let a = tr.value(
+            aci!("22.2"),
+            "Stress-block depth from Mu/φ = 0.85·f'c·b·a·(d − a/2)",
+            "a",
+            "{d} − √({d}² − 2·{Mu}/({φ}·0.85·{f'c}·{b}))",
+            &[
+                ("d", d, U::Length),
+                ("Mu", mu, U::Moment),
+                ("φ", phi, U::Dimensionless),
+                ("f'c", fc, U::Stress),
+                ("b", b, U::Length),
+            ],
+            d - (d * d - 2.0 * mu / (phi * 0.85 * fc * b)).sqrt(),
+            U::Length,
+        );
+        out.as_strength = tr.value(
+            aci!("22.2"),
+            "Tension steel for strength (force equilibrium)",
+            "As",
+            "0.85·{f'c}·{b}·{a}/{fy}",
+            &[
+                ("f'c", fc, U::Stress),
+                ("b", b, U::Length),
+                ("a", a, U::Length),
+                ("fy", fy, U::Stress),
+            ],
+            0.85 * fc * b * a / fy,
+            U::Area,
+        );
+        out.c = tr.value(
+            aci!("22.2.2.4.1"),
+            "Neutral-axis depth",
+            "c",
+            "{a}/{β1}",
+            &[("a", a, U::Length), ("β1", mat.beta1, U::Dimensionless)],
+            a / mat.beta1,
+            U::Length,
+        );
+        out.eps_t = Some(tr.value(
+            aci!("22.2.1.2"),
+            "Net tensile strain in the tension steel",
+            "εt",
+            "{εcu}·({d} − {c})/{c}",
+            &[
+                ("εcu", EPS_CU, U::Dimensionless),
+                ("d", d, U::Length),
+                ("c", out.c, U::Length),
+            ],
+            EPS_CU * (d - out.c) / out.c,
+            U::Dimensionless,
+        ));
     } else {
+        tr.note(|| {
+            "Mu > φMn,tc: doubly reinforced with c = c,tc; the excess moment is carried by \
+             a couple of compression and additional tension steel"
+                .into()
+        });
         out.doubly = true;
         out.c = c_tc;
-        out.eps_t = Some(eps_ty + 0.003);
-        let fs_c = (ES * EPS_CU * (c_tc - d_prime) / c_tc).min(fy);
-        let net = fs_c - 0.85 * fc;
+        out.eps_t = Some(tr.value(
+            aci!("21.2.2"),
+            "Net tensile strain at c = c,tc",
+            "εt",
+            "{εty} + 0.003",
+            &[("εty", eps_ty, U::Dimensionless)],
+            eps_ty + 0.003,
+            U::Dimensionless,
+        ));
+        let fs_c = tr.value(
+            aci!("22.2.1.2"),
+            "Compression steel stress (strain compatibility, at most fy)",
+            "f's",
+            "min({Es}·{εcu}·({c,tc} − {d'})/{c,tc}, {fy})",
+            &[
+                ("Es", ES, U::Stress),
+                ("εcu", EPS_CU, U::Dimensionless),
+                ("c,tc", c_tc, U::Length),
+                ("d'", d_prime, U::Length),
+                ("fy", fy, U::Stress),
+            ],
+            (ES * EPS_CU * (c_tc - d_prime) / c_tc).min(fy),
+            U::Stress,
+        );
+        let net = tr.value(
+            aci!("22.2"),
+            "Compression steel stress less the displaced concrete",
+            "f's,net",
+            "{f's} − 0.85·{f'c}",
+            &[("f's", fs_c, U::Stress), ("f'c", fc, U::Stress)],
+            fs_c - 0.85 * fc,
+            U::Stress,
+        );
+        let effective = tr.check(
+            aci!("22.2"),
+            "Compression steel is effective",
+            "f's,net",
+            net,
+            Comparison::Greater,
+            0.0,
+        );
+        let inside = tr.check(
+            aci!("22.2"),
+            "Compression steel lies above the tension steel",
+            "d'",
+            d_prime,
+            Comparison::Less,
+            d,
+        );
+        let _ = (effective, inside);
         if !(net > 0.0) || d_prime >= d {
             out.failure = Some(format!(
                 "compression steel at d' = {:.0} mm is ineffective (c = {:.0} mm); \
@@ -116,21 +306,148 @@ pub fn design_flexure(
                 c_tc * 1e3,
                 mu / 1e3
             ));
-            out.as_strength = 0.85 * fc * b * a_tc / fy;
+            out.as_strength = tr.value(
+                aci!("22.2"),
+                "Tension steel balancing the concrete block only",
+                "As",
+                "0.85·{f'c}·{b}·{a,tc}/{fy}",
+                &[
+                    ("f'c", fc, U::Stress),
+                    ("b", b, U::Length),
+                    ("a,tc", a_tc, U::Length),
+                    ("fy", fy, U::Stress),
+                ],
+                0.85 * fc * b * a_tc / fy,
+                U::Area,
+            );
         } else {
-            let dmn = mu / phi - mn_tc;
-            out.as_compression = dmn / (net * (d - d_prime));
+            let dmn = tr.value(
+                aci!("22.2"),
+                "Moment carried by the steel couple",
+                "ΔMn",
+                "{Mu}/{φ} − {Mn,tc}",
+                &[
+                    ("Mu", mu, U::Moment),
+                    ("φ", phi, U::Dimensionless),
+                    ("Mn,tc", mn_tc, U::Moment),
+                ],
+                mu / phi - mn_tc,
+                U::Moment,
+            );
+            out.as_compression = tr.value(
+                aci!("22.2"),
+                "Compression steel",
+                "A's",
+                "{ΔMn}/({f's,net}·({d} − {d'}))",
+                &[
+                    ("ΔMn", dmn, U::Moment),
+                    ("f's,net", net, U::Stress),
+                    ("d", d, U::Length),
+                    ("d'", d_prime, U::Length),
+                ],
+                dmn / (net * (d - d_prime)),
+                U::Area,
+            );
             out.fs_compression = fs_c;
-            out.as_strength = (0.85 * fc * b * a_tc + out.as_compression * net) / fy;
+            out.as_strength = tr.value(
+                aci!("22.2"),
+                "Tension steel for strength (force equilibrium)",
+                "As",
+                "(0.85·{f'c}·{b}·{a,tc} + {A's}·{f's,net})/{fy}",
+                &[
+                    ("f'c", fc, U::Stress),
+                    ("b", b, U::Length),
+                    ("a,tc", a_tc, U::Length),
+                    ("A's", out.as_compression, U::Area),
+                    ("f's,net", net, U::Stress),
+                    ("fy", fy, U::Stress),
+                ],
+                (0.85 * fc * b * a_tc + out.as_compression * net) / fy,
+                U::Area,
+            );
         }
     }
+    if let Some(eps_t) = out.eps_t {
+        // The design is tension-controlled by construction; at the exact
+        // limit the quadratic may land a rounding error below it.
+        let limit = eps_ty + 0.003;
+        let shown = if (eps_t - limit).abs() <= 1e-12 {
+            eps_t.max(limit)
+        } else {
+            eps_t
+        };
+        tr.check(
+            aci!("21.2.2"),
+            "Tension-controlled section (εt ≥ εty + 0.003)",
+            "εt",
+            shown,
+            Comparison::GreaterOrEqual,
+            limit,
+        );
+        tr.value(
+            aci!("Table 21.2.2"),
+            "Strength reduction factor (tension-controlled branch)",
+            "φ",
+            "{φ}",
+            &[("φ", out.phi, U::Dimensionless)],
+            out.phi,
+            U::Dimensionless,
+        );
+    }
     let floor = if four_thirds_rule {
-        as_min.min(4.0 / 3.0 * out.as_strength)
+        tr.value(
+            aci!("9.6.1.3"),
+            "Minimum steel, need not exceed 4/3 of the steel required by analysis",
+            "As,floor",
+            "min({As,min}, 4/3·{As})",
+            &[
+                ("As,min", as_min, U::Area),
+                ("As", out.as_strength, U::Area),
+            ],
+            as_min.min(4.0 / 3.0 * out.as_strength),
+            U::Area,
+        )
     } else {
+        tr.note(|| "the 4/3 option of 9.6.1.3 is not used: As,min applies in full".into());
         as_min
     };
     out.min_governs = floor > out.as_strength;
-    out.as_required = out.as_strength.max(floor);
+    out.as_required = tr.value(
+        aci!("9.6.1"),
+        "Tension steel to provide",
+        "As,req",
+        "max({As}, {As,floor})",
+        &[
+            ("As", out.as_strength, U::Area),
+            ("As,floor", floor, U::Area),
+        ],
+        out.as_strength.max(floor),
+        U::Area,
+    );
+    if out.min_governs {
+        tr.note(|| "the minimum steel governs".into());
+    }
+    let as_max = tr.value(
+        "Keystone design setting (practical limit, not a code clause)",
+        "Largest accepted tension steel",
+        "As,max",
+        "{ρmax}·{b}·{d}",
+        &[
+            ("ρmax", rho_max, U::Dimensionless),
+            ("b", b, U::Length),
+            ("d", d, U::Length),
+        ],
+        rho_max * b * d,
+        U::Area,
+    );
+    tr.check(
+        "Keystone design setting (practical limit, not a code clause)",
+        "Required steel within the largest accepted ratio",
+        "As,req",
+        out.as_required,
+        Comparison::LessOrEqual,
+        as_max,
+    );
     if out.failure.is_none() && out.as_required > rho_max * b * d {
         out.failure = Some(format!(
             "required tension steel ratio {:.2} % exceeds the {:.2} % limit; section too small",
@@ -259,30 +576,243 @@ pub fn design_shear(
     d: f64,
     mat: &ConcreteMaterial,
 ) -> ShearDesign {
+    design_shear_traced(vu, nu, ag, bw, d, mat, &mut Rec::off())
+}
+
+/// [`design_shear`] recording its steps in `tr`.
+pub(crate) fn design_shear_traced(
+    vu: f64,
+    nu: f64,
+    ag: f64,
+    bw: f64,
+    d: f64,
+    mat: &ConcreteMaterial,
+    tr: &mut Rec,
+) -> ShearDesign {
     let vu = vu.abs();
     let lambda = mat.lambda;
-    let sqrt_fc = mat.sqrt_fc_mpa_shear() * 1.0e6; // Pa
-    let fyt = mat.fyt_shear();
-    let axial = (nu / (6.0 * ag)).min(0.05 * mat.fc);
-    let vc = ((0.17 * lambda * sqrt_fc + axial) * bw * d)
-        .max(0.0)
-        .min(0.42 * lambda * sqrt_fc * bw * d);
+    let sqrt_fc = tr.value(
+        aci!("22.5.3.1"),
+        "√f'c for shear (SI form, in MPa), at most 8.3 MPa",
+        "√f'c",
+        "min(√{f'c}, 8.3 MPa)",
+        &[("f'c", mat.fc, U::Stress)],
+        mat.sqrt_fc_mpa_shear() * 1.0e6, // Pa
+        U::Stress,
+    );
+    let fyt = tr.value(
+        aci!("20.2.2.4"),
+        "Transverse yield strength for shear, at most 420 MPa",
+        "fyt",
+        "min({fyt}, 420 MPa)",
+        &[("fyt", mat.fyt, U::Stress)],
+        mat.fyt_shear(),
+        U::Stress,
+    );
+    let axial = tr.value(
+        aci!("Table 22.5.5.1"),
+        "Axial term, at most 0.05·f'c",
+        "Nu/6Ag",
+        "min({Nu}/(6·{Ag}), 0.05·{f'c})",
+        &[
+            ("Nu", nu, U::Force),
+            ("Ag", ag, U::Area),
+            ("f'c", mat.fc, U::Stress),
+        ],
+        (nu / (6.0 * ag)).min(0.05 * mat.fc),
+        U::Stress,
+    );
+    tr.note(|| {
+        "Vc by ACI 318-19 Table 22.5.5.1 (a), valid with at least Av,min; the size-effect \
+         expression (c) is not used"
+            .into()
+    });
+    let vc_raw = tr.value(
+        aci!("Table 22.5.5.1 (a)"),
+        "Concrete shear strength, expression (a)",
+        "Vc,a",
+        "(0.17·{λ}·{√f'c} + {Nu/6Ag})·{bw}·{d}",
+        &[
+            ("λ", lambda, U::Dimensionless),
+            ("√f'c", sqrt_fc, U::Stress),
+            ("Nu/6Ag", axial, U::Stress),
+            ("bw", bw, U::Length),
+            ("d", d, U::Length),
+        ],
+        (0.17 * lambda * sqrt_fc + axial) * bw * d,
+        U::Force,
+    );
+    let vc_upper = tr.value(
+        aci!("22.5.5.1.1"),
+        "Upper limit on Vc",
+        "Vc,max",
+        "0.42·{λ}·{√f'c}·{bw}·{d}",
+        &[
+            ("λ", lambda, U::Dimensionless),
+            ("√f'c", sqrt_fc, U::Stress),
+            ("bw", bw, U::Length),
+            ("d", d, U::Length),
+        ],
+        0.42 * lambda * sqrt_fc * bw * d,
+        U::Force,
+    );
+    let vc = tr.value(
+        aci!("22.5.5.1"),
+        "Concrete shear strength, 0 ≤ Vc ≤ Vc,max",
+        "Vc",
+        "min(max({Vc,a}, 0), {Vc,max})",
+        &[("Vc,a", vc_raw, U::Force), ("Vc,max", vc_upper, U::Force)],
+        vc_raw.max(0.0).min(vc_upper),
+        U::Force,
+    );
     let phi = PHI_SHEAR;
-    let vs = (vu / phi - vc).max(0.0);
-    let av_s_strength = vs / (fyt * d);
-    let av_s_min = (0.062 * sqrt_fc).max(0.35e6) * bw / fyt;
-    let min_required = vu > phi * 0.083 * lambda * sqrt_fc * bw * d;
+    tr.value(
+        aci!("21.2.1"),
+        "Design concrete shear strength",
+        "φVc",
+        "{φ}·{Vc}",
+        &[("φ", phi, U::Dimensionless), ("Vc", vc, U::Force)],
+        phi * vc,
+        U::Force,
+    );
+    let vs = tr.value(
+        aci!("22.5.1.1"),
+        "Shear to be carried by stirrups",
+        "Vs",
+        "max({Vu}/{φ} − {Vc}, 0)",
+        &[
+            ("Vu", vu, U::Force),
+            ("φ", phi, U::Dimensionless),
+            ("Vc", vc, U::Force),
+        ],
+        (vu / phi - vc).max(0.0),
+        U::Force,
+    );
+    let av_s_strength = tr.value(
+        aci!("22.5.8.5.3"),
+        "Shear reinforcement for strength (vertical legs)",
+        "Av/s",
+        "{Vs}/({fyt}·{d})",
+        &[
+            ("Vs", vs, U::Force),
+            ("fyt", fyt, U::Stress),
+            ("d", d, U::Length),
+        ],
+        vs / (fyt * d),
+        U::AreaPerLength,
+    );
+    let av_s_min = tr.value(
+        aci!("9.6.3.4"),
+        "Minimum shear reinforcement (SI form)",
+        "Av,min/s",
+        "max(0.062·{√f'c}, 0.35 MPa)·{bw}/{fyt}",
+        &[
+            ("√f'c", sqrt_fc, U::Stress),
+            ("bw", bw, U::Length),
+            ("fyt", fyt, U::Stress),
+        ],
+        (0.062 * sqrt_fc).max(0.35e6) * bw / fyt,
+        U::AreaPerLength,
+    );
+    let v_threshold = tr.value(
+        aci!("9.6.3.1"),
+        "Shear above which Av,min is required",
+        "Vu,min",
+        "{φ}·0.083·{λ}·{√f'c}·{bw}·{d}",
+        &[
+            ("φ", phi, U::Dimensionless),
+            ("λ", lambda, U::Dimensionless),
+            ("√f'c", sqrt_fc, U::Stress),
+            ("bw", bw, U::Length),
+            ("d", d, U::Length),
+        ],
+        phi * 0.083 * lambda * sqrt_fc * bw * d,
+        U::Force,
+    );
+    let min_required = vu > v_threshold;
     let av_s_required = if min_required {
-        av_s_strength.max(av_s_min)
+        tr.note(|| "Vu > Vu,min: at least Av,min is provided (9.6.3.1)".into());
+        tr.value(
+            aci!("9.6.3"),
+            "Shear reinforcement to provide",
+            "Av/s,req",
+            "max({Av/s}, {Av,min/s})",
+            &[
+                ("Av/s", av_s_strength, U::AreaPerLength),
+                ("Av,min/s", av_s_min, U::AreaPerLength),
+            ],
+            av_s_strength.max(av_s_min),
+            U::AreaPerLength,
+        )
     } else {
-        av_s_strength
+        tr.note(|| "Vu ≤ Vu,min: Av,min is not required (9.6.3.1)".into());
+        tr.value(
+            aci!("9.6.3.1"),
+            "Shear reinforcement to provide",
+            "Av/s,req",
+            "{Av/s}",
+            &[("Av/s", av_s_strength, U::AreaPerLength)],
+            av_s_strength,
+            U::AreaPerLength,
+        )
     };
-    let s_max = if vs <= 0.33 * sqrt_fc * bw * d {
-        (d / 2.0).min(0.6)
+    let vs_limit = tr.value(
+        aci!("9.7.6.2.2"),
+        "Stirrup force above which the spacing limits are halved",
+        "Vs,lim",
+        "0.33·{√f'c}·{bw}·{d}",
+        &[
+            ("√f'c", sqrt_fc, U::Stress),
+            ("bw", bw, U::Length),
+            ("d", d, U::Length),
+        ],
+        0.33 * sqrt_fc * bw * d,
+        U::Force,
+    );
+    let s_max = if vs <= vs_limit {
+        tr.value(
+            aci!("9.7.6.2.2"),
+            "Maximum stirrup spacing (Vs ≤ Vs,lim)",
+            "s,max",
+            "min({d}/2, 600 mm)",
+            &[("d", d, U::Length)],
+            (d / 2.0).min(0.6),
+            U::Length,
+        )
     } else {
-        (d / 4.0).min(0.3)
+        tr.value(
+            aci!("9.7.6.2.2"),
+            "Maximum stirrup spacing (Vs > Vs,lim)",
+            "s,max",
+            "min({d}/4, 300 mm)",
+            &[("d", d, U::Length)],
+            (d / 4.0).min(0.3),
+            U::Length,
+        )
     };
-    let phi_vn_max = phi * (vc + 0.66 * sqrt_fc * bw * d);
+    let phi_vn_max = tr.value(
+        aci!("22.5.1.2"),
+        "Largest design shear of the section",
+        "φVn,max",
+        "{φ}·({Vc} + 0.66·{√f'c}·{bw}·{d})",
+        &[
+            ("φ", phi, U::Dimensionless),
+            ("Vc", vc, U::Force),
+            ("√f'c", sqrt_fc, U::Stress),
+            ("bw", bw, U::Length),
+            ("d", d, U::Length),
+        ],
+        phi * (vc + 0.66 * sqrt_fc * bw * d),
+        U::Force,
+    );
+    tr.check(
+        aci!("22.5.1.2"),
+        "Cross-section limit for shear",
+        "Vu",
+        vu,
+        Comparison::LessOrEqual,
+        phi_vn_max,
+    );
     let failure = (vu > phi_vn_max).then(|| {
         format!(
             "Vu = {:.1} kN exceeds φ(Vc + 0.66√f'c·bw·d) = {:.1} kN (22.5.1.2); section too small",
@@ -312,11 +842,50 @@ pub fn design_shear(
 /// Nu compression positive. Returns the nominal value; torsion may be
 /// neglected when Tu < φ·Tth.
 pub fn torsion_threshold(acp: f64, pcp: f64, nu: f64, ag: f64, mat: &ConcreteMaterial) -> f64 {
+    torsion_threshold_traced(acp, pcp, nu, ag, mat, &mut Rec::off())
+}
+
+/// [`torsion_threshold`] recording its steps in `tr`.
+pub(crate) fn torsion_threshold_traced(
+    acp: f64,
+    pcp: f64,
+    nu: f64,
+    ag: f64,
+    mat: &ConcreteMaterial,
+    tr: &mut Rec,
+) -> f64 {
     let sqrt_fc = mat.sqrt_fc_mpa_shear() * 1.0e6;
-    let axial = (1.0 + nu / (0.33 * ag * mat.lambda * sqrt_fc))
-        .max(0.0)
-        .sqrt();
-    0.083 * mat.lambda * sqrt_fc * acp * acp / pcp * axial
+    let axial = tr.value(
+        aci!("22.7.4.1"),
+        "Axial-force factor of the threshold (Nu compression positive)",
+        "ξN",
+        "√(1 + {Nu}/(0.33·{Ag}·{λ}·{√f'c}))",
+        &[
+            ("Nu", nu, U::Force),
+            ("Ag", ag, U::Area),
+            ("λ", mat.lambda, U::Dimensionless),
+            ("√f'c", sqrt_fc, U::Stress),
+        ],
+        (1.0 + nu / (0.33 * ag * mat.lambda * sqrt_fc))
+            .max(0.0)
+            .sqrt(),
+        U::Dimensionless,
+    );
+    tr.value(
+        aci!("22.7.4.1"),
+        "Threshold torsion of a solid section",
+        "Tth",
+        "0.083·{λ}·{√f'c}·{Acp}²/{pcp}·{ξN}",
+        &[
+            ("λ", mat.lambda, U::Dimensionless),
+            ("√f'c", sqrt_fc, U::Stress),
+            ("Acp", acp, U::Area),
+            ("pcp", pcp, U::Length),
+            ("ξN", axial, U::Dimensionless),
+        ],
+        0.083 * mat.lambda * sqrt_fc * acp * acp / pcp * axial,
+        U::Moment,
+    )
 }
 
 /// Torsion check and design of a solid rectangular beam.
@@ -359,15 +928,58 @@ pub fn design_torsion_rect(
     shear: &ShearDesign,
     mat: &ConcreteMaterial,
 ) -> TorsionDesign {
+    design_torsion_rect_traced(tu, b, h, x1, y1, nu, shear, mat, &mut Rec::off())
+}
+
+/// [`design_torsion_rect`] recording its steps in `tr`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn design_torsion_rect_traced(
+    tu: f64,
+    b: f64,
+    h: f64,
+    x1: f64,
+    y1: f64,
+    nu: f64,
+    shear: &ShearDesign,
+    mat: &ConcreteMaterial,
+    tr: &mut Rec,
+) -> TorsionDesign {
     let tu = tu.abs();
     let ag = b * h;
     let phi = PHI_SHEAR;
-    let tth = torsion_threshold(ag, 2.0 * (b + h), nu, ag, mat);
+    let acp = tr.value(
+        aci!("22.7.4.1"),
+        "Area enclosed by the outside perimeter",
+        "Acp",
+        "{b}·{h}",
+        &[("b", b, U::Length), ("h", h, U::Length)],
+        ag,
+        U::Area,
+    );
+    let pcp = tr.value(
+        aci!("22.7.4.1"),
+        "Outside perimeter",
+        "pcp",
+        "2·({b} + {h})",
+        &[("b", b, U::Length), ("h", h, U::Length)],
+        2.0 * (b + h),
+        U::Length,
+    );
+    let tth = torsion_threshold_traced(acp, pcp, nu, ag, mat, tr);
+    let phi_tth = tr.value(
+        aci!("21.2.1"),
+        "Design threshold torsion",
+        "φTth",
+        "{φ}·{Tth}",
+        &[("φ", phi, U::Dimensionless), ("Tth", tth, U::Moment)],
+        phi * tth,
+        U::Moment,
+    );
     let aoh = x1 * y1;
     let ph = 2.0 * (x1 + y1);
     let mut out = TorsionDesign {
         tu,
-        phi_tth: phi * tth,
+        phi_tth,
         required: tu >= phi * tth && tu > 0.0,
         at_s: 0.0,
         al: 0.0,
@@ -375,19 +987,169 @@ pub fn design_torsion_rect(
         failure: None,
     };
     if !out.required {
+        if tu > 0.0 {
+            tr.check(
+                aci!("22.7.4.1"),
+                "Torsion below the threshold: it may be neglected",
+                "Tu",
+                tu,
+                Comparison::Less,
+                phi_tth,
+            );
+        } else {
+            tr.note(|| "no torsion at this point".into());
+        }
         return out;
     }
+    tr.note(|| {
+        "Tu ≥ φTth: torsion must be designed for (22.7.4.1); equilibrium torsion, \
+         θ = 45° (22.7.6.1)"
+            .into()
+    });
     let fyt = mat.fyt_shear();
     let sqrt_fc = mat.sqrt_fc_mpa_shear() * 1.0e6;
-    let ao = 0.85 * aoh;
-    out.at_s = tu / (phi * 2.0 * ao * fyt);
-    let al = out.at_s * ph * fyt / mat.fy;
-    let at_s_floor = out.at_s.max(0.175 * b / fyt);
-    let al_min = 0.42 * sqrt_fc * ag / mat.fy - at_s_floor * ph * fyt / mat.fy;
-    out.al = al.max(al_min);
+    tr.value(
+        aci!("22.7.6.1"),
+        "Area enclosed by the closed-stirrup centreline",
+        "Aoh",
+        "{x1}·{y1}",
+        &[("x1", x1, U::Length), ("y1", y1, U::Length)],
+        aoh,
+        U::Area,
+    );
+    tr.value(
+        aci!("22.7.6.1"),
+        "Perimeter of the closed-stirrup centreline",
+        "ph",
+        "2·({x1} + {y1})",
+        &[("x1", x1, U::Length), ("y1", y1, U::Length)],
+        ph,
+        U::Length,
+    );
+    let ao = tr.value(
+        aci!("22.7.6.1.1"),
+        "Gross area enclosed by the shear flow path",
+        "Ao",
+        "0.85·{Aoh}",
+        &[("Aoh", aoh, U::Area)],
+        0.85 * aoh,
+        U::Area,
+    );
+    out.at_s = tr.value(
+        aci!("22.7.6.1"),
+        "Closed-stirrup area per leg for torsion",
+        "At/s",
+        "{Tu}/({φ}·2·{Ao}·{fyt})",
+        &[
+            ("Tu", tu, U::Moment),
+            ("φ", phi, U::Dimensionless),
+            ("Ao", ao, U::Area),
+            ("fyt", fyt, U::Stress),
+        ],
+        tu / (phi * 2.0 * ao * fyt),
+        U::AreaPerLength,
+    );
+    let al = tr.value(
+        aci!("22.7.6.1"),
+        "Longitudinal torsion steel (θ = 45°)",
+        "Al,req",
+        "{At/s}·{ph}·{fyt}/{fy}",
+        &[
+            ("At/s", out.at_s, U::AreaPerLength),
+            ("ph", ph, U::Length),
+            ("fyt", fyt, U::Stress),
+            ("fy", mat.fy, U::Stress),
+        ],
+        out.at_s * ph * fyt / mat.fy,
+        U::Area,
+    );
+    let at_s_floor = tr.value(
+        aci!("9.6.4.3"),
+        "At/s used in the minimum, at least 0.175·bw/fyt (SI form)",
+        "At/s,min",
+        "max({At/s}, 0.175 MPa·{bw}/{fyt})",
+        &[
+            ("At/s", out.at_s, U::AreaPerLength),
+            ("bw", b, U::Length),
+            ("fyt", fyt, U::Stress),
+        ],
+        out.at_s.max(0.175 * b / fyt),
+        U::AreaPerLength,
+    );
+    let al_min = tr.value(
+        aci!("9.6.4.3"),
+        "Minimum longitudinal torsion steel (SI form)",
+        "Al,min",
+        "0.42·{√f'c}·{Acp}/{fy} − {At/s,min}·{ph}·{fyt}/{fy}",
+        &[
+            ("√f'c", sqrt_fc, U::Stress),
+            ("Acp", ag, U::Area),
+            ("fy", mat.fy, U::Stress),
+            ("At/s,min", at_s_floor, U::AreaPerLength),
+            ("ph", ph, U::Length),
+            ("fyt", fyt, U::Stress),
+        ],
+        0.42 * sqrt_fc * ag / mat.fy - at_s_floor * ph * fyt / mat.fy,
+        U::Area,
+    );
+    out.al = tr.value(
+        aci!("9.6.4.3"),
+        "Longitudinal torsion steel to provide",
+        "Al",
+        "max({Al,req}, {Al,min})",
+        &[("Al,req", al, U::Area), ("Al,min", al_min, U::Area)],
+        al.max(al_min),
+        U::Area,
+    );
+    tr.value(
+        aci!("9.7.6.3.3"),
+        "Maximum closed-stirrup spacing",
+        "s,max",
+        "min({ph}/8, 300 mm)",
+        &[("ph", ph, U::Length)],
+        out.s_max,
+        U::Length,
+    );
     let bwd = shear.bw * shear.d;
-    let lhs = ((shear.vu / bwd).powi(2) + (tu * ph / (1.7 * aoh * aoh)).powi(2)).sqrt();
-    let rhs = phi * (shear.vc / bwd + 0.66 * sqrt_fc);
+    let lhs = tr.value(
+        aci!("22.7.7.1 (a)"),
+        "Combined shear and torsion stress",
+        "τ",
+        "√(({Vu}/({bw}·{d}))² + ({Tu}·{ph}/(1.7·{Aoh}²))²)",
+        &[
+            ("Vu", shear.vu, U::Force),
+            ("bw", shear.bw, U::Length),
+            ("d", shear.d, U::Length),
+            ("Tu", tu, U::Moment),
+            ("ph", ph, U::Length),
+            ("Aoh", aoh, U::Area),
+        ],
+        ((shear.vu / bwd).powi(2) + (tu * ph / (1.7 * aoh * aoh)).powi(2)).sqrt(),
+        U::Stress,
+    );
+    let rhs = tr.value(
+        aci!("22.7.7.1 (a)"),
+        "Limit on the combined stress",
+        "τ,max",
+        "{φ}·({Vc}/({bw}·{d}) + 0.66·{√f'c})",
+        &[
+            ("φ", phi, U::Dimensionless),
+            ("Vc", shear.vc, U::Force),
+            ("bw", shear.bw, U::Length),
+            ("d", shear.d, U::Length),
+            ("√f'c", sqrt_fc, U::Stress),
+        ],
+        phi * (shear.vc / bwd + 0.66 * sqrt_fc),
+        U::Stress,
+    );
+    tr.check(
+        aci!("22.7.7.1"),
+        "Cross-section limit for shear and torsion",
+        "τ",
+        lhs,
+        Comparison::LessOrEqual,
+        rhs,
+    );
     if lhs > rhs {
         out.failure = Some(format!(
             "combined shear and torsion stress {:.2} MPa exceeds {:.2} MPa (22.7.7.1); section too small",

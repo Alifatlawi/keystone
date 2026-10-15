@@ -37,6 +37,8 @@ pub struct KeystoneApp {
     pub(crate) view_tools: crate::views_ui::ViewTools,
     /// Guide lines, work plane and parameters windows.
     pub(crate) aids: crate::drawing_ui::AidWindows,
+    /// Section lists, auto-select assignment and steel optimisation windows.
+    pub(crate) section_lists: crate::section_lists::SectionListTools,
     pub(crate) show_explorer: bool,
     pub(crate) show_inspector: bool,
     pending: Option<Pending>,
@@ -66,6 +68,7 @@ impl KeystoneApp {
             history: HistoryWindow::default(),
             view_tools: Default::default(),
             aids: Default::default(),
+            section_lists: Default::default(),
             show_explorer: true,
             show_inspector: true,
             pending: None,
@@ -111,6 +114,11 @@ impl KeystoneApp {
     /// Number of model windows holding GPU render targets.
     pub fn gpu_window_count(&self) -> usize {
         self.gfx.as_ref().map_or(0, |g| g.window_count())
+    }
+
+    /// True while Design > Optimise steel sections… runs in the background.
+    pub fn optimisation_running(&self) -> bool {
+        self.section_lists.optimise.running()
     }
 
     /// The docked table editor.
@@ -411,6 +419,7 @@ impl eframe::App for KeystoneApp {
         }
         self.edit.show(&ctx, &mut self.state);
         self.aids.show(&ctx, &mut self.state);
+        self.section_lists.show(&ctx, &mut self.state);
         self.tables.show(&ctx, &mut self.state);
         self.history.show(&ctx, &mut self.state);
         let active_window = format!("window {} ({})", self.windows.active + 1, self.windows.title(&self.state, self.windows.active));

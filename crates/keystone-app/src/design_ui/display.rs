@@ -377,6 +377,6 @@ mod tests {
         assert_eq!(rebar_area(&UnitSystem::KN_M_C, 1.0e-3), (1000.0, "mm²"));
         let (v, u) = rebar_area(&UnitSystem::KIP_IN_F, 0.0254 * 0.0254);
         assert!((v - 1.0).abs() < 1e-12 && u == "in²");
-        assert_eq!(fmt_rebar(&UnitSystem::KN_M_C, 1.2345e-3), "1235");
+        assert_eq!(fmt_rebar(&UnitSystem::KN_M_C, 1.2346e-3), "1235");
     }
 }

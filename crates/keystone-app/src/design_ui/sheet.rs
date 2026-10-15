@@ -7,7 +7,7 @@ use crate::state::State;
 use eframe::egui::{self, Color32, Context, RichText, Ui};
 use keystone_core::*;
 use keystone_design::trace::{CheckTrace, TraceStep, TraceUnit, TraceValue, substitute, symbolic};
-use keystone_design::{CheckStatus, DesignCode, SteelCheckResults};
+use keystone_design::{CheckStatus, DesignCode, EnvelopeSide, SteelCheckResults};
 use keystone_solver::AnalysisResults;
 
 /// Summary lines above the calculation record.
@@ -62,6 +62,32 @@ fn input_text(i: &TraceValue, units: &UnitSystem) -> String {
     fmt_quantity(i.value, i.unit, units)
 }
 
+/// Fills the placeholders of an expression with values in display units. A
+/// value with a unit (or a negative one) followed by a power (`²`, `³`, `^`)
+/// is bracketed: `{d}²` becomes `(540 mm)²`.
+pub fn substitute_display(expression: &str, inputs: &[TraceValue], units: &UnitSystem) -> String {
+    // Each placeholder becomes a marker so the text after it is known.
+    let marked = substitute(expression, inputs, |i| format!("\u{1}{}\u{2}", input_text(i, units)));
+    let mut out = String::with_capacity(marked.len());
+    let mut rest = marked.as_str();
+    while let Some(a) = rest.find('\u{1}') {
+        out.push_str(&rest[..a]);
+        let after = &rest[a + 1..];
+        let b = after.find('\u{2}').unwrap_or(after.len());
+        let value = &after[..b];
+        rest = after.get(b + 1..).unwrap_or("");
+        let power = rest.starts_with(['²', '³', '^', '⁴']);
+        if power && (value.contains(' ') || value.starts_with('-')) {
+            out.push_str(&format!("({value})"));
+        } else {
+            out.push_str(value);
+        }
+    }
+    out.push_str(rest);
+    // Products of values with units read better spaced.
+    out.replace(" · ", "·").replace('·', " · ")
+}
+
 /// One rendered line of a step (shared by the window and the text copy).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Line {
@@ -92,7 +118,7 @@ pub fn lines(trace: &CheckTrace, units: &UnitSystem) -> Vec<Line> {
                     } else {
                         out.push(Line::Formula(format!("{symbol} = {sym}")));
                         if !inputs.is_empty() {
-                            out.push(Line::Formula(format!("   = {}", substitute(expression, inputs, |i| input_text(i, units)))));
+                            out.push(Line::Formula(format!("   = {}", substitute_display(expression, inputs, units))));
                         }
                         out.push(Line::Result(format!("   = {result}")));
                     }
@@ -220,6 +246,7 @@ pub(crate) fn header(state: &State, run: &DesignRun, row: &MemberRow) -> Header 
 pub fn open(state: &mut State, frame: FrameId) {
     state.design.sheet.frame = Some(frame);
     state.design.sheet.source = None;
+    state.design.sheet.station = None;
     state.design.sheet.cache = None;
 }
 
@@ -318,12 +345,64 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
                 ui.selectable_value(&mut source, Some(*s), state.model.source_name(*s));
             }
         });
-        let station = base_row.station.map(|x| format!("{} {}", fmt_value(units.to_display(Quantity::Length, x)), units.length.label()));
-        ui.label(RichText::new(format!("Station: governing{}", station.map(|s| format!(" (x = {s})")).unwrap_or_default())).weak())
-            .on_hover_text("The record is taken at the governing station of the chosen combination.");
     });
     if source != state.design.sheet.source {
         state.design.sheet.source = source;
+        state.design.sheet.station = None;
+    }
+    // Station picker: any output station (and envelope side) of the combination,
+    // traced on demand where the code's engine provides it.
+    let at_station = supports_station_traces(state, kind);
+    let picked_source = source.or(base_row.source);
+    let stations = match (&state.results, picked_source) {
+        (Some(res), Some(src)) if at_station => station_choices(res, src, frame),
+        _ => Vec::new(),
+    };
+    let mut station = state.design.sheet.station.filter(|s| stations.iter().any(|c| c.0 == *s));
+    ui.horizontal(|ui| {
+        ui.label("Station");
+        let fmt_x = |x: f64| format!("x = {} {}", fmt_value(units.to_display(Quantity::Length, x)), units.length.label());
+        let governing = match (source, base_row.station) {
+            (None, Some(x)) => format!("Governing ({})", fmt_x(x)),
+            _ => "Governing".into(),
+        };
+        let label_of = |c: &((EnvelopeSide, usize), f64, bool)| {
+            let side = match (c.2, c.0.0) {
+                (false, _) => "",
+                (true, EnvelopeSide::Max) => " (max)",
+                (true, EnvelopeSide::Min) => " (min)",
+            };
+            format!("{}{side}", fmt_x(c.1))
+        };
+        let shown = station.and_then(|st| stations.iter().find(|c| c.0 == st)).map(label_of).unwrap_or(governing.clone());
+        ui.add_enabled_ui(at_station, |ui| {
+            egui::ComboBox::from_id_salt("sheet_station").selected_text(shown).width(200.0).show_ui(ui, |ui| {
+                ui.selectable_value(&mut station, None, governing);
+                for c in &stations {
+                    ui.selectable_value(&mut station, Some(c.0), label_of(c));
+                }
+            });
+        })
+        .response
+        .on_disabled_hover_text("Traces at other stations are not available for this design code yet");
+    });
+    state.design.sheet.station = station;
+    if let (Some(st), Some(src)) = (station, picked_source) {
+        let x = stations.iter().find(|c| c.0 == st).map_or(0.0, |c| c.1);
+        let trace = station_trace(state, kind, frame, src, st);
+        let mut rows: Vec<(String, String)> = Vec::new();
+        if let Some(run) = valid_run(state, kind) {
+            rows = header(state, run, &base_row).rows;
+        }
+        rows.retain(|(k, _)| k != "Combination" && k != "Station" && k != "Governing" && k != "Status" && k != "Demand/capacity");
+        rows.push(("Combination".into(), state.model.source_name(src).to_string()));
+        rows.push(("Station".into(), format!("{} {}", fmt_value(units.to_display(Quantity::Length, x)), units.length.label())));
+        let status = trace.as_ref().map(|t| if t.all_passed() { CheckStatus::Pass } else { CheckStatus::Overstressed });
+        if let Some(st) = &status {
+            rows.push(("Status".into(), format!("{} (at this station)", st.label())));
+        }
+        draw_sheet(ui, state, &name_of(state, frame), &rows, status, trace.map(|t| (t, true)), kind);
+        return;
     }
     let (rows, status, trace) = match source {
         None => {
@@ -347,6 +426,39 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
         }
     };
     draw_sheet(ui, state, &name_of(state, frame), &rows, status, trace, kind);
+}
+
+/// True when the design code's engine can trace any station on demand.
+fn supports_station_traces(state: &State, kind: DesignKind) -> bool {
+    match kind {
+        DesignKind::Concrete => true,
+        DesignKind::Steel => valid_run(state, kind).is_some_and(|r| r.settings.steel.code == DesignCode::En1993_1_1),
+    }
+}
+
+/// Output stations of a frame for a source: ((side, index), x, is envelope).
+fn station_choices(res: &AnalysisResults, src: ResultSource, frame: FrameId) -> Vec<((EnvelopeSide, usize), f64, bool)> {
+    let Some((max, min)) = res.envelope(src) else { return Vec::new() };
+    let envelope = !std::ptr::eq(max, min);
+    let sides: &[(EnvelopeSide, &keystone_solver::StaticResult)] = if envelope { &[(EnvelopeSide::Max, max), (EnvelopeSide::Min, min)] } else { &[(EnvelopeSide::Max, max)] };
+    let mut out = Vec::new();
+    for (side, r) in sides {
+        if let Some(fr) = r.frames.get(&frame) {
+            out.extend(fr.stations.iter().enumerate().map(|(k, &x)| ((*side, k), x, envelope)));
+        }
+    }
+    out
+}
+
+/// The engine's trace at one station.
+fn station_trace(state: &State, kind: DesignKind, frame: FrameId, src: ResultSource, (side, k): (EnvelopeSide, usize)) -> Option<CheckTrace> {
+    let res = state.results.as_ref()?;
+    let run = valid_run(state, kind)?;
+    let m = &state.model;
+    match kind {
+        DesignKind::Steel => keystone_design::ec3::trace_frame_at(m, frame, res, src, side, k, run.settings.ec3_params(frame)),
+        DesignKind::Concrete => keystone_design::concrete::trace_frame_at(m, frame, res, src, side, k, run.settings.concrete_params(frame)),
+    }
 }
 
 fn name_of(state: &State, frame: FrameId) -> String {
@@ -411,6 +523,19 @@ mod tests {
         assert_eq!(fmt_quantity(345.0e6, TraceUnit::Stress, &mm), "345.0 N/mm²");
         assert_eq!(fmt_quantity(0.5e-3, TraceUnit::AreaPerLength, &mm), "0.5000 mm²/mm");
         assert_eq!(fmt_value(0.0), "0");
+    }
+
+    #[test]
+    fn powers_of_values_with_units_are_bracketed() {
+        let mm = UnitSystem::N_MM_C;
+        let inputs = [
+            TraceValue { symbol: "d".into(), value: 0.54, unit: TraceUnit::Length },
+            TraceValue { symbol: "k".into(), value: 2.0, unit: TraceUnit::Dimensionless },
+            TraceValue { symbol: "n".into(), value: -0.5, unit: TraceUnit::Dimensionless },
+        ];
+        assert_eq!(substitute_display("{b}·{d}²/4", &inputs, &mm), "b · (540.0 mm)²/4");
+        assert_eq!(substitute_display("{k}² + {n}^2 + √({d})", &inputs, &mm), "2.000² + (-0.5000)^2 + √(540.0 mm)");
+        assert_eq!(substitute_display("{d}", &inputs, &mm), "540.0 mm");
     }
 
     #[test]
