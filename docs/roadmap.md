@@ -29,14 +29,16 @@ Research basis (2026-10-16): public CSI product pages (features, compare-levels 
 
 Each phase ends with merged, verified work: automated tests against hand calculations or published benchmarks, screenshot review of every new screen, clippy clean.
 
-### Phase 6 — Workbench v2 (RFEM-style usability on the familiar layout)
+### Phase 6 — Workbench v2 (RFEM-style usability on the familiar layout) — done
+Delivered: navigator, docked table editor with Excel paste, properties panel, model check, drawing aids (snaps, work planes, guide lines, formulas/parameters), saved views/clipping/partial views, scalable undo with history, whole beams with analysis-time frame meshing. Still open: dock layout persistence and extra OS windows; saving saved views in the model file.
+
 - Object-tree navigator (Data / Display / Views / Results) with per-node actions.
 - Docked table editor per object class, selection-synchronised in both directions, editable with undo, Excel copy/paste, "selection only" filter — doubling as SAP-style interactive database tables.
 - Properties panel for the current selection (multi-edit with "varies").
 - Model check with a clickable issue list (duplicates, unconnected objects, missing supports, mesh quality).
 - Work planes, guide lines, richer snapping; numeric fields accepting formulas and named parameters; command bar.
 - Saved view presets, clipping planes and partial views (per storey / selection).
-- Command-based undo/redo (replaces whole-model snapshots; needed for 100k-element models) with a visible history.
+- Scalable undo/redo using structurally shared model snapshots (O(1) clone; ~6 µs per edit on a 51k-frame model) with a visible, clickable history.
 - Dock layout persistence and extra OS windows for multi-monitor work.
 
 ### Phase 7 — Design in the app
