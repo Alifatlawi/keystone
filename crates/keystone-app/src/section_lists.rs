@@ -1,0 +1,561 @@
+//! Auto-select section lists (Define > Section lists…), their assignment to
+//! frames (Assign > Auto-select list…) and iterative steel optimisation
+//! (Design > Optimise steel sections…).
+//!
+//! The optimisation runs in a background thread like the analysis; each
+//! finished iteration is reported in the window, and the result is applied to
+//! the model as one undoable edit.
+
+use crate::state::State;
+use eframe::egui::{self, Color32, Context, RichText, Ui};
+use keystone_core::{FrameId, MaterialKind, Model, Quantity, ResultSource, SectionId, SectionList, SectionListId, UnitSystem};
+use keystone_design::{
+    DesignCode, IterationSummary, OptimizeOptions, OptimizeReport, SteelDesignSettings, optimize_steel_with_progress,
+    section_weight_per_length,
+};
+use keystone_io::tables::fmt_num;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Instant;
+
+/// The three windows of this module.
+#[derive(Default)]
+pub(crate) struct SectionListTools {
+    pub lists_open: bool,
+    selected: Option<SectionListId>,
+    /// Name being typed for the selected list.
+    name_draft: Option<String>,
+    pub assign_open: bool,
+    assign_choice: Option<SectionListId>,
+    pub optimise: OptimiseWindow,
+}
+
+impl SectionListTools {
+    pub fn show(&mut self, ctx: &Context, state: &mut State) {
+        self.lists_window(ctx, state);
+        self.assign_window(ctx, state);
+        self.optimise.show(ctx, state);
+    }
+
+    /// Opens Assign > Auto-select list… preset to the list the selection shares.
+    pub fn open_assign(&mut self, state: &State) {
+        let mut lists = state.selection.frames.iter().filter_map(|&f| state.model.frames.get(f)).map(|f| f.auto_select);
+        let first = lists.next().flatten();
+        self.assign_choice = first.or(state.model.section_lists.first_id());
+        self.assign_open = true;
+    }
+
+    // ---- Define > Section lists… -------------------------------------------
+
+    fn lists_window(&mut self, ctx: &Context, state: &mut State) {
+        if !self.lists_open {
+            return;
+        }
+        if self.selected.is_none_or(|id| !state.model.section_lists.contains(id)) {
+            self.selected = state.model.section_lists.first_id();
+            self.name_draft = None;
+        }
+        let units = state.units();
+        let mut open = true;
+        let mut close = false;
+        crate::util::dialog(ctx, "Section lists").open(&mut open).default_size([620.0, 560.0]).show(ctx, |ui| {
+            ui.label(RichText::new("Auto-select lists: design optimisation gives each assigned frame the lightest passing section of its list.").weak());
+            ui.add_space(4.0);
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(170.0);
+                    egui::ScrollArea::vertical().id_salt("seclist_lists").max_height(280.0).show(ui, |ui| {
+                        for (id, l) in state.model.section_lists.iter() {
+                            let text = format!("{} ({})", l.name, l.sections.len());
+                            if ui.selectable_label(self.selected == Some(id), text).clicked() {
+                                self.selected = Some(id);
+                                self.name_draft = None;
+                            }
+                        }
+                        if state.model.section_lists.is_empty() {
+                            ui.label(RichText::new("No lists yet").weak());
+                        }
+                    });
+                    ui.separator();
+                    if ui.button("New list").clicked() {
+                        let name = state.model.section_lists.unique_name("LIST");
+                        let mut new_id = None;
+                        state.edit(&format!("Added section list {name}"), |m| {
+                            new_id = Some(m.section_lists.insert(SectionList { name, sections: Vec::new() }));
+                        });
+                        self.selected = new_id;
+                        self.name_draft = None;
+                    }
+                    if let Some(id) = self.selected {
+                        if ui.button("Delete list").clicked() {
+                            let name = state.model.section_lists[id].name.clone();
+                            state.edit(&format!("Deleted section list {name}"), |m| m.delete_section_list(id));
+                            self.selected = None;
+                        }
+                    }
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    if let Some(id) = self.selected {
+                        self.list_editor(ui, state, id, &units);
+                    } else {
+                        ui.label("Create a list with \"New list\".");
+                    }
+                });
+            });
+        });
+        self.lists_open = open && !close;
+    }
+
+    fn list_editor(&mut self, ui: &mut Ui, state: &mut State, id: SectionListId, units: &UnitSystem) {
+        let list = state.model.section_lists[id].clone();
+        ui.horizontal(|ui| {
+            let l = ui.label("List name");
+            let draft = self.name_draft.get_or_insert_with(|| list.name.clone());
+            let r = ui.add(egui::TextEdit::singleline(draft).desired_width(160.0)).labelled_by(l.id);
+            if r.lost_focus() {
+                let new = draft.trim().to_string();
+                if !new.is_empty() && new != list.name {
+                    if state.model.section_lists.find(&new).is_some() {
+                        state.status = format!("A section list named {new} already exists");
+                    } else {
+                        state.edit(&format!("Renamed section list {} to {new}", list.name), |m| m.section_lists[id].name = new);
+                    }
+                }
+                self.name_draft = None;
+            }
+        });
+        let used = state.model.frames.values().filter(|f| f.auto_select == Some(id)).count();
+        ui.label(RichText::new(format!("Assigned to {used} frame(s)")).weak());
+        ui.add_space(4.0);
+
+        let sections = sections_by_weight(&state.model);
+        let mut toggled: Option<(SectionId, bool)> = None;
+        let mut set_all: Option<bool> = None;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Frame sections, lightest first").strong());
+            if ui.small_button("All steel").clicked() {
+                set_all = Some(true);
+            }
+            if ui.small_button("None").clicked() {
+                set_all = Some(false);
+            }
+        });
+        let wq = Quantity::ForcePerLength;
+        egui::ScrollArea::vertical().id_salt("seclist_sections").max_height(440.0).show(ui, |ui| {
+            egui::Grid::new("seclist_grid").num_columns(3).striped(true).spacing([12.0, 3.0]).show(ui, |ui| {
+                ui.label(RichText::new("In list / section").weak());
+                ui.label(RichText::new("Shape").weak());
+                ui.label(RichText::new(format!("Weight ({})", wq.label(units))).weak());
+                ui.end_row();
+                for s in &sections {
+                    let mut on = list.sections.contains(&s.id);
+                    // Only steel sections can be checked; others can only be removed.
+                    let r = ui.add_enabled(s.steel || on, egui::Checkbox::new(&mut on, &s.name));
+                    if r.changed() {
+                        toggled = Some((s.id, on));
+                    }
+                    ui.label(if s.steel { RichText::new(s.shape) } else { RichText::new(format!("{} (not steel)", s.shape)).weak() });
+                    ui.label(format!("{:.3}", units.to_display(wq, s.weight)));
+                    ui.end_row();
+                }
+            });
+        });
+        let new_sections = match (toggled, set_all) {
+            (_, Some(true)) => Some(sections.iter().filter(|s| s.steel).map(|s| s.id).collect::<Vec<_>>()),
+            (_, Some(false)) => Some(Vec::new()),
+            (Some((sid, on)), None) => {
+                let mut v = list.sections.clone();
+                v.retain(|&x| x != sid);
+                if on {
+                    v.push(sid);
+                }
+                Some(v)
+            }
+            (None, None) => None,
+        };
+        if let Some(mut v) = new_sections {
+            // Keep the list in weight order, as the window shows it.
+            let rank = |x: &SectionId| sections.iter().position(|s| s.id == *x).unwrap_or(usize::MAX);
+            v.sort_by_key(rank);
+            state.edit(&format!("Edited section list {}", list.name), |m| m.section_lists[id].sections = v);
+        }
+    }
+
+    // ---- Assign > Auto-select list… ----------------------------------------
+
+    fn assign_window(&mut self, ctx: &Context, state: &mut State) {
+        if !self.assign_open {
+            return;
+        }
+        let mut open = true;
+        let n = state.selection.frames.len();
+        crate::util::dialog(ctx, "Auto-select list").open(&mut open).resizable(false).show(ctx, |ui| {
+            if state.model.section_lists.is_empty() {
+                ui.label("No section lists yet: define them under Define > Section lists…");
+                if ui.button("Section lists…").clicked() {
+                    self.lists_open = true;
+                }
+                return;
+            }
+            ui.horizontal(|ui| {
+                ui.label("List");
+                let text = self.assign_choice.and_then(|l| state.model.section_lists.get(l)).map_or("None".to_string(), |l| l.name.clone());
+                egui::ComboBox::from_id_salt("assign_autoselect").selected_text(text).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.assign_choice, None, "None");
+                    for (id, l) in state.model.section_lists.iter() {
+                        ui.selectable_value(&mut self.assign_choice, Some(id), &l.name);
+                    }
+                });
+            });
+            if n == 0 {
+                ui.label(RichText::new("Select frames to assign the list to.").weak());
+            }
+            ui.horizontal(|ui| {
+                if ui.add_enabled(n > 0, egui::Button::new(format!("Assign to {n} frame(s)"))).clicked() {
+                    assign_list(state, self.assign_choice);
+                }
+                if ui.button("Close").clicked() {
+                    self.assign_open = false;
+                }
+            });
+        });
+        self.assign_open &= open;
+    }
+}
+
+/// Sets (or clears) the auto-select list of the selected frames, one undoable edit.
+pub(crate) fn assign_list(state: &mut State, list: Option<SectionListId>) {
+    let frames: Vec<FrameId> = state.selection.frames.iter().copied().collect();
+    let what = match list.and_then(|l| state.model.section_lists.get(l)) {
+        Some(l) => format!("Assigned auto-select list {} to {} frame(s)", l.name, frames.len()),
+        None => format!("Removed the auto-select list of {} frame(s)", frames.len()),
+    };
+    state.edit(&what, |m| {
+        for f in &frames {
+            if let Some(fr) = m.frames.get_mut(*f) {
+                fr.auto_select = list;
+            }
+        }
+    });
+}
+
+struct SectionRow {
+    id: SectionId,
+    name: String,
+    shape: &'static str,
+    weight: f64,
+    steel: bool,
+}
+
+/// Every frame section with its weight per length, lightest first.
+fn sections_by_weight(model: &Model) -> Vec<SectionRow> {
+    let mut v: Vec<SectionRow> = model
+        .sections
+        .iter()
+        .map(|(id, s)| SectionRow {
+            id,
+            name: s.name.clone(),
+            shape: s.shape.kind_label(),
+            weight: section_weight_per_length(model, id).unwrap_or(0.0),
+            steel: model.materials.get(s.material).is_some_and(|m| m.kind == MaterialKind::Steel),
+        })
+        .collect();
+    v.sort_by(|a, b| a.weight.total_cmp(&b.weight).then(a.id.cmp(&b.id)));
+    v
+}
+
+// ---- Design > Optimise steel sections… --------------------------------------
+
+enum Msg {
+    Iteration(IterationSummary),
+    Done(Box<Result<OptimizeReport, String>>),
+}
+
+struct Job {
+    rx: Receiver<Msg>,
+    cancel: Arc<AtomicBool>,
+    started: Instant,
+    /// Model revision the run started from; the result is applied only to it.
+    model_rev: u64,
+}
+
+/// What the last run did, as shown in the window.
+struct Outcome {
+    lines: Vec<(String, Option<Color32>)>,
+    /// Frame, from, to, final ratio.
+    changes: Vec<(String, String, String, String)>,
+}
+
+#[derive(Default)]
+pub(crate) struct OptimiseWindow {
+    pub open: bool,
+    code: DesignCode,
+    /// Design combinations; `None` until the window first opens on a model.
+    combos: Option<Vec<ResultSource>>,
+    options: OptimizeOptions,
+    job: Option<Job>,
+    progress: Vec<IterationSummary>,
+    outcome: Option<Outcome>,
+}
+
+
+/// Default design combinations: every combination, or every static case without any.
+fn default_combos(model: &Model) -> Vec<ResultSource> {
+    let combos: Vec<ResultSource> = model.combos.ids().map(ResultSource::Combo).collect();
+    if !combos.is_empty() {
+        return combos;
+    }
+    model.cases.iter().filter(|(_, c)| c.is_static()).map(|(id, _)| ResultSource::Case(id)).collect()
+}
+
+impl OptimiseWindow {
+    pub fn running(&self) -> bool {
+        self.job.is_some()
+    }
+
+    pub fn open(&mut self) {
+        self.open = true;
+    }
+
+    fn start(&mut self, ctx: &Context, state: &mut State, combos: Vec<ResultSource>) {
+        let model = state.model.clone();
+        let settings = SteelDesignSettings { code: self.code, ..Default::default() };
+        let options = self.options;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let progress_tx = tx.clone();
+            let progress_ctx = ctx.clone();
+            let result = optimize_steel_with_progress(&model, &settings, &combos, &options, |s| {
+                let _ = progress_tx.send(Msg::Iteration(s.clone()));
+                progress_ctx.request_repaint();
+                !stop.load(Ordering::Relaxed)
+            });
+            let _ = tx.send(Msg::Done(Box::new(result)));
+            ctx.request_repaint();
+        });
+        self.job = Some(Job { rx, cancel, started: Instant::now(), model_rev: state.model_rev });
+        self.progress.clear();
+        self.outcome = None;
+        state.status = "Optimising steel sections…".into();
+    }
+
+    fn poll(&mut self, state: &mut State) {
+        let Some(job) = &self.job else { return };
+        let mut done = None;
+        while let Ok(msg) = job.rx.try_recv() {
+            match msg {
+                Msg::Iteration(s) => self.progress.push(s),
+                Msg::Done(r) => done = Some(*r),
+            }
+        }
+        let Some(result) = done else { return };
+        let rev = job.model_rev;
+        let secs = job.started.elapsed().as_secs_f64();
+        self.job = None;
+        self.outcome = Some(match result {
+            Err(e) => {
+                state.status = format!("Optimisation failed: {e}");
+                Outcome { lines: vec![(format!("Optimisation failed: {e}"), Some(Color32::from_rgb(220, 80, 80)))], changes: Vec::new() }
+            }
+            Ok(report) => self.apply(state, report, rev, secs),
+        });
+    }
+
+    /// Applies the chosen sections as one undoable edit and builds the summary.
+    fn apply(&mut self, state: &mut State, r: OptimizeReport, rev: u64, secs: f64) -> Outcome {
+        let units = state.units();
+        let force = |v: f64| format!("{} {}", fmt_num(units.to_display(Quantity::Force, v)), Quantity::Force.label(&units));
+        let mut lines = Vec::new();
+        let n = r.changes.len();
+        let applied = if state.model_rev != rev {
+            lines.push(("The model changed while optimising: the result was not applied.".to_string(), Some(Color32::from_rgb(230, 160, 40))));
+            false
+        } else {
+            let changes: Vec<(FrameId, SectionId)> = r.changes.iter().map(|c| (c.frame, c.to)).collect();
+            let saving = r.weight_before - r.weight_after;
+            state.edit(&format!("Optimised steel sections ({n} member(s) changed, weight {} -> {})", force(r.weight_before), force(r.weight_after)), |m| {
+                for (f, s) in &changes {
+                    if let Some(fr) = m.frames.get_mut(*f) {
+                        fr.section = *s;
+                    }
+                }
+            });
+            state.status = format!(
+                "Optimisation {}: {n} member(s) changed, steel weight {} -> {} ({}{:.1}%)",
+                r.end.label(),
+                force(r.weight_before),
+                force(r.weight_after),
+                if saving >= 0.0 { "-" } else { "+" },
+                (saving.abs() / r.weight_before.max(1e-12)) * 100.0
+            );
+            true
+        };
+        lines.push((format!("Result: {} after {} iteration(s), {:.1} s", r.end.label(), r.iterations.len(), secs), None));
+        lines.push((format!("Members changed: {n} of {} auto-select member(s){}", r.members.len(), if applied { "" } else { " (not applied)" }), None));
+        let pct = if r.weight_before > 0.0 { (r.weight_after / r.weight_before - 1.0) * 100.0 } else { 0.0 };
+        lines.push((format!("Steel weight before: {}", force(r.weight_before)), None));
+        lines.push((format!("Steel weight after: {} ({pct:+.1}%)", force(r.weight_after)), None));
+        lines.push((format!("Largest ratio of the auto-select members: {:.3}", r.final_max_ratio), None));
+        if !r.failed.is_empty() {
+            lines.push((format!("{} member(s) have no passing section (heaviest of the list kept)", r.failed.len()), Some(Color32::from_rgb(220, 80, 80))));
+        }
+        for note in &r.notes {
+            lines.push((format!("Note: {note}"), Some(Color32::from_rgb(230, 160, 40))));
+        }
+        if !applied {
+            state.status = "Optimisation finished; the model changed meanwhile, so the result was not applied".into();
+        }
+        let ratio = |f: FrameId| r.members.iter().find(|m| m.frame == f).map_or(String::new(), |m| format!("{:.3}", m.ratio));
+        let changes = r.changes.iter().map(|c| (c.frame_name.clone(), c.from_name.clone(), c.to_name.clone(), ratio(c.frame))).collect();
+        Outcome { lines, changes }
+    }
+
+    fn show(&mut self, ctx: &Context, state: &mut State) {
+        self.poll(state);
+        if self.job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        if !self.open {
+            return;
+        }
+        let model = &state.model;
+        let combos = self.combos.get_or_insert_with(|| default_combos(model));
+        combos.retain(|s| match *s {
+            ResultSource::Case(c) => model.cases.contains(c),
+            ResultSource::Combo(c) => model.combos.contains(c),
+        });
+        let members = model.frames.values().filter(|f| f.auto_select.is_some_and(|l| model.section_lists.contains(l))).count();
+        let mut open = true;
+        let mut start = None;
+        let running = self.job.is_some();
+        crate::util::dialog(ctx, "Optimise steel sections").open(&mut open).resizable(false).default_width(520.0).show(ctx, |ui| {
+            ui.label(RichText::new(
+                "Gives every frame with an auto-select list the lightest section of its list that passes the steel check, re-analysing until the sections stop changing.",
+            ).weak());
+            ui.add_space(4.0);
+            ui.add_enabled_ui(!running, |ui| {
+                egui::Grid::new("opt_settings").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                    ui.label("Design code");
+                    egui::ComboBox::from_id_salt("opt_code").selected_text(self.code.label()).show_ui(ui, |ui| {
+                        for c in DesignCode::ALL {
+                            ui.selectable_value(&mut self.code, c, c.label());
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Target ratio");
+                    ui.add(egui::DragValue::new(&mut self.options.target_ratio).range(0.1..=2.0).speed(0.01).max_decimals(3));
+                    ui.end_row();
+                    ui.label("Maximum iterations");
+                    ui.add(egui::DragValue::new(&mut self.options.max_iterations).range(1..=50));
+                    ui.end_row();
+                    ui.label("");
+                    ui.checkbox(&mut self.options.group_by_list, "Same section for every member of a list");
+                    ui.end_row();
+                });
+                ui.add_space(2.0);
+                ui.label(RichText::new("Design combinations").strong());
+                egui::ScrollArea::vertical().id_salt("opt_combos").min_scrolled_height(110.0).max_height(110.0).show(ui, |ui| {
+                    let sources: Vec<ResultSource> = model
+                        .combos
+                        .ids()
+                        .map(ResultSource::Combo)
+                        .chain(model.cases.iter().filter(|(_, c)| c.is_combinable()).map(|(id, _)| ResultSource::Case(id)))
+                        .collect();
+                    for src in sources {
+                        let mut on = combos.contains(&src);
+                        let kind = if matches!(src, ResultSource::Combo(_)) { "combination" } else { "case" };
+                        if ui.checkbox(&mut on, format!("{} ({kind})", model.source_name(src))).changed() {
+                            if on {
+                                combos.push(src);
+                                combos.sort();
+                            } else {
+                                combos.retain(|s| *s != src);
+                            }
+                        }
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            ui.label(format!("{members} frame(s) with an auto-select list"));
+            ui.horizontal(|ui| {
+                if running {
+                    ui.spinner();
+                    ui.label(format!("Iteration {} running…", self.progress.len() + 1));
+                    if ui.button("Stop").clicked() {
+                        if let Some(j) = &self.job {
+                            j.cancel.store(true, Ordering::Relaxed);
+                        }
+                    }
+                } else {
+                    let can = members > 0 && !combos.is_empty() && state.job.is_none();
+                    if ui.add_enabled(can, egui::Button::new("Optimise")).clicked() {
+                        start = Some(combos.clone());
+                    }
+                    if members == 0 {
+                        ui.label(RichText::new("Assign auto-select lists first (Assign > Auto-select list…)").weak());
+                    } else if combos.is_empty() {
+                        ui.label(RichText::new("Select at least one combination").weak());
+                    }
+                }
+            });
+            if !self.progress.is_empty() {
+                ui.separator();
+                let units = state.units();
+                egui::Grid::new("opt_progress").num_columns(4).striped(true).spacing([14.0, 2.0]).show(ui, |ui| {
+                    for h in ["Iteration", "Max ratio", &format!("Steel weight ({})", Quantity::Force.label(&units)), "Sections changed"] {
+                        ui.label(RichText::new(h).weak());
+                    }
+                    ui.end_row();
+                    for s in &self.progress {
+                        ui.label(s.iteration.to_string());
+                        ui.label(format!("{:.3}", s.max_ratio));
+                        ui.label(fmt_num(units.to_display(Quantity::Force, s.total_weight)));
+                        ui.label(s.changes.len().to_string());
+                        ui.end_row();
+                    }
+                });
+            }
+            if let Some(o) = &self.outcome {
+                ui.separator();
+                for (text, color) in &o.lines {
+                    match color {
+                        Some(c) => ui.colored_label(*c, text),
+                        None => ui.label(text),
+                    };
+                }
+                if !o.changes.is_empty() {
+                    ui.add_space(4.0);
+                    egui::CollapsingHeader::new(format!("Changed members ({})", o.changes.len())).id_salt("opt_changes").show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt("opt_changes_scroll").min_scrolled_height(160.0).max_height(160.0).show(ui, |ui| {
+                            egui::Grid::new("opt_change_grid").num_columns(4).striped(true).spacing([14.0, 2.0]).show(ui, |ui| {
+                                for h in ["Frame", "From", "To", "Ratio"] {
+                                    ui.label(RichText::new(h).weak());
+                                }
+                                ui.end_row();
+                                for (f, a, b, ratio) in &o.changes {
+                                    ui.label(f);
+                                    ui.label(a);
+                                    ui.label(b);
+                                    ui.label(ratio);
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                    });
+                }
+            }
+        });
+        if let Some(c) = start {
+            self.start(ctx, state, c);
+        }
+        self.open = open;
+    }
+}

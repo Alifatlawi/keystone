@@ -48,6 +48,9 @@ fn fixture_model() -> Model {
         name: "PULSE".into(),
         kind: TimeFunctionKind::Table { dt: 0.01, values: vec![0.0, 0.5, 1.0, 0.25, 0.0] },
     });
+    let sections: Vec<SectionId> = m.sections.ids().collect();
+    let list = m.section_lists.insert(SectionList { name: "BEAMS".into(), sections });
+    m.frames[beam].auto_select = Some(list);
     m
 }
 

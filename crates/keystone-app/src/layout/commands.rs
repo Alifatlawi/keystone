@@ -70,6 +70,7 @@ pub enum Cmd {
     Grid,
     Materials,
     FrameSections,
+    SectionLists,
     ShellSections,
     Diaphragms,
     LoadPatterns,
@@ -111,6 +112,7 @@ pub enum Cmd {
     SupportFree,
     AssignSection,
     AssignShellSection,
+    AutoSelectList,
     PropertyModifiers,
     InsertionPoint,
     // Analyze
@@ -135,6 +137,7 @@ pub enum Cmd {
     LocalAxes,
     // Design
     SteelCheck,
+    OptimiseSteel,
     ConcreteDesign,
     DesignCombos,
     DesignPreferences,
@@ -467,6 +470,7 @@ pub static COMMANDS: &[Command] = &[
     c(Grid, "Grid…", "Edit the grid lines").run(|a, _| a.dialogs.grid.open()),
     c(Materials, "Materials…", "Define materials").short("Materials").icon(Icon::Materials).run(|a, _| a.dialogs.materials.open = true),
     c(FrameSections, "Frame sections…", "Define frame sections").short("Frame sections").icon(Icon::FrameSections).run(|a, _| a.dialogs.sections.open = true),
+    c(SectionLists, "Section lists…", "Auto-select lists of frame sections for steel optimisation").run(|a, _| a.section_lists.lists_open = true),
     c(ShellSections, "Shell sections…", "Define shell sections").short("Shell sections").icon(Icon::ShellSections).run(|a, _| a.dialogs.shell_sections.open = true),
     c(Diaphragms, "Diaphragms…", "Define rigid floor diaphragms").short("Diaphragms").icon(Icon::Diaphragm).run(|a, _| a.dialogs.diaphragms.open()),
     c(LoadPatterns, "Load patterns…", "Define load patterns").short("Load patterns").icon(Icon::LoadPatterns).run(|a, _| a.dialogs.patterns.open()),
@@ -545,6 +549,7 @@ pub static COMMANDS: &[Command] = &[
             a.state.edit("Assigned shell section", |m| areas.iter().for_each(|x| m.areas[*x].section = sec));
         }
     }),
+    c(AutoSelectList, "Auto-select list…", "Give the selected frames an auto-select section list for steel optimisation").when(has_frames_selected).run(|a, _| a.section_lists.open_assign(&a.state)),
     planned(PropertyModifiers, "Property modifiers…"),
     planned(InsertionPoint, "Insertion point…"),
     // ---- Analyze ----
@@ -578,6 +583,7 @@ pub static COMMANDS: &[Command] = &[
     c(LocalAxes, "Frame local axes", "Show local axis arrows on frames").check(|a| a.state.display.local_axes).run(|a, _| a.state.display.local_axes = !a.state.display.local_axes),
     // ---- Design ----
     planned(SteelCheck, "Steel frame check"),
+    c(OptimiseSteel, "Optimise steel sections…", "Pick the lightest passing section of each frame's auto-select list, re-analysing until the sections settle").when(idle).run(|a, _| a.section_lists.optimise.open()),
     planned(ConcreteDesign, "Concrete frame design"),
     planned(DesignCombos, "Design combinations…"),
     planned(DesignPreferences, "Design preferences…"),

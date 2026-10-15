@@ -1418,7 +1418,7 @@ mod tests {
             }
         }
         for (k, (joint_i, joint_j)) in pairs.into_iter().enumerate() {
-            let f = Frame { name: (k + 1).to_string(), joint_i, joint_j, section, angle: 0.0, releases: Releases::NONE, offsets: EndOffsets::default() };
+            let f = Frame { name: (k + 1).to_string(), joint_i, joint_j, section, angle: 0.0, releases: Releases::NONE, offsets: EndOffsets::default(), auto_select: None };
             m.frames.insert(f);
         }
         let mut s = State::new(m);
