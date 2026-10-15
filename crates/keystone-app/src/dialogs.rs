@@ -4,6 +4,7 @@ use crate::state::State;
 use crate::widgets;
 use eframe::egui::{self, Context, RichText, Ui};
 use keystone_core::*;
+use keystone_io::section_import;
 use keystone_io::tables::fmt_num;
 
 #[derive(Default)]
@@ -421,6 +422,24 @@ pub struct SectionsDialog {
     pub open: bool,
     selected: Option<SectionId>,
     draft: Option<FrameSection>,
+    import: Option<SectionImport>,
+}
+
+/// State of the "Import from CSV" window.
+struct SectionImport {
+    file_name: String,
+    text: String,
+    options: section_import::ImportOptions,
+    filter_text: String,
+    report: Result<section_import::ImportReport, String>,
+}
+
+impl SectionImport {
+    fn refresh(&mut self) {
+        let f = self.filter_text.trim();
+        self.options.name_filter = if f.is_empty() { None } else { Some(f.to_string()) };
+        self.report = section_import::import_csv(&self.text, &self.options);
+    }
 }
 
 fn shape_fields(ui: &mut Ui, shape: &mut SectionShape, u: &UnitSystem) {
@@ -503,6 +522,9 @@ impl SectionsDialog {
                         } else {
                             state.status = "Define a material first".into();
                         }
+                    }
+                    if ui.button("Import from CSV...").clicked() {
+                        self.start_import(state);
                     }
                     if let Some(id) = self.selected {
                         if ui.button("Copy").clicked() {
@@ -619,6 +641,139 @@ impl SectionsDialog {
             });
         });
         self.open = open;
+        self.show_import(ctx, state);
+    }
+
+    fn start_import(&mut self, state: &mut State) {
+        let Some(material) = state.model.materials.first_id() else {
+            state.status = "Define a material first".into();
+            return;
+        };
+        let Some(path) = rfd::FileDialog::new().add_filter("CSV table", &["csv"]).pick_file() else {
+            return;
+        };
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let text = String::from_utf8(bytes.clone()).unwrap_or_else(|_| bytes.iter().map(|&b| b as char).collect());
+                let options = section_import::ImportOptions {
+                    preset: section_import::ColumnPreset::AiscShapes,
+                    length_unit: keystone_core::units::LengthUnit::In,
+                    name_filter: None,
+                    material,
+                };
+                let mut imp = SectionImport {
+                    file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    text,
+                    options,
+                    filter_text: String::new(),
+                    report: Err(String::new()),
+                };
+                imp.refresh();
+                self.import = Some(imp);
+            }
+            Err(e) => state.status = format!("Could not read {}: {e}", path.display()),
+        }
+    }
+
+    fn show_import(&mut self, ctx: &Context, state: &mut State) {
+        let Some(imp) = &mut self.import else {
+            return;
+        };
+        let mut open = true;
+        let mut do_import = false;
+        let mut changed = false;
+        egui::Window::new("Import sections from CSV").open(&mut open).default_width(420.0).show(ctx, |ui| {
+            ui.label(format!("File: {}", imp.file_name));
+            egui::Grid::new("sec_import_opts").num_columns(2).show(ui, |ui| {
+                ui.label("Column preset");
+                let cur = imp.options.preset;
+                egui::ComboBox::from_id_salt("imp_preset")
+                    .selected_text(match cur {
+                        section_import::ColumnPreset::AiscShapes => "AISC Shapes Database",
+                        section_import::ColumnPreset::Generic => "Generic (name,shape,d,bf,tf,tw,t,od)",
+                    })
+                    .show_ui(ui, |ui| {
+                        for (p, l) in [
+                            (section_import::ColumnPreset::AiscShapes, "AISC Shapes Database"),
+                            (section_import::ColumnPreset::Generic, "Generic (name,shape,d,bf,tf,tw,t,od)"),
+                        ] {
+                            if ui.selectable_label(cur == p, l).clicked() && cur != p {
+                                imp.options.preset = p;
+                                changed = true;
+                            }
+                        }
+                    });
+                ui.end_row();
+                ui.label("Length unit in file");
+                let cur = imp.options.length_unit;
+                egui::ComboBox::from_id_salt("imp_unit").selected_text(cur.label()).show_ui(ui, |ui| {
+                    for u in keystone_core::units::LengthUnit::ALL {
+                        if ui.selectable_label(cur == u, u.label()).clicked() && cur != u {
+                            imp.options.length_unit = u;
+                            changed = true;
+                        }
+                    }
+                });
+                ui.end_row();
+                ui.label("Material");
+                let mut mat = Some(imp.options.material);
+                widgets::pick(ui, "imp_mat", &mut mat, &state.model.materials);
+                if let Some(m) = mat {
+                    imp.options.material = m;
+                }
+                ui.end_row();
+                ui.label("Name filter");
+                changed |= ui.text_edit_singleline(&mut imp.filter_text).changed();
+                ui.end_row();
+            });
+            ui.separator();
+            match &imp.report {
+                Err(e) => {
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                }
+                Ok(r) => {
+                    ui.label(format!("{} sections will be imported, {} rows skipped", r.sections.len(), r.skipped.len()));
+                    for s in r.sections.iter().take(10) {
+                        ui.monospace(format!("{}  ({})", s.name, s.shape.kind_label()));
+                    }
+                    if r.sections.len() > 10 {
+                        ui.label(format!("... and {} more", r.sections.len() - 10));
+                    }
+                    if !r.skipped.is_empty() {
+                        egui::CollapsingHeader::new(format!("Skipped rows ({})", r.skipped.len())).show(ui, |ui| {
+                            egui::ScrollArea::vertical().id_salt("imp_skipped").max_height(160.0).show(ui, |ui| {
+                                for (line, why) in &r.skipped {
+                                    ui.label(format!("line {line}: {why}"));
+                                }
+                            });
+                        });
+                    }
+                    if ui.add_enabled(!r.sections.is_empty(), egui::Button::new("Import")).clicked() {
+                        do_import = true;
+                    }
+                }
+            }
+        });
+        if changed {
+            imp.refresh();
+        }
+        if do_import {
+            if let Ok(report) = &imp.report {
+                let secs = report.sections.clone();
+                let n = secs.len();
+                state.edit("Imported sections", |m| {
+                    for mut s in secs {
+                        s.name = m.sections.unique_name(&s.name);
+                        m.sections.insert(s);
+                    }
+                });
+                state.status = format!("Imported {n} sections");
+            }
+            open = false;
+        }
+        if !open {
+            self.import = None;
+        }
     }
 }
 
