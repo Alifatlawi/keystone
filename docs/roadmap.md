@@ -49,7 +49,7 @@ Delivered: navigator, docked table editor with spreadsheet paste, properties pan
 
 Moved to later phases: dock-layout persistence and extra OS windows (Phase 9); saving views, guide lines and work planes in the model file (Phase 8).
 
-### Phase 7: Design in the app: in progress
+### Phase 7: Design in the app: nearly done
 Done:
 - [x] Combination wizard (EN 1990 design situations, ASCE 7-22 strength and allowable stress) generating reviewable combinations.
 - [x] Steel (AISC 360-16, EN 1993-1-1) and concrete (ACI 318-19) checks in the UI; ratio colouring in solid and wireframe views; design results table.
@@ -61,17 +61,20 @@ Done:
 - [x] **Concrete beams with a utilisation ratio:** a check mode for the provided bars (ACI 318-19 and EN 1992-1-1), coloured by the ratio.
 - [x] **Direct Analysis Method (AISC C):** 0.8·τb·EI and 0.8·EA for steel members in static P-Delta cases (τb iterated from αPr/Pns, or τb = 1 with the extra 0.001·Yi), ASD α = 1.6 on the P-Delta forces, K = 1 in design; notional load patterns (0.002·Yi per joint, computed at analysis time from a gravity pattern) linked to the ASCE 7 combination generator.
 - [x] **More steel shapes:** single angles (E5, F10 principal axes, H2), tees and double angles (E4, F9), G3, shear lag factor U (D3).
-
-Still to do:
 - [x] **Interactive redesign loop:** Design > Verify analysis vs design sections lists the auto-select members whose design section differs from the section analysed; the optimisation window re-analyses and repeats until they match (capped, cancelable, one undo step) or makes one design pass, and keeps the final analysis.
 - [x] **Design groups / member sets:** member sets saved in the model file (continuity checked, model-check issues), commands to create from the selection, dissolve and generate from collinear frames, a member sets table; steel design (AISC 360-16, EN 1993-1-1) of a set as one member with lengths, Cb / C1 and demands over the set and one ratio and check sheet for its frames; optimisation gives a set one section. Concrete design is still per frame.
-- [ ] **Steel:** AISC torsion; H2 for other shapes; E6 connector checks of double angles; storey-wise Δ2nd/Δ1st ratio for C2.2b(4).
-- [ ] **Concrete:** T and L beams; ACI sway magnification; EN 1992-1-1 nominal-stiffness method and torsion reinforcement of columns.
-- [ ] **Concrete column interaction surface** display.
-- [ ] **Serviceability:** save inputs in the model file; drift colouring.
-- [ ] **CLI:** `keystone design` command, and `keystone check` using the full model check.
 - [x] **Navigator design nodes:** a Design branch in the Data tab (steel design, concrete design, member sets, frames with overwrites, frames not supported by the code) that selects its frames, with preferences, overwrites and check sheet in the context menu.
-- [ ] Verify the remembered constants flagged in the code (EC3 C1 quarter-point weights, ASCE ASD seismic factors) against the source texts.
+- [x] **Serviceability inputs** saved in the model file; columns coloured by storey drift ratio.
+- [x] **CLI:** `keystone design` (analysis, steel and concrete design, deflection and drift, CSV/JSON tables) and `keystone check` running the full model check.
+- [x] **Remembered constants checked:** ASCE 7 ASD seismic factors match the derivation from E = ρQE + 0.2·SDS·D (one source prints the rounded 0.10·SDS). EC3 C1 by the quarter-point formula is within about 1–2 % of published SN003 values for common cases, but reads 2–3 % high (unconservative) for linear moments with ψ ≈ −0.25 to −0.75.
+
+Still to do:
+- [ ] **EC3 C1:** use published values for linear moment diagrams instead of the quarter-point approximation (removes the unconservative range).
+- [ ] **Steel:** AISC torsion; H2 for other shapes; E6 connector checks of double angles; storey-wise Δ2nd/Δ1st ratio for C2.2b(4); angles, tees and double angles in EN 1993-1-1.
+- [ ] **Concrete:** T and L beams; member sets for concrete; ACI sway magnification; EN 1992-1-1 nominal-stiffness method and torsion reinforcement of columns.
+- [ ] **Concrete column interaction surface** display.
+- [ ] **Display polish:** stresses in MPa / N/mm² rather than kN/m², round values near zero, fewer overlapping ratio labels in 3D.
+- [ ] **Review with a practising engineer:** check sheets, assumptions marked in code comments (circular-column shear in EC2, default φef, torsion wall thickness limit, F10/F9 equation numbers).
 
 ### Phase 8: Loads and modelling depth
 **Loads**
