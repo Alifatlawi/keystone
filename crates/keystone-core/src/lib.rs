@@ -9,6 +9,7 @@ pub mod loads;
 pub mod material;
 pub mod model;
 pub mod mesh;
+pub mod model_check;
 pub mod section;
 pub mod shell;
 pub mod spectrum;
