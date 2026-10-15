@@ -2,6 +2,7 @@
 
 pub mod app;
 mod camera;
+mod combo_wizard;
 mod dialogs;
 pub mod drawing;
 mod drawing_ui;
