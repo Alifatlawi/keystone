@@ -112,12 +112,38 @@ impl SteelDesignParams {
     }
 }
 
-/// Model-wide defaults plus per-frame overrides.
+/// Steel design code used by [`crate::check_steel_model`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DesignCode {
+    /// ANSI/AISC 360-16 (the original and default code).
+    #[default]
+    Aisc360_16,
+    /// EN 1993-1-1 (Eurocode 3) with the NDPs of [`crate::ec3::Ec3Params`].
+    En1993_1_1,
+}
+
+impl DesignCode {
+    pub const ALL: [DesignCode; 2] = [Self::Aisc360_16, Self::En1993_1_1];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Aisc360_16 => "AISC 360-16",
+            Self::En1993_1_1 => "EN 1993-1-1",
+        }
+    }
+}
+
+/// Model-wide defaults plus per-frame overrides. `defaults` / `overrides` are
+/// the AISC 360-16 parameters; `code` selects the design code and `ec3` holds
+/// the EN 1993-1-1 parameters. The later fields default when absent, so
+/// settings saved before they existed still load (as AISC 360-16).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SteelDesignSettings {
     pub defaults: SteelDesignParams,
     pub overrides: BTreeMap<FrameId, SteelDesignParams>,
+    pub code: DesignCode,
+    pub ec3: crate::ec3::Ec3DesignSettings,
 }
 
 impl SteelDesignSettings {

@@ -1,0 +1,180 @@
+//! EN 1993-1-1 design input: partial factors and other Nationally Determined
+//! Parameters (NDPs), buckling lengths and section-process data.
+//!
+//! Every NDP is an explicit field whose default is the value recommended in
+//! the Eurocode NOTEs; a National Annex may set different values.
+
+use keystone_core::FrameId;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Lateral-torsional buckling method for rolled I/H sections (EN 1993-1-1 6.3.2).
+/// The choice is left to the National Annex; sections that the rolled-section
+/// method does not cover (hollow, channel and solid sections) always use the
+/// general case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LtbMethod {
+    /// General case, 6.3.2.2 (buckling curves of Table 6.4). Applies to every
+    /// section; LTB is ignored for λ̄LT ≤ λ̄LT,0 (6.3.2.2(4)).
+    #[default]
+    General,
+    /// Rolled sections or equivalent welded sections, 6.3.2.3 (Table 6.5 curves,
+    /// plateau λLT,0 and factor β, with the moment-distribution modification f).
+    RolledSections,
+}
+
+impl LtbMethod {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::General => "6.3.2.2 general case",
+            Self::RolledSections => "6.3.2.3 rolled sections",
+        }
+    }
+}
+
+/// Manufacturing process of hollow sections, which selects the flexural
+/// buckling curve (Table 6.2: hot-finished → a, or a0 for S460; cold-formed → c).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum HollowSectionProcess {
+    HotFinished,
+    /// Default because it is the conservative choice when the process is unknown.
+    #[default]
+    ColdFormed,
+}
+
+/// Per-member EN 1993-1-1 design parameters.
+///
+/// Axis naming follows Eurocode 3: y-y is the major axis (Keystone local 3,
+/// moment M3, I33) and z-z the minor axis (local 2, M2, I22). Unbraced lengths
+/// are fractions of the member's joint-to-joint length, as for the AISC checks.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ec3Params {
+    /// NDP γM0, resistance of cross-sections (6.1(1)); recommended 1.00.
+    pub gamma_m0: f64,
+    /// NDP γM1, resistance of members to instability (6.1(1)); recommended 1.00.
+    pub gamma_m1: f64,
+    /// NDP γM2, resistance of cross-sections in tension to fracture (6.1(1)); recommended 1.25.
+    pub gamma_m2: f64,
+    /// NDP: which lateral-torsional buckling method to use (6.3.2.2 or 6.3.2.3).
+    pub ltb_method: LtbMethod,
+    /// NDP λLT,0 of 6.3.2.3; recommended (maximum) 0.4. Also used as the
+    /// 6.3.2.2(4) limit below which lateral-torsional buckling is ignored in
+    /// the general case.
+    pub lambda_lt_0: f64,
+    /// NDP β for 6.3.2.3; recommended (minimum) 0.75.
+    pub beta_lt: f64,
+    /// NDP: apply the moment-distribution modification f of 6.3.2.3(2) (recommended form).
+    pub ltb_f_modification: bool,
+    /// Shear-area factor η (EN 1993-1-5 5.1(2), an NDP there with 1.2 recommended up to
+    /// S460). EN 1993-1-1 6.2.6(3) permits η = 1.0 conservatively, which is the default.
+    pub shear_eta: f64,
+    /// Hollow-section manufacturing process (flexural buckling curve selection).
+    pub hollow_process: HollowSectionProcess,
+    /// Buckling length factor for flexural buckling about y-y (local 3).
+    pub k33: f64,
+    /// Buckling length factor for flexural buckling about z-z (local 2).
+    pub k22: f64,
+    /// Buckling length factor applied to the lateral-torsional bracing length for
+    /// LTB (Mcr) and for torsional / torsional-flexural buckling (Ncr,T).
+    pub kz: f64,
+    /// Unbraced length for y-y buckling, as a fraction of the member length.
+    pub unbraced_length_ratio_major: f64,
+    /// Unbraced length for z-z buckling, as a fraction of the member length.
+    pub unbraced_length_ratio_minor: f64,
+    /// Distance between lateral-torsional restraints, as a fraction of the
+    /// member length. The member is split into equal segments of this length
+    /// (the last one may be shorter); C1, kc and CmLT are evaluated per segment.
+    /// Zero means continuously restrained (no LTB, Table B.1 interaction).
+    pub unbraced_length_ratio_ltb: f64,
+    /// Equivalent uniform moment factor C1 for Mcr; `None` derives it from the
+    /// moment diagram of each segment.
+    pub c1: Option<f64>,
+    /// Net over gross area, Anet/A, for the ultimate resistance of the net section (6.2.3).
+    pub net_area_ratio: f64,
+}
+
+impl Default for Ec3Params {
+    fn default() -> Self {
+        Self {
+            gamma_m0: 1.00,
+            gamma_m1: 1.00,
+            gamma_m2: 1.25,
+            ltb_method: LtbMethod::General,
+            lambda_lt_0: 0.4,
+            beta_lt: 0.75,
+            ltb_f_modification: true,
+            shear_eta: 1.0,
+            hollow_process: HollowSectionProcess::ColdFormed,
+            k33: 1.0,
+            k22: 1.0,
+            kz: 1.0,
+            unbraced_length_ratio_major: 1.0,
+            unbraced_length_ratio_minor: 1.0,
+            unbraced_length_ratio_ltb: 1.0,
+            c1: None,
+            net_area_ratio: 1.0,
+        }
+    }
+}
+
+impl Ec3Params {
+    pub fn validate(&self) -> Result<(), String> {
+        let positive = |v: f64, what: &str| {
+            if v > 0.0 && v.is_finite() {
+                Ok(())
+            } else {
+                Err(format!("{what} must be positive"))
+            }
+        };
+        let nonneg = |v: f64, what: &str| {
+            if v >= 0.0 && v.is_finite() {
+                Ok(())
+            } else {
+                Err(format!("{what} must be zero or positive"))
+            }
+        };
+        positive(self.gamma_m0, "γM0")?;
+        positive(self.gamma_m1, "γM1")?;
+        positive(self.gamma_m2, "γM2")?;
+        nonneg(self.lambda_lt_0, "λLT,0")?;
+        positive(self.beta_lt, "β")?;
+        if !(self.beta_lt <= 1.0) {
+            return Err("β must not exceed 1.0".into());
+        }
+        positive(self.shear_eta, "η")?;
+        nonneg(self.k33, "k33")?;
+        nonneg(self.k22, "k22")?;
+        nonneg(self.kz, "kz")?;
+        nonneg(
+            self.unbraced_length_ratio_major,
+            "major unbraced length ratio",
+        )?;
+        nonneg(
+            self.unbraced_length_ratio_minor,
+            "minor unbraced length ratio",
+        )?;
+        nonneg(self.unbraced_length_ratio_ltb, "LTB unbraced length ratio")?;
+        if let Some(c1) = self.c1 {
+            positive(c1, "C1")?;
+        }
+        if !(self.net_area_ratio > 0.0 && self.net_area_ratio <= 1.0) {
+            return Err("net area ratio Anet/A must be in (0, 1]".into());
+        }
+        Ok(())
+    }
+}
+
+/// Model-wide EN 1993-1-1 defaults plus per-frame overrides.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ec3DesignSettings {
+    pub defaults: Ec3Params,
+    pub overrides: BTreeMap<FrameId, Ec3Params>,
+}
+
+impl Ec3DesignSettings {
+    pub fn params_for(&self, frame: FrameId) -> &Ec3Params {
+        self.overrides.get(&frame).unwrap_or(&self.defaults)
+    }
+}
