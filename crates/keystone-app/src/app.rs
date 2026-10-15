@@ -10,6 +10,7 @@ use crate::layout::{menus, status_bar, toolbars};
 use crate::panels::Inspector;
 use crate::render::{Gfx, GfxStats};
 use crate::state::*;
+use crate::table_editor::TableEditor;
 use crate::tables_view::TablesView;
 use eframe::egui::{self, Key, Modifiers, Ui};
 use keystone_core::{Model, templates};
@@ -28,6 +29,7 @@ pub struct KeystoneApp {
     pub(crate) inspector: Inspector,
     pub(crate) windows: Windows,
     pub(crate) tables: TablesView,
+    pub(crate) table_editor: TableEditor,
     pub(crate) info: InfoPopup,
     pub(crate) navigator: crate::navigator::Navigator,
     /// The navigator panel on the left (View > Navigator).
@@ -58,6 +60,7 @@ impl KeystoneApp {
             inspector: Inspector::default(),
             windows,
             tables: TablesView::default(),
+            table_editor: TableEditor::default(),
             info: InfoPopup::default(),
             navigator: crate::navigator::Navigator::default(),
             history: HistoryWindow::default(),
@@ -108,6 +111,15 @@ impl KeystoneApp {
     /// Number of model windows holding GPU render targets.
     pub fn gpu_window_count(&self) -> usize {
         self.gfx.as_ref().map_or(0, |g| g.window_count())
+    }
+
+    /// The docked table editor.
+    pub fn table_editor(&self) -> &TableEditor {
+        &self.table_editor
+    }
+
+    pub fn table_editor_mut(&mut self) -> (&mut TableEditor, &mut State) {
+        (&mut self.table_editor, &mut self.state)
     }
 
     /// The object shown in the information window, if open.
@@ -359,6 +371,7 @@ impl eframe::App for KeystoneApp {
         self.state.gpu = self.gfx.is_some();
         self.state.poll_analysis();
         crate::widgets::set_parameters(&ctx, &self.state.model.parameters);
+        self.table_editor.take_escape(&ctx);
         self.shortcuts(&ctx);
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.state.dirty {
@@ -380,6 +393,8 @@ impl eframe::App for KeystoneApp {
         if self.show_inspector {
             egui::Panel::right("inspector").default_size(310.0).show(ui, |ui| crate::properties::panel(ui, &mut self.state, &mut self.inspector));
         }
+        // Docked under the model windows, between the side panels.
+        self.table_editor.show(ui, &mut self.state);
         let mut request = None;
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
             request = self.windows.show(ui, &mut self.state, self.gfx.as_mut());
