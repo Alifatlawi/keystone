@@ -36,6 +36,8 @@ pub struct Viewport {
     last_rect: Option<Rect>,
     /// Picking geometry for (model revision, view plane).
     pick: Option<((u64, ViewPlane), PickScene)>,
+    /// Snap candidates (drawing aids).
+    pub(crate) snap: crate::drawing::SnapCache,
 }
 
 /// Picking hit-test tolerance for centre lines, in pixels.
@@ -245,7 +247,6 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     let pal = Palette::new(state.background);
     // Filled in once we know whether the hardware view rendered.
     let background = painter.add(Shape::Noop);
-    let units = state.units();
     let tol = state.model.merge_tolerance();
 
     // ---- navigation -------------------------------------------------------------------
@@ -421,6 +422,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         },
     );
     draw_grid(&painter, state, rect, &pal, !solid);
+    draw_aid_underlay(&painter, state, rect, hover, active && !flying);
     if !solid {
         for (id, sa, sb) in &clipped_frames {
             let color = if result_view != ResultView::None { pal.faint } else { section_color(model.frames[*id].section) };
@@ -594,22 +596,20 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     }
 
     // ---- interaction --------------------------------------------------------------------
-    let drawing = matches!(state.tool, Tool::DrawFrame | Tool::DrawJoint | Tool::DrawArea) && !flying;
-    let snap = if drawing { hover.and_then(|h| snap_point(state, &frames, rect, h)) } else { None };
+    let drawing = is_drawing(state) && !flying;
+    let snap = locate_aid(state, vp, &response, rect, hover, drawing);
     if response.hovered() {
         state.cursor = hover.and_then(|h| match view {
-            ViewPlane::ThreeD => snap.or_else(|| hover_point_3d(state, &frames, rect, h)),
+            ViewPlane::ThreeD => snap.or_else(|| crate::drawing::free_point(state, rect, h)),
             _ => plane_point(state, rect, h),
         });
     }
     if let Some(p) = snap {
         let sp = project(p);
-        painter.circle_stroke(sp, 6.0, Stroke::new(1.5, pal.selected));
         if let (Tool::DrawFrame, Some(from)) = (state.tool, state.draw_from) {
             painter.add(Shape::dashed_line(&[project(from), sp], Stroke::new(1.5, pal.selected), 6.0, 4.0));
         }
-        let fmt = |v: f64| fmt_num(units.to_display(Quantity::Length, v));
-        state.status = format!("Snap: ({}, {}, {}) {}", fmt(p[0]), fmt(p[1]), fmt(p[2]), units.length.label());
+        draw_aid_feedback(&painter, state, rect, hover);
         if state.tool == Tool::DrawArea {
             let n = state.area_draft.len();
             state.status.push_str(&format!(" — area corner {} of 3-4", n + 1));
@@ -641,12 +641,20 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
 
     // Right-click ends a frame chain or finishes an area; otherwise it asks for
     // the information window (on an object) or the context menu (empty space).
-    let chain_active = (state.tool == Tool::DrawFrame && state.draw_from.is_some()) || (state.tool == Tool::DrawArea && !state.area_draft.is_empty());
+    let picking = state.aids.picking.is_some() && !flying;
+    let chain_active = picking || (state.tool == Tool::DrawFrame && state.draw_from.is_some()) || (state.tool == Tool::DrawArea && !state.area_draft.is_empty());
     if response.secondary_clicked() && !chain_active && !flying {
         let picked = hovered_joint.map(Picked::Joint).or(hovered_frame.map(Picked::Frame)).or(hovered_area.map(Picked::Area));
         events.context = response.interact_pointer_pos().or(hover).map(|p| (p, picked));
     }
-    let tool = if flying { None } else { Some(state.tool) };
+    let tool = if flying {
+        None
+    } else if picking {
+        pick_clicks(state, &response, snap);
+        None
+    } else {
+        Some(state.tool)
+    };
     match tool {
         None => {}
         Some(Tool::Select) => {
@@ -706,25 +714,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         Some(Tool::DrawFrame) => {
             if response.clicked_by(PointerButton::Primary) {
                 if let Some(p) = snap {
-                    match state.draw_from {
-                        None => state.draw_from = Some(p),
-                        Some(from) if crate::util::same_point(from, p, tol) => {}
-                        Some(from) => {
-                            if let Some(section) = state.active_section {
-                                state.edit("Drew frame", |m| {
-                                    let tol = m.merge_tolerance();
-                                    let i = m.joint_at_or_add(from, tol);
-                                    let j = m.joint_at_or_add(p, tol);
-                                    if m.frame_between(i, j).is_none() {
-                                        m.add_frame(i, j, section);
-                                    }
-                                });
-                                state.draw_from = Some(p);
-                            } else {
-                                state.status = "Define a frame section before drawing".into();
-                            }
-                        }
-                    }
+                    crate::drawing::place_point(state, p);
                 }
             }
             if response.secondary_clicked() {
@@ -734,25 +724,14 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         Some(Tool::DrawJoint) => {
             if response.clicked_by(PointerButton::Primary) {
                 if let Some(p) = snap {
-                    state.edit("Added joint", |m| {
-                        let tol = m.merge_tolerance();
-                        m.joint_at_or_add(p, tol);
-                    });
+                    crate::drawing::place_point(state, p);
                 }
             }
         }
         Some(Tool::DrawArea) => {
             if response.clicked_by(PointerButton::Primary) {
                 if let Some(p) = snap {
-                    let draft = &state.area_draft;
-                    if draft.len() >= 3 && crate::util::same_point(draft[0], p, tol) {
-                        state.finish_area();
-                    } else if !draft.iter().any(|q| crate::util::same_point(*q, p, tol)) {
-                        state.area_draft.push(p);
-                        if state.area_draft.len() == 4 {
-                            state.finish_area();
-                        }
-                    }
+                    crate::drawing::place_point(state, p);
                 }
             }
             if response.secondary_clicked() {
@@ -766,7 +745,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     }
 
     // ---- hover tooltip ------------------------------------------------------------------
-    if state.tool == Tool::Select && vp.box_start.is_none() && !flying {
+    if state.tool == Tool::Select && vp.box_start.is_none() && !flying && state.aids.picking.is_none() {
         let tip = tooltip_text(state, hovered_joint, hovered_frame, hovered_area, None);
         if let Some(text) = tip {
             response.on_hover_ui_at_pointer(|ui| {
@@ -806,25 +785,6 @@ fn plane_point(state: &State, rect: Rect, h: Pos2) -> Option<[f64; 3]> {
     Some(p)
 }
 
-/// 3D view: the snap point under the pointer, else the intersection of the
-/// pointer ray with the lowest grid level.
-fn hover_point_3d(state: &State, frames: &[FrameGeom], rect: Rect, h: Pos2) -> Option<[f64; 3]> {
-    if let Some(p) = snap_point(state, frames, rect, h) {
-        return Some(p);
-    }
-    let z = state.model.grid.z.first().copied().unwrap_or(0.0);
-    let ray = state.camera.ray(rect, h);
-    if ray.dir.z.abs() < 1e-9 {
-        return None;
-    }
-    let t = (z - ray.origin.z) / ray.dir.z;
-    (t > 0.0).then(|| {
-        let mut p = ray.at(t).to_array();
-        p[2] = z;
-        p
-    })
-}
-
 fn fit(state: &mut State, rect: Rect) {
     if let Some((yaw, pitch)) = state.view.camera_angles() {
         state.camera.set_view(yaw, pitch);
@@ -860,7 +820,7 @@ fn grid_extension(model_size: f64) -> f64 {
     0.06 * model_size
 }
 
-fn grid_points(state: &State) -> Vec<[f64; 3]> {
+pub(crate) fn grid_points(state: &State) -> Vec<[f64; 3]> {
     let g = &state.model.grid;
     let tol = state.model.merge_tolerance();
     let or0 = |v: &Vec<f64>| if v.is_empty() { vec![0.0] } else { v.clone() };
@@ -879,82 +839,66 @@ fn grid_points(state: &State) -> Vec<[f64; 3]> {
     out
 }
 
-/// Pixel radius within which the drawing tools snap.
-const SNAP_PIXELS: f32 = 14.0;
+// ---- drawing aids (snapping, work plane, guide lines: see `crate::drawing`) ----------------
 
-fn snap_point(state: &State, frames: &[FrameGeom], rect: Rect, h: Pos2) -> Option<[f64; 3]> {
-    let tol = state.model.merge_tolerance();
-    let snap = state.snap;
-    let cam = &state.camera;
-    let mut best: Option<([f64; 3], f32)> = None;
-    let mut consider = |p: [f64; 3]| {
-        let Some(s) = cam.project_checked(rect, p) else { return };
-        let d = s.distance(h);
-        if d < SNAP_PIXELS && best.is_none_or(|(_, bd)| d < bd) {
-            best = Some((p, d));
-        }
+/// True when clicks in a model window place points (a drawing tool or point picking).
+fn is_drawing(state: &State) -> bool {
+    matches!(state.tool, Tool::DrawFrame | Tool::DrawJoint | Tool::DrawArea) || state.aids.picking.is_some()
+}
+
+/// The drawing point under the pointer (snapped, on the work plane, or held by
+/// Shift); remembered in `state.aids` for the hovered window.
+fn locate_aid(state: &mut State, vp: &mut Viewport, response: &egui::Response, rect: Rect, hover: Option<Pos2>, drawing: bool) -> Option<[f64; 3]> {
+    let navigating = response.dragged_by(PointerButton::Middle) || response.dragged_by(PointerButton::Secondary);
+    let shift = response.ctx.input(|i| i.modifiers.shift);
+    let hit = match hover {
+        Some(h) if drawing && !navigating => crate::drawing::locate(state, &mut vp.snap, rect, h, shift),
+        _ => None,
     };
-    if snap.grid {
-        for p in grid_points(state) {
-            consider(p);
+    if response.hovered() {
+        state.aids.last_hit = hit;
+        let from = crate::drawing::previous_point(state);
+        state.aids.direction = match (hit, from) {
+            (Some(hit), Some(from)) => (glam::DVec3::from_array(hit.point) - glam::DVec3::from_array(from)).try_normalize().map(|d| d.to_array()),
+            _ => None,
+        };
+        if let Some(hit) = &hit {
+            state.status = crate::drawing::status_text(state, hit);
         }
     }
-    if snap.joints {
-        for j in state.model.joints.values() {
-            if state.view.contains(&state.model.grid, j.position, tol) {
-                consider(j.position);
-            }
-        }
-    }
-    if snap.ends_mid {
-        for f in frames {
-            consider(f.a);
-            consider(f.b);
-            consider(lerp(f.a, f.b, 0.5));
-        }
-    }
-    if snap.intersections {
-        // Only frames passing near the pointer are tested against each other.
-        let near: Vec<&FrameGeom> = frames.iter().filter(|f| segment_distance(h, f.sa, f.sb) < SNAP_PIXELS).take(64).collect();
-        for (k, f) in near.iter().enumerate() {
-            for g in &near[k + 1..] {
-                if let Some(p) = segment_crossing(f.a, f.b, g.a, g.b, tol) {
-                    consider(p);
-                }
-            }
-        }
-    }
-    best.map(|(p, _)| p)
+    hit.map(|h| h.point)
 }
 
-/// Screen distance from `p` to the segment `a`-`b`.
-fn segment_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let ab = b - a;
-    let t = if ab.length_sq() > 0.0 { ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
-    (a + ab * t).distance(p)
+/// Guide lines (every window) and the work plane (active 3D window while drawing), under the model.
+fn draw_aid_underlay(painter: &egui::Painter, state: &State, rect: Rect, hover: Option<Pos2>, active: bool) {
+    crate::drawing::paint_guides(painter, state, rect);
+    if active && is_drawing(state) {
+        crate::drawing::paint_work_plane(painter, state, rect, hover);
+    }
 }
 
-/// Point where two 3D segments cross (closest points closer than `tol`), interior to both.
-fn segment_crossing(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3], tol: f64) -> Option<[f64; 3]> {
-    use glam::DVec3;
-    let (p, q, r, s) = (DVec3::from_array(a), DVec3::from_array(b), DVec3::from_array(c), DVec3::from_array(d));
-    let (u, v, w) = (q - p, s - r, p - r);
-    let (aa, bb, cc, dd, ee) = (u.dot(u), u.dot(v), v.dot(v), u.dot(w), v.dot(w));
-    let den = aa * cc - bb * bb;
-    if den <= 1e-12 * aa * cc {
-        return None;
+/// Snap marker, label and length readout at the pointer.
+fn draw_aid_feedback(painter: &egui::Painter, state: &State, rect: Rect, hover: Option<Pos2>) {
+    if let (Some(hit), Some(h)) = (state.aids.last_hit, hover) {
+        crate::drawing::paint_feedback(painter, state, rect, &hit, h);
     }
-    let t = (bb * ee - cc * dd) / den;
-    let t2 = (aa * ee - bb * dd) / den;
-    if !(0.0..=1.0).contains(&t) || !(0.0..=1.0).contains(&t2) {
-        return None;
+}
+
+/// Clicks while picking points for a guide line or the work plane; right-click cancels.
+fn pick_clicks(state: &mut State, response: &egui::Response, snap: Option<[f64; 3]>) {
+    if response.clicked_by(PointerButton::Primary) {
+        if let Some(p) = snap {
+            crate::drawing::place_point(state, p);
+        }
     }
-    let (x, y) = (p + u * t, r + v * t2);
-    ((x - y).length() <= tol.max(1e-9)).then(|| x.to_array())
+    if response.secondary_clicked() {
+        state.aids.picking = None;
+        state.status = "Point picking cancelled".into();
+    }
 }
 
 /// Grid lines in world coordinates, as [`draw_grid`] draws them (for the GPU).
-fn grid_lines(state: &State) -> Vec<GridLine> {
+pub(crate) fn grid_lines(state: &State) -> Vec<GridLine> {
     let g = &state.model.grid;
     let mut out = Vec::new();
     if g.x.is_empty() && g.y.is_empty() && g.z.is_empty() {

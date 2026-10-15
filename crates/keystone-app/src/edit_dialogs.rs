@@ -414,6 +414,9 @@ impl EditDialogs {
                     ("Rotate the 3D view", "Right-drag"),
                     ("Object information", "Right-click an object"),
                     ("End a frame chain", "Right-click or Esc"),
+                    ("Hold 0/45/90 degrees while drawing", "Shift"),
+                    ("Exact frame length", "Type the length, then Enter"),
+                    ("Point by coordinates", "x, y, z or @dx, dy, dz in the status bar"),
                     ("Fly-through", "W A S D move, Q E down/up, right-drag look, Esc leaves"),
                 ] {
                     ui.label(what);

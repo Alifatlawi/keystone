@@ -61,6 +61,10 @@ pub enum Icon {
     SnapGrid,
     SnapEndsMid,
     SnapIntersections,
+    SnapPerpendicular,
+    SnapOnLine,
+    SnapAreaMid,
+    SnapGuides,
     SupportFixed,
     SupportPinned,
     SupportRoller,
@@ -87,7 +91,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, in toolbar order.
-    pub const ALL: [Icon; 69] = [
+    pub const ALL: [Icon; 73] = [
         Icon::New,
         Icon::Open,
         Icon::Save,
@@ -135,6 +139,10 @@ impl Icon {
         Icon::SnapGrid,
         Icon::SnapEndsMid,
         Icon::SnapIntersections,
+        Icon::SnapPerpendicular,
+        Icon::SnapOnLine,
+        Icon::SnapAreaMid,
+        Icon::SnapGuides,
         Icon::SupportFixed,
         Icon::SupportPinned,
         Icon::SupportRoller,
@@ -209,6 +217,10 @@ impl Icon {
             Icon::SnapGrid => "Snap to grid",
             Icon::SnapEndsMid => "Snap to ends and midpoints",
             Icon::SnapIntersections => "Snap to intersections",
+            Icon::SnapPerpendicular => "Snap perpendicular",
+            Icon::SnapOnLine => "Snap on frames",
+            Icon::SnapAreaMid => "Snap to edge midpoints",
+            Icon::SnapGuides => "Snap to guides",
             Icon::SupportFixed => "Fixed support",
             Icon::SupportPinned => "Pinned support",
             Icon::SupportRoller => "Roller support",
@@ -775,6 +787,27 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, style: &IconStyle) 
             pen.line(&[(3.0, 4.0), (17.0, 16.0)], fg);
             pen.line(&[(3.0, 16.0), (17.0, 4.0)], fg);
             pen.circle((10.0, 10.0), 3.8, accent);
+        }
+        Icon::SnapPerpendicular => {
+            pen.line(&[(2.5, 16.0), (17.5, 16.0)], fg);
+            pen.line(&[(9.0, 16.0), (9.0, 3.0)], muted);
+            pen.dot((9.0, 3.5), 1.5, fg);
+            pen.line(&[(9.0, 12.0), (13.0, 12.0), (13.0, 16.0)], accent);
+        }
+        Icon::SnapOnLine => {
+            pen.line(&[(2.5, 15.0), (17.5, 5.0)], fg);
+            pen.closed(&[(6.5, 6.5), (13.5, 6.5), (6.5, 13.5), (13.5, 13.5)], accent);
+        }
+        Icon::SnapAreaMid => {
+            pen.fill_closed(&[(3.0, 4.0), (17.0, 4.0), (17.0, 16.0), (3.0, 16.0)], tint, muted);
+            pen.line(&[(3.0, 16.0), (17.0, 16.0)], fg);
+            pen.closed(&[(10.0, 9.0), (13.6, 14.6), (6.4, 14.6)], accent);
+        }
+        Icon::SnapGuides => {
+            pen.dashed(&[(2.0, 7.0), (18.0, 7.0)], muted);
+            pen.dashed(&[(12.0, 2.0), (12.0, 18.0)], muted);
+            pen.closed(&[(12.0, 3.4), (15.6, 7.0), (12.0, 10.6), (8.4, 7.0)], accent);
+            pen.dot((12.0, 7.0), 1.3, fg);
         }
         Icon::SupportFixed => {
             pen.line(&[(10.0, 2.0), (10.0, 11.0)], fg);

@@ -55,6 +55,7 @@ pub enum Cmd {
     FourWindows,
     ToggleExplorer,
     ToggleInspector,
+    GuideLines,
     // Define
     Grid,
     Materials,
@@ -68,6 +69,7 @@ pub enum Cmd {
     TimeFunctions,
     Groups,
     SectionCuts,
+    Parameters,
     // Draw
     ToolSelect,
     ToolJoint,
@@ -77,6 +79,11 @@ pub enum Cmd {
     SnapGrid,
     SnapEndsMid,
     SnapIntersections,
+    SnapPerpendicular,
+    SnapOnLine,
+    SnapAreaMid,
+    SnapGuides,
+    WorkPlane,
     QuickDraw,
     // Select
     SelectAll,
@@ -383,6 +390,7 @@ pub static COMMANDS: &[Command] = &[
     c(FourWindows, "Four windows", "3D view, plan and both elevations").short("Four windows").icon(Icon::Layout4).check(|a| a.windows.arrangement == WindowArrangement::FourGrid).run(|a, _| a.windows.set_arrangement(&mut a.state, WindowArrangement::FourGrid)),
     c(ToggleExplorer, "Model explorer panel", "Show or hide the model explorer on the left").check(|a| a.show_explorer).run(|a, _| a.show_explorer = !a.show_explorer),
     c(ToggleInspector, "Inspector panel", "Show or hide the inspector on the right").check(|a| a.show_inspector).run(|a, _| a.show_inspector = !a.show_inspector),
+    c(GuideLines, "Guide lines…", "Construction lines for drawing: add, edit and delete").check(|a| a.aids.guides).run(|a, _| a.aids.guides = !a.aids.guides),
     // ---- Define ----
     c(Grid, "Grid…", "Edit the grid lines").run(|a, _| a.dialogs.grid.open()),
     c(Materials, "Materials…", "Define materials").short("Materials").icon(Icon::Materials).run(|a, _| a.dialogs.materials.open = true),
@@ -396,6 +404,7 @@ pub static COMMANDS: &[Command] = &[
     c(TimeFunctions, "Time functions…", "Define time functions and ground motion records").run(|a, _| a.dialogs.time_functions.open()),
     planned(Groups, "Groups…"),
     planned(SectionCuts, "Section cuts…"),
+    c(Parameters, "Parameters…", "Named numbers usable in numeric fields, e.g. span/2 + 0.3").run(|a, _| a.aids.parameters = true),
     // ---- Draw ----
     c(ToolSelect, "Select objects", "Select objects by clicking or dragging a window").short("Select").tool_key(Key::S).icon(Icon::Select).check(|a| a.state.tool == Tool::Select).run(|a, _| a.set_tool(Tool::Select)),
     c(ToolJoint, "Add joint", "Add joints at snap points").short("Joint").tool_key(Key::J).icon(Icon::DrawJoint).check(|a| a.state.tool == Tool::DrawJoint).run(|a, _| a.set_tool(Tool::DrawJoint)),
@@ -404,7 +413,12 @@ pub static COMMANDS: &[Command] = &[
     c(SnapJoints, "Snap to joints", "Drawing tools snap to existing joints").short("Snap to joints").icon(Icon::SnapJoints).check(|a| a.state.snap.joints).run(|a, _| a.state.snap.joints = !a.state.snap.joints),
     c(SnapGrid, "Snap to grid points", "Drawing tools snap to grid line intersections").short("Snap to grid").icon(Icon::SnapGrid).check(|a| a.state.snap.grid).run(|a, _| a.state.snap.grid = !a.state.snap.grid),
     c(SnapEndsMid, "Snap to frame ends and midpoints", "Drawing tools snap to frame end points and midpoints").short("Snap to ends and midpoints").icon(Icon::SnapEndsMid).check(|a| a.state.snap.ends_mid).run(|a, _| a.state.snap.ends_mid = !a.state.snap.ends_mid),
-    c(SnapIntersections, "Snap to frame crossings", "Drawing tools snap to points where frames cross").short("Snap to intersections").icon(Icon::SnapIntersections).check(|a| a.state.snap.intersections).run(|a, _| a.state.snap.intersections = !a.state.snap.intersections),
+    c(SnapIntersections, "Snap to frame and grid crossings", "Drawing tools snap to points where frames cross each other or grid lines").short("Snap to intersections").icon(Icon::SnapIntersections).check(|a| a.state.snap.intersections).run(|a, _| a.state.snap.intersections = !a.state.snap.intersections),
+    c(SnapPerpendicular, "Snap perpendicular to frames", "Drawing tools snap to the foot of the perpendicular from the previous point onto a frame").short("Snap perpendicular").icon(Icon::SnapPerpendicular).check(|a| a.state.snap.perpendicular).run(|a, _| a.state.snap.perpendicular = !a.state.snap.perpendicular),
+    c(SnapOnLine, "Snap to nearest point on frames", "Drawing tools snap to the nearest point on a frame").short("Snap on frames").icon(Icon::SnapOnLine).check(|a| a.state.snap.on_line).run(|a, _| a.state.snap.on_line = !a.state.snap.on_line),
+    c(SnapAreaMid, "Snap to area edge midpoints", "Drawing tools snap to the midpoints of area edges").short("Snap to edge midpoints").icon(Icon::SnapAreaMid).check(|a| a.state.snap.area_mid).run(|a, _| a.state.snap.area_mid = !a.state.snap.area_mid),
+    c(SnapGuides, "Snap to guide lines", "Drawing tools snap to guide lines and their crossings").short("Snap to guides").icon(Icon::SnapGuides).check(|a| a.state.snap.guides).run(|a, _| a.state.snap.guides = !a.state.snap.guides),
+    c(WorkPlane, "Work plane…", "Plane for free points in 3D windows; rounding of free points").check(|a| a.aids.work_plane).run(|a, _| a.aids.work_plane = !a.aids.work_plane),
     planned(QuickDraw, "Quick draw in grid cells"),
     // ---- Select ----
     c(SelectAll, "Select all in view", "Select every object shown in the active window").short("Select all").key(Modifiers::COMMAND, Key::A).icon(Icon::SelectAll).run(|a, _| a.state.select_all()),

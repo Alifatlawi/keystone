@@ -3,7 +3,10 @@
 pub mod app;
 mod camera;
 mod dialogs;
+pub mod drawing;
+mod drawing_ui;
 mod edit_dialogs;
+pub mod expr;
 pub mod layout;
 mod panels;
 pub mod render;
