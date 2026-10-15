@@ -20,6 +20,8 @@ pub struct Dialogs {
     pub combos: CombosDialog,
     pub options: OptionsDialog,
     pub spectra: SpectraDialog,
+    pub time_functions: TimeFunctionsDialog,
+    pub time_history_plot: TimeHistoryPlot,
     pub about: bool,
 }
 
@@ -37,6 +39,8 @@ impl Dialogs {
         self.combos.show(ctx, state);
         self.options.show(ctx, state);
         self.spectra.show(ctx, state);
+        self.time_functions.show(ctx, state);
+        self.time_history_plot.show(ctx, state);
         messages_window(ctx, state);
         if self.about {
             egui::Window::new("About Keystone").open(&mut self.about).collapsible(false).resizable(false).show(ctx, |ui| {
@@ -1091,6 +1095,8 @@ pub struct CasesDialog {
     pub open: bool,
     selected: Option<CaseId>,
     draft: Option<LoadCase>,
+    /// Rayleigh helper inputs: damping ratio and two periods (s).
+    rayleigh_helper: Option<[f64; 3]>,
 }
 
 impl CasesDialog {
@@ -1143,6 +1149,16 @@ impl CasesDialog {
                                     damping: 0.05,
                                 },
                             });
+                        }
+                    }
+                    let function = state.model.time_functions.first_id();
+                    if ui
+                        .add_enabled(function.is_some(), egui::Button::new("Add time history case"))
+                        .on_disabled_hover_text("Needs a time function (Define > Time functions)")
+                        .clicked()
+                    {
+                        if let Some(function) = function {
+                            add = Some(new_time_history_case(&state.model, modal, function));
                         }
                     }
                     if let Some(c) = add {
@@ -1273,6 +1289,10 @@ impl CasesDialog {
                                 }
                             }
                         }
+                        LoadCaseKind::LinearTimeHistory { method, loads, steps, dt } => {
+                            let helper = self.rayleigh_helper.get_or_insert([0.05, 1.0, 0.1]);
+                            time_history_case_editor(ui, &state.model, method, loads, steps, dt, helper);
+                        }
                     }
                     if ui.button("Apply").clicked() {
                         if let Some(id) = self.selected {
@@ -1288,6 +1308,188 @@ impl CasesDialog {
             });
         });
         self.open = open;
+    }
+}
+
+/// A new linear time history case: modal superposition when a modal case
+/// exists, otherwise direct integration; X ground acceleration from `function`.
+fn new_time_history_case(model: &Model, modal: Option<CaseId>, function: TimeFunctionId) -> LoadCase {
+    let method = match modal {
+        Some(modal_case) => TimeHistoryMethod::ModalSuperposition { modal_case, damping: 0.05 },
+        None => TimeHistoryMethod::average_acceleration(RayleighDamping::from_periods(1.0, 0.1, 0.05)),
+    };
+    let dt = 0.01;
+    let duration = model.time_functions[function].kind.duration();
+    let steps = ((duration / dt).ceil() as usize).clamp(100, 100_000);
+    LoadCase {
+        name: model.cases.unique_name("TH"),
+        kind: LoadCaseKind::LinearTimeHistory {
+            method,
+            loads: vec![TimeHistoryLoad { source: TimeHistorySource::GroundAcceleration { direction: 0 }, function, scale: 1.0 }],
+            steps,
+            dt,
+        },
+    }
+}
+
+fn th_source_label(model: &Model, source: TimeHistorySource) -> String {
+    match source {
+        TimeHistorySource::GroundAcceleration { direction } => format!("Ground accel. {}", ["X", "Y", "Z"][direction.min(2)]),
+        TimeHistorySource::Pattern(p) => format!("Pattern {}", model.patterns.name_of(p)),
+    }
+}
+
+/// Editor for the settings and loads of a linear time history case.
+fn time_history_case_editor(
+    ui: &mut Ui,
+    model: &Model,
+    method: &mut TimeHistoryMethod,
+    loads: &mut Vec<TimeHistoryLoad>,
+    steps: &mut usize,
+    dt: &mut f64,
+    helper: &mut [f64; 3],
+) {
+    let modal = model.cases.iter().find(|(_, c)| matches!(c.kind, LoadCaseKind::Modal { .. })).map(|(id, _)| id);
+    egui::Grid::new("th_settings").num_columns(2).show(ui, |ui| {
+        ui.label("Method");
+        let mut is_modal = matches!(method, TimeHistoryMethod::ModalSuperposition { .. });
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(modal.is_some(), egui::RadioButton::new(is_modal, "Modal superposition"))
+                .on_disabled_hover_text("Needs a modal case")
+                .clicked()
+            {
+                is_modal = true;
+            }
+            if ui.radio(!is_modal, "Direct integration").clicked() {
+                is_modal = false;
+            }
+        });
+        match (is_modal, &*method) {
+            (true, TimeHistoryMethod::DirectIntegration { .. }) => {
+                if let Some(modal_case) = modal {
+                    *method = TimeHistoryMethod::ModalSuperposition { modal_case, damping: 0.05 };
+                }
+            }
+            (false, TimeHistoryMethod::ModalSuperposition { .. }) => {
+                *method = TimeHistoryMethod::average_acceleration(RayleighDamping::from_periods(helper[1], helper[2], helper[0]));
+            }
+            _ => {}
+        }
+        ui.end_row();
+        match method {
+            TimeHistoryMethod::ModalSuperposition { modal_case, damping } => {
+                ui.label("Modal case");
+                egui::ComboBox::from_id_salt("th_modal").selected_text(model.cases.name_of(*modal_case).to_string()).show_ui(ui, |ui| {
+                    for (id, c) in model.cases.iter() {
+                        if matches!(c.kind, LoadCaseKind::Modal { .. }) {
+                            ui.selectable_value(modal_case, id, &c.name);
+                        }
+                    }
+                });
+                ui.end_row();
+                ui.label("Damping ratio (all modes)");
+                ui.add(egui::DragValue::new(damping).range(0.0..=0.99).speed(0.005));
+                ui.end_row();
+            }
+            TimeHistoryMethod::DirectIntegration { damping, gamma, beta, alpha } => {
+                ui.label("Rayleigh mass coeff. (1/s)");
+                ui.add(egui::DragValue::new(&mut damping.mass_coeff).range(0.0..=f64::MAX).speed(0.01).max_decimals(6));
+                ui.end_row();
+                ui.label("Rayleigh stiffness coeff. (s)");
+                ui.add(egui::DragValue::new(&mut damping.stiffness_coeff).range(0.0..=f64::MAX).speed(0.0001).max_decimals(8));
+                ui.end_row();
+                ui.label("Newmark gamma");
+                ui.add(egui::DragValue::new(gamma).range(0.5..=1.0).speed(0.005));
+                ui.end_row();
+                ui.label("Newmark beta");
+                ui.add(egui::DragValue::new(beta).range(0.01..=1.0).speed(0.005));
+                ui.end_row();
+                ui.label("HHT alpha");
+                ui.add(egui::DragValue::new(alpha).range(-1.0 / 3.0..=0.0).speed(0.005));
+                ui.end_row();
+            }
+        }
+        ui.label("Time step (s)");
+        ui.add(egui::DragValue::new(dt).range(1e-6..=10.0).speed(0.001).max_decimals(6));
+        ui.end_row();
+        ui.label("Number of steps");
+        ui.add(egui::DragValue::new(steps).range(1..=MAX_TIME_STEPS));
+        ui.end_row();
+    });
+    ui.label(RichText::new(format!("Analysed duration: {} s", fmt_num(*steps as f64 * *dt))).small().weak());
+    if let TimeHistoryMethod::DirectIntegration { damping, gamma, beta, alpha } = method {
+        ui.horizontal(|ui| {
+            if ui.small_button("Average acceleration").on_hover_text("gamma = 1/2, beta = 1/4, alpha = 0").clicked() {
+                (*gamma, *beta, *alpha) = (0.5, 0.25, 0.0);
+            }
+            if ui.small_button("HHT alpha = -0.1").on_hover_text("Mild numerical damping of the high modes").clicked() {
+                if let TimeHistoryMethod::DirectIntegration { gamma: g, beta: b, alpha: a, .. } = TimeHistoryMethod::hht(*damping, -0.1) {
+                    (*gamma, *beta, *alpha) = (g, b, a);
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Damping");
+            ui.add(egui::DragValue::new(&mut helper[0]).range(0.0..=0.5).speed(0.005));
+            ui.label("at T1");
+            ui.add(egui::DragValue::new(&mut helper[1]).range(0.001..=100.0).speed(0.01).suffix(" s"));
+            ui.label("and T2");
+            ui.add(egui::DragValue::new(&mut helper[2]).range(0.001..=100.0).speed(0.01).suffix(" s"));
+            if ui.button("Set").on_hover_text("Rayleigh coefficients giving this damping ratio at both periods").clicked() {
+                *damping = RayleighDamping::from_periods(helper[1], helper[2], helper[0]);
+            }
+        });
+        let ratio = |t: f64| damping.ratio_at(2.0 * std::f64::consts::PI / t);
+        ui.label(
+            RichText::new(format!(
+                "Damping ratio {:.3} at T1 = {} s, {:.3} at T2 = {} s",
+                ratio(helper[1]),
+                fmt_num(helper[1]),
+                ratio(helper[2]),
+                fmt_num(helper[2])
+            ))
+            .small()
+            .weak(),
+        );
+    }
+    ui.label(RichText::new("Loads (ground acceleration = f(t) · scale · g; pattern = loads · f(t) · scale)").strong());
+    let mut remove = None;
+    egui::Grid::new("th_loads").num_columns(4).show(ui, |ui| {
+        ui.label("Load");
+        ui.label("Function");
+        ui.label("Scale");
+        ui.end_row();
+        for (k, l) in loads.iter_mut().enumerate() {
+            egui::ComboBox::from_id_salt(("th_src", k)).selected_text(th_source_label(model, l.source)).width(150.0).show_ui(ui, |ui| {
+                for direction in 0..3 {
+                    let src = TimeHistorySource::GroundAcceleration { direction };
+                    ui.selectable_value(&mut l.source, src, th_source_label(model, src));
+                }
+                for (p, _) in model.patterns.iter() {
+                    let src = TimeHistorySource::Pattern(p);
+                    ui.selectable_value(&mut l.source, src, th_source_label(model, src));
+                }
+            });
+            let mut f = Some(l.function);
+            widgets::pick(ui, ("th_fn", k), &mut f, &model.time_functions);
+            if let Some(f) = f {
+                l.function = f;
+            }
+            ui.add(egui::DragValue::new(&mut l.scale).speed(0.01));
+            if ui.small_button("x").clicked() {
+                remove = Some(k);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(k) = remove {
+        loads.remove(k);
+    }
+    if ui.button("Add load").clicked() {
+        if let Some(function) = model.time_functions.first_id() {
+            loads.push(TimeHistoryLoad { source: TimeHistorySource::GroundAcceleration { direction: 0 }, function, scale: 1.0 });
+        }
     }
 }
 
@@ -1783,6 +1985,522 @@ impl SpectraDialog {
                     }
                 });
             });
+        });
+        self.open = open;
+    }
+}
+
+// ---- Time functions ----------------------------------------------------------------------------
+
+/// Text import settings and the last file read.
+struct TimeImport {
+    file: Option<(String, String)>,
+    header_lines: usize,
+    pairs: bool,
+    dt: f64,
+    message: Option<Result<String, String>>,
+}
+
+impl Default for TimeImport {
+    fn default() -> Self {
+        Self { file: None, header_lines: 0, pairs: false, dt: 0.01, message: None }
+    }
+}
+
+/// Tables longer than this are not shown as editable text.
+const MAX_EDITABLE_VALUES: usize = 2000;
+
+#[derive(Default)]
+pub struct TimeFunctionsDialog {
+    pub open: bool,
+    selected: Option<TimeFunctionId>,
+    draft: Option<TimeFunction>,
+    text: String,
+    text_error: Option<String>,
+    import: TimeImport,
+}
+
+fn values_to_text(values: &[f64]) -> String {
+    values.iter().map(|v| fmt_num(*v)).collect::<Vec<_>>().join("\n")
+}
+
+/// Points of a time function for plotting, reduced to at most ~2 per pixel column.
+fn time_function_samples(kind: &TimeFunctionKind, columns: usize) -> (f64, Vec<(f64, f64)>) {
+    let duration = kind.duration();
+    let t_max = match kind {
+        TimeFunctionKind::Ramp { rise_time, .. } => 2.0 * rise_time,
+        _ => duration * 1.05,
+    }
+    .max(1e-6);
+    let raw: Vec<(f64, f64)> = match kind {
+        TimeFunctionKind::Table { dt, values } => values.iter().enumerate().map(|(k, &v)| (k as f64 * dt, v)).collect(),
+        TimeFunctionKind::Points { points } => points.iter().map(|p| (p[0], p[1])).collect(),
+        _ => (0..=4 * columns).map(|k| {
+            let t = t_max * k as f64 / (4 * columns) as f64;
+            (t, kind.value(t))
+        }).collect(),
+    };
+    (t_max, decimate(raw, t_max, columns))
+}
+
+/// Keeps the smallest and largest point of each of `columns` time slots, in
+/// time order, so long records draw quickly without losing their peaks.
+fn decimate(raw: Vec<(f64, f64)>, t_max: f64, columns: usize) -> Vec<(f64, f64)> {
+    if raw.len() <= 2 * columns || !(t_max > 0.0) {
+        return raw;
+    }
+    let mut out = Vec::with_capacity(2 * columns + 2);
+    let width = t_max / columns as f64;
+    let mut k = 0;
+    while k < raw.len() {
+        let col = (raw[k].0 / width).floor();
+        let mut lo = raw[k];
+        let mut hi = raw[k];
+        while k < raw.len() && (raw[k].0 / width).floor() == col {
+            if raw[k].1 < lo.1 {
+                lo = raw[k];
+            }
+            if raw[k].1 > hi.1 {
+                hi = raw[k];
+            }
+            k += 1;
+        }
+        if lo.0 <= hi.0 {
+            out.extend([lo, hi]);
+        } else {
+            out.extend([hi, lo]);
+        }
+    }
+    out
+}
+
+/// A named, coloured series of (time, value) points.
+type Series<'a> = (&'a str, egui::Color32, Vec<(f64, f64)>);
+
+/// Line plot of one or more series against time.
+fn time_plot(ui: &mut Ui, size: egui::Vec2, t_max: f64, series: &[Series<'_>], y_label: &str) {
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let visuals = ui.visuals();
+    painter.rect_filled(rect, 4.0, visuals.extreme_bg_color);
+    let peak = series.iter().flat_map(|s| s.2.iter().map(|p| p.1.abs())).fold(0.0f64, f64::max).max(1e-12);
+    let y_max = peak * 1.15;
+    let inner = egui::Rect::from_min_max(rect.min + egui::vec2(58.0, 16.0), rect.max - egui::vec2(12.0, 20.0));
+    let to_screen = |t: f64, v: f64| {
+        egui::pos2(
+            inner.left() + (t / t_max) as f32 * inner.width(),
+            inner.center().y - (v / y_max) as f32 * inner.height() * 0.5,
+        )
+    };
+    let weak = visuals.weak_text_color();
+    let grid = egui::Stroke::new(0.5, weak.gamma_multiply(0.35));
+    let axis = egui::Stroke::new(1.0, weak);
+    let font = egui::FontId::proportional(10.0);
+    // Time ticks at a round step (1, 2 or 5 × 10^k) giving about five intervals.
+    let raw = t_max / 5.0;
+    let mag = 10f64.powf(raw.log10().floor());
+    let step = [1.0, 2.0, 5.0, 10.0].iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(10.0 * mag);
+    let mut t = 0.0;
+    while t <= t_max * (1.0 + 1e-9) {
+        let x = to_screen(t, 0.0).x;
+        painter.line_segment([egui::pos2(x, inner.top()), egui::pos2(x, inner.bottom())], grid);
+        painter.text(egui::pos2(x, inner.bottom() + 3.0), egui::Align2::CENTER_TOP, fmt_num((t / step).round() * step), font.clone(), weak);
+        t += step;
+    }
+    // Values at ±peak, three significant digits.
+    let short = |v: f64| {
+        let digits = (2 - v.abs().log10().floor() as i32).max(0) as usize;
+        if (1e-3..1e5).contains(&v.abs()) { format!("{v:.digits$}") } else { format!("{v:.2e}") }
+    };
+    for v in [peak, -peak] {
+        let y = to_screen(0.0, v).y;
+        painter.line_segment([egui::pos2(inner.left(), y), egui::pos2(inner.right(), y)], grid);
+        painter.text(egui::pos2(inner.left() - 4.0, y), egui::Align2::RIGHT_CENTER, short(v), font.clone(), weak);
+    }
+    painter.line_segment([to_screen(0.0, 0.0), to_screen(t_max, 0.0)], axis);
+    painter.line_segment([inner.left_bottom(), inner.left_top()], axis);
+    painter.text(egui::pos2(inner.left() - 4.0, inner.center().y), egui::Align2::RIGHT_CENTER, "0", font.clone(), weak);
+    painter.text(egui::pos2(rect.left() + 4.0, rect.bottom() - 4.0), egui::Align2::LEFT_BOTTOM, "t (s)", font.clone(), weak);
+    painter.text(egui::pos2(rect.left() + 4.0, rect.top() + 3.0), egui::Align2::LEFT_TOP, y_label, font.clone(), weak);
+    let mut legend_x = inner.right();
+    for (name, color, points) in series.iter().rev() {
+        let pts: Vec<egui::Pos2> = points.iter().map(|&(t, v)| to_screen(t, v)).collect();
+        painter.add(egui::Shape::line(pts, egui::Stroke::new(1.5, *color)));
+        if series.len() > 1 {
+            let r = painter.text(egui::pos2(legend_x, rect.top() + 3.0), egui::Align2::RIGHT_TOP, *name, font.clone(), *color);
+            legend_x = r.left() - 10.0;
+        }
+    }
+}
+
+fn time_function_plot(ui: &mut Ui, kind: &TimeFunctionKind) {
+    let (t_max, samples) = time_function_samples(kind, 360);
+    time_plot(ui, egui::vec2(380.0, 170.0), t_max, &[("f(t)", egui::Color32::from_rgb(90, 160, 255), samples)], "f(t)");
+}
+
+impl TimeFunctionsDialog {
+    pub fn open(&mut self) {
+        self.open = true;
+    }
+
+    fn select(&mut self, state: &State, id: Option<TimeFunctionId>) {
+        self.selected = id;
+        self.draft = id.map(|i| state.model.time_functions[i].clone());
+        self.refresh_text();
+    }
+
+    fn refresh_text(&mut self) {
+        self.text = match self.draft.as_ref().map(|d| &d.kind) {
+            Some(TimeFunctionKind::Points { points }) => points_to_text(points),
+            Some(TimeFunctionKind::Table { values, .. }) if values.len() <= MAX_EDITABLE_VALUES => values_to_text(values),
+            _ => String::new(),
+        };
+        self.text_error = None;
+    }
+
+    /// Re-reads the imported file with the current settings into the draft.
+    fn apply_import(&mut self) {
+        let Some((name, text)) = &self.import.file else { return };
+        let layout = if self.import.pairs { SeriesLayout::TimeValue } else { SeriesLayout::EqualSpacing { dt: self.import.dt } };
+        match parse_time_series(text, self.import.header_lines, layout) {
+            Ok(kind) => {
+                self.import.message = Some(Ok(format!(
+                    "{name}: {} values over {} s, peak {}",
+                    kind.sample_count(),
+                    fmt_num(kind.duration()),
+                    fmt_num(kind.peak())
+                )));
+                if let Some(d) = &mut self.draft {
+                    d.kind = kind;
+                }
+                self.refresh_text();
+            }
+            Err(e) => self.import.message = Some(Err(format!("{name}: {e}"))),
+        }
+    }
+
+    fn show(&mut self, ctx: &Context, state: &mut State) {
+        if !self.open {
+            return;
+        }
+        if self.selected.is_none_or(|id| !state.model.time_functions.contains(id)) {
+            let first = state.model.time_functions.first_id();
+            self.select(state, first);
+        }
+        let mut open = true;
+        egui::Window::new("Time functions").open(&mut open).default_size([680.0, 500.0]).show(ctx, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(160.0);
+                    let mut clicked = None;
+                    for (id, f) in state.model.time_functions.iter() {
+                        if ui.selectable_label(self.selected == Some(id), format!("{} ({})", f.name, f.kind.label())).clicked() {
+                            clicked = Some(id);
+                        }
+                    }
+                    if let Some(id) = clicked {
+                        self.select(state, Some(id));
+                    }
+                    ui.separator();
+                    let names = &state.model.time_functions;
+                    let mut add = None;
+                    if ui.button("Add sine").clicked() {
+                        add = Some(TimeFunction {
+                            name: names.unique_name("SINE"),
+                            kind: TimeFunctionKind::Sine { period: 0.5, amplitude: 1.0, cycles: 4.0 },
+                        });
+                    }
+                    if ui.button("Add ramp").clicked() {
+                        add = Some(TimeFunction { name: names.unique_name("RAMP"), kind: TimeFunctionKind::Ramp { rise_time: 1.0, amplitude: 1.0 } });
+                    }
+                    if ui.button("Add points").clicked() {
+                        add = Some(TimeFunction {
+                            name: names.unique_name("POINTS"),
+                            kind: TimeFunctionKind::Points { points: vec![[0.0, 0.0], [0.1, 1.0], [0.2, 0.0]] },
+                        });
+                    }
+                    if ui.button("Add table").clicked() {
+                        add = Some(TimeFunction {
+                            name: names.unique_name("RECORD"),
+                            kind: TimeFunctionKind::Table { dt: 0.01, values: vec![0.0, 0.05, -0.08, 0.1, -0.04, 0.0] },
+                        });
+                    }
+                    if let Some(f) = add {
+                        let mut new_id = None;
+                        state.edit("Added time function", |m| new_id = Some(m.time_functions.insert(f)));
+                        self.select(state, new_id);
+                    }
+                    if let Some(id) = self.selected {
+                        if ui.button("Delete").clicked() {
+                            if state.model.time_function_in_use(id) {
+                                state.status = "Time function is used by a load case and cannot be deleted".into();
+                            } else {
+                                state.edit("Deleted time function", |m| {
+                                    m.time_functions.remove(id);
+                                });
+                                self.select(state, None);
+                            }
+                        }
+                    }
+                });
+                ui.separator();
+                ui.vertical(|ui| self.editor(ui, state));
+            });
+        });
+        self.open = open;
+    }
+
+    fn editor(&mut self, ui: &mut Ui, state: &mut State) {
+        if self.draft.is_none() {
+            ui.label("Add a time function. Accelerograms can be imported from text files into a table or points function.");
+            return;
+        }
+        let mut import_now = false;
+        {
+            let d = self.draft.as_mut().unwrap();
+            ui.horizontal(|ui| {
+                ui.label("Name");
+                ui.text_edit_singleline(&mut d.name);
+            });
+            match &mut d.kind {
+                TimeFunctionKind::Sine { period, amplitude, cycles } => {
+                    egui::Grid::new("tf_sine").num_columns(2).show(ui, |ui| {
+                        ui.label("Period (s)");
+                        ui.add(egui::DragValue::new(period).speed(0.01).range(1e-4..=1000.0));
+                        ui.end_row();
+                        ui.label("Amplitude");
+                        ui.add(egui::DragValue::new(amplitude).speed(0.01));
+                        ui.end_row();
+                        ui.label("Number of cycles");
+                        ui.add(egui::DragValue::new(cycles).speed(0.1).range(0.01..=1.0e5));
+                        ui.end_row();
+                    });
+                }
+                TimeFunctionKind::Ramp { rise_time, amplitude } => {
+                    egui::Grid::new("tf_ramp").num_columns(2).show(ui, |ui| {
+                        ui.label("Rise time (s)");
+                        ui.add(egui::DragValue::new(rise_time).speed(0.01).range(1e-6..=1000.0));
+                        ui.end_row();
+                        ui.label("Amplitude");
+                        ui.add(egui::DragValue::new(amplitude).speed(0.01));
+                        ui.end_row();
+                    });
+                }
+                TimeFunctionKind::Points { points } => {
+                    ui.label("One 'time (s), value' pair per line:");
+                    let edit = egui::TextEdit::multiline(&mut self.text).desired_rows(6).desired_width(240.0);
+                    if egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| ui.add(edit)).inner.changed() {
+                        match text_to_points(&self.text) {
+                            Ok(p) => {
+                                *points = p;
+                                self.text_error = None;
+                            }
+                            Err(e) => self.text_error = Some(e),
+                        }
+                    }
+                }
+                TimeFunctionKind::Table { dt, values } => {
+                    ui.horizontal(|ui| {
+                        ui.label("Time step (s)");
+                        ui.add(egui::DragValue::new(dt).speed(0.001).range(1e-6..=100.0).max_decimals(6));
+                    });
+                    if values.len() <= MAX_EDITABLE_VALUES {
+                        ui.label("Values at t = 0, dt, 2 dt, ... (any separators):");
+                        let edit = egui::TextEdit::multiline(&mut self.text).desired_rows(6).desired_width(240.0);
+                        if egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| ui.add(edit)).inner.changed() {
+                            match parse_time_series(&self.text, 0, SeriesLayout::EqualSpacing { dt: *dt }) {
+                                Ok(TimeFunctionKind::Table { values: v, .. }) => {
+                                    *values = v;
+                                    self.text_error = None;
+                                }
+                                Ok(_) => {}
+                                Err(e) => self.text_error = Some(e),
+                            }
+                        }
+                    } else {
+                        ui.label(RichText::new("Large table: edit the source file and import it again.").weak());
+                    }
+                }
+            }
+            if let Some(e) = &self.text_error {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            let k = &d.kind;
+            let what = if matches!(k, TimeFunctionKind::Points { .. }) { "points" } else { "values" };
+            let summary = match k.sample_count() {
+                0 => format!("Duration {} s, peak {}", fmt_num(k.duration()), fmt_num(k.peak())),
+                n => format!("{n} {what}, duration {} s, peak {}", fmt_num(k.duration()), fmt_num(k.peak())),
+            };
+            ui.label(RichText::new(summary).small().weak());
+            time_function_plot(ui, k);
+        }
+
+        egui::CollapsingHeader::new("Import from text file").default_open(true).show(ui, |ui| {
+            let imp = &mut self.import;
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                changed |= ui.radio_value(&mut imp.pairs, false, "Values at equal steps").changed();
+                changed |= ui.radio_value(&mut imp.pairs, true, "Time, value pairs").changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Header lines to skip");
+                changed |= ui.add(egui::DragValue::new(&mut imp.header_lines).range(0..=1000)).changed();
+                if !imp.pairs {
+                    ui.label("Time step (s)");
+                    changed |= ui.add(egui::DragValue::new(&mut imp.dt).speed(0.001).range(1e-6..=100.0).max_decimals(6)).changed();
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Choose file...").clicked() {
+                    if let Some(path) = rfd::FileDialog::new().add_filter("Text", &["txt", "csv", "dat", "acc", "at2", "th"]).add_filter("All files", &["*"]).pick_file() {
+                        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        match std::fs::read_to_string(&path) {
+                            Ok(text) => {
+                                imp.file = Some((name, text));
+                                import_now = true;
+                            }
+                            Err(e) => imp.message = Some(Err(format!("Could not read {name}: {e}"))),
+                        }
+                    }
+                }
+                if imp.file.is_some() && ui.button("Read again").on_hover_text("Re-read the file with these settings").clicked() {
+                    import_now = true;
+                }
+            });
+            import_now |= changed && imp.file.is_some();
+            if let Some((_, text)) = &imp.file {
+                let head: Vec<&str> = text.lines().take(3).collect();
+                ui.label(RichText::new(format!("First lines:\n{}", head.join("\n"))).small().monospace().weak());
+            }
+            match &imp.message {
+                Some(Ok(m)) => {
+                    ui.label(RichText::new(m).small());
+                }
+                Some(Err(e)) => {
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                }
+                None => {
+                    ui.label(RichText::new("The file replaces this function's data (Apply to keep it).").small().weak());
+                }
+            }
+        });
+        if import_now {
+            self.apply_import();
+        }
+
+        let d = self.draft.as_ref().unwrap();
+        match d.kind.validate() {
+            Err(e) => {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            Ok(()) if self.text_error.is_none() => {
+                if ui.button("Apply").clicked() {
+                    if let Some(id) = self.selected {
+                        let f = d.clone();
+                        if state.model.time_functions.find(&f.name).is_some_and(|o| o != id) {
+                            state.status = format!("A time function named '{}' already exists", f.name);
+                        } else {
+                            state.edit("Edited time function", |m| m.time_functions[id] = f);
+                        }
+                    }
+                }
+            }
+            Ok(()) => {}
+        }
+    }
+}
+
+// ---- Time history plot -----------------------------------------------------------------------
+
+#[derive(Default)]
+pub struct TimeHistoryPlot {
+    pub open: bool,
+    case: Option<CaseId>,
+    joint: Option<JointId>,
+    base_reaction: bool,
+}
+
+impl TimeHistoryPlot {
+    fn show(&mut self, ctx: &Context, state: &mut State) {
+        if !self.open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Time history plot").open(&mut open).default_width(600.0).show(ctx, |ui| {
+            let Some(res) = state.results.clone() else {
+                ui.label("Run the analysis to see time history results.");
+                return;
+            };
+            let model = &state.model;
+            let cases: Vec<CaseId> = model.cases.ids().filter(|&id| res.time_history(id).is_some()).collect();
+            if self.case.is_none_or(|c| !cases.contains(&c)) {
+                self.case = cases.first().copied();
+            }
+            let Some(case) = self.case else {
+                ui.label("No time history case has results.");
+                return;
+            };
+            let th = res.time_history(case).unwrap();
+            if self.joint.is_none_or(|j| !th.joint_histories.contains_key(&j)) {
+                self.joint = state
+                    .selection
+                    .joints
+                    .iter()
+                    .copied()
+                    .find(|j| th.joint_histories.contains_key(j))
+                    .or_else(|| keystone_io::tables::default_history_joints(model, &res, case).first().copied());
+            }
+            ui.horizontal(|ui| {
+                ui.label("Case");
+                egui::ComboBox::from_id_salt("thp_case").selected_text(model.cases.name_of(case).to_string()).show_ui(ui, |ui| {
+                    for &c in &cases {
+                        ui.selectable_value(&mut self.case, Some(c), model.cases.name_of(c));
+                    }
+                });
+                ui.radio_value(&mut self.base_reaction, false, "Joint displacement");
+                ui.radio_value(&mut self.base_reaction, true, "Base reaction");
+            });
+            let units = state.units();
+            let (labels, quantity, values): ([&str; 3], Quantity, Vec<[f64; 6]>) = if self.base_reaction {
+                (["FX", "FY", "FZ"], Quantity::Force, th.base_reaction_history.clone())
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label("Joint");
+                    let mut j = self.joint;
+                    let current = j.map(|j| model.joints.name_of(j).to_string()).unwrap_or_else(|| "-".into());
+                    egui::ComboBox::from_id_salt("thp_joint").selected_text(current).show_ui(ui, |ui| {
+                        for &id in th.joint_histories.keys() {
+                            ui.selectable_value(&mut j, Some(id), model.joints.name_of(id));
+                        }
+                    });
+                    self.joint = j;
+                });
+                let h = self.joint.and_then(|j| th.joint_histories.get(&j)).cloned().unwrap_or_default();
+                (["UX", "UY", "UZ"], Quantity::Length, h)
+            };
+            let colors = [egui::Color32::from_rgb(230, 90, 80), egui::Color32::from_rgb(90, 190, 100), egui::Color32::from_rgb(90, 160, 255)];
+            let mut series = Vec::new();
+            let mut peaks = Vec::new();
+            let largest = values.iter().flat_map(|v| v[..3].iter()).fold(0.0f64, |m, v| m.max(v.abs()));
+            for d in 0..3 {
+                let pts: Vec<(f64, f64)> = th.times.iter().zip(&values).map(|(&t, v)| (t, units.to_display(quantity, v[d]))).collect();
+                let (tp, vp) = pts.iter().fold((0.0, 0.0f64), |b, &(t, v)| if v.abs() > b.1.abs() { (t, v) } else { b });
+                // Components at round-off level relative to the others are not shown.
+                let raw_peak = values.iter().fold(0.0f64, |m, v| m.max(v[d].abs()));
+                if raw_peak > 1e-6 * largest && raw_peak > 0.0 {
+                    peaks.push((labels[d], vp, tp));
+                    series.push((labels[d], colors[d], decimate(pts, th.times.last().copied().unwrap_or(1.0), 560)));
+                }
+            }
+            let t_max = th.times.last().copied().unwrap_or(1.0).max(1e-9);
+            let unit = units.label(quantity);
+            time_plot(ui, egui::vec2(560.0, 240.0), t_max, &series, &unit);
+            if peaks.is_empty() {
+                ui.label(RichText::new("No response in X, Y or Z.").weak());
+            }
+            for (label, vp, tp) in peaks {
+                ui.label(format!("{label} peak {} {unit} at t = {} s", fmt_num(vp), fmt_num(tp)));
+            }
         });
         self.open = open;
     }

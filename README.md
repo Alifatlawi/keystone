@@ -19,6 +19,7 @@ commercial product.
 | Loads | Joint forces and moments; uniform, trapezoidal and point member loads in local or global directions; gravity; self-weight; temperature |
 | Analysis | Linear static; P-Delta (iterated geometric stiffness, used by the cases that opt in); modal analysis (subspace iteration) with periods and mass participation |
 | Seismic | Response spectrum analysis: user-defined, ASCE 7 and EN 1998-1 (elastic or design, ground types A–E, types 1/2) spectra; CQC, SRSS or absolute modal combination; SRSS, absolute or 100%+30% directional combination |
+| Time history | Linear time history by modal superposition (exact integration of each mode for loads linear within a step) or direct integration (Newmark / HHT-alpha with Rayleigh damping); ground accelerations in X, Y, Z and time-varying load patterns; time functions (sine, ramp, points, equally spaced tables) with accelerogram import from text files; envelopes of every result, joint displacement and base reaction histories, and a time history plot |
 | Combinations | Linear add, envelope, absolute add and SRSS, nestable; basic US and Eurocode strength combinations |
 | Results | Deformed shapes, mode animation, P/V2/V3/T/M2/M3 diagrams, reactions, tables, and CSV/JSON export |
 | Units | Everything is stored in SI and shown in any of 10 unit systems (kN-m, N-mm, kip-in, kip-ft, …) |
@@ -83,6 +84,13 @@ The `crates/keystone-solver/tests/verification.rs` suite compares results with c
 - Mass participation summing to 100%
 - P-Delta against the exact second-order cantilever solution, plus detection of buckling
 - Response spectrum: exact single-mass response, a two-mass column against hand CQC/SRSS, directional combinations, and combinations with D ± E
+- Linear time history (`crates/keystone-solver/tests/time_history.rs`):
+  - Suddenly applied load: peak 2F/k undamped and the closed-form damped peak (modal and direct)
+  - Harmonic base acceleration at and away from resonance against the steady-state amplification
+  - Free vibration after a pulse at the natural period
+  - Modal superposition against Newmark and HHT-alpha direct integration on a two-storey frame
+  - A ground-motion envelope against the response spectrum of the same record
+  - Time history envelopes in combinations, and a slowly applied member load reaching the static solution
 - Global equilibrium and load combinations on a 3D frame
 - Shells (`crates/keystone-solver/tests/shells.rs`):
   - Simply supported and clamped square plates under uniform load against Timoshenko's tables
@@ -96,7 +104,7 @@ The `crates/keystone-solver/tests/verification.rs` suite compares results with c
 cargo test --workspace
 
 # Off-screen UI walkthroughs that save screenshots (needs a GPU)
-KEYSTONE_UI_SHOTS=./shots cargo test -p keystone-app --test ui_walkthrough -- --ignored
+KEYSTONE_UI_SHOTS=./shots cargo test -p keystone-app --test ui_walkthrough --test time_history_ui -- --ignored
 ```
 
 ## Roadmap
@@ -104,7 +112,7 @@ KEYSTONE_UI_SHOTS=./shots cargo test -p keystone-app --test ui_walkthrough -- --
 | Phase | Scope |
 |---|---|
 | 3 | Shell elements (membrane + plate), area loads and diaphragm constraints are done; area meshing at analysis time and contours in the app are in progress |
-| 4 | Linear time history (modal and direct integration); response spectrum is done |
+| 4 | Response spectrum and linear time history (modal and direct integration) are done; nonlinear time history follows phase 7 |
 | 5 | Automatic seismic and wind loads (ASCE 7, EN 1998 / EN 1991-1-4) |
 | 6 | Steel and concrete member design (AISC 360, ACI 318, EN 1993, EN 1992) with auto-sizing |
 | 7 | Nonlinear analysis: large displacement, plastic hinges, pushover, links and isolators, buckling |

@@ -1,4 +1,5 @@
-//! Keystone analysis engine: linear static, P-Delta and modal analysis of 3D frames.
+//! Keystone analysis engine: linear static, P-Delta, modal, response spectrum and
+//! linear time history analysis of 3D frames and shells.
 
 mod analysis;
 mod combos;

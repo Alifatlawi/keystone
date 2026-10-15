@@ -14,6 +14,8 @@ pub enum AnalysisError {
     Modal(String),
     #[error("response spectrum analysis failed: {0}")]
     Spectrum(String),
+    #[error("time history analysis failed: {0}")]
+    TimeHistory(String),
     #[error("load combination error: {0}")]
     Combination(String),
 }

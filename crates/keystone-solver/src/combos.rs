@@ -12,6 +12,7 @@ pub fn evaluate_combinations(
     let Some(template) = cases.values().find_map(|c| match c {
         CaseResult::Static(s) => Some(s),
         CaseResult::Spectrum(s) => Some(&s.max),
+        CaseResult::TimeHistory(t) => Some(&t.max),
         CaseResult::Modal(_) => None,
     }) else {
         return Ok(BTreeMap::new());
@@ -61,6 +62,7 @@ impl Context<'_> {
                         (v.clone(), v)
                     }
                     Some(CaseResult::Spectrum(s)) => (s.max.flatten(), s.min.flatten()),
+                    Some(CaseResult::TimeHistory(t)) => (t.max.flatten(), t.min.flatten()),
                     _ => {
                         return Err(AnalysisError::Combination(format!(
                             "'{}' includes a modal case, which cannot be combined",
