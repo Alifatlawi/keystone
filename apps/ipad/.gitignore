@@ -1,0 +1,7 @@
+# Produced by build-engine.sh / check-on-simulator.sh
+/build/
+/Keystone/Generated/
+/Keystone/Models/
+# Xcode user state
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
