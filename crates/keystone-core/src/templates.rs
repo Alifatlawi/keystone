@@ -4,7 +4,9 @@ use crate::ids::*;
 use crate::loads::*;
 use crate::material::Material;
 use crate::model::*;
+use crate::mesh::divide_area;
 use crate::section::{FrameSection, SectionShape};
+use crate::shell::{AreaLoadKind, Diaphragm, ShellKind, ShellSection};
 use crate::spectrum::{SpectrumFunction, SpectrumKind};
 
 struct Defaults {
@@ -201,6 +203,70 @@ pub fn space_frame(nx: usize, dx: f64, ny: usize, dy: f64, stories: usize, dz: f
     m
 }
 
+/// Concrete slab building: the `space_frame` layout plus a 0.2 m shell slab in every
+/// bay of every floor (each divided `mesh` x `mesh`), area loads and one rigid
+/// diaphragm per floor.
+pub fn slab_building(nx: usize, dx: f64, ny: usize, dy: f64, stories: usize, dz: f64, mesh: usize) -> Model {
+    let mut m = Model::new("Slab building");
+    let d = add_defaults(&mut m);
+    let conc = m.materials.find("CONC").expect("default concrete material");
+    let slab = m.shell_sections.insert(ShellSection::new("SLAB", conc, ShellKind::Shell, 0.2));
+    m.grid = GridSystem::uniform(nx, dx, ny, dy, stories, dz);
+    let mut ids = vec![vec![vec![JointId(0); stories + 1]; ny + 1]; nx + 1];
+    for (i, plane) in ids.iter_mut().enumerate() {
+        for (j, col) in plane.iter_mut().enumerate() {
+            for (k, id) in col.iter_mut().enumerate() {
+                *id = m.add_joint([i as f64 * dx, j as f64 * dy, k as f64 * dz]);
+            }
+            m.joints[col[0]].restraint = restraint::FIXED;
+        }
+    }
+    for i in 0..=nx {
+        for j in 0..=ny {
+            for k in 0..stories {
+                m.add_frame(ids[i][j][k], ids[i][j][k + 1], d.column);
+            }
+        }
+    }
+    for k in 1..=stories {
+        for j in 0..=ny {
+            for i in 0..nx {
+                m.add_frame(ids[i][j][k], ids[i + 1][j][k], d.beam);
+            }
+        }
+        for i in 0..=nx {
+            for j in 0..ny {
+                m.add_frame(ids[i][j][k], ids[i][j + 1][k], d.beam);
+            }
+        }
+        let mut bays = Vec::new();
+        for i in 0..nx {
+            for j in 0..ny {
+                let a = m.add_area(
+                    vec![ids[i][j][k], ids[i + 1][j][k], ids[i + 1][j + 1][k], ids[i][j + 1][k]],
+                    slab,
+                );
+                m.add_area_load(d.dead, a, AreaLoadKind::Uniform { direction: LoadDirection::Gravity, value: 1.5e3 });
+                m.add_area_load(d.live, a, AreaLoadKind::Uniform { direction: LoadDirection::Gravity, value: 2.0e3 });
+                bays.push(a);
+            }
+        }
+        for a in bays {
+            divide_area(&mut m, a, mesh, mesh);
+        }
+        let dia = m.diaphragms.insert(Diaphragm { name: format!("D{k}") });
+        let z = k as f64 * dz;
+        for (_, jt) in m.joints.iter_mut() {
+            if (jt.position[2] - z).abs() < 1e-6 {
+                jt.diaphragm = Some(dia);
+            }
+        }
+    }
+    add_gravity_combos(&mut m, &d);
+    add_spectrum_cases(&mut m);
+    m
+}
+
 /// An ASCE 7 design spectrum and response spectrum cases in X and Y using the
 /// model's modal case. The scale is 1/R with R = 8 (special moment frame).
 fn add_spectrum_cases(m: &mut Model) {
@@ -240,6 +306,7 @@ mod tests {
             portal_frame_2d(3, 6.0, 4, 3.5),
             pratt_truss_2d(6, 4.0, 4.0),
             space_frame(2, 6.0, 2, 5.0, 3, 3.5),
+            slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2),
         ] {
             let errors: Vec<_> = m.validate().into_iter().filter(|i| i.severity == Severity::Error).collect();
             assert!(errors.is_empty(), "{}: {errors:?}", m.title);
@@ -252,5 +319,16 @@ mod tests {
         assert_eq!(m.joints.len(), 3 * 3 * 4);
         // 9 columns x 3 stories + per story (3x2 + 3x2) beams
         assert_eq!(m.frames.len(), 27 + 3 * 12);
+    }
+
+    #[test]
+    fn slab_building_counts() {
+        let m = slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2);
+        // 9 base joints + 5 x 5 joints per floor (2 bays x 2 mesh cells each way)
+        assert_eq!(m.joints.len(), 9 + 2 * 25);
+        // columns 9 x 2; per floor beams: x-direction 3 lines x 4 pieces, y-direction 3 lines x 4 pieces
+        assert_eq!(m.frames.len(), 18 + 2 * 24);
+        assert_eq!(m.areas.len(), 2 * 4 * 4);
+        assert_eq!(m.diaphragms.len(), 2);
     }
 }
