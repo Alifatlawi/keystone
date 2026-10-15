@@ -260,6 +260,14 @@ pub(crate) fn num_field(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debu
     if let Some(l) = label {
         resp = resp.labelled_by(l);
     }
+    // Entering the field selects its value, so typing replaces it.
+    if resp.gained_focus() {
+        if let Some(mut st) = TextEdit::load_state(ui.ctx(), id) {
+            let n = buf.chars().count();
+            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
+            TextEdit::store_state(ui.ctx(), id, st);
+        }
+    }
     let mut out = None;
     if resp.lost_focus() {
         let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
