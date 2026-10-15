@@ -2,14 +2,79 @@
 //! in display units, in the style of [`crate::tables`].
 
 use crate::tables::{Table, fmt_num};
-use keystone_core::{Quantity, UnitSystem};
+use keystone_core::{Model, Quantity, UnitSystem};
 use keystone_design::check::{CheckStatus, EnvelopeSide};
-use keystone_design::serviceability::{CantileverEnd, DirectionDrift, DriftCheck, MemberDeflection};
+use keystone_design::member_rows::MemberRow;
+use keystone_design::serviceability::{
+    CantileverEnd, DirectionDrift, DriftCheck, MemberDeflection,
+};
 
 fn step(side: EnvelopeSide) -> &'static str {
     match side {
         EnvelopeSide::Max => "Max",
         EnvelopeSide::Min => "Min",
+    }
+}
+
+/// A design table (`name` is e.g. "Steel design"): one row per designed frame
+/// with the governing ratio, check, combination and station. Required concrete
+/// steel areas are in m² (Av/s in m²/m).
+pub fn member_design(
+    name: &'static str,
+    rows: &[MemberRow],
+    code: &str,
+    model: &Model,
+    u: &UnitSystem,
+) -> Table {
+    let l = u.label(Quantity::Length);
+    let headers: Vec<String> = [
+        "Frame".to_string(),
+        "Section".into(),
+        "Code".into(),
+        "Type".into(),
+        "Status".into(),
+        "Ratio".into(),
+        "Governing check".into(),
+        "Combination".into(),
+        format!("Station ({l})"),
+        "As top (m2)".into(),
+        "As bottom (m2)".into(),
+        "Av/s (m2/m)".into(),
+        "Rho".into(),
+        "Notes".into(),
+    ]
+    .into();
+    let opt = |v: Option<f64>| v.map(fmt_num).unwrap_or_default();
+    let rows = rows
+        .iter()
+        .map(|r| {
+            vec![
+                r.frame_name.clone(),
+                r.section_name.clone(),
+                code.to_string(),
+                r.kind.label().to_string(),
+                match &r.status {
+                    CheckStatus::NotSupported(why) => format!("Not supported: {why}"),
+                    s => s.label().to_string(),
+                },
+                opt(r.color_ratio),
+                r.governing.clone(),
+                r.source
+                    .map(|s| model.source_name(s).to_string())
+                    .unwrap_or_default(),
+                opt(r.station.map(|v| u.to_display(Quantity::Length, v))),
+                opt(r.as_top),
+                opt(r.as_bottom),
+                opt(r.av_s),
+                opt(r.rho),
+                r.notes.join("; "),
+            ]
+        })
+        .collect();
+    Table {
+        name,
+        headers,
+        rows,
     }
 }
 
@@ -65,7 +130,11 @@ pub fn member_deflections(checks: &[MemberDeflection], u: &UnitSystem) -> Table 
             ]
         })
         .collect();
-    Table { name: "Member deflections", headers, rows }
+    Table {
+        name: "Member deflections",
+        headers,
+        rows,
+    }
 }
 
 /// "Storey drifts": one row per storey, output case, step and direction.
@@ -112,11 +181,19 @@ pub fn storey_drifts(check: &DriftCheck, u: &UnitSystem) -> Table {
                 dd.irregularity.label().into(),
                 dd.lower_name.clone(),
                 dd.upper_name.clone(),
-                if dd.utilisation <= 1.0 { "OK".into() } else { "Exceeds limit".into() },
+                if dd.utilisation <= 1.0 {
+                    "OK".into()
+                } else {
+                    "Exceeds limit".into()
+                },
             ]);
         }
     }
-    Table { name: "Storey drifts", headers, rows }
+    Table {
+        name: "Storey drifts",
+        headers,
+        rows,
+    }
 }
 
 #[cfg(test)]
@@ -140,8 +217,16 @@ mod tests {
             fu: 0.0,
             fc: 0.0,
         });
-        let p = SectionProperties { area: 0.05, torsion: 1e-12, i33: 2e-4, i22: 2e-4, ..Default::default() };
-        let sec = m.sections.insert(FrameSection::new("S", mat, SectionShape::General(p)));
+        let p = SectionProperties {
+            area: 0.05,
+            torsion: 1e-12,
+            i33: 2e-4,
+            i22: 2e-4,
+            ..Default::default()
+        };
+        let sec = m
+            .sections
+            .insert(FrameSection::new("S", mat, SectionShape::General(p)));
         let (pat, case) = m.add_pattern_with_case("LIVE", PatternType::Other, 0.0);
         let mut prev = m.add_joint([0.0, 0.0, 0.0]);
         m.joints[prev].restraint = restraint::FIXED;
@@ -159,7 +244,10 @@ mod tests {
     fn deflection_table_headers_and_rows() {
         let (m, case) = model();
         let r = analyze(&m).unwrap();
-        let src = [DeflectionSource { source: ResultSource::Case(case), kind: DeflectionKind::Live }];
+        let src = [DeflectionSource {
+            source: ResultSource::Case(case),
+            kind: DeflectionKind::Live,
+        }];
         let checks = check_deflections(&m, &r, &src, &DeflectionParams::default(), None);
         let t = member_deflections(&checks, &m.display_units);
         assert_eq!(t.name, "Member deflections");

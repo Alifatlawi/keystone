@@ -27,7 +27,7 @@ fn result_sides(results: &AnalysisResults, source: ResultSource) -> Vec<(Envelop
 // ---------------------------------------------------------------------------
 
 /// Which deflection limit a result source is compared with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub enum DeflectionKind {
     /// Live (or other variable) load only: L/360 by default.
     Live,

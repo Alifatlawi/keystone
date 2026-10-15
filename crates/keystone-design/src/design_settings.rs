@@ -9,6 +9,7 @@
 use crate::concrete::{ConcreteDesignParams, ConcreteDesignSettings};
 use crate::ec3::Ec3Params;
 use crate::params::{DesignCode, DesignMethod, SteelDesignParams, SteelDesignSettings};
+use crate::service_settings::ServiceSettings;
 use keystone_core::{FrameId, Model, ResultSource};
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +64,8 @@ pub struct DesignSettings {
     pub steel_combos: Option<Vec<ResultSource>>,
     /// Result sources of the concrete design; `None` chooses automatically.
     pub concrete_combos: Option<Vec<ResultSource>>,
+    /// Deflection-check and storey-drift inputs (not set until used).
+    pub service: ServiceSettings,
 }
 
 impl DesignSettings {

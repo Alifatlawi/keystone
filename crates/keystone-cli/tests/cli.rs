@@ -1,0 +1,125 @@
+//! Runs the `keystone` binary on the verification portal frame and on small temporary models.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn keystone(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_keystone"))
+        .args(args)
+        .output()
+        .expect("run keystone")
+}
+
+fn portal() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verification/portal.ksm")
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("keystone_cli_{}_{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn text(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+#[test]
+fn check_passes_on_the_portal() {
+    let o = keystone(&["check", portal().to_str().unwrap()]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(text(&o).contains("0 error(s)"));
+}
+
+#[test]
+fn check_reports_by_severity_and_fails_on_errors() {
+    let dir = temp_dir("check");
+    // A frame whose two ends are one joint is a model error; a loose joint is a warning.
+    let mut m = keystone_core::templates::continuous_beam(&[6.0, 6.0]);
+    let sec = m.sections.first_id().unwrap();
+    let a = m.add_joint([100.0, 0.0, 0.0]);
+    m.add_frame(a, a, sec);
+    m.add_joint([200.0, 0.0, 50.0]);
+    let path = dir.join("bad.ksm");
+    keystone_io::save_model(&path, &m).unwrap();
+    let o = keystone(&["check", path.to_str().unwrap()]);
+    assert!(!o.status.success(), "errors must give a non-zero exit code");
+    let out = text(&o);
+    assert!(out.contains("Error ("), "{out}");
+    assert!(out.contains("Warning ("), "{out}");
+    assert!(out.find("Error (").unwrap() < out.find("Warning (").unwrap());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn design_writes_summary_tables_and_json() {
+    let dir = temp_dir("design");
+    let out_dir = dir.join("out");
+    let o = keystone(&[
+        "design",
+        portal().to_str().unwrap(),
+        "--out",
+        out_dir.to_str().unwrap(),
+        "--json",
+        "--units",
+        "kN,m,C",
+    ]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = text(&o);
+    assert!(out.contains("Steel design (AISC 360-16"), "{out}");
+    assert!(
+        out.contains("member(s) checked")
+            && out.contains("failing")
+            && out.contains("largest ratio"),
+        "{out}"
+    );
+    let csv = std::fs::read_to_string(out_dir.join("steel_design.csv")).unwrap();
+    let header = csv.lines().next().unwrap();
+    for h in [
+        "Frame",
+        "Section",
+        "Code",
+        "Ratio",
+        "Governing check",
+        "Combination",
+        "Station (m)",
+    ] {
+        assert!(header.contains(h), "{header}");
+    }
+    assert_eq!(csv.lines().count(), 29, "one row per frame plus the header");
+    assert!(out_dir.join("member_deflections.csv").exists());
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out_dir.join("design.json")).unwrap())
+            .unwrap();
+    assert_eq!(json["summary"]["steel"]["checked"], 28);
+    assert!(json["summary"]["steel"]["max_ratio"].as_f64().unwrap() > 0.0);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn design_uses_saved_serviceability_inputs() {
+    let dir = temp_dir("saved");
+    let doc = keystone_io::load_document(portal()).unwrap();
+    let mut settings = doc.design.clone();
+    let mut inputs = settings.service.deflection_or_default(&doc.model);
+    inputs.live_divisor = 20000.0;
+    inputs.total_divisor = 20000.0;
+    settings.service.deflection = Some(inputs);
+    let path = dir.join("strict.ksm");
+    keystone_io::save_document(&path, &doc.model, &settings).unwrap();
+    let o = keystone(&[
+        "design",
+        path.to_str().unwrap(),
+        "--out",
+        dir.join("o").to_str().unwrap(),
+    ]);
+    assert!(o.status.success());
+    let out = text(&o);
+    assert!(out.contains("Deflections (saved inputs)"), "{out}");
+    assert!(
+        out.contains("12 over the limit"),
+        "the strict limit should be exceeded: {out}"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
