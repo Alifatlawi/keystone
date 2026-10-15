@@ -59,6 +59,11 @@ pub fn parse_list(text: &str, q: Quantity, units: &UnitSystem) -> Result<Vec<f64
     Ok(out)
 }
 
+/// First unused name of the form `{prefix}1`, `{prefix}2`, ...
+pub fn numbered_name<I: EntityId, T: Named>(items: &Arena<I, T>, prefix: &str) -> String {
+    (1..).map(|n| format!("{prefix}{n}")).find(|c| items.find(c).is_none()).unwrap()
+}
+
 pub fn format_list(values: &[f64], q: Quantity, units: &UnitSystem) -> String {
     values.iter().map(|&v| keystone_io::tables::fmt_num(units.to_display(q, v))).collect::<Vec<_>>().join(", ")
 }

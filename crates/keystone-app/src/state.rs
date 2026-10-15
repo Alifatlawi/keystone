@@ -16,22 +16,25 @@ const UNDO_LIMIT: usize = 200;
 pub struct Selection {
     pub joints: BTreeSet<JointId>,
     pub frames: BTreeSet<FrameId>,
+    pub areas: BTreeSet<AreaId>,
 }
 
 impl Selection {
     pub fn is_empty(&self) -> bool {
-        self.joints.is_empty() && self.frames.is_empty()
+        self.joints.is_empty() && self.frames.is_empty() && self.areas.is_empty()
     }
 
     pub fn clear(&mut self) {
         self.joints.clear();
         self.frames.clear();
+        self.areas.clear();
     }
 
     /// Drops ids that no longer exist in the model.
     pub fn prune(&mut self, model: &Model) {
         self.joints.retain(|&j| model.joints.contains(j));
         self.frames.retain(|&f| model.frames.contains(f));
+        self.areas.retain(|&a| model.areas.contains(a));
     }
 }
 
@@ -40,6 +43,7 @@ pub enum Tool {
     Select,
     DrawFrame,
     DrawJoint,
+    DrawArea,
 }
 
 /// Which part of the model is shown and drawn on.
@@ -119,6 +123,8 @@ pub enum ResultView {
     Forces(ResultSource, usize),
     Reactions(ResultSource),
     Mode(CaseId, usize),
+    /// Contours of a shell resultant (index into `RESULTANT_LABELS`).
+    AreaForces(ResultSource, usize),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -177,12 +183,18 @@ pub struct State {
     pub show_messages: bool,
     pub draw_from: Option<[f64; 3]>,
     pub active_section: Option<SectionId>,
+    pub active_shell_section: Option<ShellSectionId>,
+    /// Corner points picked so far with the area tool.
+    pub area_draft: Vec<[f64; 3]>,
     pub fit_requested: bool,
+    /// Screen rectangle of the model view in the last frame.
+    pub viewport_rect: egui::Rect,
 }
 
 impl State {
     pub fn new(model: Model) -> Self {
         let active_section = model.sections.first_id();
+        let active_shell_section = model.shell_sections.first_id();
         Self {
             model,
             path: None,
@@ -202,7 +214,10 @@ impl State {
             show_messages: false,
             draw_from: None,
             active_section,
+            active_shell_section,
+            area_draft: Vec::new(),
             fit_requested: true,
+            viewport_rect: egui::Rect::NOTHING,
         }
     }
 
@@ -240,6 +255,9 @@ impl State {
         self.selection.prune(&self.model);
         if self.active_section.is_none_or(|s| !self.model.sections.contains(s)) {
             self.active_section = self.model.sections.first_id();
+        }
+        if self.active_shell_section.is_none_or(|s| !self.model.shell_sections.contains(s)) {
+            self.active_shell_section = self.model.shell_sections.first_id();
         }
         if self.results.take().is_some() {
             self.result_view = ResultView::None;
@@ -284,8 +302,9 @@ impl State {
             return;
         }
         let sel = self.selection.clone();
-        let n = sel.joints.len() + sel.frames.len();
+        let n = sel.joints.len() + sel.frames.len() + sel.areas.len();
         self.edit(&format!("Deleted {n} object(s)"), |m| {
+            m.delete_areas(&sel.areas);
             m.delete_frames(&sel.frames);
             m.delete_joints(&sel.joints);
         });
@@ -308,6 +327,34 @@ impl State {
             })
             .map(|(id, _)| id)
             .collect();
+        self.selection.areas = self
+            .model
+            .areas
+            .iter()
+            .filter(|(_, a)| a.joints.iter().all(|&j| view.contains(grid, self.model.joints[j].position, tol)))
+            .map(|(id, _)| id)
+            .collect();
+    }
+
+    /// Creates an area from the corner points picked with the area tool.
+    pub fn finish_area(&mut self) {
+        let points = std::mem::take(&mut self.area_draft);
+        if points.len() < 3 {
+            return;
+        }
+        let Some(section) = self.active_shell_section else {
+            self.status = "Define a shell section before drawing areas".into();
+            return;
+        };
+        let tol = self.model.merge_tolerance();
+        if polygon_area(&points) <= tol * tol {
+            self.status = "The picked points do not enclose an area".into();
+            return;
+        }
+        self.edit("Drew area", |m| {
+            let joints = points.iter().map(|&p| m.joint_at_or_add(p, tol)).collect();
+            m.add_area(joints, section);
+        });
     }
 
     pub fn run_analysis(&mut self, ctx: &egui::Context) {
@@ -334,8 +381,9 @@ impl State {
         match result {
             Ok(results) => {
                 let s = &results.stats;
+                let areas = if s.areas > 0 { format!(", {} areas", s.areas) } else { String::new() };
                 self.messages.push(format!(
-                    "Analysis complete: {} joints, {} frames, {} equations, {:.1} ms",
+                    "Analysis complete: {} joints, {} frames{areas}, {} equations, {:.1} ms",
                     s.joints, s.frames, s.equations, s.elapsed_ms
                 ));
                 if let Some(n) = s.pdelta_iterations {

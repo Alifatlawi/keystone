@@ -12,6 +12,8 @@ pub struct Dialogs {
     pub grid: GridDialog,
     pub materials: MaterialsDialog,
     pub sections: SectionsDialog,
+    pub shell_sections: ShellSectionsDialog,
+    pub diaphragms: DiaphragmsDialog,
     pub patterns: PatternsDialog,
     pub cases: CasesDialog,
     pub combos: CombosDialog,
@@ -27,6 +29,8 @@ impl Dialogs {
         self.grid.show(ctx, state);
         self.materials.show(ctx, state);
         self.sections.show(ctx, state);
+        self.shell_sections.show(ctx, state);
+        self.diaphragms.show(ctx, state);
         self.patterns.show(ctx, state);
         self.cases.show(ctx, state);
         self.combos.show(ctx, state);
@@ -37,7 +41,7 @@ impl Dialogs {
             egui::Window::new("About Keystone").open(&mut self.about).collapsible(false).resizable(false).show(ctx, |ui| {
                 ui.heading("Keystone");
                 ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-                ui.label("Structural analysis for frames: linear static, P-Delta and modal analysis.");
+                ui.label("Structural analysis for frames and shells: linear static, P-Delta, modal and response spectrum analysis.");
                 ui.label("All calculations use SI units internally.");
             });
         }
@@ -613,6 +617,224 @@ impl SectionsDialog {
                     }
                 });
             });
+        });
+        self.open = open;
+    }
+}
+
+// ---- Shell sections ------------------------------------------------------------------------------
+
+#[derive(Default)]
+pub struct ShellSectionsDialog {
+    pub open: bool,
+    selected: Option<ShellSectionId>,
+    draft: Option<ShellSection>,
+}
+
+impl ShellSectionsDialog {
+    fn show(&mut self, ctx: &Context, state: &mut State) {
+        if !self.open {
+            return;
+        }
+        if self.selected.is_none_or(|id| !state.model.shell_sections.contains(id)) {
+            self.selected = state.model.shell_sections.first_id();
+            self.draft = self.selected.map(|id| state.model.shell_sections[id].clone());
+        }
+        let u = state.units();
+        let mut open = true;
+        egui::Window::new("Shell sections").open(&mut open).default_size([560.0, 340.0]).show(ctx, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(160.0);
+                    egui::ScrollArea::vertical().id_salt("shell_list").max_height(240.0).show(ui, |ui| {
+                        for (id, s) in state.model.shell_sections.iter() {
+                            let n = state.model.areas.values().filter(|a| a.section == id).count();
+                            if ui.selectable_label(self.selected == Some(id), format!("{}  ({n})", s.name)).clicked() {
+                                self.selected = Some(id);
+                                self.draft = Some(s.clone());
+                            }
+                        }
+                    });
+                    ui.separator();
+                    if ui.button("Add section").clicked() {
+                        let mat = state
+                            .model
+                            .materials
+                            .iter()
+                            .find(|(_, m)| m.kind == MaterialKind::Concrete)
+                            .map(|(id, _)| id)
+                            .or_else(|| state.model.materials.first_id());
+                        if let Some(mat) = mat {
+                            let s = ShellSection::new(state.model.shell_sections.unique_name("SLAB"), mat, ShellKind::Shell, 0.2);
+                            let draft = s.clone();
+                            let mut new_id = None;
+                            state.edit("Added shell section", |m| new_id = Some(m.shell_sections.insert(s)));
+                            self.selected = new_id;
+                            self.draft = Some(draft);
+                            if state.active_shell_section.is_none() {
+                                state.active_shell_section = new_id;
+                            }
+                        } else {
+                            state.status = "Define a material first".into();
+                        }
+                    }
+                    if let Some(id) = self.selected {
+                        if ui.button("Copy").clicked() {
+                            let mut s = state.model.shell_sections[id].clone();
+                            s.name = state.model.shell_sections.unique_name(&s.name);
+                            let draft = s.clone();
+                            let mut new_id = None;
+                            state.edit("Copied shell section", |m| new_id = Some(m.shell_sections.insert(s)));
+                            self.selected = new_id;
+                            self.draft = Some(draft);
+                        }
+                        if ui.button("Delete").clicked() {
+                            if state.model.shell_section_in_use(id) {
+                                state.status = "Shell section is assigned to areas and cannot be deleted".into();
+                            } else {
+                                state.edit("Deleted shell section", |m| {
+                                    m.shell_sections.remove(id);
+                                });
+                                self.selected = None;
+                                self.draft = None;
+                            }
+                        }
+                    }
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    let Some(d) = &mut self.draft else {
+                        ui.label("No shell sections. Add one to draw areas.");
+                        return;
+                    };
+                    egui::Grid::new("shell_edit").num_columns(2).show(ui, |ui| {
+                        ui.label("Name");
+                        ui.text_edit_singleline(&mut d.name);
+                        ui.end_row();
+                        ui.label("Material");
+                        let mut mat = Some(d.material);
+                        widgets::pick(ui, "shell_mat", &mut mat, &state.model.materials);
+                        if let Some(m) = mat {
+                            d.material = m;
+                        }
+                        ui.end_row();
+                        ui.label("Type");
+                        egui::ComboBox::from_id_salt("shell_kind").selected_text(d.kind.label()).show_ui(ui, |ui| {
+                            for k in ShellKind::ALL {
+                                ui.selectable_value(&mut d.kind, k, k.label());
+                            }
+                        });
+                        ui.end_row();
+                        widgets::quantity_row(ui, "Thickness", &mut d.thickness, Quantity::Length, &u);
+                        ui.label("Membrane stiffness ×");
+                        ui.add_enabled(d.kind.membrane(), egui::DragValue::new(&mut d.membrane_modifier).range(0.0..=100.0).speed(0.01));
+                        ui.end_row();
+                        ui.label("Bending stiffness ×");
+                        ui.add_enabled(d.kind.plate(), egui::DragValue::new(&mut d.bending_modifier).range(0.0..=100.0).speed(0.01));
+                        ui.end_row();
+                    });
+                    let note = match d.kind {
+                        ShellKind::Shell => "Membrane and plate bending behaviour.",
+                        ShellKind::Membrane => "In-plane behaviour only (walls, diaphragm slabs).",
+                        ShellKind::Plate => "Out-of-plane bending only.",
+                    };
+                    ui.label(RichText::new(note).weak());
+                    if let Some(mat) = state.model.materials.get(d.material) {
+                        let w = mat.unit_weight * d.thickness;
+                        ui.label(format!("Self-weight: {} {}", fmt_num(u.to_display(Quantity::Stress, w)), u.label(Quantity::Stress)));
+                    }
+                    if d.thickness <= 0.0 {
+                        ui.colored_label(ui.visuals().error_fg_color, "Thickness must be positive");
+                    } else if d.name.trim().is_empty() {
+                        ui.colored_label(ui.visuals().error_fg_color, "Name must not be empty");
+                    } else if ui.button("Apply").clicked() {
+                        if let Some(id) = self.selected {
+                            let sec = d.clone();
+                            if state.model.shell_sections.find(&sec.name).is_some_and(|o| o != id) {
+                                state.status = format!("A shell section named '{}' already exists", sec.name);
+                            } else {
+                                state.edit("Edited shell section", |m| m.shell_sections[id] = sec);
+                            }
+                        }
+                    }
+                });
+            });
+        });
+        self.open = open;
+    }
+}
+
+// ---- Diaphragms ----------------------------------------------------------------------------------
+
+#[derive(Default)]
+pub struct DiaphragmsDialog {
+    pub open: bool,
+    draft: Vec<(Option<DiaphragmId>, Diaphragm)>,
+    loaded: bool,
+}
+
+impl DiaphragmsDialog {
+    pub fn open(&mut self) {
+        self.open = true;
+        self.loaded = false;
+    }
+
+    fn show(&mut self, ctx: &Context, state: &mut State) {
+        if !self.open {
+            return;
+        }
+        if !self.loaded {
+            self.draft = state.model.diaphragms.iter().map(|(id, d)| (Some(id), d.clone())).collect();
+            self.loaded = true;
+        }
+        let mut open = true;
+        egui::Window::new("Diaphragms").open(&mut open).default_width(360.0).show(ctx, |ui| {
+            ui.label(RichText::new("Rigid in-plane (XY) constraints. Assign joints in the inspector.").weak());
+            let mut remove = None;
+            egui::Grid::new("diaphragms").num_columns(3).striped(true).show(ui, |ui| {
+                ui.strong("Name");
+                ui.strong("Joints");
+                ui.label("");
+                ui.end_row();
+                for (k, (id, d)) in self.draft.iter_mut().enumerate() {
+                    ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(140.0));
+                    let n = id.map(|id| state.model.joints.values().filter(|j| j.diaphragm == Some(id)).count()).unwrap_or(0);
+                    ui.label(n.to_string());
+                    if ui.small_button("x").on_hover_text("Delete (its joints are released)").clicked() {
+                        remove = Some(k);
+                    }
+                    ui.end_row();
+                }
+            });
+            if let Some(k) = remove {
+                self.draft.remove(k);
+            }
+            if ui.button("Add diaphragm").clicked() {
+                let name = (1..).map(|n| format!("D{n}")).find(|c| self.draft.iter().all(|(_, d)| &d.name != c)).unwrap();
+                self.draft.push((None, Diaphragm { name }));
+            }
+            let names: std::collections::BTreeSet<&str> = self.draft.iter().map(|(_, d)| d.name.as_str()).collect();
+            if names.len() != self.draft.len() || self.draft.iter().any(|(_, d)| d.name.trim().is_empty()) {
+                ui.colored_label(ui.visuals().error_fg_color, "Diaphragm names must be unique and non-empty");
+            } else if ui.button("Apply").clicked() {
+                let draft = self.draft.clone();
+                state.edit("Edited diaphragms", |m| {
+                    let keep: Vec<DiaphragmId> = draft.iter().filter_map(|(id, _)| *id).collect();
+                    let removed: Vec<DiaphragmId> = m.diaphragms.ids().filter(|id| !keep.contains(id)).collect();
+                    for id in removed {
+                        m.delete_diaphragm(id);
+                    }
+                    for (id, d) in draft {
+                        match id {
+                            Some(id) => m.diaphragms[id] = d,
+                            None => {
+                                m.diaphragms.insert(d);
+                            }
+                        }
+                    }
+                });
+                self.loaded = false;
+            }
         });
         self.open = open;
     }

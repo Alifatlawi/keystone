@@ -5,7 +5,9 @@ use eframe::egui::{self, Align2, Color32, FontId, Mesh, PointerButton, Pos2, Rec
 use keystone_core::*;
 use keystone_io::tables::fmt_num;
 use keystone_solver::element::{Mat3, local_axes};
+use keystone_solver::shell::{RESULTANT_LABELS, shell_axes};
 use keystone_solver::{FORCE_LABELS, StaticResult};
+use std::collections::HashMap;
 
 #[derive(Default)]
 pub struct Viewport {
@@ -79,6 +81,77 @@ fn section_color(id: SectionId) -> Color32 {
     SECTION_COLORS[id.0 as usize % SECTION_COLORS.len()]
 }
 
+const SHELL_COLORS: [Color32; 6] = [
+    Color32::from_rgb(185, 160, 110),
+    Color32::from_rgb(120, 150, 175),
+    Color32::from_rgb(130, 175, 135),
+    Color32::from_rgb(170, 135, 160),
+    Color32::from_rgb(110, 165, 165),
+    Color32::from_rgb(175, 130, 115),
+];
+
+fn shell_color(id: ShellSectionId) -> Color32 {
+    SHELL_COLORS[id.0 as usize % SHELL_COLORS.len()]
+}
+
+struct AreaGeom {
+    id: AreaId,
+    pts: Vec<[f64; 3]>,
+    screen: Vec<Pos2>,
+}
+
+impl AreaGeom {
+    fn centroid3(&self) -> [f64; 3] {
+        let n = self.pts.len() as f64;
+        let mut c = [0.0; 3];
+        for p in &self.pts {
+            c = add(c, *p, 1.0 / n);
+        }
+        c
+    }
+
+    fn centroid(&self) -> Pos2 {
+        let n = self.screen.len() as f32;
+        let sum = self.screen.iter().fold(Vec2::ZERO, |acc, p| acc + p.to_vec2());
+        (sum / n).to_pos2()
+    }
+
+    fn edges(&self) -> impl Iterator<Item = (Pos2, Pos2)> + '_ {
+        let n = self.screen.len();
+        (0..n).map(move |k| (self.screen[k], self.screen[(k + 1) % n]))
+    }
+}
+
+fn point_in_polygon(p: Pos2, poly: &[Pos2]) -> bool {
+    let mut inside = false;
+    let n = poly.len();
+    for k in 0..n {
+        let (a, b) = (poly[k], poly[(k + 1) % n]);
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// Triangles of a 3- or 4-sided polygon, choosing the diagonal that keeps a
+/// concave quad inside its outline.
+fn polygon_triangles(pts: &[Pos2]) -> Vec<[usize; 3]> {
+    if pts.len() != 4 {
+        return (1..pts.len().saturating_sub(1)).map(|k| [0, k, k + 1]).collect();
+    }
+    let cross = |a: usize, b: usize, c: usize| (pts[b] - pts[a]).x * (pts[c] - pts[a]).y - (pts[b] - pts[a]).y * (pts[c] - pts[a]).x;
+    if cross(0, 1, 2) * cross(0, 2, 3) >= 0.0 { vec![[0, 1, 2], [0, 2, 3]] } else { vec![[1, 2, 3], [1, 3, 0]] }
+}
+
+fn fill_polygon(painter: &egui::Painter, pts: &[Pos2], color: Color32) {
+    let mut mesh = Mesh::default();
+    for t in polygon_triangles(pts) {
+        tri(&mut mesh, pts[t[0]], pts[t[1]], pts[t[2]], color);
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
 struct FrameGeom {
     id: FrameId,
     a: [f64; 3],
@@ -119,6 +192,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
         state.fit_requested = false;
     }
     vp.last_rect = Some(rect);
+    state.viewport_rect = rect;
     if response.hovered() {
         let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
         if let Some(hp) = response.hover_pos() {
@@ -164,6 +238,14 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
         .filter(|(_, j)| view.contains(&model.grid, j.position, tol))
         .map(|(id, j)| (id, project(j.position)))
         .collect();
+    let areas: Vec<AreaGeom> = model
+        .areas
+        .ids()
+        .filter_map(|id| {
+            let pts = model.area_points(id);
+            (pts.len() >= 3 && pts.iter().all(|p| view.contains(&model.grid, *p, tol))).then(|| AreaGeom { id, screen: pts.iter().map(|p| project(*p)).collect(), pts })
+        })
+        .collect();
 
     draw_grid(&painter, state, rect, &pal);
 
@@ -189,12 +271,71 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
                 .map(|(id, _)| id)
         })
     };
+    let hovered_area = if hovered_joint.is_some() || hovered_frame.is_some() {
+        None
+    } else {
+        hover.and_then(|h| {
+            areas
+                .iter()
+                .filter(|a| point_in_polygon(h, &a.screen))
+                .min_by(|a, b| a.centroid().distance(h).total_cmp(&b.centroid().distance(h)))
+                .map(|a| a.id)
+        })
+    };
 
     // ---- model / results drawing --------------------------------------------------------
     let results = state.results.clone();
     let result_view = if results.is_some() { state.result_view } else { ResultView::None };
     let showing_results = result_view != ResultView::None;
     let time = ui.input(|i| i.time);
+    let contours = matches!(result_view, ResultView::AreaForces(..));
+    let mut placed_labels = Vec::new();
+    let mut legend = None;
+    if let (Some(res), ResultView::AreaForces(src, comp)) = (&results, result_view) {
+        if let Some((max, _)) = res.envelope(src) {
+            legend = draw_contours(&painter, state, &areas, max, comp).map(|range| (comp, range));
+        }
+    }
+
+    for a in &areas {
+        let area = &model.areas[a.id];
+        let selected = state.selection.areas.contains(&a.id);
+        let hovered = hovered_area == Some(a.id);
+        let base = if showing_results { pal.faint } else { shell_color(area.section) };
+        if !contours {
+            let fill = if selected {
+                pal.selected.gamma_multiply(0.35)
+            } else {
+                base.gamma_multiply(if hovered { 0.45 } else if showing_results { 0.18 } else { 0.28 })
+            };
+            fill_polygon(&painter, &a.screen, fill);
+        }
+        let mut outline = a.screen.clone();
+        outline.push(a.screen[0]);
+        if selected {
+            painter.add(Shape::dashed_line(&outline, Stroke::new(2.0, pal.selected), 8.0, 4.0));
+        } else {
+            painter.add(Shape::line(outline, Stroke::new(if hovered { 2.0 } else { 1.0 }, base)));
+        }
+        let mut label = String::new();
+        if state.display.frame_labels {
+            label.push_str(&area.name);
+        }
+        if state.display.section_labels {
+            if !label.is_empty() {
+                label.push(' ');
+            }
+            label.push_str(model.shell_sections.name_of(area.section));
+        }
+        if !label.is_empty() {
+            let (at, anchor) = if state.display.loads.is_some() && !showing_results {
+                (a.centroid() + vec2(-6.0, -4.0), Align2::RIGHT_BOTTOM)
+            } else {
+                (a.centroid(), Align2::CENTER_CENTER)
+            };
+            text_no_overlap(&painter, &mut placed_labels, at, anchor, label, FontId::proportional(10.5), pal.grid_text);
+        }
+    }
 
     for f in &frames {
         let frame = &model.frames[f.id];
@@ -262,7 +403,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
     }
 
     if let Some(pattern) = state.display.loads.filter(|_| !showing_results) {
-        draw_loads(&painter, state, pattern, &frames, rect, &pal);
+        draw_loads(&painter, state, pattern, &frames, &areas, rect, &pal);
     }
 
     if let Some(res) = &results {
@@ -271,9 +412,9 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
             ResultView::Deformed(src) => {
                 if let Some((max, min)) = res.envelope(src) {
                     let scale = deformation_scale(state, max, min) * state.display.scale as f64;
-                    draw_deformed(&painter, state, &frames, max, scale, &cam, rect, Stroke::new(2.0, pal.deformed));
+                    draw_deformed(&painter, state, &frames, &areas, max, scale, &cam, rect, Stroke::new(2.0, pal.deformed));
                     if max != min {
-                        draw_deformed(&painter, state, &frames, min, scale, &cam, rect, Stroke::new(1.5, pal.positive.to_opaque()));
+                        draw_deformed(&painter, state, &frames, &areas, min, scale, &cam, rect, Stroke::new(1.5, pal.positive.to_opaque()));
                     }
                 }
             }
@@ -286,7 +427,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
                         1.0
                     };
                     let scale = deformation_scale(state, &mode.shape, &mode.shape) * state.display.scale as f64 * amp;
-                    draw_deformed(&painter, state, &frames, &mode.shape, scale, &cam, rect, Stroke::new(2.0, pal.deformed));
+                    draw_deformed(&painter, state, &frames, &areas, &mode.shape, scale, &cam, rect, Stroke::new(2.0, pal.deformed));
                 }
             }
             ResultView::Forces(src, comp) => {
@@ -299,11 +440,16 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
                     draw_reactions(&painter, state, max, &cam, rect, &pal);
                 }
             }
+            ResultView::AreaForces(..) => {
+                if let Some((comp, (lo, hi))) = legend {
+                    draw_legend(&painter, state, rect, comp, lo, hi, &pal);
+                }
+            }
         }
     }
 
     // ---- interaction --------------------------------------------------------------------
-    let snap = if matches!(state.tool, Tool::DrawFrame | Tool::DrawJoint) {
+    let snap = if matches!(state.tool, Tool::DrawFrame | Tool::DrawJoint | Tool::DrawArea) {
         hover.and_then(|h| snap_point(state, rect, h))
     } else {
         None
@@ -316,9 +462,32 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
         }
         let fmt = |v: f64| fmt_num(units.to_display(Quantity::Length, v));
         state.status = format!("Snap: ({}, {}, {}) {}", fmt(p[0]), fmt(p[1]), fmt(p[2]), units.length.label());
+        if state.tool == Tool::DrawArea {
+            let n = state.area_draft.len();
+            state.status.push_str(&format!(" — area corner {} of 3-4", n + 1));
+            if n >= 3 {
+                state.status.push_str(" (right-click or Enter to finish)");
+            }
+        }
     } else if state.tool == Tool::DrawFrame && state.draw_from.is_some() {
         if let (Some(from), Some(h)) = (state.draw_from, hover) {
             painter.add(Shape::dashed_line(&[project(from), h], Stroke::new(1.0, pal.faint), 6.0, 4.0));
+        }
+    }
+
+    if state.tool == Tool::DrawArea && !state.area_draft.is_empty() {
+        let mut pts: Vec<Pos2> = state.area_draft.iter().map(|p| project(*p)).collect();
+        if let Some(h) = snap.map(project).or(hover) {
+            pts.push(h);
+        }
+        if pts.len() >= 3 {
+            fill_polygon(&painter, &pts, pal.selected.gamma_multiply(0.15));
+        }
+        let mut outline = pts.clone();
+        outline.push(pts[0]);
+        painter.add(Shape::dashed_line(&outline, Stroke::new(1.5, pal.selected), 6.0, 4.0));
+        for p in &pts[..state.area_draft.len()] {
+            painter.circle_filled(*p, 3.5, pal.selected);
         }
     }
 
@@ -354,6 +523,16 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
                             state.selection.frames.insert(f.id);
                         }
                     }
+                    for a in &areas {
+                        let inside = a.screen.iter().all(|p| r.contains(*p));
+                        let touches = || {
+                            a.edges().any(|(p, q)| (0..=24).any(|k| r.contains(p + (q - p) * (k as f32 / 24.0))))
+                                || point_in_polygon(r.center(), &a.screen)
+                        };
+                        if inside || (crossing && touches()) {
+                            state.selection.areas.insert(a.id);
+                        }
+                    }
                     vp.box_start = None;
                 }
             }
@@ -369,6 +548,10 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
                 } else if let Some(f) = hovered_frame {
                     if !state.selection.frames.insert(f) {
                         state.selection.frames.remove(&f);
+                    }
+                } else if let Some(a) = hovered_area {
+                    if !state.selection.areas.insert(a) {
+                        state.selection.areas.remove(&a);
                     }
                 }
             }
@@ -411,11 +594,33 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport) {
                 }
             }
         }
+        Tool::DrawArea => {
+            if response.clicked_by(PointerButton::Primary) {
+                if let Some(p) = snap {
+                    let draft = &state.area_draft;
+                    if draft.len() >= 3 && crate::util::same_point(draft[0], p, tol) {
+                        state.finish_area();
+                    } else if !draft.iter().any(|q| crate::util::same_point(*q, p, tol)) {
+                        state.area_draft.push(p);
+                        if state.area_draft.len() == 4 {
+                            state.finish_area();
+                        }
+                    }
+                }
+            }
+            if response.secondary_clicked() {
+                if state.area_draft.len() >= 3 {
+                    state.finish_area();
+                } else {
+                    state.area_draft.clear();
+                }
+            }
+        }
     }
 
     // ---- hover tooltip ------------------------------------------------------------------
     if state.tool == Tool::Select && vp.box_start.is_none() {
-        let tip = tooltip_text(state, hovered_joint, hovered_frame);
+        let tip = tooltip_text(state, hovered_joint, hovered_frame, hovered_area);
         if let Some(text) = tip {
             response.on_hover_ui_at_pointer(|ui| {
                 ui.label(egui::RichText::new(text).monospace().size(11.5));
@@ -618,7 +823,21 @@ fn screen_dir(cam: &crate::camera::Camera, rect: Rect, at: [f64; 3], dir: [f64; 
     if v.length() < 1e-6 { Vec2::ZERO } else { v.normalized() }
 }
 
-fn draw_loads(painter: &egui::Painter, state: &State, pattern: PatternId, frames: &[FrameGeom], rect: Rect, pal: &Palette) {
+fn global_direction(d: LoadDirection, rot: Option<&Mat3>) -> [f64; 3] {
+    let row = |k: usize| rot.map(|r| [r[(k, 0)], r[(k, 1)], r[(k, 2)]]).unwrap_or([0.0; 3]);
+    match d {
+        LoadDirection::GlobalX => [1.0, 0.0, 0.0],
+        LoadDirection::GlobalY => [0.0, 1.0, 0.0],
+        LoadDirection::GlobalZ => [0.0, 0.0, 1.0],
+        LoadDirection::Gravity => [0.0, 0.0, -1.0],
+        LoadDirection::Local1 => row(0),
+        LoadDirection::Local2 => row(1),
+        LoadDirection::Local3 => row(2),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_loads(painter: &egui::Painter, state: &State, pattern: PatternId, frames: &[FrameGeom], areas: &[AreaGeom], rect: Rect, pal: &Palette) {
     let m = &state.model;
     let u = state.units();
     let cam = &state.camera;
@@ -650,17 +869,7 @@ fn draw_loads(painter: &egui::Painter, state: &State, pattern: PatternId, frames
         let Some(fg) = visible.get(&l.frame) else { continue };
         let frame = &m.frames[l.frame];
         let Some(rot) = local_axes(fg.a, fg.b, frame.angle) else { continue };
-        let dir_of = |d: LoadDirection| -> [f64; 3] {
-            match d {
-                LoadDirection::GlobalX => [1.0, 0.0, 0.0],
-                LoadDirection::GlobalY => [0.0, 1.0, 0.0],
-                LoadDirection::GlobalZ => [0.0, 0.0, 1.0],
-                LoadDirection::Gravity => [0.0, 0.0, -1.0],
-                LoadDirection::Local1 => [rot[(0, 0)], rot[(0, 1)], rot[(0, 2)]],
-                LoadDirection::Local2 => [rot[(1, 0)], rot[(1, 1)], rot[(1, 2)]],
-                LoadDirection::Local3 => [rot[(2, 0)], rot[(2, 1)], rot[(2, 2)]],
-            }
-        };
+        let dir_of = |d: LoadDirection| global_direction(d, Some(&rot));
         match l.kind {
             FrameLoadKind::Distributed { direction, start, end, value_start, value_end } => {
                 let dir = dir_of(direction);
@@ -699,6 +908,33 @@ fn draw_loads(painter: &egui::Painter, state: &State, pattern: PatternId, frames
             }
         }
     }
+    let visible: HashMap<AreaId, &AreaGeom> = areas.iter().map(|a| (a.id, a)).collect();
+    let mut per_area: HashMap<AreaId, usize> = HashMap::new();
+    let mut placed = Vec::new();
+    for l in m.area_loads.iter().filter(|l| l.pattern == pattern) {
+        let Some(a) = visible.get(&l.area) else { continue };
+        let index = per_area.entry(l.area).or_default();
+        let c3 = a.centroid3();
+        let c = cam.project(rect, c3);
+        let text_at = c + vec2(0.0, 8.0 + 12.0 * *index as f32);
+        *index += 1;
+        let text = match l.kind {
+            AreaLoadKind::Uniform { direction, value } => {
+                let rot = shell_axes(&a.pts);
+                let d = screen_dir(cam, rect, c3, global_direction(direction, rot.as_ref())) * value.signum() as f32;
+                if d.length() > 0.2 {
+                    painter.arrow(c - d * 28.0, d * 26.0, stroke);
+                } else {
+                    painter.circle_stroke(c, 5.0, stroke);
+                    painter.line_segment([c + vec2(-3.5, -3.5), c + vec2(3.5, 3.5)], stroke);
+                    painter.line_segment([c + vec2(-3.5, 3.5), c + vec2(3.5, -3.5)], stroke);
+                }
+                fmt_num(u.to_display(Quantity::Stress, value.abs()))
+            }
+            AreaLoadKind::Temperature { delta } => format!("ΔT={}", fmt_num(u.to_display(Quantity::TemperatureChange, delta))),
+        };
+        text_no_overlap(painter, &mut placed, text_at, Align2::CENTER_TOP, text, font.clone(), pal.load);
+    }
 }
 
 fn deformation_scale(state: &State, a: &StaticResult, b: &StaticResult) -> f64 {
@@ -716,7 +952,20 @@ fn deformation_scale(state: &State, a: &StaticResult, b: &StaticResult) -> f64 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_deformed(painter: &egui::Painter, state: &State, frames: &[FrameGeom], r: &StaticResult, scale: f64, cam: &crate::camera::Camera, rect: Rect, stroke: Stroke) {
+fn draw_deformed(painter: &egui::Painter, state: &State, frames: &[FrameGeom], areas: &[AreaGeom], r: &StaticResult, scale: f64, cam: &crate::camera::Camera, rect: Rect, stroke: Stroke) {
+    for a in areas {
+        let mut pts: Vec<Pos2> = state.model.areas[a.id]
+            .joints
+            .iter()
+            .zip(&a.pts)
+            .map(|(j, p)| {
+                let d = r.displacements.get(j).copied().unwrap_or([0.0; 6]);
+                cam.project(rect, add(*p, [d[0], d[1], d[2]], scale))
+            })
+            .collect();
+        pts.push(pts[0]);
+        painter.add(Shape::line(pts, Stroke::new(1.0, stroke.color)));
+    }
     for f in frames {
         let Some(fr) = r.frames.get(&f.id) else { continue };
         let len = keystone_core::distance(f.a, f.b);
@@ -870,6 +1119,150 @@ fn draw_reactions(painter: &egui::Painter, state: &State, r: &StaticResult, cam:
     }
 }
 
+/// Display quantity and unit label of a shell resultant (moments are per unit length).
+pub(crate) fn resultant_unit(u: &UnitSystem, comp: usize) -> (Quantity, String) {
+    if (3..6).contains(&comp) {
+        (Quantity::Force, format!("{}-{}/{}", u.force.label(), u.length.label(), u.length.label()))
+    } else {
+        (Quantity::ForcePerLength, Quantity::ForcePerLength.label(u))
+    }
+}
+
+/// Legend value with a precision suited to the span of the scale.
+fn legend_num(v: f64, span: f64) -> String {
+    if span <= 0.0 || !span.is_finite() {
+        return fmt_num(v);
+    }
+    let decimals = (2 - span.log10().floor() as i32).clamp(0, 6) as usize;
+    let s = format!("{v:.decimals$}");
+    if s.parse::<f64>() == Ok(0.0) { format!("{:.decimals$}", 0.0) } else { s }
+}
+
+fn ramp(t: f64) -> Color32 {
+    const STOPS: [[f32; 3]; 5] = [[40.0, 70.0, 220.0], [0.0, 190.0, 225.0], [50.0, 190.0, 70.0], [240.0, 215.0, 40.0], [220.0, 45.0, 35.0]];
+    let x = (t.clamp(0.0, 1.0) * 4.0) as f32;
+    let k = (x.floor() as usize).min(3);
+    let f = x - k as f32;
+    let c = |i: usize| (STOPS[k][i] + (STOPS[k + 1][i] - STOPS[k][i]) * f) as u8;
+    Color32::from_rgb(c(0), c(1), c(2))
+}
+
+/// Nodal values of a resultant for each area, averaged over the areas that share a
+/// joint and face the same way (smooth contours).
+fn smoothed_values(state: &State, areas: &[AreaGeom], r: &StaticResult, comp: usize) -> Vec<Option<Vec<f64>>> {
+    let model = &state.model;
+    let normal = |a: &AreaGeom| shell_axes(&a.pts).map(|m| [m[(2, 0)], m[(2, 1)], m[(2, 2)]]);
+    let normals: Vec<Option<[f64; 3]>> = areas.iter().map(normal).collect();
+    let mut at_joint: HashMap<JointId, Vec<([f64; 3], f64)>> = HashMap::new();
+    for (a, n) in areas.iter().zip(&normals) {
+        let (Some(res), Some(n)) = (r.areas.get(&a.id), n) else { continue };
+        for (&j, f) in model.areas[a.id].joints.iter().zip(&res.forces) {
+            at_joint.entry(j).or_default().push((*n, f[comp]));
+        }
+    }
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    areas
+        .iter()
+        .zip(&normals)
+        .map(|(a, n)| {
+            let n = (*n)?;
+            r.areas.get(&a.id)?;
+            let values = model.areas[a.id].joints.iter().map(|j| {
+                let (sum, count) = at_joint.get(j).into_iter().flatten().filter(|(m, _)| dot(n, *m) > 0.99).fold((0.0, 0), |(s, c), (_, v)| (s + v, c + 1));
+                sum / count.max(1) as f64
+            });
+            Some(values.collect())
+        })
+        .collect()
+}
+
+/// Draws smooth contours of a shell resultant and returns the (min, max) range shown.
+fn draw_contours(painter: &egui::Painter, state: &State, areas: &[AreaGeom], r: &StaticResult, comp: usize) -> Option<(f64, f64)> {
+    let values = smoothed_values(state, areas, r, comp);
+    let (lo, hi) = values.iter().flatten().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    if !lo.is_finite() {
+        return None;
+    }
+    let t = |v: f64| if hi - lo > 1e-9 * hi.abs().max(lo.abs()).max(1e-30) { (v - lo) / (hi - lo) } else { 0.5 };
+    let n = match areas.len() {
+        0..=300 => 6,
+        301..=1500 => 3,
+        _ => 1,
+    };
+    let mut mesh = Mesh::default();
+    for (a, vals) in areas.iter().zip(&values) {
+        let Some(vals) = vals else { continue };
+        let s = &a.screen;
+        let (p, v) = if s.len() == 4 {
+            ([s[0], s[1], s[2], s[3]], [vals[0], vals[1], vals[2], vals[3]])
+        } else {
+            ([s[0], s[1], s[2], s[2]], [vals[0], vals[1], vals[2], vals[2]])
+        };
+        let base = mesh.vertices.len() as u32;
+        for i in 0..=n {
+            for j in 0..=n {
+                let (u, w) = (i as f32 / n as f32, j as f32 / n as f32);
+                let wts = [(1.0 - u) * (1.0 - w), u * (1.0 - w), u * w, (1.0 - u) * w];
+                let pos = (0..4).fold(Vec2::ZERO, |acc, k| acc + p[k].to_vec2() * wts[k]).to_pos2();
+                let val = (0..4).map(|k| v[k] * wts[k] as f64).sum::<f64>();
+                mesh.colored_vertex(pos, ramp(t(val)));
+            }
+        }
+        let k = |i: usize, j: usize| base + (i * (n + 1) + j) as u32;
+        for i in 0..n {
+            for j in 0..n {
+                mesh.add_triangle(k(i, j), k(i + 1, j), k(i + 1, j + 1));
+                mesh.add_triangle(k(i, j), k(i + 1, j + 1), k(i, j + 1));
+            }
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+    Some((lo, hi))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_legend(painter: &egui::Painter, state: &State, rect: Rect, comp: usize, lo: f64, hi: f64, pal: &Palette) {
+    let u = state.units();
+    let (q, unit) = resultant_unit(&u, comp);
+    let ticks = if hi - lo > 0.0 { 6 } else { 1 };
+    let span = u.to_display(q, hi) - u.to_display(q, lo);
+    let labels: Vec<_> = (0..ticks)
+        .map(|k| {
+            let f = if ticks > 1 { k as f64 / (ticks - 1) as f64 } else { 0.5 };
+            let text = legend_num(u.to_display(q, lo + (hi - lo) * f), span);
+            (f, painter.layout_no_wrap(text, FontId::proportional(11.0), pal.text))
+        })
+        .collect();
+    let title = painter.layout_no_wrap(format!("{} ({unit})", RESULTANT_LABELS[comp]), FontId::proportional(12.0), pal.text);
+    let label_w = labels.iter().map(|(_, g)| g.size().x).fold(0.0, f32::max);
+    let width = title.size().x.max(16.0 + 8.0 + label_w) + 20.0;
+    let panel = Rect::from_min_size(pos2(rect.right() - 12.0 - width, rect.top() + 34.0), vec2(width, 262.0));
+    painter.rect(panel, 4.0, pal.background.gamma_multiply(0.92), Stroke::new(1.0, pal.grid), StrokeKind::Inside);
+    painter.galley(panel.min + vec2(10.0, 8.0), title, pal.text);
+    let bar = Rect::from_min_size(panel.min + vec2(10.0, 36.0), vec2(16.0, 212.0));
+    let mut mesh = Mesh::default();
+    let steps = 48;
+    for k in 0..=steps {
+        let f = k as f64 / steps as f64;
+        let y = bar.bottom() - bar.height() * f as f32;
+        mesh.colored_vertex(pos2(bar.left(), y), ramp(f));
+        mesh.colored_vertex(pos2(bar.right(), y), ramp(f));
+        if k > 0 {
+            let i = 2 * k as u32;
+            mesh.add_triangle(i - 2, i - 1, i + 1);
+            mesh.add_triangle(i - 2, i + 1, i);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+    painter.rect_stroke(bar, 0.0, Stroke::new(1.0, pal.grid_text), StrokeKind::Outside);
+    for (f, galley) in labels {
+        let y = bar.bottom() - bar.height() * f as f32;
+        painter.line_segment([pos2(bar.right(), y), pos2(bar.right() + 4.0, y)], Stroke::new(1.0, pal.grid_text));
+        let size = galley.size();
+        painter.galley(pos2(bar.right() + 8.0, y - size.y / 2.0), galley, pal.text);
+    }
+}
+
 fn caption(state: &State) -> String {
     let mut s = state.view.label(&state.model.grid, &state.units());
     if let Some(res) = &state.results {
@@ -882,6 +1275,10 @@ fn caption(state: &State) -> String {
             ResultView::Mode(case, k) => {
                 let period = res.modal(case).and_then(|r| r.modes.get(k)).map(|md| md.period).unwrap_or(0.0);
                 format!(" — {} mode {} (T = {} s)", m.cases.name_of(case), k + 1, fmt_num(period))
+            }
+            ResultView::AreaForces(src, c) => {
+                let envelope = res.envelope(src).is_some_and(|(a, b)| !std::ptr::eq(a, b));
+                format!(" — {} contour: {}{}", RESULTANT_LABELS[c], m.source_name(src), if envelope { " (max)" } else { "" })
             }
         };
         s.push_str(&extra);
@@ -906,7 +1303,44 @@ fn draw_axes_triad(painter: &egui::Painter, rect: Rect, cam: &crate::camera::Cam
     }
 }
 
-fn tooltip_text(state: &State, joint: Option<JointId>, frame: Option<FrameId>) -> Option<String> {
+fn area_tooltip(state: &State, id: AreaId) -> String {
+    let m = &state.model;
+    let u = state.units();
+    let area = &m.areas[id];
+    let pts = m.area_points(id);
+    let joints: Vec<&str> = area.joints.iter().map(|&j| m.joints.name_of(j)).collect();
+    let mut s = format!(
+        "Area {}  section {}  A={} {}\nJoints {}",
+        area.name,
+        m.shell_sections.name_of(area.section),
+        fmt_num(u.to_display(Quantity::Area, polygon_area(&pts))),
+        Quantity::Area.label(&u),
+        joints.join(", ")
+    );
+    let src = match state.result_view {
+        ResultView::Deformed(s) | ResultView::Forces(s, _) | ResultView::Reactions(s) | ResultView::AreaForces(s, _) => Some(s),
+        _ => None,
+    };
+    if let (Some(res), Some(src)) = (&state.results, src) {
+        if let Some((max, min)) = res.envelope(src) {
+            let sides: &[(&str, &StaticResult)] = if std::ptr::eq(max, min) { &[("", max)] } else { &[(" max", max), (" min", min)] };
+            for (side, r) in sides {
+                let Some(ar) = r.areas.get(&id) else { continue };
+                let n = ar.forces.len().max(1) as f64;
+                s.push_str(&format!("\nResultants at centre{side}:"));
+                for c in 0..8 {
+                    let v = ar.forces.iter().map(|f| f[c]).sum::<f64>() / n;
+                    let v = if v.abs() < 1e-6 { 0.0 } else { v };
+                    let (q, unit) = resultant_unit(&u, c);
+                    s.push_str(&format!("{}{:<3} = {:>10} {:<8}", if c % 2 == 0 { "\n" } else { "  " }, RESULTANT_LABELS[c], fmt_num(u.to_display(q, v)), unit));
+                }
+            }
+        }
+    }
+    s
+}
+
+fn tooltip_text(state: &State, joint: Option<JointId>, frame: Option<FrameId>, area: Option<AreaId>) -> Option<String> {
     let m = &state.model;
     let u = state.units();
     let len = |v: f64| fmt_num(u.to_display(Quantity::Length, v));
@@ -927,7 +1361,7 @@ fn tooltip_text(state: &State, joint: Option<JointId>, frame: Option<FrameId>) -
         }
         return Some(s);
     }
-    let f = frame?;
+    let Some(f) = frame else { return area.map(|a| area_tooltip(state, a)) };
     let fr = &m.frames[f];
     let mut s = format!(
         "Frame {}  section {}  L={} {}",
