@@ -178,7 +178,12 @@ pub struct SectionCheck {
 /// Part of the moduli carried by the shear area, used to apply the reduced
 /// yield strength (1 − ρ)fy of 6.2.8(3) to that area only. Returns
 /// (part of W_y affected by V2, part of W_z affected by V3).
-fn shear_area_moduli(sec: &SteelSection, plastic: bool, w_y: f64, w_z: f64) -> (f64, f64) {
+pub(crate) fn shear_area_moduli(
+    sec: &SteelSection,
+    plastic: bool,
+    w_y: f64,
+    w_z: f64,
+) -> (f64, f64) {
     let rect = |n: f64, t: f64, h: f64, depth: f64| {
         if plastic {
             n * t * h * h / 4.0

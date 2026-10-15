@@ -1076,6 +1076,7 @@ mod tests {
             angle: 0.0,
             releases: Default::default(),
             offsets: Default::default(),
+            auto_select: None,
         });
     }
 

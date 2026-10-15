@@ -89,6 +89,7 @@ impl JointSummary {
 pub(crate) struct FrameSummary {
     pub n: usize,
     pub section: Shared<SectionId>,
+    pub auto_select: Shared<Option<SectionListId>>,
     pub angle: Shared<f64>,
     pub rel_i: [Shared<bool>; 6],
     pub rel_j: [Shared<bool>; 6],
@@ -105,6 +106,7 @@ impl FrameSummary {
         Self {
             n: frames.len(),
             section: Shared::of(frames, |f| f.1.section),
+            auto_select: Shared::of(frames, |f| f.1.auto_select),
             angle: Shared::of(frames, |f| f.1.angle),
             rel_i: std::array::from_fn(|k| Shared::of(frames, |f| f.1.releases.i[k])),
             rel_j: std::array::from_fn(|k| Shared::of(frames, |f| f.1.releases.j[k])),
@@ -152,6 +154,7 @@ pub(crate) enum Change {
     JointMass(usize, f64),
     JointDiaphragm(Option<DiaphragmId>),
     FrameSection(SectionId),
+    FrameAutoSelect(Option<SectionListId>),
     FrameAngle(f64),
     FrameRelease { end_j: bool, dof: usize, on: bool },
     FrameOffset { end_j: bool, value: f64 },
@@ -168,6 +171,7 @@ impl Change {
             Self::JointMass(..) => "Set joint mass",
             Self::JointDiaphragm(..) => "Set joint diaphragm",
             Self::FrameSection(..) => "Set frame section",
+            Self::FrameAutoSelect(..) => "Set auto-select list",
             Self::FrameAngle(..) => "Set frame angle",
             Self::FrameRelease { .. } => "Set frame release",
             Self::FrameOffset { .. } => "Set frame end offset",
@@ -208,6 +212,7 @@ impl Change {
                     let Some(f) = model.frames.get_mut(id) else { continue };
                     match *self {
                         Self::FrameSection(s) => f.section = s,
+                        Self::FrameAutoSelect(l) => f.auto_select = l,
                         Self::FrameAngle(a) => f.angle = a,
                         Self::FrameRelease { end_j, dof, on } => {
                             if end_j {
@@ -236,13 +241,13 @@ impl Change {
 // Field widgets
 // ---------------------------------------------------------------------------
 
-fn varies_text() -> RichText {
+pub(crate) fn varies_text() -> RichText {
     RichText::new("varies").italics().weak()
 }
 
 /// Numeric text field. Shows the shared value or an empty field with a "varies"
 /// hint; returns the new SI value when an edit is committed (Enter or focus loss).
-fn num_field(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, label: Option<Id>, v: Shared<f64>, q: Quantity, units: &UnitSystem) -> Option<f64> {
+pub(crate) fn num_field(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, label: Option<Id>, v: Shared<f64>, q: Quantity, units: &UnitSystem) -> Option<f64> {
     let id = ui.make_persistent_id(salt);
     let shown = match v {
         Shared::One(x) => fmt_num(units.to_display(q, x)),
@@ -275,7 +280,7 @@ fn num_field(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, label: O
 }
 
 /// Checkbox that shows an indeterminate state for mixed values.
-fn tri_check(ui: &mut Ui, v: Shared<bool>, text: &str) -> Option<bool> {
+pub(crate) fn tri_check(ui: &mut Ui, v: Shared<bool>, text: &str) -> Option<bool> {
     let mixed = v == Shared::Varies;
     let mut on = matches!(v, Shared::One(true));
     let r = ui.add(Checkbox::new(&mut on, text).indeterminate(mixed));
@@ -379,6 +384,10 @@ pub(crate) fn properties(ui: &mut Ui, state: &mut State) {
                 c.apply(m, &sel);
             }
         });
+    }
+    // Design overwrites of the selected frames (design settings, not model edits).
+    if !sel.frames.is_empty() {
+        crate::design_ui::props::design_group(ui, state, &sel.frames);
     }
 }
 
@@ -567,6 +576,11 @@ fn frame_group(
             ui.label("Section");
             if let Some(Some(id)) = combo(ui, "props_fsection", s.section.map(Some), &model.sections, None) {
                 changes.push(Change::FrameSection(id));
+            }
+            ui.end_row();
+            ui.label("Auto-select");
+            if let Some(l) = combo(ui, "props_fautoselect", s.auto_select, &model.section_lists, Some("None")) {
+                changes.push(Change::FrameAutoSelect(l));
             }
             ui.end_row();
             let l = ui.label("Angle (deg)");
