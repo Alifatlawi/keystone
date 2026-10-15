@@ -183,6 +183,19 @@ fn ui_gpu_screenshots() {
         s.display.frame_labels = true;
     }
     shot(&mut h, "extruded_selection");
+    // Hover a roof beam: tinted on the GPU, tooltip from the CPU picking scene.
+    let beam = {
+        let m = &h.state().state().model;
+        m.frames.ids().find(|&f| m.frame_endpoints(f).0[2] == 10.5 && m.frame_endpoints(f).1[2] == 10.5).unwrap()
+    };
+    let pos = midpoint_on_screen(&h, beam);
+    h.hover_at(pos);
+    for _ in 0..8 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    shot(&mut h, "extruded_hover");
+    h.remove_cursor();
     {
         let s = h.state_mut().state_mut();
         s.selection.clear();
@@ -366,8 +379,10 @@ fn gpu_scene_timings() {
         }
         let per_frame = t.elapsed().as_secs_f64() * 1e3 / n as f64;
         println!(
-            "{name}: {joints} joints, {frames} frames, {areas} areas; mesh build {:.1} ms, upload {:.1} ms; {per_frame:.1} ms per orbit step (whole UI, debug build)",
-            stats.last_build_ms, stats.last_upload_ms
+            "{name}: {joints} joints, {frames} frames, {areas} areas; mesh build {:.1} ms, upload {:.1} ms; {per_frame:.1} ms per orbit step (CPU side of the whole UI, {} build)",
+            stats.last_build_ms,
+            stats.last_upload_ms,
+            if cfg!(debug_assertions) { "debug" } else { "release" }
         );
         shot(&mut h, &format!("extruded_timing_{frames}"));
     }

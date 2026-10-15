@@ -94,7 +94,7 @@ fn object_color(base: vec3<f32>, fade: f32, selected: bool, hovered: bool) -> ve
         c = mix(c, g.selected.rgb, 0.7);
     }
     if hovered {
-        c = min(c * 1.3 + vec3<f32>(0.06), vec3<f32>(1.0));
+        c = mix(c, vec3<f32>(1.0), 0.4);
     }
     return c;
 }

@@ -207,12 +207,24 @@ fn globals(p: &ViewParams<'_>, caps: &GfxCaps, n_frames: u32) -> Globals {
     }
 }
 
+/// Polls a future that native wgpu resolves immediately; `None` if it is still pending.
+fn resolve_now<T>(fut: impl std::future::Future<Output = T>) -> Option<T> {
+    let mut fut = std::pin::pin!(fut);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match fut.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(v) => Some(v),
+        std::task::Poll::Pending => None,
+    }
+}
+
 impl Gfx {
     /// Sets up the pipelines on egui's device; `None` when the device is unsuitable.
     pub fn try_new(rs: &egui_wgpu::RenderState) -> Option<Self> {
         let caps = GfxCaps::probe(&rs.adapter)?;
         let device = rs.device.clone();
         let queue = rs.queue.clone();
+        // Catch validation errors instead of letting the default handler panic.
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let pipelines = Pipelines::new(&device, &caps);
         use wgpu::util::DeviceExt;
         let ramp_tex = device.create_texture_with_data(
@@ -237,6 +249,10 @@ impl Gfx {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        if let Some(err) = resolve_now(scope.pop()).flatten() {
+            eprintln!("Keystone: hardware 3D view disabled: {err}");
+            return None;
+        }
         Some(Self {
             device,
             queue,
