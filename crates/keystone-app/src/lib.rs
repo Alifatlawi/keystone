@@ -7,6 +7,7 @@ mod edit_dialogs;
 mod issues_view;
 pub mod layout;
 mod panels;
+mod properties;
 pub mod render;
 pub mod state;
 mod tables_view;
