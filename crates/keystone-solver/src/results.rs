@@ -202,7 +202,11 @@ pub struct ComboResult {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct AnalysisStats {
     pub joints: usize,
+    /// Frame objects of the model.
     pub frames: usize,
+    /// Analysis elements the frame objects were split into (equal to `frames`
+    /// unless frames are connected part way along).
+    pub frame_elements: usize,
     pub areas: usize,
     pub equations: usize,
     pub profile: usize,

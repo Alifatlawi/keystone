@@ -30,6 +30,7 @@ pub enum Cmd {
     Replicate,
     Mirror,
     DivideFrames,
+    JoinFrames,
     MergeJoints,
     Extrude,
     RemoveUnusedJoints,
@@ -338,6 +339,24 @@ fn restrain(app: &mut KeystoneApp, r: [bool; 6], what: &str) {
     });
 }
 
+/// Joins chains of collinear frames (the selected frames, or every frame when
+/// none is selected) back into single members, as one undoable edit.
+fn join_frames(app: &mut KeystoneApp, _: &Context) {
+    let frames = if app.state.selection.frames.is_empty() {
+        app.state.model.frames.ids().collect()
+    } else {
+        app.state.selection.frames.clone()
+    };
+    let removed = keystone_core::edit_ops::join_collinear_frames(&mut app.state.model.clone(), &frames);
+    if removed == 0 {
+        app.state.status = "Join frames: no consecutive collinear frames to join".into();
+        return;
+    }
+    app.state.edit(&format!("Joined frames ({removed} frame(s) merged into their neighbours)"), |m| {
+        keystone_core::edit_ops::join_collinear_frames(m, &frames);
+    });
+}
+
 fn zoom(app: &mut KeystoneApp, factor: f64) {
     let r = app.state.viewport_rect;
     if r.is_positive() {
@@ -373,6 +392,7 @@ pub static COMMANDS: &[Command] = &[
     c(Replicate, "Replicate…", "Copy the selection along a line, around an axis or through a mirror plane").short("Replicate objects").icon(Icon::Replicate).when(has_selection).run(|a, _| a.edit.open_replicate(0)),
     c(Mirror, "Mirror…", "Mirror a copy of the selection through a plane").short("Mirror objects").icon(Icon::Mirror).when(has_selection).run(|a, _| a.edit.open_replicate(2)),
     c(DivideFrames, "Divide frames…", "Split the selected frames into equal parts or where they cross").short("Divide frames into parts").icon(Icon::Divide).when(has_frames_selected).run(|a, _| a.edit.open_divide()),
+    c(JoinFrames, "Join frames", "Join consecutive collinear frames with the same section back into one member (the selected frames, or all frames when nothing is selected)").run(join_frames),
     c(MergeJoints, "Merge joints…", "Merge joints that are closer than a tolerance").run(|a, _| a.edit.open_merge(&a.state)),
     c(Extrude, "Extrude…", "Sweep selected joints into frames or selected frames into areas").short("Extrude objects").icon(Icon::Extrude).when(has_selection).run(|a, _| a.edit.open_extrude()),
     c(RemoveUnusedJoints, "Remove unused joints", "Delete joints that no frame or area uses and that carry nothing").run(|a, _| a.state.edit("Removed unused joints", |m| m.delete_orphan_joints())),
