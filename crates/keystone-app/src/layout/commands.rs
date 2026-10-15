@@ -460,8 +460,13 @@ pub static COMMANDS: &[Command] = &[
     planned(InsertionPoint, "Insertion point…"),
     // ---- Analyze ----
     c(AnalysisOptions, "Analysis options…", "Degrees of freedom, P-Delta and solver settings").run(|a, _| a.dialogs.options.open()),
-    c(Run, "Run analysis", "Run the analysis").short("Run").key(Modifiers::NONE, Key::F5).icon(Icon::Run).when(idle).run(|a, ctx| a.state.run_analysis(ctx)),
-    c(CheckModel, "Check model", "Look for problems before running").run(|a, _| a.check_model()),
+    c(Run, "Run analysis", "Run the analysis").short("Run").key(Modifiers::NONE, Key::F5).icon(Icon::Run).when(idle).run(|a, ctx| {
+        a.state.run_analysis(ctx);
+        if a.state.job.is_some() {
+            crate::issues_view::status_summary(&mut a.state);
+        }
+    }),
+    c(CheckModel, "Check model…", "List problems in the model (duplicates, unconnected objects, supports, mesh quality) and select them").run(|_, ctx| crate::issues_view::open(ctx)),
     c(Messages, "Show messages", "Show the messages of the last analysis or check").when(|s| !s.messages.is_empty()).run(|a, _| a.state.show_messages = true),
     planned(Buckling, "Buckling analysis"),
     // ---- Display ----

@@ -163,16 +163,6 @@ impl KeystoneApp {
         }
     }
 
-    pub(crate) fn check_model(&mut self) {
-        let issues = self.state.model.validate();
-        self.state.messages = if issues.is_empty() {
-            vec!["No problems found.".into()]
-        } else {
-            issues.iter().map(|i| format!("{:?}: {}", i.severity, i.message)).collect()
-        };
-        self.state.show_messages = true;
-    }
-
     pub(crate) fn model_statistics(&mut self) {
         let m = &self.state.model;
         let loads = m.joint_loads.len() + m.frame_loads.len() + m.area_loads.len();
@@ -381,6 +371,7 @@ impl eframe::App for KeystoneApp {
         self.tables.show(&ctx, &mut self.state);
         self.info.show(&ctx, &mut self.state);
         info_popup::context_menu(&ctx, self);
+        crate::issues_view::show(&ctx, &mut self.state);
         self.confirm_window(&ctx);
 
         if let Some(gfx) = &mut self.gfx {
