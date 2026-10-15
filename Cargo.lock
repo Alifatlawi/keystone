@@ -1941,9 +1941,11 @@ dependencies = [
 name = "keystone-app"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "eframe",
  "egui_extras",
  "egui_kittest",
+ "glam 0.30.10",
  "keystone-core",
  "keystone-io",
  "keystone-solver",

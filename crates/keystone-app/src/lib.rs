@@ -4,6 +4,7 @@ pub mod app;
 mod camera;
 mod dialogs;
 mod panels;
+pub mod render;
 pub mod state;
 mod tables_view;
 mod util;

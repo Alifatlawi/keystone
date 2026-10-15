@@ -258,6 +258,169 @@ impl SectionShape {
     }
 }
 
+/// Cross-section outline for drawing, in local (2, 3) coordinates: each point
+/// is `[y, z]` with y along local axis 2 (depth) and z along local axis 3
+/// (width), measured from the centroid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SectionProfile {
+    /// First loop is the outer boundary (counter-clockwise in the y-z plane,
+    /// i.e. seen looking back along local axis 1); further loops are holes
+    /// (clockwise).
+    pub loops: Vec<Vec<[f64; 2]>>,
+    /// True when the loops approximate a curve (shade with smooth normals).
+    pub smooth: bool,
+}
+
+impl SectionProfile {
+    /// Signed area of one loop (shoelace; positive when counter-clockwise).
+    pub fn loop_area(points: &[[f64; 2]]) -> f64 {
+        let n = points.len();
+        (0..n)
+            .map(|i| {
+                let (a, b) = (points[i], points[(i + 1) % n]);
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum::<f64>()
+            / 2.0
+    }
+
+    /// Net area (holes subtract, given their clockwise orientation).
+    pub fn area(&self) -> f64 {
+        self.loops.iter().map(|l| Self::loop_area(l)).sum()
+    }
+
+    /// Area centroid `[y, z]` of the net region.
+    pub fn centroid(&self) -> [f64; 2] {
+        let (mut a, mut cy, mut cz) = (0.0, 0.0, 0.0);
+        for l in &self.loops {
+            let n = l.len();
+            for i in 0..n {
+                let (p, q) = (l[i], l[(i + 1) % n]);
+                let c = p[0] * q[1] - q[0] * p[1];
+                a += c / 2.0;
+                cy += (p[0] + q[0]) * c / 6.0;
+                cz += (p[1] + q[1]) * c / 6.0;
+            }
+        }
+        if a == 0.0 { [0.0, 0.0] } else { [cy / a, cz / a] }
+    }
+
+    /// Bounds `([y_min, z_min], [y_max, z_max])` of all loops.
+    pub fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        for p in self.loops.iter().flatten() {
+            for k in 0..2 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        if lo[0].is_finite() { (lo, hi) } else { ([0.0; 2], [0.0; 2]) }
+    }
+}
+
+/// Default number of segments used for round sections.
+pub const PROFILE_SEGMENTS: usize = 24;
+
+/// Orients a loop: counter-clockwise when `ccw`, clockwise otherwise.
+fn oriented(mut points: Vec<[f64; 2]>, ccw: bool) -> Vec<[f64; 2]> {
+    if (SectionProfile::loop_area(&points) > 0.0) != ccw {
+        points.reverse();
+    }
+    points
+}
+
+fn circle_loop(radius: f64, segments: usize) -> Vec<[f64; 2]> {
+    (0..segments)
+        .map(|i| {
+            let (s, c) = (2.0 * PI * i as f64 / segments as f64).sin_cos();
+            [radius * c, radius * s]
+        })
+        .collect()
+}
+
+fn rect_loop(y0: f64, y1: f64, z0: f64, z1: f64) -> Vec<[f64; 2]> {
+    vec![[y0, z0], [y1, z0], [y1, z1], [y0, z1]]
+}
+
+impl SectionShape {
+    /// Drawing outline with round shapes split into [`PROFILE_SEGMENTS`] segments.
+    pub fn profile(&self) -> SectionProfile {
+        self.profile_with_segments(PROFILE_SEGMENTS)
+    }
+
+    /// Drawing outline centred on the centroid. Plates are laid out exactly as
+    /// for the section properties; general sections are drawn as the rectangle
+    /// with the same area and I33.
+    pub fn profile_with_segments(&self, segments: usize) -> SectionProfile {
+        let n = segments.max(3);
+        let (loops, smooth) = match *self {
+            Self::Circle { diameter } => (vec![circle_loop(diameter / 2.0, n)], true),
+            Self::Pipe { diameter, thickness } => {
+                let ro = diameter / 2.0;
+                (vec![circle_loop(ro, n), oriented(circle_loop(ro - thickness, n), false)], true)
+            }
+            Self::General(p) => {
+                let (d, b) = if p.area > 0.0 && p.i33 > 0.0 {
+                    let d = (12.0 * p.i33 / p.area).sqrt();
+                    (d, p.area / d)
+                } else if p.area > 0.0 {
+                    (p.area.sqrt(), p.area.sqrt())
+                } else {
+                    (0.1, 0.1)
+                };
+                (vec![rect_loop(-d / 2.0, d / 2.0, -b / 2.0, b / 2.0)], false)
+            }
+            Self::Rectangle { depth: d, width: b } => (vec![rect_loop(0.0, d, 0.0, b)], false),
+            Self::Tube { depth: d, width: b, flange_thickness: tf, web_thickness: tw } => {
+                (vec![rect_loop(0.0, d, 0.0, b), oriented(rect_loop(tf, d - tf, tw, b - tw), false)], false)
+            }
+            Self::ISection { depth: d, flange_width: b, flange_thickness: tf, web_thickness: tw } => {
+                let (z0, z1) = ((b - tw) / 2.0, (b + tw) / 2.0);
+                let outline = vec![
+                    [0.0, 0.0],
+                    [tf, 0.0],
+                    [tf, z0],
+                    [d - tf, z0],
+                    [d - tf, 0.0],
+                    [d, 0.0],
+                    [d, b],
+                    [d - tf, b],
+                    [d - tf, z1],
+                    [tf, z1],
+                    [tf, b],
+                    [0.0, b],
+                ];
+                (vec![outline], false)
+            }
+            Self::Channel { depth: d, flange_width: b, flange_thickness: tf, web_thickness: tw } => {
+                let outline = vec![[0.0, 0.0], [d, 0.0], [d, b], [d - tf, b], [d - tf, tw], [tf, tw], [tf, b], [0.0, b]];
+                (vec![outline], false)
+            }
+            Self::Tee { depth: d, flange_width: b, flange_thickness: tf, web_thickness: tw } => {
+                let (z0, z1) = ((b - tw) / 2.0, (b + tw) / 2.0);
+                let outline =
+                    vec![[0.0, z0], [d - tf, z0], [d - tf, 0.0], [d, 0.0], [d, b], [d - tf, b], [d - tf, z1], [0.0, z1]];
+                (vec![outline], false)
+            }
+            Self::Angle { depth: d, width: b, flange_thickness: tf, web_thickness: tw } => {
+                let outline = vec![[0.0, 0.0], [d, 0.0], [d, tw], [tf, tw], [tf, b], [0.0, b]];
+                (vec![outline], false)
+            }
+        };
+        let mut profile = SectionProfile { loops, smooth };
+        if let Some(outer) = profile.loops.first_mut() {
+            *outer = oriented(std::mem::take(outer), true);
+        }
+        let c = profile.centroid();
+        for p in profile.loops.iter_mut().flatten() {
+            p[0] -= c[0];
+            p[1] -= c[1];
+        }
+        profile
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Rect {
     y0: f64,
@@ -418,6 +581,89 @@ mod tests {
         assert!(close(p.i33, i33, 1e-12));
         assert!(close(p.i22, i22, 1e-12));
         assert!(close(p.z33, z33, 1e-9));
+    }
+
+    fn profile_shapes() -> Vec<SectionShape> {
+        vec![
+            SectionShape::Rectangle { depth: 0.5, width: 0.3 },
+            SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.01, web_thickness: 0.008 },
+            SectionShape::ISection { depth: 0.3, flange_width: 0.15, flange_thickness: 0.0107, web_thickness: 0.0071 },
+            SectionShape::Channel { depth: 0.2, flange_width: 0.075, flange_thickness: 0.0115, web_thickness: 0.0085 },
+            SectionShape::Tee { depth: 0.15, flange_width: 0.15, flange_thickness: 0.014, web_thickness: 0.01 },
+            SectionShape::Angle { depth: 0.1, width: 0.075, flange_thickness: 0.008, web_thickness: 0.01 },
+            SectionShape::Circle { diameter: 0.4 },
+            SectionShape::Pipe { diameter: 0.2191, thickness: 0.0082 },
+        ]
+    }
+
+    #[test]
+    fn profile_area_and_centroid_match_properties() {
+        for shape in profile_shapes() {
+            let prof = shape.profile();
+            let (d, b) = shape.outline();
+            let size = d.max(b);
+            assert!(SectionProfile::loop_area(&prof.loops[0]) > 0.0, "{shape:?}: outer loop not CCW");
+            for hole in &prof.loops[1..] {
+                assert!(SectionProfile::loop_area(hole) < 0.0, "{shape:?}: hole not CW");
+            }
+            let area = prof.area();
+            let n = PROFILE_SEGMENTS as f64;
+            let polygon_factor = n / 2.0 * (2.0 * PI / n).sin();
+            match shape {
+                SectionShape::Circle { diameter } => {
+                    let poly = polygon_factor * (diameter / 2.0).powi(2);
+                    assert!(close(area, poly, 1e-12), "{shape:?}: {area} vs {poly}");
+                    assert!(close(area, shape.properties().area, 0.02));
+                    assert!(prof.smooth);
+                }
+                SectionShape::Pipe { diameter, thickness } => {
+                    let poly = polygon_factor * ((diameter / 2.0).powi(2) - (diameter / 2.0 - thickness).powi(2));
+                    assert!(close(area, poly, 1e-12), "{shape:?}: {area} vs {poly}");
+                    assert!(prof.smooth);
+                }
+                _ => {
+                    assert!(close(area, shape.properties().area, 1e-9), "{shape:?}: {area}");
+                    assert!(!prof.smooth);
+                }
+            }
+            let c = prof.centroid();
+            assert!(c[0].abs() <= 1e-9 * size && c[1].abs() <= 1e-9 * size, "{shape:?}: centroid {c:?}");
+            let (lo, hi) = prof.bounds();
+            assert!(close(hi[0] - lo[0], d, 1e-9) && close(hi[1] - lo[1], b, 1e-9), "{shape:?}: bounds");
+        }
+    }
+
+    #[test]
+    fn profile_second_moments_match_properties() {
+        // Polygon second moments about the centroid confirm the plate layout and
+        // orientation (y along local 2, z along local 3).
+        for shape in profile_shapes().into_iter().take(6) {
+            let prof = shape.profile();
+            let (mut iyy, mut izz) = (0.0, 0.0);
+            for l in &prof.loops {
+                for i in 0..l.len() {
+                    let (p, q) = (l[i], l[(i + 1) % l.len()]);
+                    let c = p[0] * q[1] - q[0] * p[1];
+                    iyy += (p[0] * p[0] + p[0] * q[0] + q[0] * q[0]) * c / 12.0;
+                    izz += (p[1] * p[1] + p[1] * q[1] + q[1] * q[1]) * c / 12.0;
+                }
+            }
+            let props = shape.properties();
+            // ∫y² dA is bending about axis 3 (I33); ∫z² dA about axis 2 (I22).
+            assert!(close(iyy, props.i33, 1e-9), "{shape:?}: {iyy} vs {}", props.i33);
+            assert!(close(izz, props.i22, 1e-9), "{shape:?}: {izz} vs {}", props.i22);
+        }
+    }
+
+    #[test]
+    fn general_profile_is_equivalent_rectangle() {
+        let props = SectionShape::Rectangle { depth: 0.6, width: 0.25 }.properties();
+        let prof = SectionShape::General(props).profile();
+        assert!(!prof.smooth);
+        let (lo, hi) = prof.bounds();
+        assert!(close(hi[0] - lo[0], 0.6, 1e-12));
+        assert!(close(hi[1] - lo[1], 0.25, 1e-12));
+        assert!(close(prof.area(), props.area, 1e-12));
     }
 
     #[test]
