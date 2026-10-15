@@ -18,7 +18,7 @@ pub use ids::*;
 pub use loads::*;
 pub use material::{GRAVITY, Material, MaterialKind};
 pub use model::*;
-pub use section::{FrameSection, PropertyModifiers, SectionProperties, SectionShape};
+pub use section::{FrameSection, PropertyModifiers, SectionProfile, SectionProperties, SectionShape};
 pub use shell::{Area, AreaLoad, AreaLoadKind, Diaphragm, ShellKind, ShellSection};
 pub use spectrum::{SoilClass, SpectrumFunction, SpectrumKind};
 pub use units::{Quantity, UnitSystem};
