@@ -43,7 +43,7 @@ impl Dialogs {
         self.time_history_plot.show(ctx, state);
         messages_window(ctx, state);
         if self.about {
-            egui::Window::new("About Keystone").open(&mut self.about).collapsible(false).resizable(false).show(ctx, |ui| {
+            crate::util::dialog(ctx, "About Keystone").open(&mut self.about).collapsible(false).resizable(false).show(ctx, |ui| {
                 ui.heading("Keystone");
                 ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
                 ui.label("Structural analysis for frames and shells: linear static, P-Delta, modal and response spectrum analysis.");
@@ -59,7 +59,7 @@ fn messages_window(ctx: &Context, state: &mut State) {
         return;
     }
     let mut open = true;
-    egui::Window::new("Analysis messages").open(&mut open).default_width(520.0).show(ctx, |ui| {
+    crate::util::dialog(ctx, "Analysis messages").open(&mut open).default_width(520.0).show(ctx, |ui| {
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
             for m in &state.messages {
                 let text = if m.starts_with("Warning") || m.starts_with("Analysis failed") {
@@ -123,7 +123,7 @@ impl NewModelDialog {
         let _ = state;
         let mut created = None;
         let mut open = true;
-        egui::Window::new("New model").open(&mut open).collapsible(false).default_width(380.0).show(ctx, |ui| {
+        crate::util::dialog(ctx, "New model").open(&mut open).collapsible(false).default_width(380.0).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Units");
                 egui::ComboBox::from_id_salt("new_units").selected_text(self.units.to_string()).show_ui(ui, |ui| {
@@ -243,7 +243,7 @@ impl GridDialog {
             self.error = None;
         }
         let mut open = true;
-        egui::Window::new("Grid").open(&mut open).default_width(460.0).show(ctx, |ui| {
+        crate::util::dialog(ctx, "Grid").open(&mut open).default_width(460.0).show(ctx, |ui| {
             ui.label(format!("Grid line ordinates in {}, separated by commas.", u.length.label()));
             egui::Grid::new("grid_edit").num_columns(2).show(ui, |ui| {
                 for (k, n) in ["X", "Y", "Z"].iter().enumerate() {
@@ -293,7 +293,7 @@ impl MaterialsDialog {
         }
         let u = state.units();
         let mut open = true;
-        egui::Window::new("Materials").open(&mut open).default_size([560.0, 380.0]).show(ctx, |ui| {
+        crate::util::dialog(ctx, "Materials").open(&mut open).default_size([560.0, 380.0]).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(160.0);
@@ -502,7 +502,7 @@ impl SectionsDialog {
         }
         let u = state.units();
         let mut open = true;
-        egui::Window::new("Frame sections").open(&mut open).default_size([640.0, 460.0]).show(ctx, |ui| {
+        crate::util::dialog(ctx, "Frame sections").open(&mut open).default_size([640.0, 460.0]).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(160.0);
@@ -648,7 +648,7 @@ impl SectionsDialog {
         self.show_import(ctx, state);
     }
 
-    fn start_import(&mut self, state: &mut State) {
+    pub fn start_import(&mut self, state: &mut State) {
         let Some(material) = state.model.materials.first_id() else {
             state.status = "Define a material first".into();
             return;
@@ -686,7 +686,7 @@ impl SectionsDialog {
         let mut open = true;
         let mut do_import = false;
         let mut changed = false;
-        egui::Window::new("Import sections from CSV").open(&mut open).default_width(420.0).show(ctx, |ui| {
+        crate::util::dialog(ctx, "Import sections from CSV").open(&mut open).default_width(420.0).show(ctx, |ui| {
             ui.label(format!("File: {}", imp.file_name));
             egui::Grid::new("sec_import_opts").num_columns(2).show(ui, |ui| {
                 ui.label("Column preset");
@@ -801,7 +801,7 @@ impl ShellSectionsDialog {
         }
         let u = state.units();
         let mut open = true;
-        egui::Window::new("Shell sections").open(&mut open).default_size([560.0, 340.0]).show(ctx, |ui| {
+        crate::util::dialog(ctx, "Shell sections").open(&mut open).default_size([560.0, 340.0]).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(160.0);
@@ -947,7 +947,7 @@ impl DiaphragmsDialog {
             self.loaded = true;
         }
         let mut open = true;
-        egui::Window::new("Diaphragms").open(&mut open).default_width(360.0).show(ctx, |ui| {
+        crate::util::dialog(ctx, "Diaphragms").open(&mut open).default_width(360.0).show(ctx, |ui| {
             ui.label(RichText::new("Rigid in-plane (XY) constraints. Assign joints in the inspector.").weak());
             let mut remove = None;
             egui::Grid::new("diaphragms").num_columns(3).striped(true).show(ui, |ui| {
@@ -1025,7 +1025,7 @@ impl PatternsDialog {
             self.loaded = true;
         }
         let mut open = true;
-        egui::Window::new("Load patterns").open(&mut open).default_width(480.0).show(ctx, |ui| {
+        crate::util::dialog(ctx, "Load patterns").open(&mut open).default_width(480.0).show(ctx, |ui| {
             let mut remove = None;
             egui::Grid::new("patterns").num_columns(4).striped(true).show(ui, |ui| {
                 ui.strong("Name");
@@ -1109,7 +1109,7 @@ impl CasesDialog {
             self.draft = self.selected.map(|id| state.model.cases[id].clone());
         }
         let mut open = true;
-        egui::Window::new("Load cases").open(&mut open).default_size([560.0, 360.0]).show(ctx, |ui| {
+        crate::util::dialog(ctx, "Load cases").open(&mut open).default_size([560.0, 360.0]).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(160.0);
@@ -1547,7 +1547,7 @@ impl CombosDialog {
             self.draft = self.selected.map(|id| state.model.combos[id].clone());
         }
         let mut open = true;
-        egui::Window::new("Load combinations").open(&mut open).default_size([600.0, 380.0]).show(ctx, |ui| {
+        crate::util::dialog(ctx, "Load combinations").open(&mut open).default_size([600.0, 380.0]).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(170.0);
@@ -1676,7 +1676,7 @@ impl OptionsDialog {
         let d = self.draft.get_or_insert_with(|| state.model.options.clone());
         let mut open = true;
         let mut apply = false;
-        egui::Window::new("Analysis options").open(&mut open).default_width(460.0).show(ctx, |ui| {
+        crate::util::dialog(ctx, "Analysis options").open(&mut open).default_width(460.0).show(ctx, |ui| {
             ui.label(RichText::new("Active degrees of freedom").strong());
             ui.horizontal(|ui| {
                 for (label, preset) in [
@@ -1837,7 +1837,7 @@ impl SpectraDialog {
             self.select(state, first);
         }
         let mut open = true;
-        egui::Window::new("Response spectrum functions").open(&mut open).default_size([640.0, 440.0]).show(ctx, |ui| {
+        crate::util::dialog(ctx, "Response spectrum functions").open(&mut open).default_size([640.0, 440.0]).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(160.0);
@@ -2188,7 +2188,7 @@ impl TimeFunctionsDialog {
             self.select(state, first);
         }
         let mut open = true;
-        egui::Window::new("Time functions").open(&mut open).default_size([680.0, 500.0]).show(ctx, |ui| {
+        crate::util::dialog(ctx, "Time functions").open(&mut open).default_size([680.0, 500.0]).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(160.0);
@@ -2426,7 +2426,7 @@ impl TimeHistoryPlot {
             return;
         }
         let mut open = true;
-        egui::Window::new("Time history plot").open(&mut open).default_width(600.0).show(ctx, |ui| {
+        crate::util::dialog(ctx, "Time history plot").open(&mut open).default_width(600.0).show(ctx, |ui| {
             let Some(res) = state.results.clone() else {
                 ui.label("Run the analysis to see time history results.");
                 return;

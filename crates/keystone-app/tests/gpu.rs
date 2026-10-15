@@ -125,7 +125,11 @@ fn non_background(img: &image::RgbaImage, rect: egui::Rect) -> usize {
 fn ui_gpu_smoke() {
     let mut h = harness();
     assert!(h.state().gpu_available(), "the wgpu harness should provide a hardware view");
+    // Pixel counts below are for one window filling the central area.
+    h.get_by_label("One window").click();
     set_model(&mut h, building(), DisplayMode::Extruded);
+    // The default background is black; use a colour so that a missing (black) image shows.
+    h.state_mut().state_mut().background = egui::Color32::from_rgb(16, 20, 26);
     let img = shot(&mut h, "extruded_building_3d");
     let rect = h.state().state().viewport_rect;
     let bg = img.get_pixel(rect.min.x as u32 + 3, rect.max.y as u32 - 3).0;
@@ -142,12 +146,21 @@ fn ui_gpu_smoke() {
     let stats = h.state().gfx_stats().unwrap();
     assert!(stats.scene_builds >= 1 && stats.frames_rendered >= 1);
 
-    // Nothing changes between frames: the view is not re-rendered.
-    let before = h.state().gfx_stats().unwrap();
+    // Nothing changes between frames: the views are not re-rendered (in every window).
+    for (layout, windows) in [("One window", 1), ("Four windows", 4)] {
+        h.get_by_label(layout).click();
+        h.run_steps(4);
+        assert_eq!(h.state().windows().len(), windows);
+        assert_eq!(h.state().gpu_window_count(), windows, "{layout}: GPU targets of closed windows must be freed");
+        let before = h.state().gfx_stats().unwrap();
+        h.run_steps(3);
+        let after = h.state().gfx_stats().unwrap();
+        assert_eq!(after.frames_rendered, before.frames_rendered, "{layout}: unchanged frames were re-rendered");
+        assert!(after.frames_skipped >= before.frames_skipped + 3 * windows as u64);
+    }
+    h.get_by_label("One window").click();
     h.run_steps(3);
-    let after = h.state().gfx_stats().unwrap();
-    assert_eq!(after.frames_rendered, before.frames_rendered, "unchanged frames were re-rendered");
-    assert!(after.frames_skipped > before.frames_skipped);
+    assert_eq!(h.state().gpu_window_count(), 1, "closed windows keep GPU targets");
 
     // Wireframe mode draws no solid pixels.
     h.state_mut().state_mut().display_mode = DisplayMode::Wireframe;
@@ -282,6 +295,9 @@ fn midpoint_on_screen(h: &Harness<'_, KeystoneApp>, f: FrameId) -> egui::Pos2 {
 #[ignore = "renders with wgpu; run explicitly with --ignored"]
 fn ui_gpu_click_picking() {
     let mut h = harness();
+    // One large model window, so that no joint lies within the pick radius of the beams.
+    h.get_by_label("One window").click();
+    h.run_steps(2);
     for mode in [DisplayMode::Wireframe, DisplayMode::Extruded] {
         set_model(&mut h, building(), mode);
         // A roof beam along X on the front face (y = 0), in front of everything.

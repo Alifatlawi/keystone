@@ -177,6 +177,11 @@ impl GpuScene {
         true
     }
 
+    /// Key of the result data currently uploaded.
+    pub fn results_key(&self) -> Option<u64> {
+        self.results_key
+    }
+
     /// Uploads deflections / contour values if the result key changed. Returns true when it did.
     pub fn update_results(&mut self, queue: &wgpu::Queue, results: &SceneResults<'_>) -> bool {
         if self.results_key == Some(results.key) {

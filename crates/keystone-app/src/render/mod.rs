@@ -287,6 +287,12 @@ impl Gfx {
             return None;
         }
         self.ensure_scene(p.model, p.model_rev, p.frame.origin);
+        // Buffer writes land before the next submit: windows already encoded this
+        // frame must be submitted before another window's results overwrite theirs.
+        let new_results = matches!((&p.results, &self.scene), (Some(r), Some(s)) if s.results_key() != Some(r.key));
+        if new_results {
+            self.end_frame();
+        }
         let scene = self.scene.as_mut()?;
         let selection_changed = scene.update_selection(&self.queue, p.selection);
         let results_changed = p.results.as_ref().is_some_and(|r| scene.update_results(&self.queue, r));
@@ -406,6 +412,20 @@ impl Gfx {
         }
         self.stats.frames_rendered += 1;
         Some(targets.texture_id)
+    }
+
+    /// Releases the offscreen targets of a closed model window.
+    pub fn free_window(&mut self, key: u32) {
+        if let Some(win) = self.windows.remove(&key) {
+            if let Some(t) = win.targets {
+                self.renderer.write().free_texture(&t.texture_id);
+            }
+        }
+    }
+
+    /// Number of model windows holding GPU resources.
+    pub fn window_count(&self) -> usize {
+        self.windows.len()
     }
 
     /// Submits the views encoded this frame (one `queue.submit`).

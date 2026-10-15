@@ -56,6 +56,28 @@ impl Selection {
     }
 }
 
+/// Which points the drawing tools snap to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapOptions {
+    /// Existing joints.
+    pub joints: bool,
+    /// Grid line intersections.
+    pub grid: bool,
+    /// Frame end points and midpoints.
+    pub ends_mid: bool,
+    /// Crossings of frames with each other.
+    pub intersections: bool,
+}
+
+impl Default for SnapOptions {
+    fn default() -> Self {
+        Self { joints: true, grid: true, ends_mid: false, intersections: false }
+    }
+}
+
+/// Default background of the model windows.
+pub const DEFAULT_BACKGROUND: egui::Color32 = egui::Color32::BLACK;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Select,
@@ -92,6 +114,18 @@ impl ViewPlane {
         match self.coordinate(grid) {
             None => true,
             Some((axis, value)) => (p[axis] - value).abs() <= tol,
+        }
+    }
+
+    /// Window title, e.g. "Plan  Z = 3.5 m" or "Elevation XZ  Y = 0 m".
+    pub fn title(&self, grid: &GridSystem, units: &UnitSystem) -> String {
+        let fmt = |v: f64| keystone_io::tables::fmt_num(units.to_display(Quantity::Length, v));
+        let len = units.length.label();
+        match (self, self.coordinate(grid)) {
+            (Self::Plan(_), Some((_, v))) => format!("Plan  Z = {} {len}", fmt(v)),
+            (Self::ElevationXZ(_), Some((_, v))) => format!("Elevation XZ  Y = {} {len}", fmt(v)),
+            (Self::ElevationYZ(_), Some((_, v))) => format!("Elevation YZ  X = {} {len}", fmt(v)),
+            _ => "3D View".into(),
         }
     }
 
@@ -213,6 +247,21 @@ pub struct State {
     pub model_rev: u64,
     /// Changes whenever new analysis results arrive.
     pub results_rev: u64,
+    /// Changes whenever the whole model is replaced (new / open).
+    pub generation: u64,
+    /// True when the hardware 3D view is available (set by the application).
+    pub gpu: bool,
+    pub snap: SnapOptions,
+    /// Background colour of the model windows (Options > Colours).
+    pub background: egui::Color32,
+    /// World position under the pointer in the hovered model window.
+    pub cursor: Option<[f64; 3]>,
+    /// Fly-through navigation in the active window.
+    pub flying: bool,
+    /// Fly-through speed in m/s.
+    pub fly_speed: f64,
+    /// The selection before the last change (Select > Previous selection).
+    pub previous_selection: Selection,
 }
 
 impl State {
@@ -242,9 +291,26 @@ impl State {
             area_draft: Vec::new(),
             fit_requested: true,
             viewport_rect: egui::Rect::NOTHING,
-            display_mode: DisplayMode::default(),
+            display_mode: DisplayMode::Extruded,
             model_rev: next_revision(),
             results_rev: next_revision(),
+            generation: next_revision(),
+            gpu: false,
+            snap: SnapOptions::default(),
+            background: DEFAULT_BACKGROUND,
+            cursor: None,
+            flying: false,
+            fly_speed: 0.0,
+            previous_selection: Selection::default(),
+        }
+    }
+
+    /// The selection as the core editing operations take it.
+    pub fn edit_selection(&self) -> keystone_core::edit_ops::Selection {
+        keystone_core::edit_ops::Selection {
+            joints: self.selection.joints.clone(),
+            frames: self.selection.frames.clone(),
+            areas: self.selection.areas.clone(),
         }
     }
 
@@ -255,9 +321,9 @@ impl State {
     /// Replaces the whole model (new / open), resetting history and results.
     pub fn replace_model(&mut self, model: Model, path: Option<PathBuf>) {
         let units = self.model.display_units;
-        let display_mode = self.display_mode;
+        let keep = (self.display_mode, self.gpu, self.snap, self.background);
         *self = Self::new(model);
-        self.display_mode = display_mode;
+        (self.display_mode, self.gpu, self.snap, self.background) = keep;
         if self.path.is_none() && path.is_none() {
             self.model.display_units = units;
         }

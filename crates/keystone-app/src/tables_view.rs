@@ -30,7 +30,7 @@ impl TablesView {
         }
         let all = &self.cache.as_ref().unwrap().2;
         let mut open = true;
-        egui::Window::new("Results tables").open(&mut open).default_size([900.0, 480.0]).show(ctx, |ui| {
+        crate::util::dialog(ctx, "Results tables").open(&mut open).default_size([900.0, 480.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("table_pick").selected_text(all[self.selected.min(all.len() - 1)].name).width(240.0).show_ui(ui, |ui| {
                     for (k, t) in all.iter().enumerate() {

@@ -3,13 +3,14 @@
 pub mod app;
 mod camera;
 mod dialogs;
+mod edit_dialogs;
 pub mod layout;
 mod panels;
 pub mod render;
 pub mod state;
 mod tables_view;
 mod util;
-mod viewport;
+pub mod viewport;
 mod widgets;
 
 pub use app::KeystoneApp;
