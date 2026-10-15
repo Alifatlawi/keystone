@@ -30,6 +30,35 @@ fn material_of(model: &Model, f: FrameId) -> Option<MaterialKind> {
     Some(model.materials.get(model.sections.get(fr.section)?.material)?.kind)
 }
 
+/// How the member sets of the selected steel frames use the overwrites.
+fn member_set_notes(model: &Model, s: &keystone_design::DesignSettings, steel: &[FrameId]) -> Vec<String> {
+    if model.member_sets.is_empty() {
+        return Vec::new();
+    }
+    let index = model.member_set_index();
+    let sets: BTreeSet<MemberSetId> = steel.iter().filter_map(|f| index.get(f).copied()).collect();
+    sets.into_iter()
+        .take(3)
+        .map(|id| {
+            let name = model.member_sets.name_of(id);
+            match keystone_design::member_sets::SetMember::new(model, id) {
+                Ok(m) => {
+                    let over = match s.steel.code {
+                        DesignCode::Aisc360_16 => m.overwrite_frame(&s.steel.overrides),
+                        DesignCode::En1993_1_1 => m.overwrite_frame(&s.steel.ec3.overrides),
+                    };
+                    let from = over.map_or("none (the defaults apply)".to_string(), |f| format!("those of frame {}", model.frames.name_of(f)));
+                    format!(
+                        "Member set {name} is designed as one {:.3} m member; length ratios refer to the set. Overwrites used: {from}.",
+                        m.layout.length
+                    )
+                }
+                Err(e) => format!("Member set {name} is designed frame by frame: {e}."),
+            }
+        })
+        .collect()
+}
+
 /// Optional factor field: empty means "computed". Returns `Some(new value)` on commit.
 fn opt_field(ui: &mut Ui, salt: &str, label: Id, v: Shared<Option<f64>>, auto: &str) -> Option<Option<f64>> {
     let id = ui.make_persistent_id(salt);
@@ -175,6 +204,9 @@ pub(crate) fn design_group(ui: &mut Ui, state: &mut State, selected: &BTreeSet<F
         if !steel.is_empty() {
             ui.add_space(4.0);
             ui.label(RichText::new(format!("Steel overwrites ({}, {} frame(s))", steel_code_label(s), steel.len())).weak());
+            for note in member_set_notes(&state.model, s, &steel) {
+                ui.label(RichText::new(note).italics().weak());
+            }
             match s.steel.code {
                 DesignCode::Aisc360_16 => {
                     let p: Vec<SteelDesignParams> = steel.iter().map(|&f| *s.aisc_params(f)).collect();
