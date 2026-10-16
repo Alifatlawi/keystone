@@ -92,7 +92,7 @@ impl BackgroundDialog {
     }
 
     /// Reads a DXF file into a new layer of the working copy (selected).
-    pub(crate) fn import_path(&mut self, state: &State, path: &Path) {
+    pub fn import_path(&mut self, state: &State, path: &Path) {
         self.load(state);
         match dxf::read_dxf_file(path) {
             Ok(import) => {

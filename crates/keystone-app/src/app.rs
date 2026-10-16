@@ -147,6 +147,14 @@ impl KeystoneApp {
         &self.state
     }
 
+    /// Opens View › Background layers… with the DXF file at `path` read
+    /// into a new layer (not applied yet). Also used for DXF and DWG files
+    /// dropped on the window.
+    pub fn import_background(&mut self, path: &std::path::Path) {
+        self.dialogs.background.open(&self.state);
+        self.dialogs.background.import_path(&self.state, path);
+    }
+
     pub fn state_mut(&mut self) -> &mut State {
         &mut self.state
     }
@@ -540,6 +548,12 @@ impl eframe::App for KeystoneApp {
         crate::widgets::set_parameters(&ctx, &self.state.model.parameters);
         self.table_editor.take_escape(&ctx);
         self.shortcuts(&ctx);
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        for path in dropped {
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dxf") || e.eq_ignore_ascii_case("dwg")) {
+                self.import_background(&path);
+            }
+        }
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             if self.state.dirty {
