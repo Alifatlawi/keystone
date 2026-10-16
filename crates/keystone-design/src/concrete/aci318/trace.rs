@@ -267,7 +267,7 @@ pub(super) fn beam_trace(
     f: &[f64; 6],
     item: Option<&str>,
 ) -> CheckTrace {
-    let mut t = CheckTrace::new(title(model, results, frame, at, item));
+    let mut t = CheckTrace::for_edition(super::EDITION, title(model, results, frame, at, item));
     materials(&mut t, mat);
     {
         let mut r = sheet(&mut t, "Section and effective depths");
@@ -731,7 +731,7 @@ pub(super) fn column_trace(
     bar_note: Option<String>,
 ) -> CheckTrace {
     let at = (demand.source, demand.side, demand.station);
-    let mut t = CheckTrace::new(title(model, results, frame, at, item));
+    let mut t = CheckTrace::for_edition(super::EDITION, title(model, results, frame, at, item));
     materials(&mut t, mat);
     let phi_c = params.confinement.phi_compression();
     Rec::new(t.sections.last_mut()).given(
