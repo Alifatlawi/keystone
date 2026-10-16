@@ -416,6 +416,7 @@ fn design_ec3_preferences_and_check() {
     let s = h.state().state();
     let run = design_ui::valid_run(s, DesignKind::Steel).unwrap();
     assert_eq!(run.code, "EN 1993-1-1");
+    assert_eq!(run.standard, "EN 1993-1-1:2005 + NDPs: recommended (modified)", "γM1 = 1.1 differs from the recommended set");
     assert!(run.rows.iter().filter(|r| r.is_checked()).count() > 20);
     shot(&mut h, "design_05_ec3_ratios");
 }
@@ -593,6 +594,7 @@ fn design_ec2_concrete_preferences_colours_and_sheets() {
     analyse(h.state_mut().state_mut());
     design(&mut h, DesignKind::Concrete);
     assert_eq!(design_ui::valid_run(h.state().state(), DesignKind::Concrete).unwrap().code, "EN 1992-1-1");
+    assert_eq!(design_ui::valid_run(h.state().state(), DesignKind::Concrete).unwrap().standard, "EN 1992-1-1:2004 + NDPs: recommended (modified)");
     shot(&mut h, "design_19_ec2_solid");
     let (beam, column) = governing(h.state().state(), DesignKind::Concrete);
     {
