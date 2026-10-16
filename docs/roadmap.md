@@ -232,7 +232,7 @@ Rust gives C++-class speed and safe parallelism, but speed comes from algorithms
 - Model building is linear again: 117 s to 27 ms for the 500k building (automatic names kept by the arena instead of a scan of every name per object).
 - Design runs on all cores and keeps no calculation records (about 50 kB per member; the check sheet rebuilds the one it shows): steel design of frame-100k (48,314 members) 3.1 s to 0.16 s, and it adds nothing to peak memory (2.35 GB before); concrete design 12 times faster (slab-100k 20.8 s to 1.7 s, tall-500k 62 s to 5.4 s). frame-100k's peak (2.95 GB) is now set by the modal stage.
 - Stiffness assembly with element matrices: 31 to 13 ms at 100k equations, 0.77 to 0.27 s at 500k (part of the static time above).
-- Every change is bit-identical: names against the former algorithm on random edit sequences, design JSON of every member against member-by-member runs (each code), the assembled matrix bit for bit against the one-thread scatter, and the baseline check (tests, CLI outputs, screenshots) exact.
+- Every change is bit-identical: names against the former algorithm on random edit sequences, design JSON of every member against member-by-member runs (each code), the assembled matrix bit for bit against the one-thread scatter, and the baseline check exact (tests, CLI outputs; screenshots except the Analysis options dialog with its new solver control).
 
 Targets, to be fixed once P1 gives baselines: a 100k-equation linear static model solved in seconds on a laptop; the interface never blocks during analysis or design; memory within an iPad's limits for typical buildings.
 
