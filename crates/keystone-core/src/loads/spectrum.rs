@@ -217,7 +217,9 @@ impl Ec8Spectrum {
         (10.0 / (5.0 + 100.0 * self.damping)).sqrt().max(0.55)
     }
 
-    /// Spectral amplification of the plateau: 2.5 horizontal, 3.0 vertical.
+    /// Spectral amplification of the elastic plateau: 2.5 horizontal (3.2),
+    /// 3.0 vertical (3.10). The design spectrum uses 2.5 in both cases
+    /// (3.13–3.16; 3.2.2.5(5) only replaces ag by avg and sets S = 1).
     pub fn plateau_factor(&self) -> f64 {
         if self.component.is_horizontal() { 2.5 } else { 3.0 }
     }
@@ -227,9 +229,9 @@ impl Ec8Spectrum {
     pub fn sa(&self, t: f64) -> f64 {
         let ag = self.reference_acceleration();
         let (s, tb, tc, td) = self.parameters();
-        let k = self.plateau_factor();
         match self.q {
             None => {
+                let k = self.plateau_factor();
                 let eta = self.eta();
                 if t <= tb {
                     ag * s * (1.0 + t / tb * (eta * k - 1.0))
@@ -242,6 +244,8 @@ impl Ec8Spectrum {
                 }
             }
             Some(q) => {
+                // Expressions 3.13–3.16 for both components.
+                let k = 2.5;
                 let beta = self.beta;
                 if t <= tb {
                     ag * s * (2.0 / 3.0 + t / tb * (k / q - 2.0 / 3.0))
@@ -501,8 +505,11 @@ mod tests {
     /// (ag = 0.30 g), type 1: avg = 0.9·0.30 = 0.27 g, TB 0.05, TC 0.15,
     /// TD 1.0 s, no S. Hand values: T = 0: 0.27; plateau 0.27·3.0 = 0.81;
     /// T = 0.5: 0.81·0.15/0.5 = 0.243; T = 2.0: 0.81·0.15·1.0/4 = 0.030375.
-    /// Design (3.2.2.5(5), q = 1.5): plateau 0.27·3.0/1.5 = 0.54; T = 0:
-    /// 0.27·2/3 = 0.18; T = 2.0: 0.54·0.15/4 = 0.02025 < β·avg = 0.054 → 0.054.
+    /// Design (3.2.2.5(5): expressions 3.13–3.16 with avg for ag and S = 1,
+    /// so the factor is 2.5, not 3.0; q = 1.5): T = 0: 0.27·2/3 = 0.18;
+    /// T = 0.025 (TB/2): 0.27·(2/3 + 0.5·(2.5/1.5 − 2/3)) = 0.315; plateau
+    /// 0.27·2.5/1.5 = 0.45; T = 0.3: 0.45·0.15/0.3 = 0.225 (above the floor);
+    /// T = 2.0: 0.45·0.15·1.0/4 = 0.016875 < β·avg = 0.054 → 0.054.
     /// Type 2: avg = 0.45·0.30 = 0.135, plateau 0.405.
     #[test]
     fn eurocode8_vertical_spectrum() {
@@ -516,7 +523,9 @@ mod tests {
         assert!(near(v.sa(2.0), 0.030375));
         v.q = Some(1.5);
         assert!(near(v.sa(0.0), 0.18));
-        assert!(near(v.sa(0.10), 0.54));
+        assert!(near(v.sa(0.025), 0.315));
+        assert!(near(v.sa(0.10), 0.45));
+        assert!(near(v.sa(0.3), 0.225));
         assert!(near(v.sa(2.0), 0.054));
         v.q = None;
         v.spectrum_type = 2;
