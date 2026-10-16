@@ -339,8 +339,13 @@ fn design_summary(m: &Model, settings: &DesignSettings, r: &AnalysisResults) -> 
         concrete_code = Some(settings.concrete_code.label().to_string());
         let sources = settings.concrete_sources(m);
         if !sources.is_empty() {
-            let designs =
-                keystone_design::concrete::design_model(m, r, &sources, &settings.concrete);
+            let designs = keystone_design::concrete::design_concrete_model(
+                m,
+                r,
+                &sources,
+                settings.concrete_code,
+                &settings.concrete,
+            );
             add(&concrete_rows(&designs, settings));
         }
     }
