@@ -296,7 +296,9 @@ pub(crate) struct LabelCandidate {
 /// cannot be told apart from their neighbours'.
 pub(crate) fn place_labels(candidates: &[LabelCandidate], view: Rect, obstacles: &[Rect], three_d: bool) -> Vec<(usize, Rect)> {
     let mut order: Vec<usize> = (0..candidates.len()).collect();
-    order.sort_by(|&i, &j| candidates[j].ratio.total_cmp(&candidates[i].ratio).then(i.cmp(&j)));
+    // Ratios are compared at display precision so round-off differences between
+    // equation solvers never reorder members whose ratios read the same.
+    order.sort_by(|&i, &j| label_key(candidates[j].ratio).cmp(&label_key(candidates[i].ratio)).then(i.cmp(&j)));
     let mut taken: Vec<Rect> = obstacles.to_vec();
     let mut out = Vec::new();
     for k in order {
@@ -558,7 +560,7 @@ mod tests {
                 }
             }
             // The highest ratio is always shown.
-            let best = (0..cands.len()).max_by(|&i, &j| cands[i].ratio.total_cmp(&cands[j].ratio).then(j.cmp(&i))).unwrap();
+            let best = (0..cands.len()).max_by(|&i, &j| label_key(cands[i].ratio).cmp(&label_key(cands[j].ratio)).then(j.cmp(&i))).unwrap();
             assert_eq!(placed[0].0, best);
         }
         // An obstacle (the legend) keeps labels away.
@@ -581,4 +583,9 @@ mod tests {
         assert!((v - 1.0).abs() < 1e-12 && u == "in²");
         assert_eq!(fmt_rebar(&UnitSystem::KN_M_C, 1.2346e-3), "1235");
     }
+}
+
+/// Sort key for ratio labels: the ratio at display precision (1e-4).
+fn label_key(ratio: f64) -> i64 {
+    if ratio.is_finite() { (ratio * 1e4).round() as i64 } else { i64::MAX }
 }
