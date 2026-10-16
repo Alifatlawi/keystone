@@ -1,10 +1,12 @@
 //! Analysis result containers.
 
 mod envelopes;
+mod mesh;
 mod modal;
 mod static_result;
 
 pub use envelopes::*;
+pub use mesh::*;
 pub use modal::*;
 pub use static_result::*;
 
@@ -45,6 +47,16 @@ pub struct AnalysisStats {
     pub factor_entries: usize,
     pub pdelta_iterations: Option<usize>,
     pub elapsed_ms: f64,
+    /// Shell elements the meshed areas were divided into, and the joints the
+    /// mesh added (0 without meshed areas; then not written).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub area_elements: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub mesh_joints: usize,
+}
+
+fn is_zero(v: &usize) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -53,6 +65,9 @@ pub struct AnalysisResults {
     pub combos: BTreeMap<ComboId, ComboResult>,
     pub warnings: Vec<String>,
     pub stats: AnalysisStats,
+    /// The analysis mesh of meshed areas (empty when no area is meshed; then not written).
+    #[serde(skip_serializing_if = "AnalysisMesh::is_empty")]
+    pub mesh: AnalysisMesh,
 }
 
 impl AnalysisResults {

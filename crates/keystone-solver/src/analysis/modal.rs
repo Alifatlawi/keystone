@@ -14,7 +14,7 @@ impl<'a> Prepared<'a> {
     /// Lumped mass per joint DOF (global axes).
     pub(crate) fn joint_masses(&self, warnings: &mut Vec<String>) -> Vec<[f64; 6]> {
         let src = &self.model.options.mass_source;
-        let nj = self.joint_ids.len();
+        let nj = self.node_count();
         let mut joint_mass = vec![[0.0; 6]; nj];
         if src.element_self_mass {
             for (e, el) in self.elements.iter().enumerate() {
@@ -35,9 +35,10 @@ impl<'a> Prepared<'a> {
             }
         }
         if src.joint_mass {
-            for (j, &jid) in self.joint_ids.iter().enumerate() {
+            for (j, mass) in joint_mass.iter_mut().enumerate() {
+                let m = self.node_mass(j);
                 for d in 0..6 {
-                    joint_mass[j][d] += self.model.joints[jid].mass[d];
+                    mass[d] += m[d];
                 }
             }
         }
@@ -74,6 +75,14 @@ impl<'a> Prepared<'a> {
                         joint_mass[j][d] += -fz[j] / GRAVITY;
                     }
                 }
+            }
+        }
+        // A joint tied to an edge passes its mass to the edge's joints.
+        for c in &self.edge_constraints {
+            let m = std::mem::take(&mut joint_mass[c.node]);
+            for d in 0..6 {
+                joint_mass[c.a][d] += (1.0 - c.t) * m[d];
+                joint_mass[c.b][d] += c.t * m[d];
             }
         }
         joint_mass
@@ -126,7 +135,7 @@ impl<'a> Prepared<'a> {
                 ratio[d] = if total_mass[d] > 0.0 { gamma[d] * gamma[d] / total_mass[d] } else { 0.0 };
                 cumulative[d] += ratio[d];
             }
-            let displacements: Vec<[f64; 6]> = (0..self.joint_ids.len())
+            let displacements: Vec<[f64; 6]> = (0..self.node_count())
                 .map(|j| std::array::from_fn(|d| self.dof[j][d].value(phi)))
                 .collect();
             let end_forces: Vec<Vec12> = self

@@ -11,7 +11,7 @@ use crate::{RenderSelection, VisibilityMask};
 use wgpu::util::DeviceExt;
 use glam::DVec3;
 use keystone_core::{AreaId, FrameId, JointId, Model};
-use keystone_solver::StaticResult;
+use keystone_solver::{AnalysisMesh, StaticResult};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -53,10 +53,15 @@ pub struct SceneResults<'a> {
     pub deform: Option<&'a StaticResult>,
     /// Contour value at each corner of an area.
     pub contour: Option<&'a HashMap<AreaId, [f32; 4]>>,
+    /// Contour values at the corners of each analysis mesh element of a
+    /// meshed area (when the scene draws the mesh).
+    pub mesh_contour: Option<&'a HashMap<AreaId, Vec<[f32; 4]>>>,
 }
 
 pub struct GpuScene {
     pub model_rev: u64,
+    /// Key of the analysis mesh drawn (0: areas drawn as objects).
+    pub mesh_key: u64,
     pub origin: DVec3,
     /// [`SceneStyle::key`] the scene was built with.
     pub style_key: u64,
@@ -69,7 +74,9 @@ pub struct GpuScene {
     frame_ids: Vec<FrameId>,
     frame_lengths: Vec<f64>,
     area_ids: Vec<AreaId>,
+    area_elements: Vec<u32>,
     joints: Vec<JointId>,
+    generated: Vec<(AreaId, u32)>,
     flags: wgpu::Buffer,
     /// Key of the uploaded flags (selection and the visibility of the window last drawn).
     flags_key: std::cell::Cell<Option<u64>>,
@@ -116,9 +123,19 @@ pub fn selection_flags(frames: &[FrameId], areas: &[AreaId], sel: &RenderSelecti
 
 impl GpuScene {
     #[allow(clippy::too_many_arguments)]
-    pub fn build(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, ramp: &wgpu::TextureView, sampler: &wgpu::Sampler, model: &Model, model_rev: u64, origin: DVec3, style: &SceneStyle) -> Self {
+    pub fn build(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        ramp: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+        model: &Model,
+        model_rev: u64,
+        origin: DVec3,
+        style: &SceneStyle,
+        mesh: Option<(&AnalysisMesh, u64)>,
+    ) -> Self {
         let t0 = Instant::now();
-        let meshes: SceneMeshes = mesh_builder::build_scene_styled(model, origin, style);
+        let meshes: SceneMeshes = mesh_builder::build_scene_meshed(model, origin, style, mesh.map(|m| m.0));
         let build_ms = t0.elapsed().as_secs_f64() * 1e3;
         let t1 = Instant::now();
         let instance_buffer = |label: &str, bytes: &[u8]| {
@@ -133,7 +150,7 @@ impl GpuScene {
         let slab = GpuMesh::new(device, &meshes.slab, 0..n_areas);
         let flags = storage(device, "keystone flags", (n_frames + n_areas) as usize, 4);
         let deflections = storage(device, "keystone deflections", n_frames as usize * FRAME_SAMPLES, 16);
-        let joint_disp = storage(device, "keystone joint translations", meshes.joints.len(), 16);
+        let joint_disp = storage(device, "keystone joint translations", meshes.joints.len() + meshes.generated.len(), 16);
         let area_values = storage(device, "keystone area values", n_areas as usize, 16);
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("keystone scene data"),
@@ -150,6 +167,7 @@ impl GpuScene {
         let upload_ms = t1.elapsed().as_secs_f64() * 1e3;
         Self {
             model_rev,
+            mesh_key: mesh.map_or(0, |m| m.1),
             origin,
             style_key: style.key(),
             batches,
@@ -161,7 +179,9 @@ impl GpuScene {
             frame_ids: mesh_builder::instance_frames(&meshes).collect(),
             frame_lengths: meshes.frame_instances.iter().map(|i| i.length as f64).collect(),
             area_ids: mesh_builder::instance_areas(&meshes).collect(),
+            area_elements: meshes.area_elements,
             joints: meshes.joints,
+            generated: meshes.generated,
             flags,
             flags_key: std::cell::Cell::new(None),
             deflections,
@@ -215,17 +235,32 @@ impl GpuScene {
             if !data.is_empty() {
                 queue.write_buffer(&self.deflections, 0, bytemuck::cast_slice(&data));
             }
-            let joints: Vec<[f32; 4]> = self
-                .joints
-                .iter()
-                .map(|j| r.displacements.get(j).map_or([0.0; 4], |d| [d[0] as f32, d[1] as f32, d[2] as f32, 0.0]))
-                .collect();
+            let to4 = |d: &[f64; 6]| [d[0] as f32, d[1] as f32, d[2] as f32, 0.0];
+            let mut joints: Vec<[f32; 4]> = self.joints.iter().map(|j| r.displacements.get(j).map_or([0.0; 4], to4)).collect();
+            joints.extend(self.generated.iter().map(|(area, local)| {
+                r.areas
+                    .get(area)
+                    .and_then(|a| a.mesh.as_ref())
+                    .and_then(|m| m.displacements.get(*local as usize))
+                    .map_or([0.0; 4], to4)
+            }));
             if !joints.is_empty() {
                 queue.write_buffer(&self.joint_disp, 0, bytemuck::cast_slice(&joints));
             }
         }
         if let Some(values) = results.contour {
-            let data: Vec<[f32; 4]> = self.area_ids.iter().map(|a| values.get(a).copied().unwrap_or([0.0; 4])).collect();
+            let data: Vec<[f32; 4]> = self
+                .area_ids
+                .iter()
+                .zip(&self.area_elements)
+                .map(|(a, &e)| {
+                    if e == mesh_builder::NO_ELEMENT {
+                        values.get(a).copied().unwrap_or([0.0; 4])
+                    } else {
+                        results.mesh_contour.and_then(|m| m.get(a)).and_then(|v| v.get(e as usize)).copied().unwrap_or([0.0; 4])
+                    }
+                })
+                .collect();
             if !data.is_empty() {
                 queue.write_buffer(&self.area_values, 0, bytemuck::cast_slice(&data));
             }

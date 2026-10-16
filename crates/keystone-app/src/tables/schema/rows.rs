@@ -46,6 +46,7 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
                 name: m.areas.next_numeric_name(),
                 joints: Vec::new(),
                 section,
+                mesh: None,
             })
         }
         TableId::MemberSets => Obj::MemberSet(MemberSet {
