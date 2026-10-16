@@ -426,7 +426,7 @@ pub fn mixed_building(p: &MixedBuilding) -> Model {
                 jt.diaphragm = Some(dia);
             }
         }
-        storey_list.push(Storey { name: format!("Storey {k}"), elevation: z[k], height: z[k] - z[k - 1], diaphragm: Some(dia) });
+        storey_list.push(Storey { name: format!("Storey {k}"), elevation: z[k], height: z[k] - z[k - 1], diaphragm: Some(dia), similar_to: None });
     }
     m.set_storeys(storey_list);
     for (name, color, objects) in groups {

@@ -117,7 +117,7 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
             // A storey on top of the highest one, as high as it.
             let top = m.storeys_bottom_up().last().map(|(_, s)| (s.elevation, s.height));
             let (z, h) = top.map_or((3.0, 3.0), |(z, h)| (z + h, h));
-            Obj::Storey(Storey { name: m.storeys.unique_name("STOREY"), elevation: z, height: h, diaphragm: None })
+            Obj::Storey(Storey { name: m.storeys.unique_name("STOREY"), elevation: z, height: h, diaphragm: None, similar_to: None })
         }
         TableId::SectionCuts => Obj::SectionCut(SectionCut::horizontal(m.section_cuts.unique_name("SCUT"), 0.0)),
         TableId::GeneratedLoads => {

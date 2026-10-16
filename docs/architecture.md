@@ -61,8 +61,11 @@ src/
                 analysis-time meshing settings per area and as the model default), grid.rs, options.rs,
                 axes.rs (frame and joint local axes, AxesReference, CardinalPoint, InsertionPoint,
                 frame_eccentricity: the geometry solver, renderer and edit tools share)
-                storeys/ (mod.rs: Storey, StoreySource, generate; levels.rs: base, level
-                tolerance and clustering shared with the seismic and wind generators),
+                storeys/ (mod.rs: Storey (with "similar to" master), StoreySource, generate,
+                floor_levels, similar_group, check_similar; levels.rs: base, level
+                tolerance and clustering shared with the seismic and wind generators;
+                stack.rs: FloorStack (basements, ground, typical, top storeys), parse_heights
+                ("4.5, 6x3.2, 3"), default level names Base / B1 / Ground / Level n / Roof),
                 section_cuts.rs (SectionCut: by group or plane, origin, axes),
                 openings.rs (Opening; area_openings, opening_areas, area_net, area_size; the
                 model check's opening problems)
@@ -95,6 +98,17 @@ src/
   templates/    mod.rs, one file per template (blank, continuous_beam, portal_frame_2d,
                 pratt_truss_2d, slab_building, space_frame, mixed_building: the concrete podium
                 under a braced steel frame, the demo model)
+                frames, braces, secondary beams, areas), floors.rs (LevelMap and InnerJoints:
+                the model moves with its floor levels; move_floor_levels, insert_storeys
+                (keep heights / keep elevations, copy a storey into the new ones),
+                delete_storey (with or without its objects), copy_storey and copy_to_floors
+                (FloorScope one / similar / all; replication stretched along Z to the target
+                storey's height), ensure_level_lines) + floors_tests.rs, tests.rs, tools_tests.rs
+  check/        mod.rs (Issue, Severity, QuickFix), geometry.rs, connectivity.rs,
+                mesh_quality.rs, definitions.rs, tests.rs
+  templates/    mod.rs, one file per template (blank, continuous_beam, portal_frame_2d,
+                pratt_truss_2d, slab_building, space_frame; blank_on / space_frame_on take
+                given grid lines and floor levels)
 ```
 **Actions and combination settings (T-E).** A `LoadPattern` stores an optional `action` (`ActionCategory`: permanent, prestress, EN 1990 imposed category A–H, ASCE live / roof live, snow by site, wind, temperature, seismic, accidental, other); without one, `ActionCategory::default_for(kind)` gives it, so older files are unchanged. ψ values are code data and stay in `keystone-loads`. `Model::combination_settings` (`CombinationSettings`, left out of files when unset) is the combination wizard's saved state: the standard (EN 1990 or ASCE 7-22), the options of each (design situations, NDP factors and ψ table, SDS, ρ, Ω0, the seismic direction rule), one `CaseAction` per case (category, both signs, used, action group, seismic direction), the action groups (`ActionGroup`: cases acting together or alternatives) and the ids of the combinations it generated (deleting a case or combination updates them). The single-pattern case's category always comes from its pattern (one source of truth). The templates carry no combinations of their own (the core holds no code rules): every front end that creates a model from a template (New model window, start-up model, `keystone new`, the iPad bridge) passes it through `keystone_loads::combinations::with_code_combinations` (re-exported by `keystone-session`), which saves `us_template_settings` (ASCE 7-22 LRFD, SDS from the ASCE 7 spectrum of the response spectrum cases, X and Y seismic cases 100 % + 30 %) and generates the combinations. Tests pinned to the fixed combinations the templates had before (1.4D, 1.2D+1.6L, ENVELOPE, 1.2D+1.0W+L) call `templates::legacy_test_combinations`, which rebuilds them with the same ids; the committed `verification/*.ksm` models keep their combinations.
 
@@ -293,7 +307,8 @@ src/
   lib.rs        Session (model, path, dirty, history limit, selection, results, analysis job,
                 revisions, design), new / open / from_document_str / with_design,
                 replace_model, save_as, set_units, display_name, next_revision
-  history.rs    edit, undo, redo, jump_to, history (HistoryInfo), Changed
+  history.rs    edit, amend_last (a follow-up joined to the last undo step), undo, redo,
+                jump_to, history (HistoryInfo), Changed
   selection.rs  Selection (object ids), prune, to_edit
   analysis.rs   analyze (synchronous), start_analysis / poll_analysis (background job), set_results,
                 analysis_error (the last failure, valid while the model is unchanged)
@@ -326,8 +341,11 @@ src/
                 steel optimisation and load regeneration, design, drift, deflection, review),
                 MixedBuildOptions, MixedBuildReport (`keystone new mixed --complete`)
   seismic.rs    preview_seismic_loads, generate_seismic_loads, remove_seismic_loads
-  storeys.rs    preview_storeys, set_storeys, generate_storeys; add / change / delete
-                section cuts; section_cut_results, storey_results (with centres of rigidity)
+  storeys.rs    preview_storeys, set_storeys, generate_storeys; floors: apply_floor_table
+                (levels move, the model with them, one undo step), insert_floors, delete_floor,
+                copy_floor, object_mark / objects_since / copy_drawn_to_floors (drawing on
+                similar or all floors, amended into the drawing's undo step); add / change /
+                delete section cuts; section_cut_results, storey_results (with centres of rigidity)
   wind.rs       preview_wind_loads, generate_wind_loads, remove_wind_loads
   floor_loads.rs preview_floor_loads, floor_loads_stale, add_load_areas, change_load_areas,
                 delete_load_areas, update_floor_loads, update_floor_loads_if_stale (called by
@@ -428,7 +446,10 @@ src/
                 new_model.rs, history.rs, messages.rs (analysis messages: cause, what to do,
                 Select and Open buttons),
                 performance.rs (Tools > Performance report…), recovery.rs (restore prompt),
-                storeys.rs (Define › Storeys…), section_cuts.rs (Define › Section cuts…),
+                storeys.rs (Define › Storeys (floors)…: floor table, insert / delete with
+                confirmation, copy storey, generators), floor_stack.rs (floor stack input and
+                elevation preview shared by New model and Storeys), section_cuts.rs (Define ›
+                Section cuts…),
                 storey_plot.rs (Display › Building › Storey response plot…),
                 groups.rs (Define › Groups…; select / show / hide helpers), select_by.rs (Select ›
                 By group, property, label, box, plane), selection_rules.rs (Select › Rule-based

@@ -35,6 +35,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(JoinFrames),
             C(MergeJoints),
             C(Extrude),
+            C(CopyStorey),
             Sep,
             Sub("Edit joints", &[C(Disconnect), C(Connect), C(AlignJoints), C(RemoveUnusedJoints)]),
             Sub("Edit frames", &[C(TrimExtend)]),
@@ -77,6 +78,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(ShowOnlySelection),
             C(HideSelection),
             C(ShowAll),
+            Sub("Plan at storey", &[Custom(storey_plans)]),
             Sub("Show only storey", &[Custom(storeys)]),
             C(ShowOnlyPlane),
             C(GuideLines),
@@ -128,6 +130,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(DrawSectionCut),
             C(QuickDraw),
             Sub("Quick draw on the grid", &[C(QuickFrames), C(QuickBraces), C(QuickBeams), C(QuickAreas)]),
+            Sub("Draw on floors", &[C(DrawOnOne), C(DrawOnSimilar), C(DrawOnAll)]),
             Sep,
             Sub("Snap to", &[C(SnapJoints), C(SnapGrid), C(SnapEndsMid), C(SnapIntersections), C(SnapPerpendicular), C(SnapOnLine), C(SnapAreaMid), C(SnapGuides)]),
             C(WorkPlane),
@@ -274,6 +277,21 @@ fn storeys(ui: &mut Ui, app: &mut KeystoneApp) {
     for k in 0..n {
         if ui.button(crate::views::storey_label(&app.state.model, k)).clicked() {
             super::commands::show_only_storey(app, k);
+            ui.close();
+        }
+    }
+}
+
+/// One entry per storey (top first): the active window shows the plan at its floor.
+fn storey_plans(ui: &mut Ui, app: &mut KeystoneApp) {
+    let rows: Vec<(String, f64)> = app.state.model.storeys_bottom_up().into_iter().rev().map(|(_, s)| (s.name.clone(), s.elevation)).collect();
+    if rows.is_empty() {
+        ui.label(RichText::new("No storeys: Define › Storeys (floors)…").weak());
+        return;
+    }
+    for (name, z) in rows {
+        if ui.button(&name).clicked() {
+            super::commands::plan_at(app, z);
             ui.close();
         }
     }

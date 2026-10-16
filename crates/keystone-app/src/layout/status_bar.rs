@@ -40,6 +40,20 @@ pub fn show(ui: &mut Ui, app: &mut KeystoneApp) {
             ui.add_sized([250.0, ui.available_height()], egui::Label::new(RichText::new(cursor).monospace()).truncate())
                 .on_hover_text("Pointer position: in plan and elevation the point on the view plane, in 3D the snap point or the point on the work plane");
             ui.separator();
+            if !app.state.model.storeys.is_empty() {
+                use keystone_core::edit::FloorScope;
+                let mut scope = app.state.floor_scope;
+                egui::ComboBox::from_id_salt("floor_scope").selected_text(scope.label()).show_ui(ui, |ui| {
+                    for s in FloorScope::ALL {
+                        ui.selectable_value(&mut scope, s, s.label());
+                    }
+                })
+                .response
+                .on_hover_text("Where drawing adds objects: on this floor only, also on the similar floors (Define › Storeys: Similar to) or on all floors");
+                app.state.floor_scope = scope;
+                ui.label("Draw on");
+                ui.separator();
+            }
             ui.label(app.windows.describe_active(&app.state));
             ui.separator();
             design_progress(ui, app);

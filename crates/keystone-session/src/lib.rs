@@ -73,6 +73,7 @@ pub use recovery::{Autosave, AutosaveEvent, Recovery, RecoveryCheck};
 pub use review::{DesignBasis, ModelReview, ReviewItem, ReviewOptions};
 pub use seismic::SeismicGenerated;
 pub use selection::Selection;
+pub use storeys::ObjectMark;
 pub use wind::WindGenerated;
 /// New models from templates get their code combinations here (see
 /// `keystone_core::templates`).
