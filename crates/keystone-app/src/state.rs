@@ -132,6 +132,16 @@ impl Default for FloorTool {
     }
 }
 
+/// Name of the floor level at elevation `z`: a storey's name, or "Base" at
+/// the bottom of the lowest storey (`None` without storeys or off the levels).
+pub fn level_name(model: &Model, z: f64) -> Option<String> {
+    let tol = model.merge_tolerance().max(1e-6);
+    if let Some(k) = model.storey_with_floor_at(z, tol) {
+        return Some(model.storeys_bottom_up()[k].1.name.clone());
+    }
+    model.storey_base().filter(|b| (b - z).abs() <= tol).map(|_| "Base".to_string())
+}
+
 /// Which part of the model is shown and drawn on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewPlane {
@@ -163,28 +173,34 @@ impl ViewPlane {
         }
     }
 
-    /// Window title, e.g. "Plan  Z = 3.5 m" or "Elevation XZ  Y = 0 m".
-    pub fn title(&self, grid: &GridSystem, units: &UnitSystem) -> String {
+    /// Window title, e.g. "Plan  Z = 3.5 m", "Plan  Level 2  Z = 7 m" (a
+    /// storey's floor) or "Elevation XZ  Y = 0 m".
+    pub fn title(&self, model: &Model, units: &UnitSystem) -> String {
+        let grid = &model.grid;
         let fmt = |v: f64| keystone_io::tables::results::fmt_num(units.to_display(Quantity::Length, v));
         let len = units.length.label();
         match (self, self.coordinate(grid)) {
-            (Self::Plan(_), Some((_, v))) => format!("Plan  Z = {} {len}", fmt(v)),
+            (Self::Plan(_), Some((_, v))) => match level_name(model, v) {
+                Some(name) => format!("Plan  {name}  Z = {} {len}", fmt(v)),
+                None => format!("Plan  Z = {} {len}", fmt(v)),
+            },
             (Self::ElevationXZ(_), Some((_, v))) => format!("Elevation XZ  Y = {} {len}", fmt(v)),
             (Self::ElevationYZ(_), Some((_, v))) => format!("Elevation YZ  X = {} {len}", fmt(v)),
             _ => "3D View".into(),
         }
     }
 
-    pub fn label(&self, grid: &GridSystem, units: &UnitSystem) -> String {
+    pub fn label(&self, model: &Model, units: &UnitSystem) -> String {
         let fmt = |v: f64| keystone_io::tables::results::fmt_num(units.to_display(Quantity::Length, v));
-        match self.coordinate(grid) {
+        match self.coordinate(&model.grid) {
             None => "3D view".into(),
             Some((axis, v)) => {
                 let kind = match self {
                     Self::Plan(_) => "Plan",
                     _ => "Elevation",
                 };
-                format!("{kind} {}={} {}", ["X", "Y", "Z"][axis], fmt(v), units.length.label())
+                let name = if axis == 2 { level_name(model, v).map(|n| format!(" {n}")).unwrap_or_default() } else { String::new() };
+                format!("{kind}{name} {}={} {}", ["X", "Y", "Z"][axis], fmt(v), units.length.label())
             }
         }
     }
@@ -341,6 +357,9 @@ pub struct State {
     pub draw_cut: bool,
     /// Section cut and storey results of the current results (on demand).
     pub post: crate::building::PostCache,
+    /// Drawing also draws on the similar floors or all floors (ETABS "one /
+    /// similar / all stories"); see [`State::drawing`].
+    pub floor_scope: keystone_core::edit::FloorScope,
 }
 
 impl std::ops::Deref for State {
@@ -400,6 +419,7 @@ impl State {
             select_line: false,
             draw_cut: false,
             post: Default::default(),
+            floor_scope: Default::default(),
         }
     }
 
@@ -511,8 +531,37 @@ impl State {
             .collect();
     }
 
+    /// Runs a drawing command and copies what it drew to the floors of
+    /// [`State::floor_scope`], in the same undo step.
+    pub fn drawing(&mut self, f: impl FnOnce(&mut State)) {
+        let mark = self.session.object_mark();
+        let rev = self.session.model_rev;
+        f(self);
+        if self.session.model_rev != rev {
+            if let Some(c) = self.session.copy_drawn_to_floors(&mark, self.floor_scope) {
+                self.after_change(c);
+            }
+        }
+    }
+
+    /// The storey whose floor the active plan view shows, as (index from
+    /// the bottom, name).
+    pub fn plan_storey(&self) -> Option<(usize, String)> {
+        let (axis, z) = self.view.coordinate(&self.model.grid)?;
+        if axis != 2 {
+            return None;
+        }
+        let tol = self.model.merge_tolerance().max(1e-6);
+        let k = self.model.storey_with_floor_at(z, tol)?;
+        Some((k, self.model.storeys_bottom_up()[k].1.name.clone()))
+    }
+
     /// Creates an area from the corner points picked with the area tool.
     pub fn finish_area(&mut self) {
+        self.drawing(|s| s.finish_area_now());
+    }
+
+    fn finish_area_now(&mut self) {
         let points = std::mem::take(&mut self.area_draft);
         if points.len() < 3 {
             return;

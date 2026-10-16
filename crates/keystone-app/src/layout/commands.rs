@@ -11,6 +11,7 @@ use crate::state::{DisplayMode, QuickKind, ResultView, State, Tool, ViewPlane};
 use eframe::egui::{Context, Key, KeyboardShortcut, Modifiers};
 use crate::dialogs::select_by::SelectBy;
 use keystone_core::groups::ObjectKind;
+use keystone_core::edit::FloorScope;
 use keystone_core::{ResultSource, restraint};
 
 /// Identifies a command; the discriminant indexes [`COMMANDS`].
@@ -43,6 +44,7 @@ pub enum Cmd {
     AddPointToAreaEdge,
     TrimExtend,
     ChangeLabels,
+    CopyStorey,
     // View
     View3D,
     ViewPlan,
@@ -118,6 +120,9 @@ pub enum Cmd {
     QuickBraces,
     QuickBeams,
     QuickAreas,
+    DrawOnOne,
+    DrawOnSimilar,
+    DrawOnAll,
     // Select
     SelectAll,
     ClearSelection,
@@ -397,7 +402,7 @@ fn level(view: ViewPlane) -> usize {
 /// Shows only the objects of the active plan or elevation and turns the window to 3D.
 fn show_only_plane(app: &mut KeystoneApp) {
     let s = &mut app.state;
-    let title = s.view.title(&s.model.grid, &s.units());
+    let title = s.view.title(&s.model, &s.units());
     let set = crate::views::plane_objects(&s.model, s.view);
     s.visibility.show_only(&s.session.model, &set);
     s.view = ViewPlane::ThreeD;
@@ -406,6 +411,19 @@ fn show_only_plane(app: &mut KeystoneApp) {
     s.camera.pitch = default.pitch;
     s.fit_requested = true;
     s.status = format!("3D view of {title}");
+}
+
+/// The active window shows the plan at elevation `z` (a Z grid line; one is
+/// added when the floor has none).
+pub(crate) fn plan_at(app: &mut KeystoneApp, z: f64) {
+    let tol = app.state.model.merge_tolerance().max(1e-6);
+    if !app.state.model.grid.z.iter().any(|&g| (g - z).abs() <= tol) {
+        app.state.edit("Added a Z grid line at the floor", keystone_core::edit::ensure_level_lines);
+    }
+    if let Some(k) = app.state.model.grid.z.iter().position(|&g| (g - z).abs() <= tol) {
+        app.set_view(ViewPlane::Plan(k));
+        app.state.fit_requested = true;
+    }
 }
 
 /// Shows only storey `k` of the grid in the active window.
@@ -531,6 +549,7 @@ pub static COMMANDS: &[Command] = &[
     }),
     c(TrimExtend, "Trim/extend frames…", "Move the near end of the selected frames to where they meet a target frame").when(|s| s.selection.frames.len() >= 2).run(|a, _| a.dialogs.modelling.open_trim(&a.state)),
     c(ChangeLabels, "Change labels…", "Rename the selected joints, frames or areas: prefix and numbers, in creation order or by position").when(has_selection).run(|a, _| a.dialogs.modelling.open_labels(&a.state)),
+    c(CopyStorey, "Copy storey to storeys…", "Copy the frames and areas of one storey (its floor and the columns below) to other storeys, stretched to their heights").when(|s| !s.model.storeys.is_empty()).run(|a, _| a.dialogs.storeys.open_copy()),
     // ---- View ----
     c(View3D, "3D view", "Three-dimensional view").short("3D").icon(Icon::View3D).check(|a| a.state.view == ViewPlane::ThreeD).run(|a, _| a.set_view(ViewPlane::ThreeD)),
     c(ViewPlan, "Plan (XY)", "Plan view at a grid level").short("XY").icon(Icon::ViewXY).check(|a| matches!(a.state.view, ViewPlane::Plan(_))).run(|a, _| {
@@ -598,7 +617,7 @@ pub static COMMANDS: &[Command] = &[
     c(MemberSets, "Member sets…", "Frames designed together as one continuous member, in the table editor").run(|a, _| open_table(a, crate::tables::schema::TableId::MemberSets)),
     c(ShellSections, "Shell sections…", "Define shell sections").short("Shell sections").icon(Icon::ShellSections).run(|a, _| a.dialogs.shell_sections.open = true),
     c(Diaphragms, "Diaphragms…", "Define rigid floor diaphragms").short("Diaphragms").icon(Icon::Diaphragm).run(|a, _| a.dialogs.diaphragms.open()),
-    c(Storeys, "Storeys…", "Storeys of the building from the grid, the diaphragms or elevations: storey results, seismic and wind levels, the drift check and Show only storey").run(|a, _| a.dialogs.storeys.open()),
+    c(Storeys, "Storeys (floors)…", "The floors of the building: names, heights and elevations (the model moves with them), insert, delete and copy storeys, similar storeys; generated from a typical floor stack, the grid, the diaphragms or elevations").run(|a, _| a.dialogs.storeys.open()),
     c(LoadPatterns, "Load patterns…", "Define load patterns").short("Load patterns").icon(Icon::LoadPatterns).run(|a, _| a.dialogs.patterns.open()),
     c(LoadCases, "Load cases…", "Define load cases").short("Load cases").icon(Icon::LoadCases).run(|a, _| a.dialogs.cases.open = true),
     c(Combinations, "Load combinations…", "Define load combinations").short("Combinations").icon(Icon::Combinations).run(|a, _| a.dialogs.combos.open = true),
@@ -645,6 +664,9 @@ pub static COMMANDS: &[Command] = &[
     c(QuickBraces, "Quick draw braces", "Click a grid cell in an elevation: X, V, inverted V or single diagonal braces").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Braces).run(|a, _| quick(a, QuickKind::Braces)),
     c(QuickBeams, "Quick draw secondary beams", "Click a grid cell in a plan: beams framing into its edges (the girders are not split; the analysis connects them)").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Beams).run(|a, _| quick(a, QuickKind::Beams)),
     c(QuickAreas, "Quick draw areas", "Click a grid cell: an area on its four corners").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Areas).run(|a, _| quick(a, QuickKind::Areas)),
+    c(DrawOnOne, "Draw on this floor only", "Drawing adds objects only where you draw").check(|a| a.state.floor_scope == FloorScope::One).run(|a, _| a.state.floor_scope = FloorScope::One),
+    c(DrawOnSimilar, "Draw on similar floors", "Objects drawn on a storey are also drawn on its master and the storeys similar to it (the Similar to column of the storey table)").when(|s| !s.model.storeys.is_empty()).check(|a| a.state.floor_scope == FloorScope::Similar).run(|a, _| a.state.floor_scope = FloorScope::Similar),
+    c(DrawOnAll, "Draw on all floors", "Objects drawn on a storey are also drawn on every other storey").when(|s| !s.model.storeys.is_empty()).check(|a| a.state.floor_scope == FloorScope::All).run(|a, _| a.state.floor_scope = FloorScope::All),
     // ---- Select ----
     c(SelectAll, "Select all in view", "Select every object shown in the active window").short("Select all").key(Modifiers::COMMAND, Key::A).icon(Icon::SelectAll).run(|a, _| {
         a.state.select_all();

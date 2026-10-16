@@ -18,13 +18,15 @@ pub fn place_point(state: &mut State, p: [f64; 3]) {
             Some(from) if crate::util::same_point(from, p, tol) => {}
             Some(from) => {
                 if let Some(section) = state.active_section {
-                    state.edit("Drew frame", |m| {
-                        let tol = m.merge_tolerance();
-                        let i = m.joint_at_or_add(from, tol);
-                        let j = m.joint_at_or_add(p, tol);
-                        if m.frame_between(i, j).is_none() {
-                            m.add_frame(i, j, section);
-                        }
+                    state.drawing(|state| {
+                        state.edit("Drew frame", |m| {
+                            let tol = m.merge_tolerance();
+                            let i = m.joint_at_or_add(from, tol);
+                            let j = m.joint_at_or_add(p, tol);
+                            if m.frame_between(i, j).is_none() {
+                                m.add_frame(i, j, section);
+                            }
+                        })
                     });
                     state.draw_from = Some(p);
                 } else {
@@ -32,9 +34,11 @@ pub fn place_point(state: &mut State, p: [f64; 3]) {
                 }
             }
         },
-        Tool::DrawJoint => state.edit("Added joint", |m| {
-            let tol = m.merge_tolerance();
-            m.joint_at_or_add(p, tol);
+        Tool::DrawJoint => state.drawing(|state| {
+            state.edit("Added joint", |m| {
+                let tol = m.merge_tolerance();
+                m.joint_at_or_add(p, tol);
+            })
         }),
         Tool::DrawLoadArea => {
             if state.floor.cells {

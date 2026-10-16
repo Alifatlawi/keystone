@@ -20,10 +20,27 @@ pub(crate) fn views_tab(ui: &mut Ui, app: &mut KeystoneApp) {
     }
     ui.label(RichText::new("Commands, display options and the drawing tools work on the active window.").weak());
 
+    let floors: Vec<(String, f64)> = app.state.model.storeys_bottom_up().into_iter().rev().map(|(_, s)| (s.name.clone(), s.elevation)).collect();
+    if !floors.is_empty() {
+        heading(ui, "Floors");
+        let current = app.state.plan_storey().map(|(_, n)| n);
+        let u = app.state.units();
+        let mut go = None;
+        for (name, z) in floors {
+            let detail = format!("Z = {} {}", fmt_num(u.to_display(Quantity::Length, z)), u.length.label());
+            if list_row(ui, current.as_deref() == Some(name.as_str()), &name, &detail, 0.0).on_hover_text("Click: plan at this floor in the active window").clicked() {
+                go = Some(z);
+            }
+        }
+        if let Some(z) = go {
+            crate::layout::commands::plan_at(app, z);
+        }
+    }
+
     heading(ui, "Saved views");
     let mut restore = None;
     for (k, v) in app.state.saved_views.iter().enumerate() {
-        let detail = v.view_plane.label(&app.state.model.grid, &app.state.units());
+        let detail = v.view_plane.label(&app.state.model, &app.state.units());
         let resp = named(list_row(ui, false, &v.name, &detail, 0.0), &format!("Restore view {}", v.name), false);
         if resp.on_hover_text("Click to show this view in the active window").clicked() {
             restore = Some(k);

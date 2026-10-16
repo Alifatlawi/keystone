@@ -51,8 +51,13 @@ pub(crate) fn preview(state: &State, t: &QuickTarget) -> Vec<([f64; 3], [f64; 3]
     added.into_iter().map(|f| m.frame_endpoints(f)).collect()
 }
 
-/// Draws what a click on `t` adds (one undoable step).
+/// Draws what a click on `t` adds (one undoable step, with the copies on
+/// the similar or all floors when drawing on them).
 pub(crate) fn apply(state: &mut State, t: &QuickTarget) {
+    state.drawing(|state| apply_here(state, t));
+}
+
+fn apply_here(state: &mut State, t: &QuickTarget) {
     let q = state.quick;
     let releases = if q.pinned { Releases::PINNED } else { Releases::NONE };
     let result = match (t, q.kind) {

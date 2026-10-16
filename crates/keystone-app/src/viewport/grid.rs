@@ -119,7 +119,14 @@ pub(crate) fn draw_grid(painter: &egui::Painter, state: &State, rect: Rect, pal:
         let (lo, hi) = state.model.bounds();
         grid_extension(keystone_core::distance(lo, hi).max(1.0))
     };
-    let level = |z: f64| format!("Z={}", fmt_num(state.units().to_display(Quantity::Length, z)));
+    // Level labels: the floor's name when the level is a storey's floor (or the base).
+    let level = |z: f64| {
+        let v = fmt_num(state.units().to_display(Quantity::Length, z));
+        match crate::state::level_name(&state.model, z) {
+            Some(name) => format!("{name}  Z={v}"),
+            None => format!("Z={v}"),
+        }
+    };
     match state.view {
         ViewPlane::Plan(_) | ViewPlane::ThreeD => {
             let z = match state.view {
@@ -140,14 +147,20 @@ pub(crate) fn draw_grid(painter: &egui::Painter, state: &State, rect: Rect, pal:
                 }
                 end_bubble(a, b, (j + 1).to_string());
             }
-            if state.view == ViewPlane::ThreeD && lines {
+            if state.view == ViewPlane::ThreeD {
                 for &zl in g.z.iter().skip(1) {
-                    let c = [[x0, y0, zl], [x1, y0, zl], [x1, y1, zl], [x0, y1, zl], [x0, y0, zl]];
-                    let pts: Option<Vec<Pos2>> = c.iter().map(|v| p(*v)).collect();
-                    if let Some(pts) = pts {
-                        for s in Shape::dashed_line(&pts, Stroke::new(1.0, pal.grid), 4.0, 6.0) {
-                            painter.add(s);
+                    if lines {
+                        let c = [[x0, y0, zl], [x1, y0, zl], [x1, y1, zl], [x0, y1, zl], [x0, y0, zl]];
+                        let pts: Option<Vec<Pos2>> = c.iter().map(|v| p(*v)).collect();
+                        if let Some(pts) = pts {
+                            for s in Shape::dashed_line(&pts, Stroke::new(1.0, pal.grid), 4.0, 6.0) {
+                                painter.add(s);
+                            }
                         }
+                    }
+                    // Floor names at the level outlines (models with storeys).
+                    if let (Some(name), Some(at)) = (crate::state::level_name(&state.model, zl), p([x0, y0, zl])) {
+                        painter.text(at + vec2(-6.0, 0.0), Align2::RIGHT_CENTER, name, font.clone(), pal.grid_text);
                     }
                 }
             }
