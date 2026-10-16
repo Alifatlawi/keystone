@@ -58,6 +58,9 @@ pub struct WindDialog {
     plan: [f64; 2],
     /// Direction shown in the storey table.
     shown: Direction,
+    /// Roof edited, and the pattern whose roof zones are shown.
+    roof: usize,
+    roof_pattern: usize,
     /// Preview of the draft and the model revision it was computed from.
     preview: Option<(WindLoads, u64, Result<WindOutcome, String>)>,
 }
@@ -84,6 +87,8 @@ impl Default for WindDialog {
             plan_given: false,
             plan: [10.0, 10.0],
             shown: Direction::X,
+            roof: 0,
+            roof_pattern: 0,
             preview: None,
         }
     }
@@ -315,6 +320,106 @@ impl WindDialog {
                 .small()
                 .weak(),
         );
+        ui.add_space(4.0);
+        self.roofs_ui(ui, state);
+    }
+
+    fn roofs_ui(&mut self, ui: &mut Ui, state: &State) {
+        let u = &state.model.display_units;
+        let asce = self.code == Code::Asce;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Roof pressures").strong()).on_hover_text(if asce {
+                "Figure 27.3-1 roof Cp: windward and leeward slopes by θ and h/L, or bands from the windward edge; both values where two are given"
+            } else {
+                "7.2.3–7.2.5: zones F, G, H, I, J with cpe,10 (recommended values); four combinations on duopitch roofs"
+            });
+            if ui.button("Add from selection").on_hover_text("A new roof made of the selected areas, floor load areas and frames").clicked() {
+                let name = (1..).map(|n| format!("R{n}")).find(|n| !self.common.roofs.iter().any(|r| &r.name == n)).unwrap();
+                let mut r = WindRoof { name, ..Default::default() };
+                take_selection(&mut r, state);
+                self.common.roofs.push(r);
+                self.roof = self.common.roofs.len() - 1;
+            }
+            if !self.common.roofs.is_empty() && ui.button("Remove").clicked() {
+                self.common.roofs.remove(self.roof.min(self.common.roofs.len() - 1));
+                self.roof = 0;
+            }
+        });
+        if self.common.roofs.is_empty() {
+            ui.label(RichText::new("No roof: the walls only (storey forces). Select a roof's areas, floor load areas or rafters and purlins, then Add from selection.").small().weak());
+            if asce {
+                let o = &mut self.common.roof_options;
+                ui.horizontal(|ui| {
+                    ui.label("Parapet height hp").on_hover_text("27.3.4: pp = qp·Kd·(GCpn), +1.5 windward and −1.0 leeward parapet, added to the top storey (0 = none)");
+                    widgets::quantity(ui, &mut o.parapet, Quantity::Length, u);
+                });
+            }
+            return;
+        }
+        self.roof = self.roof.min(self.common.roofs.len() - 1);
+        ui.horizontal_wrapped(|ui| {
+            for (k, r) in self.common.roofs.iter().enumerate() {
+                ui.selectable_value(&mut self.roof, k, &r.name);
+            }
+        });
+        let r = &mut self.common.roofs[self.roof];
+        egui::Grid::new("wind_roof").num_columns(2).show(ui, |ui| {
+            ui.label("Name");
+            ui.add(egui::TextEdit::singleline(&mut r.name).desired_width(80.0));
+            ui.end_row();
+            ui.label("Carried by");
+            ui.vertical(|ui| {
+                ui.label(format!("{} area(s), {} floor load area(s), {} frame(s)", r.areas.len(), r.load_areas.len(), r.frames.len()));
+                if ui.button("Set from selection").on_hover_text("Replace this roof's objects by the selected areas, floor load areas and frames").clicked() {
+                    take_selection(r, state);
+                }
+            });
+            ui.end_row();
+            if !r.frames.is_empty() {
+                ui.label("Frame tributary width").on_hover_text("Spacing of the rafters (or purlins) in plan: each frame carries the pressure on this width");
+                widgets::quantity(ui, &mut r.frame_width, Quantity::Length, u);
+                ui.end_row();
+            }
+            ui.label("Ridge");
+            ui.horizontal(|ui| {
+                for a in RidgeAxis::ALL {
+                    ui.radio_value(&mut r.ridge, a, a.label());
+                }
+            });
+            ui.end_row();
+        });
+        let o = &mut self.common.roof_options;
+        egui::Grid::new("wind_roof_options").num_columns(2).show(ui, |ui| {
+            ui.label("Internal pressure").on_hover_text(if asce {
+                "Table 26.13-1 GCpi of the enclosure, with both signs; it cancels in the storey forces but not on a roof"
+            } else {
+                "7.2.9: cpi with both values; where μ cannot be estimated the more onerous of +0.2 and −0.3 (NOTE 2)"
+            });
+            ui.checkbox(&mut o.internal, "On the roof, both signs");
+            ui.end_row();
+            if !asce && o.internal {
+                ui.label("cpi (+, −)");
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut o.cpi[0]).speed(0.01).range(0.0..=1.0).max_decimals(2));
+                    ui.add(egui::DragValue::new(&mut o.cpi[1]).speed(0.01).range(-1.0..=0.0).max_decimals(2));
+                });
+                ui.end_row();
+            }
+            ui.label("Zone edge inside an object").on_hover_text("An area or floor load area carries one pressure: where a zone edge crosses it, refuse (and say where to divide it), take the largest pressure, or the area-weighted mean");
+            egui::ComboBox::from_id_salt("wind_zone_fit").selected_text(o.fit.label()).width(230.0).show_ui(ui, |ui| {
+                for f in ZoneFit::ALL {
+                    ui.selectable_value(&mut o.fit, f, f.label());
+                }
+            });
+            ui.end_row();
+            ui.label("Parapet height hp").on_hover_text(if asce {
+                "27.3.4: pp = qp·Kd·(GCpn), +1.5 windward and −1.0 leeward parapet, added to the top storey (0 = none)"
+            } else {
+                "Flat roofs: Table 7.2 values by hp/h and ze = h + hp (7.2.3(3)); the parapet itself (7.4) is not loaded"
+            });
+            widgets::quantity(ui, &mut o.parapet, Quantity::Length, u);
+            ui.end_row();
+        });
     }
 
     fn asce_ui(&mut self, ui: &mut Ui, u: &UnitSystem) {
@@ -582,6 +687,45 @@ impl WindDialog {
                 }
             });
         });
+        if !out.roofs.is_empty() {
+            let with_roof: Vec<usize> = (0..out.patterns.len()).filter(|&k| out.patterns[k].roof.is_some()).collect();
+            if !with_roof.contains(&self.roof_pattern) {
+                self.roof_pattern = with_roof.first().copied().unwrap_or(0);
+            }
+            egui::CollapsingHeader::new("Roof zones").id_salt("wind_roof_zones").default_open(true).show(ui, |ui| {
+                egui::ComboBox::from_id_salt("wind_roof_pattern")
+                    .selected_text(format!("{}{}", def.prefix, out.patterns.get(self.roof_pattern).map_or("", |p| p.suffix.as_str())))
+                    .show_ui(ui, |ui| {
+                        for &k in &with_roof {
+                            ui.selectable_value(&mut self.roof_pattern, k, format!("{}{}", def.prefix, out.patterns[k].suffix));
+                        }
+                    });
+                if let Some(p) = out.patterns.get(self.roof_pattern) {
+                    ui.label(RichText::new(&p.case).small().weak());
+                }
+                for r in &out.roofs {
+                    let Some(zones) = r.zones.get(self.roof_pattern) else { continue };
+                    ui.label(RichText::new(format!("Roof {}: {}", r.name, r.geometry.shape.label())).strong());
+                    let names = ["X", "Y"];
+                    let (ua, va) = (names[r.geometry.axis.across()], names[r.geometry.axis.along()]);
+                    egui::Grid::new(format!("wind_zone_rows_{}", r.name)).num_columns(5).striped(true).show(ui, |ui| {
+                        for h in ["Zone".to_string(), format!("{ua} ({})", Quantity::Length.label(u)), format!("{va} ({})", Quantity::Length.label(u)), "Cp".into(), format!("net ({pl})")] {
+                            ui.strong(h);
+                        }
+                        ui.end_row();
+                        for z in zones {
+                            ui.label(&z.name);
+                            ui.label(format!("{}–{}", len(z.u[0]), len(z.u[1])));
+                            ui.label(format!("{}–{}", len(z.v[0]), len(z.v[1])));
+                            ui.label(format!("{:.3}", z.cp));
+                            ui.label(press(z.p));
+                            ui.end_row();
+                        }
+                    });
+                }
+                ui.label(RichText::new("Net pressure: positive towards the surface, normal to it; internal pressure included.").small().weak());
+            });
+        }
         egui::CollapsingHeader::new("Calculation trace").id_salt("wind_trace").show(ui, |ui| {
             for sec in out.trace() {
                 ui.label(RichText::new(&sec.heading).strong());
@@ -596,4 +740,12 @@ impl WindDialog {
             }
         });
     }
+}
+
+/// Puts the selected areas, floor load areas and frames on the roof.
+fn take_selection(r: &mut WindRoof, state: &State) {
+    let s = &state.selection;
+    r.areas = s.areas.iter().copied().collect();
+    r.load_areas = s.load_areas.iter().copied().collect();
+    r.frames = s.frames.iter().copied().collect();
 }

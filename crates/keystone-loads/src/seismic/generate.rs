@@ -107,7 +107,8 @@ pub fn orthogonal_slots(def: &SeismicLoads) -> Vec<CaseSlot> {
     for d in Direction::ALL {
         let other = Direction::ALL[d.perpendicular()];
         let base = format!("{}{}", def.prefix, d.label());
-        let primary: Vec<(&str, i8, Vec<(String, f64)>)> = match def.torsion {
+        type Loads = Vec<(String, f64)>;
+        let primary: Vec<(&str, i8, Loads)> = match def.torsion {
             TorsionMode::None => vec![("", 0, vec![(base.clone(), 1.0)])],
             TorsionMode::InPatterns => vec![("+e", 1, vec![(format!("{base}+e"), 1.0)]), ("-e", -1, vec![(format!("{base}-e"), 1.0)])],
             TorsionMode::SeparatePatterns => vec![

@@ -168,6 +168,9 @@ pub fn compute(model: &Model, def: &WindLoads) -> Result<WindOutcome, String> {
     Ok(WindOutcome { code: def.code.label(), storeys, storey_trace: st, parameters, directions, patterns, roofs, roof_loads })
 }
 
+/// Patterns, roofs and the roof loads of each pattern.
+type RoofParts = (Vec<WindPattern>, Vec<WindRoofOutcome>, Vec<RoofLoads>);
+
 /// The roof zones of one roof for wind along a direction with a sign, per variant.
 type Variants = Vec<Vec<Zone>>;
 
@@ -180,7 +183,7 @@ fn roof_pressures(
     storeys: &WindStoreys,
     directions: &[WindDirectionResult],
     patterns: Vec<WindPattern>,
-) -> Result<(Vec<WindPattern>, Vec<WindRoofOutcome>, Vec<RoofLoads>), String> {
+) -> Result<RoofParts, String> {
     let names: std::collections::BTreeSet<&str> = def.roofs.iter().map(|r| r.name.as_str()).collect();
     if names.len() != def.roofs.len() {
         return Err("Every roof needs its own name.".into());

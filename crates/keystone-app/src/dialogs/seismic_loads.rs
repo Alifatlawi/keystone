@@ -346,6 +346,9 @@ impl SeismicDialog {
             ui.end_row();
         });
         ui.checkbox(&mut c.create_cases, "Create a linear static case per lateral load");
+        ui.add_enabled(c.create_cases && c.directions == [true, true], egui::Checkbox::new(&mut c.orthogonal, "Also the orthogonal cases, 100 % + 30 %")).on_hover_text(
+            "ASCE 7-22 12.5.1.2(a), EN 1998-1 4.3.3.5.1(3) (4.18, 4.19): 100 % of one direction with its accidental torsion and ±30 % of the other without torsion (12.8.4.2.2). Use the 'alternatives' direction rule in the combination wizard with these cases.",
+        );
         ui.label(
             RichText::new("Storey weights come from the mass source (Analysis options); forces are shared by the storey joints in proportion to their mass.")
                 .small()
@@ -394,6 +397,8 @@ impl SeismicDialog {
                 Asce7PeriodSystem::ConcreteMomentFrame,
                 Asce7PeriodSystem::SteelEbfBrbf,
                 Asce7PeriodSystem::Other,
+                Asce7PeriodSystem::StoreyCount,
+                Asce7PeriodSystem::ShearWalls,
                 Asce7PeriodSystem::User { ct: 0.0488, x: 0.75 },
             ];
             egui::ComboBox::from_id_salt("seismic_asce_system").selected_text(sz::asce7::tables::system_label(p.system)).width(230.0).show_ui(ui, |ui| {
@@ -413,7 +418,29 @@ impl SeismicDialog {
                 });
                 ui.end_row();
             }
+            if p.system == Asce7PeriodSystem::ShearWalls {
+                ui.label("Base area AB (m²)").on_hover_text("Area of the base of the structure (12.8-11)");
+                ui.add(egui::DragValue::new(&mut p.walls.base_area).speed(1.0).range(0.0..=1.0e6).max_decimals(2));
+                ui.end_row();
+            }
+            ui.label("Short regular buildings").on_hover_text(CAP_HOVER);
+            ui.checkbox(&mut p.sds_cap, "Capped SDS for Cs (12.8.1.3)");
+            ui.end_row();
+            ui.label("Torsion amplification").on_hover_text(
+                "12.8.4.3, SDC C–F with a Type 1 torsional irregularity: Mta × Ax, Ax = (δmax/1.2δavg)² within 1…3 (12.8-15). Generate without it, run the analysis, then turn it on and generate again: Ax comes from the cases analysed with Ax = 1 and is kept with the definition.",
+            );
+            ui.checkbox(&mut p.amplify_torsion, "Amplify Mta by Ax from the analysis");
+            ui.end_row();
         });
+        if p.system == Asce7PeriodSystem::ShearWalls {
+            let mut rows: Vec<(f64, f64, usize)> = p.walls.walls.iter().map(|w| (w.area, w.length, w.direction)).collect();
+            walls_table(ui, "seismic_asce_walls", "Shear walls (web area Ai, length Di; 12.8-11)", &mut rows);
+            p.walls.walls = rows.into_iter().map(|(area, length, direction)| ShearWall { area, length, direction }).collect();
+        }
+        if !p.ax.is_empty() && p.amplify_torsion {
+            let list: Vec<String> = p.ax.iter().enumerate().map(|(k, a)| format!("L{}: {:.2} / {:.2}", k + 1, a[0], a[1])).collect();
+            ui.label(RichText::new(format!("Ax (X / Y) from the last generation: {}", list.join(", "))).small().weak());
+        }
     }
 
     fn en_ui(&mut self, ui: &mut Ui) {
@@ -446,6 +473,7 @@ impl SeismicDialog {
                 En1998PeriodSystem::SteelMomentFrame,
                 En1998PeriodSystem::ConcreteFrameOrSteelEbf,
                 En1998PeriodSystem::Other,
+                En1998PeriodSystem::ShearWalls,
                 En1998PeriodSystem::User { ct: 0.05 },
             ];
             egui::ComboBox::from_id_salt("seismic_en_system").selected_text(sz::en1998::tables::system_label(p.system)).width(230.0).show_ui(ui, |ui| {
@@ -468,7 +496,40 @@ impl SeismicDialog {
                 ui.radio_value(&mut self.mode_shape, true, "Mode shape (4.10)");
             });
             ui.end_row();
+            ui.label("Accidental torsion by δ").on_hover_text(
+                "4.3.3.2.4: multiply the action effects of one element (a planar frame) by δ = 1 + 0.6·x/Le (4.12), or 1 + 1.2·x/Le with two planar models (4.3.3.2.4(2)), instead of applying torsional moments",
+            );
+            let mut on = p.delta.is_some();
+            if ui.checkbox(&mut on, "δ factor on the lateral forces (4.3.3.2.4)").changed() {
+                p.delta = on.then(DeltaFactor::default);
+                if on {
+                    self.common.torsion = TorsionMode::None;
+                }
+            }
+            ui.end_row();
+            if let Some(df) = &mut p.delta {
+                ui.label("x  X, Y (m)").on_hover_text("Distance of the element from the centre of mass, perpendicular to the action");
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut df.x[0]).speed(0.1).range(0.0..=1.0e4).max_decimals(3));
+                    ui.add(egui::DragValue::new(&mut df.x[1]).speed(0.1).range(0.0..=1.0e4).max_decimals(3));
+                });
+                ui.end_row();
+                ui.label("Le X, Y (m)").on_hover_text("Distance between the two outermost lateral load resisting elements, perpendicular to the action");
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut df.le[0]).speed(0.1).range(0.01..=1.0e4).max_decimals(3));
+                    ui.add(egui::DragValue::new(&mut df.le[1]).speed(0.1).range(0.01..=1.0e4).max_decimals(3));
+                });
+                ui.end_row();
+                ui.label("Model");
+                ui.checkbox(&mut df.planar, "Two planar models (1.2·x/Le)");
+                ui.end_row();
+            }
         });
+        if p.system == En1998PeriodSystem::ShearWalls {
+            let mut rows: Vec<(f64, f64, usize)> = p.walls.iter().map(|w| (w.area, w.length, w.direction)).collect();
+            walls_table(ui, "seismic_en_walls", "Shear walls of the first storey (area Ai, length lwi; 4.8)", &mut rows);
+            p.walls = rows.into_iter().map(|(area, length, direction)| En1998Wall { area, length, direction }).collect();
+        }
     }
 
     fn preview_ui(&mut self, ui: &mut Ui, state: &State) {
@@ -594,5 +655,38 @@ impl SeismicDialog {
                 }
             }
         });
+    }
+}
+
+/// What 12.8.1.3 asks for, as a tooltip.
+const CAP_HOVER: &str = "ASCE 7-22 12.8.1.3: Cs from SDS = 1.0, but not less than 70 % of SDS, for structures with no irregularity, at most five storeys above the lower of the base or grade plane, T ≤ 0.5 s, ρ = 1.0 permitted by 12.3.4.2, site class not E or F, risk category I or II and R ≥ 3. The storeys, ρ, risk category, R and T are checked; you confirm regularity and site class.";
+
+/// An editable list of walls (area, length, direction X = 0 / Y = 1).
+fn walls_table(ui: &mut Ui, id: &str, title: &str, rows: &mut Vec<(f64, f64, usize)>) {
+    ui.label(RichText::new(title).strong());
+    let mut remove = None;
+    egui::Grid::new(id).num_columns(4).striped(true).show(ui, |ui| {
+        for h in ["Area (m²)", "Length (m)", "Direction", ""] {
+            ui.strong(h);
+        }
+        ui.end_row();
+        for (k, r) in rows.iter_mut().enumerate() {
+            ui.add(egui::DragValue::new(&mut r.0).speed(0.01).range(0.0..=1.0e4).max_decimals(3));
+            ui.add(egui::DragValue::new(&mut r.1).speed(0.05).range(0.0..=1.0e4).max_decimals(3));
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut r.2, 0, "X");
+                ui.radio_value(&mut r.2, 1, "Y");
+            });
+            if ui.small_button("✕").on_hover_text("Remove this wall").clicked() {
+                remove = Some(k);
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(k) = remove {
+        rows.remove(k);
+    }
+    if ui.button("Add wall").clicked() {
+        rows.push((1.0, 3.0, 0));
     }
 }
