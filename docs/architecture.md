@@ -60,7 +60,8 @@ src/
   model/        mod.rs (Model), joint.rs, frame.rs, area.rs, grid.rs, options.rs
   properties/   mod.rs, material.rs, section.rs (shapes, properties, outline), shell.rs
   loads/        mod.rs, patterns.rs, joint.rs, frame.rs, area.rs, cases.rs, combos.rs,
-                spectrum.rs, time_function.rs
+                spectrum.rs, time_function.rs, seismic.rs (seismic load definition saved
+                with the model: inputs and the generated pattern/case ids)
   groups/       mod.rs, member_set.rs              later groups.rs, selections.rs
   edit/         mod.rs, move_objects.rs, replicate.rs, divide.rs, merge.rs, extrude.rs,
                 join.rs, delete.rs, mesh.rs, tests.rs
@@ -78,9 +79,12 @@ src/
   lib.rs
   combinations/ mod.rs, common.rs, en1990.rs, asce7.rs, tests.rs   (later sbc301.rs, ecp201.rs)
   notional.rs
+  seismic/      mod.rs (compute, generate, combination_hint), generate.rs (patterns, cases),
+                common/ (storeys.rs: levels and masses from the mass source; period.rs: modal
+                periods and mode shapes; distribution.rs; trace.rs; irregularity.rs: W5
+                indicators), asce7/ (elf.rs, tables.rs), en1998/ (lateral_force.rs, tables.rs)
+                later sbc301/, ecp201/
   later:
-  seismic/      common.rs (storeys, mass, periods, accidental torsion)
-                asce7/, en1998/, (sbc301/, ecp201/)
   wind/         common.rs, asce7/, en1991_1_4/, …
   snow/         asce7/, en1991_1_3/, …
   area_to_frame.rs   one-way, two-way, tributary distribution
@@ -166,12 +170,14 @@ src/
   commands.rs   named commands: delete_selection, assign_restraint, assign_frame_section,
                 assign_shell_section, remove_unused_joints, add_area, join_frames,
                 create_member_set, dissolve_member_sets, generate_member_sets
+  seismic.rs    preview_seismic_loads, generate_seismic_loads, remove_seismic_loads
   recovery.rs   Autosave (enabled, interval, dir), autosave_tick / autosave_due_in / wait_autosave,
                 write_recovery_now, delete_recovery, recovery_path, check_recovery,
                 unsaved_recoveries, restore_recovery, discard_recovery, format_time
   profile.rs    Timings, Stage, peak_rss_bytes, profile_summary (anonymised performance report),
                 Session::performance_timings / performance_report
-tests/          session.rs, recovery.rs, profile.rs, verification.rs (runs verification/*.ksm)
+tests/          session.rs, recovery.rs, profile.rs, verification.rs (runs verification/*.ksm),
+                seismic.rs
 ```
 What the desktop app's `State` held that is not UI, so the desktop, iPad, CLI and Python all share it:
 - the model and its path / dirty flag;
@@ -220,7 +226,8 @@ src/
                 results.rs, commands.rs), properties.rs, inspector.rs
   dialogs/      mod.rs, one file per dialog: about.rs, grid.rs, materials.rs, frame_sections.rs,
                 section_lists.rs, shell_sections.rs, diaphragms.rs, load_patterns.rs,
-                load_cases.rs, combinations.rs, combo_wizard.rs, notional_loads.rs, spectra.rs,
+                load_cases.rs, combinations.rs, combo_wizard.rs, notional_loads.rs, seismic_loads.rs,
+                spectra.rs,
                 time_functions.rs, time_history_plot.rs, plots.rs, analysis_options.rs,
                 edit_dialogs.rs, model_check.rs, new_model.rs, history.rs, messages.rs,
                 performance.rs (Tools > Performance report…), recovery.rs (restore prompt)
@@ -246,7 +253,7 @@ Each crate may depend only on the crates listed for it.
 | keystone-design | core, library, solver, loads (+ toml for the embedded code data) | no |
 | keystone-io | core, library, solver, loads, design | no |
 | keystone-report | core, solver, design, io | no |
-| keystone-session | core, library, solver, loads, design, io, report (today: core, solver, design, io; + serde_json, libc on Unix for peak memory and local time) | no |
+| keystone-session | core, library, solver, loads, design, io, report (today: core, solver, loads, design, io; + serde_json, libc on Unix for peak memory and local time) | no |
 | keystone-render | core, solver, design (+ wgpu, glam) | wgpu only, no egui or SwiftUI |
 | keystone-app | session, render and everything below (+ eframe/egui) | yes |
 | keystone-cli | session and everything below | no |

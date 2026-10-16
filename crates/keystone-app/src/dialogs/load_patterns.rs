@@ -34,7 +34,7 @@ impl PatternsDialog {
                 ui.strong("Self-weight ×");
                 ui.label("");
                 ui.end_row();
-                for (k, (_, p)) in self.draft.iter_mut().enumerate() {
+                for (k, (id, p)) in self.draft.iter_mut().enumerate() {
                     ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(110.0));
                     egui::ComboBox::from_id_salt(("pat_type", k)).selected_text(p.kind.label()).show_ui(ui, |ui| {
                         for t in PatternType::ALL {
@@ -44,6 +44,9 @@ impl PatternsDialog {
                     ui.add(egui::DragValue::new(&mut p.self_weight).speed(0.05));
                     if ui.small_button("x").clicked() {
                         remove = Some(k);
+                    }
+                    if id.is_some_and(|id| state.model.seismic.as_ref().is_some_and(|s| s.is_generated_pattern(id))) {
+                        ui.label(RichText::new("generated").small().weak()).on_hover_text("Seismic loads: regenerate them in Define › Seismic loads…");
                     }
                     ui.end_row();
                 }

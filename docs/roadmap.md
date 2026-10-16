@@ -94,6 +94,8 @@ Reorganise the code for growth without changing behaviour; full plan in [`archit
 ### Phase 8: Loads and modelling depth
 **Loads**
 - Automatic seismic (equivalent lateral force) and wind loads: ASCE 7, EN 1998 / EN 1991-1-4, Saudi SBC, Egyptian ECP, as pluggable code tables.
+  - [x] Seismic ELF, ASCE 7-22 12.8 and EN 1998-1 4.3.3.2 (`keystone_loads::seismic`, Define › Seismic loads…): storeys and weights from the mass source, approximate or modal period (bounded by Cu·Ta for ASCE), all Cs limits, k, height or mode-shape distribution, ±e accidental torsion as moments in the patterns or as separate torsion patterns, generated Quake patterns and cases regenerated in place, traces with clauses, SDS/ρ/Ω0 handed to the combination wizard (Ω0 combinations optional). Verified against FEMA P-2192-V1 (4.5, 5.5 Table 5-4, 7.4) and the JRC EC8 worked example (Tables 2.5.2, 2.6.2).
+  - [ ] Seismic: ASCE 7-22 12.8.1.3 (SDS cap for short regular buildings), Ta = 0.1N and the Cw formula for walls, EN 1998-1 4.3.3.2.4 δ factor for planar models, 100 %/30 % orthogonal cases, SBC 301 and ECP 201; wind loads.
 - Snow and wind wizards for roofs (RFEM style), with generated loads shown read-only until "disconnected" into ordinary loads.
 - Area-to-frame load distribution (one-way, two-way, tributary / Voronoi) and SAP's "uniform to frame".
 - Strain and deformation loads, target-force loads, joint patterns (spatially varying temperature or pressure), temperature gradients through depth.
@@ -239,7 +241,7 @@ From research on calculation submissions, plan checking and day-to-day practice.
 | **W2** | **Calculation package export** (spec from the IStructE calculation-model certificate and the Massachusetts review guide: design criteria statement, inputs/assumptions/outputs record, checker workspace with category, independence, depth and sign-offs, representative independent calculations): cover, index, design basis and assumptions, code editions, list of every element covered, check sheets with clauses, revision pages and cloud marks | Phase 9 |
 | **W3** | **Compare two model versions:** changed geometry, loads, sections and the resulting changes in reactions, ratios and drift (BIM tools compare models; analysis programs don't) | Phase 9 |
 | **W4** | **Named revisions:** snapshots with a change reason, linked to the calculation package's revision pages; a response-letter helper listing affected pages after a re-run | Phase 9 |
-| **W5** | **Code-trigger flags:** irregularities, redundancy, torsion, soft storey, fed into the calculation package | Phase 8 (with seismic loads) |
+| **W5** | **Code-trigger flags:** irregularities, redundancy, torsion, soft storey, fed into the calculation package. Started: torsional ratio δmax/δavg (with Ax) and storey stiffness ratios from the generated seismic cases, shown as indicators in the seismic dialog | Phase 8 (with seismic loads) |
 | **W6** | **"Explain this result" and learning mode:** what produced a number, hand-check formula, expected range; optional "estimate first" mode for students | Phase 9 |
 | **W7** | **Independent-check mode:** checker's view with spot-check list, hand-check templates and sign-off fields | Phase 9–10 |
 | **W8** | **Rebar output:** reinforcement per member and zone, schedules and bar-bending tables with cover, laps and anchorage as inputs | Phase 9–12 |

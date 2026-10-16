@@ -2190,6 +2190,9 @@ name = "keystone-loads"
 version = "0.1.0"
 dependencies = [
  "keystone-core",
+ "keystone-solver",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2210,6 +2213,7 @@ dependencies = [
  "keystone-core",
  "keystone-design",
  "keystone-io",
+ "keystone-loads",
  "keystone-solver",
  "libc",
  "serde_json",

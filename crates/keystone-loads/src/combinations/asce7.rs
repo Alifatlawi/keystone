@@ -21,11 +21,16 @@ pub struct Asce7Options {
     /// second-order to first-order drift exceeds 1.7, and wanted with the
     /// τb = 1 option of C2.3(c)).
     pub notional_in_all: bool,
+    /// Overstrength factor Ω0: also generate the seismic combinations with
+    /// the seismic load effect including overstrength, Emh = Ω0·QE in place of
+    /// ρ·QE (12.4.3), as their own groups ("LRFD Ω0", "ASD Ω0") for the
+    /// elements the code requires them for.
+    pub overstrength: Option<f64>,
 }
 
 impl Default for Asce7Options {
     fn default() -> Self {
-        Self { lrfd: true, asd: true, sds: 0.0, rho: 1.0, live_factor: 1.0, max_combos: 500, notional_in_all: false }
+        Self { lrfd: true, asd: true, sds: 0.0, rho: 1.0, live_factor: 1.0, max_combos: 500, notional_in_all: false, overstrength: None }
     }
 }
 
@@ -244,6 +249,49 @@ pub fn generate_asce7(actions: &[Action], opts: &Asce7Options) -> Generated {
             for e in &quake {
                 if !go(&mut sink, "8", cat(&[dead(0.6 - 0.14 * sds), vec![scaled(e, 0.7 * rho)]])) {
                     break 'asd;
+                }
+            }
+        }
+    }
+    // Seismic combinations with overstrength (12.4.3): Ω0·QE in place of ρ·QE.
+    if let Some(om) = opts.overstrength.filter(|_| !quake.is_empty() && !sink.truncated) {
+        'over: {
+            if opts.lrfd {
+                sink.begin("LRFD Ω0", "LRFD Ω0", "LRFD 5Ω");
+                for e in &quake {
+                    for s in or_none(&snow) {
+                        if !sink.push(cat(&[dead(1.2 + 0.2 * sds), vec![scaled(e, om)], live(lf), opt_term(&s, 0.2)])) {
+                            break 'over;
+                        }
+                    }
+                }
+                sink.begin("LRFD Ω0", "LRFD Ω0", "LRFD 7Ω");
+                for e in &quake {
+                    if !sink.push(cat(&[dead(0.9 - 0.2 * sds), vec![scaled(e, om)]])) {
+                        break 'over;
+                    }
+                }
+            }
+            if opts.asd {
+                sink.begin("ASD Ω0", "ASD Ω0", "ASD 5Ω");
+                for e in &quake {
+                    if !sink.push(cat(&[dead(1.0 + 0.14 * sds), vec![scaled(e, 0.7 * om)]])) {
+                        break 'over;
+                    }
+                }
+                sink.begin("ASD Ω0", "ASD Ω0", "ASD 6bΩ");
+                for e in &quake {
+                    for s in or_none(&snow) {
+                        if !sink.push(cat(&[dead(1.0 + 0.105 * sds), live(0.75), vec![scaled(e, 0.525 * om)], opt_term(&s, 0.75)])) {
+                            break 'over;
+                        }
+                    }
+                }
+                sink.begin("ASD Ω0", "ASD Ω0", "ASD 8Ω");
+                for e in &quake {
+                    if !sink.push(cat(&[dead(0.6 - 0.14 * sds), vec![scaled(e, 0.7 * om)]])) {
+                        break 'over;
+                    }
                 }
             }
         }

@@ -1,12 +1,17 @@
 [package]
 name = "keystone-loads"
-description = "Keystone load generators by code: load combinations, notional loads (later seismic, wind, snow)"
+description = "Keystone load generators by code: load combinations, notional loads, seismic equivalent lateral forces (later wind, snow)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
 keystone-core.workspace = true
+keystone-solver.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true
