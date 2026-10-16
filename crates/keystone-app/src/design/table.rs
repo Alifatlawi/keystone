@@ -56,7 +56,7 @@ pub fn build(state: &State, u: &UnitSystem) -> (Vec<String>, Vec<(FrameId, Vec<S
                     opt(r.as_top),
                     opt(r.as_bottom),
                     r.av_s.map(|x| super::sheet::fmt_value(super::display::rebar_area_per_length(u, x).0)).unwrap_or_default(),
-                    run.code.clone(),
+                    run.standard.clone(),
                     notes,
                 ],
             ));

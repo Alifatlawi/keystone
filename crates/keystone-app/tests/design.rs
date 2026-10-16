@@ -254,9 +254,10 @@ fn ec2_concrete_design_and_beam_utilisation() {
     let lines = design_ui::sheet::lines(&trace, &s.units());
     assert!(lines.iter().any(|l| matches!(l, design_ui::sheet::Line::Title(_, c) if c.starts_with("EN 1992-1-1 6.2"))));
     assert!(design_ui::sheet::record(&s, column).is_some_and(|(t, _)| t.sections.iter().any(|x| x.heading.contains("radial"))));
-    // The table lists the code.
+    // The table lists the code with its edition and NDP set; the trace carries the edition.
     let (_, rows) = design_ui::table::build(&s, &s.units());
-    assert!(rows.iter().all(|(_, cells)| cells.contains(&"EN 1992-1-1".to_string())));
+    assert!(rows.iter().all(|(_, cells)| cells.contains(&"EN 1992-1-1:2004 + NDPs: recommended".to_string())));
+    assert_eq!(trace.edition, Some(keystone_design::CodeEdition::EN_1992_1_1_2004));
 
     // Beam check mode: ratios for beams, coloured by them, labelled with them.
     check_beams(&mut s);
