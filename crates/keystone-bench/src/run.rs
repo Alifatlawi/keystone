@@ -67,42 +67,23 @@ fn is_static(kind: &LoadCaseKind) -> bool {
     matches!(kind, LoadCaseKind::LinearStatic { .. })
 }
 
-/// The equation solver an analysis used and the size of its largest factor
-/// (`keystone_solver::AnalysisStats`); not part of the session's `Timings`.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct SolverInfo {
-    /// "skyline" or "sparse".
-    pub solver: Option<String>,
-    /// Numbers stored by the largest factorisation (8 bytes each).
-    pub factor_entries: Option<usize>,
-}
-
-impl SolverInfo {
-    fn note(&mut self, stats: &keystone_solver::AnalysisStats) {
-        if !stats.solver.is_empty() {
-            self.solver = Some(stats.solver.to_string());
-        }
-        self.factor_entries = self.factor_entries.max(Some(stats.factor_entries));
-    }
-}
-
 /// Builds, analyses, designs, saves and loads the model of `spec`, timing each stage.
-pub fn run_spec(spec: &Spec, options: &RunOptions) -> Result<(Model, Timings, SolverInfo), String> {
+pub fn run_spec(spec: &Spec, options: &RunOptions) -> Result<(Model, Timings), String> {
     let mut t = Timings::default();
     let mut model = t.time("build", || generate(spec));
     model.options.equation_solver = options.solver;
-    let solver = run_model(&model, spec.name, options, &mut t)?;
-    Ok((model, t, solver))
+    run_model(&model, spec.name, options, &mut t)?;
+    Ok((model, t))
 }
 
-/// Runs every stage after the build on `model`; returns the solver the analyses used.
+/// Runs every stage after the build on `model` (the solver the analyses used
+/// and its largest factor are noted in `t`).
 pub fn run_model(
     model: &Model,
     name: &str,
     options: &RunOptions,
     t: &mut Timings,
-) -> Result<SolverInfo, String> {
-    let mut solver = SolverInfo::default();
+) -> Result<(), String> {
     let errors = t.time("validate", || {
         model
             .validate()
@@ -131,7 +112,7 @@ pub fn run_model(
             .time("static_1", || keystone_solver::analyze(&one))
             .map_err(|e| fail("static_1", e))?;
         t.profile = Some(r.stats.profile);
-        solver.note(&r.stats);
+        t.note_solver(&r.stats);
         drop(r);
         drop(one);
     }
@@ -141,7 +122,7 @@ pub fn run_model(
         .time("static_all", || keystone_solver::analyze(&statics))
         .map_err(|e| fail("static_all", e))?;
     t.profile = t.profile.max(Some(results.stats.profile));
-    solver.note(&results.stats);
+    t.note_solver(&results.stats);
 
     let settings = DesignSettings::default();
     let steel = frames_of(&statics, MaterialKind::Steel) > 0;
@@ -176,7 +157,7 @@ pub fn run_model(
         let r = t
             .time("modal", || keystone_solver::analyze(&modal_only))
             .map_err(|e| fail("modal", e))?;
-        solver.note(&r.stats);
+        t.note_solver(&r.stats);
         t.modes = r
             .cases
             .keys()
@@ -200,5 +181,5 @@ pub fn run_model(
             "{name}: the loaded model differs from the saved one"
         ));
     }
-    Ok(solver)
+    Ok(())
 }

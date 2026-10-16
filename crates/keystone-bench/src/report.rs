@@ -6,14 +6,13 @@
 
 use crate::measure::Timings;
 use crate::models::Spec;
-use crate::run::SolverInfo;
 use keystone_core::Model;
 pub use keystone_session::profile::{derived_ms, profile_summary};
 use serde_json::{Map, Value, json};
 
 /// One benchmark result line: the model's name and target plus its profile
-/// summary, with the equation solver and its factor size added to `analysis`.
-pub fn bench_record(spec: &Spec, model: &Model, timings: &Timings, solver: &SolverInfo) -> Value {
+/// summary (which has the equation solver and its factor size in `analysis`).
+pub fn bench_record(spec: &Spec, model: &Model, timings: &Timings) -> Value {
     let mut out = Map::new();
     out.insert("name".into(), json!(spec.name));
     out.insert("description".into(), json!(spec.describe()));
@@ -27,12 +26,6 @@ pub fn bench_record(spec: &Spec, model: &Model, timings: &Timings, solver: &Solv
                 out.insert(k, v);
             }
         }
-    }
-    if let Some(Value::Object(a)) = out.get_mut("analysis") {
-        a.insert("solver".into(), json!(solver.solver));
-        a.insert("factor_entries".into(), json!(solver.factor_entries));
-        let mb = solver.factor_entries.map(|p| (p as f64 * 8.0 / (1024.0 * 1024.0) * 10.0).round() / 10.0);
-        a.insert("factor_mb".into(), json!(mb));
     }
     out.insert(
         "build".into(),
