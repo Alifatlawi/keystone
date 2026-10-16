@@ -16,7 +16,7 @@
 //! uses (the other floors unloaded). All three cases share one factorisation.
 
 use super::prepared::Prepared;
-use crate::assembly::Owner;
+use crate::assembly::{MasterSource, Owner};
 use crate::error::AnalysisError;
 use keystone_core::*;
 use serde::Serialize;
@@ -40,15 +40,20 @@ pub struct DiaphragmRigidity {
 /// at least two joints, with UX, UY and RZ active).
 pub fn centres_of_rigidity(model: &Model) -> Result<Vec<DiaphragmRigidity>, AnalysisError> {
     let prepared = Prepared::new(model)?;
-    if prepared.masters.is_empty() {
+    // Floor diaphragms only (they come first among the masters).
+    let floors = prepared.masters.iter().take_while(|m| matches!(m.source, MasterSource::Diaphragm(_))).count();
+    if floors == 0 {
         return Ok(Vec::new());
     }
     let mut warnings = Vec::new();
     let zero = vec![0.0; prepared.elements.len()];
     let state = prepared.factorize(&zero, None, &mut warnings, false)?;
-    let mut eqs = vec![[usize::MAX; 3]; prepared.masters.len()];
+    let mut eqs = vec![[usize::MAX; 3]; floors];
     for (eq, owner) in prepared.owners.iter().enumerate() {
         if let Owner::Master(m, d) = *owner {
+            if m >= floors {
+                continue;
+            }
             let k = match d {
                 0 => 0,
                 1 => 1,
@@ -67,7 +72,7 @@ pub fn centres_of_rigidity(model: &Model) -> Result<Vec<DiaphragmRigidity>, Anal
     }
     state.matrix.solve_many(&mut rhs);
     let out = prepared
-        .masters
+        .masters[..floors]
         .iter()
         .zip(&eqs)
         .enumerate()
@@ -77,7 +82,8 @@ pub fn centres_of_rigidity(model: &Model) -> Result<Vec<DiaphragmRigidity>, Anal
             let [xm, ym, _] = master.position;
             // The stiffness is positive definite, so θt > 0 unless RZ has no equation.
             let centre = (rot[2] > 0.0 && rot[2].is_finite()).then(|| [xm - rot[1] / rot[2], ym + rot[0] / rot[2]]);
-            DiaphragmRigidity { diaphragm: master.id, master: master.position, centre, rotations: rot, translations: [fx[e[0]], fy[e[1]]] }
+            let MasterSource::Diaphragm(id) = master.source else { unreachable!("floor diaphragms come first") };
+            DiaphragmRigidity { diaphragm: id, master: master.position, centre, rotations: rot, translations: [fx[e[0]], fy[e[1]]] }
         })
         .collect();
     Ok(out)

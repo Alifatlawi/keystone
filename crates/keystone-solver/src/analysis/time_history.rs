@@ -258,7 +258,7 @@ impl Prepared<'_> {
         }
         let zero = vec![[0.0; 6]; nj];
         let locked = self
-            .recover_raw(&zero, &end_forces, &shell_forces, &loads)
+            .recover_raw(&zero, &end_forces, &shell_forces, &loads, axial)
             .flatten();
         PatternLoad { joint, locked }
     }
@@ -574,7 +574,7 @@ impl Prepared<'_> {
                 .map(|(s, km)| km * self.shell_local_displacements(s, &displacements))
                 .collect();
             let mut v = self
-                .recover_raw(&displacements, &end_forces, &shell_forces, &empty)
+                .recover_raw(&displacements, &end_forces, &shell_forces, &empty, &zero_axial)
                 .flatten();
             for (lk, g) in locked.iter().zip(&samples) {
                 if let Some(r) = lk {
@@ -609,6 +609,7 @@ impl Prepared<'_> {
                 .map(|j| DVector::zeros(6 * j.len()))
                 .collect::<Vec<_>>(),
             &empty,
+            &zero_axial,
         );
 
         let mut w = vec![0.0; neq];

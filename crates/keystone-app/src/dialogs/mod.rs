@@ -11,6 +11,7 @@ mod about;
 mod analysis_options;
 mod area_mesh;
 mod combinations;
+pub(crate) mod constraints;
 pub(crate) mod combo_wizard;
 mod diaphragms;
 pub(crate) mod edit_dialogs;
@@ -90,6 +91,9 @@ pub struct Dialogs {
     /// Assign › Insertion point, Property modifiers, local axes; Edit › Align,
     /// Trim/extend, Change labels.
     pub modelling: modelling::ModellingDialogs,
+    /// Define › Joint constraints, Assign › Joint › Constraints, line and
+    /// area springs.
+    pub constraints: constraints::ConstraintDialogs,
     pub spectra: SpectraDialog,
     pub time_functions: TimeFunctionsDialog,
     pub time_history_plot: TimeHistoryPlot,
@@ -131,6 +135,7 @@ impl Dialogs {
         self.area_mesh.show(ctx, state);
         self.add_opening.show(ctx, state);
         self.modelling.show(ctx, state);
+        self.constraints.show(ctx, state);
         self.spectra.show(ctx, state);
         self.time_functions.show(ctx, state);
         self.time_history_plot.show(ctx, state);

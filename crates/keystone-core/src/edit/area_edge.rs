@@ -62,6 +62,7 @@ pub fn add_points_to_area_edges(model: &mut Model, areas: &BTreeSet<AreaId>, joi
         model.areas[id].joints = first;
         let piece = model.add_area(second, area.section);
         model.areas[piece].modifiers = area.modifiers;
+        model.areas[piece].springs = area.springs;
         model.areas[piece].mesh = area.mesh;
         let loads: Vec<_> = model.area_loads.iter().filter(|l| l.area == id).cloned().collect();
         for l in loads {

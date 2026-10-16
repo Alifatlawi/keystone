@@ -85,6 +85,7 @@ pub enum Cmd {
     MemberSets,
     ShellSections,
     Diaphragms,
+    JointConstraints,
     Storeys,
     LoadPatterns,
     LoadCases,
@@ -154,6 +155,9 @@ pub enum Cmd {
     InsertionPoint,
     FrameLocalAxes,
     JointLocalAxes,
+    AssignConstraints,
+    LineSprings,
+    AreaSprings,
     FloorAreasFromSelection,
     // Analyze
     AnalysisOptions,
@@ -608,6 +612,7 @@ pub static COMMANDS: &[Command] = &[
     c(MemberSets, "Member sets…", "Frames designed together as one continuous member, in the table editor").run(|a, _| open_table(a, crate::tables::schema::TableId::MemberSets)),
     c(ShellSections, "Shell sections…", "Define shell sections").short("Shell sections").icon(Icon::ShellSections).run(|a, _| a.dialogs.shell_sections.open = true),
     c(Diaphragms, "Diaphragms…", "Define rigid floor diaphragms").short("Diaphragms").icon(Icon::Diaphragm).run(|a, _| a.dialogs.diaphragms.open()),
+    c(JointConstraints, "Joint constraints…", "Define body, diaphragm, plate, rod, beam, equal, local and weld constraints that tie joints together").run(|a, _| a.dialogs.constraints.open_define(&a.state)),
     c(Storeys, "Storeys…", "Storeys of the building from the grid, the diaphragms or elevations: storey results, seismic and wind levels, the drift check and Show only storey").run(|a, _| a.dialogs.storeys.open()),
     c(LoadPatterns, "Load patterns…", "Define load patterns").short("Load patterns").icon(Icon::LoadPatterns).run(|a, _| a.dialogs.patterns.open()),
     c(LoadCases, "Load cases…", "Define load cases").short("Load cases").icon(Icon::LoadCases).run(|a, _| a.dialogs.cases.open = true),
@@ -741,6 +746,9 @@ pub static COMMANDS: &[Command] = &[
     c(InsertionPoint, "Insertion point…", "Cardinal point and joint offsets of the selected frames: where the section sits relative to its joints").when(has_frames_selected).run(|a, _| a.dialogs.modelling.open_insertion(&a.state)),
     c(FrameLocalAxes, "Frame local axes…", "Rotation angle or advanced orientation (a reference vector or point) of the selected frames").when(has_frames_selected).run(|a, _| a.dialogs.modelling.open_frame_axes(&a.state)),
     c(JointLocalAxes, "Joint local axes…", "Local axes of the selected joints: their supports and springs act along them (inclined supports)").when(has_joints_selected).run(|a, _| a.dialogs.modelling.open_joint_axes(&a.state)),
+    c(AssignConstraints, "Constraints…", "Add the selected joints to a joint constraint, or remove them from one").when(has_joints_selected).run(|a, _| a.dialogs.constraints.open_assign(&a.state)),
+    c(LineSprings, "Line springs…", "Elastic foundation along the selected frames (stiffness per unit length, local or global directions)").when(has_frames_selected).run(|a, _| a.dialogs.constraints.open_line_springs(&a.state)),
+    c(AreaSprings, "Area springs…", "Elastic foundation under the selected areas (stiffness per unit area, normal and in plane)").when(has_areas_selected).run(|a, _| a.dialogs.constraints.open_area_springs(&a.state)),
     c(FloorAreasFromSelection, "Floor load areas in cells of selected frames", "Create a floor load area in every closed cell the selected frames bound (with the floor load tool's distribution and loads)").when(has_frames_selected).run(|a, _| {
         let frames = a.state.selection.frames.clone();
         let (cells, msgs) = keystone_loads::area_to_frame::cells_of_frames(&a.state.model, &frames);

@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 mod area;
 pub mod axes;
 mod area_mesh;
+pub mod constraints;
 mod frame;
 mod grid;
 mod joint;
@@ -26,6 +27,7 @@ pub mod storeys;
 pub use area::*;
 pub use axes::{AxesPlane, AxesReference, AxesTarget, CardinalPoint, InsertionPoint, LOCAL_DOF_LABELS};
 pub use area_mesh::*;
+pub use constraints::{AreaSpring, ConstraintAxis, ConstraintKind, JointConstraint, LineSpring};
 pub use frame::*;
 pub use grid::*;
 pub use joint::*;
@@ -108,6 +110,11 @@ pub struct Model {
     /// [`Opening`]). Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Arena::is_empty")]
     pub openings: Arena<OpeningId, Opening>,
+    /// Joint constraints (body, plate, rod, beam, equal, local, weld and
+    /// diaphragms of any axis; see [`constraints`]); joints list theirs in
+    /// [`Joint::constraints`]. Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub constraints: Arena<ConstraintId, JointConstraint>,
 }
 
 impl Default for Model {
@@ -162,6 +169,7 @@ impl Model {
             storeys: Arena::new(),
             section_cuts: Arena::new(),
             openings: Arena::new(),
+            constraints: Arena::new(),
         }
     }
 
@@ -331,7 +339,7 @@ impl Model {
         let orphans: BTreeSet<JointId> = self
             .joints
             .iter()
-            .filter(|(id, j)| !used.contains(id) && !loaded.contains(id) && !j.is_supported())
+            .filter(|(id, j)| !used.contains(id) && !loaded.contains(id) && !j.is_supported() && j.constraints.is_empty())
             .map(|(id, _)| id)
             .collect();
         self.delete_joints(&orphans);
@@ -465,9 +473,45 @@ impl Model {
         }
     }
 
+    /// Deletes a joint constraint; its joints leave it.
+    pub fn delete_constraint(&mut self, id: ConstraintId) {
+        self.constraints.remove(id);
+        let members: Vec<JointId> = self.joints.iter().filter(|(_, j)| j.constraints.contains(&id)).map(|(k, _)| k).collect();
+        for k in members {
+            self.joints[k].constraints.retain(|&c| c != id);
+        }
+    }
+
+    /// Joints held by distributed springs: the joints of frames with line
+    /// springs and of areas with area springs (the foundation supports them).
+    pub fn spring_supported_joints(&self) -> BTreeSet<JointId> {
+        let mut out = BTreeSet::new();
+        for f in self.frames.values().filter(|f| f.line_spring.is_some_and(|s| !s.is_zero())) {
+            out.insert(f.joint_i);
+            out.insert(f.joint_j);
+        }
+        for a in self.areas.values().filter(|a| a.springs.is_some_and(|s| !s.is_zero())) {
+            out.extend(a.joints.iter().copied());
+        }
+        out
+    }
+
+    /// Whether anything supports the structure: a restraint or spring at a
+    /// joint, or a line or area spring.
+    pub fn has_supports(&self) -> bool {
+        self.joints.values().any(Joint::is_supported)
+            || self.frames.values().any(|f| f.line_spring.is_some_and(|s| !s.is_zero()))
+            || self.areas.values().any(|a| a.springs.is_some_and(|s| !s.is_zero()))
+    }
+
+    /// The joints of constraint `id`, in joint order.
+    pub fn constraint_joints(&self, id: ConstraintId) -> Vec<JointId> {
+        self.joints.iter().filter(|(_, j)| j.constraints.contains(&id)).map(|(k, _)| k).collect()
+    }
+
     pub fn add_area(&mut self, joints: Vec<JointId>, section: ShellSectionId) -> AreaId {
         let name = self.areas.next_numeric_name();
-        self.areas.insert(Area { name, joints, section, mesh: None, modifiers: None })
+        self.areas.insert(Area { name, joints, section, mesh: None, modifiers: None, springs: None })
     }
 
     /// Adds a floor load area (no loads are generated yet).
@@ -667,6 +711,24 @@ impl Model {
             if j.diaphragm.is_some_and(|d| !self.diaphragms.contains(d)) {
                 err(format!("joint '{}' references a missing diaphragm", j.name));
             }
+            if j.constraints.iter().any(|&c| !self.constraints.contains(c)) {
+                err(format!("joint '{}' references a missing joint constraint", j.name));
+            }
+        }
+        for (_, c) in self.constraints.iter() {
+            if let Some(p) = c.kind.problem() {
+                err(format!("joint constraint '{}': {p}", c.name));
+            }
+        }
+        for (_, f) in self.frames.iter() {
+            if let Some(p) = f.line_spring.as_ref().and_then(LineSpring::problem) {
+                err(format!("frame '{}': {p}", f.name));
+            }
+        }
+        for (_, a) in self.areas.iter() {
+            if let Some(p) = a.springs.as_ref().and_then(AreaSpring::problem) {
+                err(format!("area '{}': {p}", a.name));
+            }
         }
         for l in &self.joint_loads {
             if !self.joints.contains(l.joint) || !self.patterns.contains(l.pattern) {
@@ -806,7 +868,7 @@ impl Model {
         if self.frames.is_empty() && self.areas.is_empty() {
             issues.push(Issue { severity: Severity::Warning, message: "the model has no frame or area elements".into() });
         }
-        if !self.joints.values().any(Joint::is_supported) {
+        if !self.has_supports() {
             issues.push(Issue { severity: Severity::Warning, message: "no joint is restrained or supported by a spring".into() });
         }
         if !self.openings.is_empty() {

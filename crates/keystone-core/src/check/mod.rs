@@ -11,7 +11,7 @@
 use crate::edit;
 use crate::ids::*;
 use crate::loads::{LoadCaseKind, TimeHistorySource};
-use crate::model::{Model, distance};
+use crate::model::{ConstraintKind, Model, distance};
 use crate::Area;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -66,6 +66,8 @@ pub enum IssueKind {
     EmptyCase,
     /// A member set whose frames do not form one continuous member.
     MemberSet,
+    /// A joint constraint that ties nothing or leaves joints out.
+    JointConstraint,
 }
 
 impl IssueKind {
@@ -87,6 +89,7 @@ impl IssueKind {
             Self::UnusedPattern => "Unused load pattern",
             Self::EmptyCase => "Empty load case",
             Self::MemberSet => "Member set",
+            Self::JointConstraint => "Joint constraint",
         }
     }
 }
@@ -211,6 +214,7 @@ pub fn check(model: &Model, opts: &CheckOptions) -> Vec<ModelIssue> {
     area_quality(model, tol, opts, &mut out);
     load_definitions(model, &mut out);
     member_sets(model, &mut out);
+    joint_constraints(model, &mut out);
     let mut out = cap_per_kind(out, opts.max_per_kind);
     out.sort_by_key(|i| i.severity);
     out

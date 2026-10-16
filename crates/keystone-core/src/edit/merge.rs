@@ -56,6 +56,11 @@ pub fn merge_joints_in(model: &mut Model, tolerance: f64, only: Option<&BTreeSet
             k.mass[i] += d.mass[i];
         }
         k.diaphragm = k.diaphragm.or(d.diaphragm);
+        for c in d.constraints {
+            if !k.constraints.contains(&c) {
+                k.constraints.push(c);
+            }
+        }
         k.local_axes = k.local_axes.or(d.local_axes);
     }
     let re = |j: JointId| remap.get(&j).copied().unwrap_or(j);

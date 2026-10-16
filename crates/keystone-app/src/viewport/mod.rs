@@ -595,6 +595,11 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         }
     }
 
+    if state.display.show_supports && !showing_results {
+        draw_constraints(&painter, model, &joints);
+        draw_distributed_springs(&painter, model, &frames, &areas, &pal);
+    }
+
     if let Some(pattern) = state.display.loads.filter(|_| !showing_results) {
         draw_loads(&painter, state, pattern, &frames, &areas, rect, &pal);
     }

@@ -269,6 +269,19 @@ impl ShellElement {
         }
     }
 
+    /// ∫Nᵢ dA of each distinct node (the share of a uniform pressure each
+    /// node takes; a triangle's collapsed fourth node folds into its third).
+    pub fn node_weights(&self) -> Vec<f64> {
+        let mut w = vec![0.0; self.nodes];
+        for &(xi, eta) in &GAUSS_POINTS {
+            let (n, _, _, det) = self.cartesian(xi, eta);
+            for node in 0..4 {
+                w[node.min(self.nodes - 1)] += n[node] * det;
+            }
+        }
+        w
+    }
+
     /// Global → local transformation for all element DOFs.
     pub fn transformation(&self) -> DMatrix<f64> {
         let nd = 6 * self.nodes;
