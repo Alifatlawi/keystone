@@ -60,8 +60,8 @@ src/
   model/        mod.rs (Model), joint.rs, frame.rs, area.rs, grid.rs, options.rs
   properties/   mod.rs, material.rs, section.rs (shapes, properties, outline), shell.rs
   loads/        mod.rs, patterns.rs, joint.rs, frame.rs, area.rs, cases.rs, combos.rs,
-                spectrum.rs, time_function.rs, seismic.rs (seismic load definition saved
-                with the model: inputs and the generated pattern/case ids)
+                spectrum.rs, time_function.rs, seismic.rs and wind.rs (seismic and wind load
+                definitions saved with the model: inputs and the generated pattern/case ids)
   groups/       mod.rs, member_set.rs              later groups.rs, selections.rs
   edit/         mod.rs, move_objects.rs, replicate.rs, divide.rs, merge.rs, extrude.rs,
                 join.rs, delete.rs, mesh.rs, tests.rs
@@ -84,8 +84,14 @@ src/
                 periods and mode shapes; distribution.rs; trace.rs; irregularity.rs: W5
                 indicators), asce7/ (elf.rs, tables.rs), en1998/ (lateral_force.rs, tables.rs)
                 later sbc301/, ecp201/
+  trace.rs      calculation traces (formula, substituted values, clause), shared by seismic and wind
+  wind/         mod.rs (compute, generate), generate.rs (patterns, cases, face-centre resultant
+                and torsion as joint moment or couple), common/ (storeys.rs: levels, tributary
+                walls, loaded widths; mod.rs: storey forces, Fig. 27.3-8 / ±e pattern layouts),
+                asce7/ (tables.rs: Kz, Ke, Cp, GCpi, Table 26.11-1; gust.rs: Gf; mwfrs.rs),
+                en1991_1_4/ (tables.rs: Table 4.1, Table 7.1, 7.2.2(3); profile.rs: vb, cr, Iv,
+                qp, Fig. 7.4 reference heights; walls.rs)   later sbc301/, ecp201/
   later:
-  wind/         common.rs, asce7/, en1991_1_4/, …
   snow/         asce7/, en1991_1_3/, …
   area_to_frame.rs   one-way, two-way, tributary distribution
 ```
@@ -171,13 +177,14 @@ src/
                 assign_shell_section, remove_unused_joints, add_area, join_frames,
                 create_member_set, dissolve_member_sets, generate_member_sets
   seismic.rs    preview_seismic_loads, generate_seismic_loads, remove_seismic_loads
+  wind.rs       preview_wind_loads, generate_wind_loads, remove_wind_loads
   recovery.rs   Autosave (enabled, interval, dir), autosave_tick / autosave_due_in / wait_autosave,
                 write_recovery_now, delete_recovery, recovery_path, check_recovery,
                 unsaved_recoveries, restore_recovery, discard_recovery, format_time
   profile.rs    Timings, Stage, peak_rss_bytes, profile_summary (anonymised performance report),
                 Session::performance_timings / performance_report
 tests/          session.rs, recovery.rs, profile.rs, verification.rs (runs verification/*.ksm),
-                seismic.rs
+                seismic.rs, wind.rs
 ```
 What the desktop app's `State` held that is not UI, so the desktop, iPad, CLI and Python all share it:
 - the model and its path / dirty flag;
@@ -227,7 +234,7 @@ src/
   dialogs/      mod.rs, one file per dialog: about.rs, grid.rs, materials.rs, frame_sections.rs,
                 section_lists.rs, shell_sections.rs, diaphragms.rs, load_patterns.rs,
                 load_cases.rs, combinations.rs, combo_wizard.rs, notional_loads.rs, seismic_loads.rs,
-                spectra.rs,
+                wind_loads.rs, spectra.rs,
                 time_functions.rs, time_history_plot.rs, plots.rs, analysis_options.rs,
                 edit_dialogs.rs, model_check.rs, new_model.rs, history.rs, messages.rs,
                 performance.rs (Tools > Performance report…), recovery.rs (restore prompt)
