@@ -8,7 +8,7 @@ Goal: the analysis depth and trustworthiness engineers expect from SAP2000, comb
 
 Items marked unverified there are leads, not facts. The best primary source is still practising engineers: ask experienced users for their top five pain points and favourite features in each program, and re-rank this list.
 
-Status below reflects branch `phase7` at commit 220ab60.
+Status below reflects branch `phase7` on 2026-10-16.
 
 ## What Keystone has today
 
@@ -21,14 +21,15 @@ Status below reflects branch `phase7` at commit 220ab60.
 | Combinations | EN 1990 and ASCE 7-22 generators (combination wizard): design situations, ψ-factors by category, both signs of reversible actions, reviewable before adding |
 | Modelling | Grids (Cartesian); templates (beam, portal, truss, 3D frame, slab building); draw joints, frames, areas; Move, Replicate (linear, radial, mirror), Divide, Join, Merge, Extrude, Remove unused joints; area division that keeps edge beams whole; section lists; CSV section import (no section library ships yet) |
 | Model check | 15 issue kinds (coincident joints, duplicates, overlaps, crossings, unconnected objects, missing supports, unsupported parts, warped / distorted areas, poor aspect ratio, short frames, unused patterns, empty cases); one-click fixes as undoable edits |
-| Design | AISC 360-16 (LRFD/ASD) and EN 1993-1-1 steel checks; ACI 318-19 rectangular beams and rectangular/circular columns (biaxial P–M); full calculation traces with formula, substituted values and clause for all three; iterative steel optimisation from auto-select lists; member deflection and storey drift checks |
+| Design | AISC 360-16 (LRFD/ASD) for I-shapes, channels, HSS, bars, single and double angles and tees; EN 1993-1-1 steel; ACI 318-19 and EN 1992-1-1 rectangular beams (design or check of provided bars) and rectangular/circular columns (biaxial N–M); AISC Direct Analysis Method with notional loads; full calculation traces with formula, substituted values and clause; member sets designed as one member; iterative steel optimisation with an analysis-vs-design loop; member deflection and storey drift checks |
 | Design in the app | Design menu with steel and concrete submenus; preferences, design combinations and per-member overwrites saved in the model file; checks run in the background; members coloured by ratio in solid and wireframe views; ratio labels and legend; design results table; check-sheet window per member with combination and station pickers; deflection and drift windows |
 | Workbench | SAP-familiar menus (128 commands, 15 still marked Planned), original icon toolbars, up to four tiled windows, status bar with point command bar, right-click info window, fly-through |
 | RFEM-style tools | Navigator (Data / Display / Views / Results), docked table editor (selection-synchronised, editable with undo, spreadsheet paste, filters), properties panel with multi-edit and "varies", model check view, snaps, work planes, guide lines, formulas and named parameters in numeric fields, saved views, clipping planes and section box, partial views, scalable undo with a clickable history |
 | Graphics | GPU solid view (real section profiles, slabs with thickness, reverse-Z depth, MSAA, picking), wireframe, perspective, colour by section / material / type / design ratio, shell contours with legend, deformed shape and mode animation |
 | Files | `.ksm` JSON (versioned, SI units, atomic save, format pinned by fixture tests); results to CSV / JSON |
-| CLI | `keystone new / check / run` (no design commands yet) |
-| Verification | 429 automated tests: closed-form and benchmark solver checks (Timoshenko plate tables, Scordelis–Lo roof, exact SDOF dynamics), hand-calculated AISC, EC3 and ACI examples, file format, and 42 GPU screenshot tests of the app. CI runs clippy and tests on Linux and Windows and the screenshot tests on macOS |
+| iPad | Engine compiled for iPad and called from a test SwiftUI app through UniFFI (`crates/keystone-ffi`, `apps/ipad/`); results identical to the Mac on all verification models |
+| CLI | `keystone new / check / run / design` (full model check; design and serviceability tables as CSV/JSON) |
+| Verification | 511 automated tests: closed-form and benchmark solver checks (Timoshenko plate tables, Scordelis–Lo roof, exact SDOF dynamics, direct analysis against the exact sway solution), hand-calculated AISC, EC3, ACI and EC2 examples, file format, CLI, and 47 GPU screenshot tests of the app. CI runs clippy and tests on Linux and Windows and the screenshot tests on macOS |
 
 ## Key findings from the research
 
@@ -75,6 +76,15 @@ Still to do:
 - [ ] **Concrete column interaction surface** display.
 - [ ] **Display polish:** stresses in MPa / N/mm² rather than kN/m², round values near zero, fewer overlapping ratio labels in 3D.
 - [ ] **Review with a practising engineer:** check sheets, assumptions marked in code comments (circular-column shear in EC2, default φef, torsion wall thickness limit, F10/F9 equation numbers).
+
+### Restructure (between Phase 7 and Phase 8)
+Reorganise the code for growth without changing behaviour; full plan in [`architecture.md`](architecture.md).
+- Engine crates into folders: design by material and code (`steel/aisc360`, `steel/en1993`, `concrete/aci318`, `concrete/en1992`, `common/`), solver (`elements/`, `assembly/`, `linalg/`, `analysis/`, `results/`), core (`model/`, `properties/`, `edit/`, `check/`), io (`format/` with versioned migrations, `tables/`, `import/`, `export/`).
+- New crates: `keystone-loads` (combinations, notional loads; seismic/wind/snow land here in Phase 8), `keystone-library` (section and material data), `keystone-render` (renderer shared by desktop and iPad), `keystone-session` (model, undo, results, design state and commands shared by desktop, iPad, CLI and Python).
+- Split the app's large files (dialogs, table schema, navigator, viewport) into one file per dialog / panel.
+- `data/`, a `verification/` runner and an `xtask` helper; decision records in `docs/decisions/`.
+- **Speed benchmark suite** (see the performance track): models of about 1k, 10k, 100k and 500k equations with timings and peak memory recorded on every push.
+- Proof of no change: same tests, unchanged file-format fixtures, byte-identical CLI output on the verification models, pixel-identical CI screenshots.
 
 ### Phase 8: Loads and modelling depth
 **Loads**
@@ -143,8 +153,65 @@ Still to do:
 - Steel connection design (RFEM steel joints) and fire design are long-term options.
 
 ### Phase 13: Production hardening
-- **Performance:** 100k+ elements (sparse supernodal or multifrontal solver, parallel assembly), parallel solution of combinations, GPU wireframe mode, memory.
+- **Performance:** finish the performance and algorithms track below (P4–P5), with published benchmark numbers.
 - **Verification and documentation:** a published verification manual (textbook problems, NAFEMS-style benchmarks, cross-checks with other programs), user guide (planned command), tutorials.
 - **Distribution:** installers for Windows, macOS and Linux; update channel; crash recovery; a project manager for model files.
 
-**Count:** seven phases (7–13) remain. After Phases 7 and 8, Keystone should cover most everyday building work: frames, slabs, seismic and wind loads, steel and concrete design. Full SAP2000 breadth needs all seven, and the design-code list keeps growing after that. The limiting factor is verification effort, not coding speed.
+**Count:** after Phase 7 and the restructure, six phases (8–13) remain. After Phase 8 Keystone should cover most everyday building work: frames, slabs, seismic and wind loads, steel and concrete design. After Phase 9, reports make it usable for submissions. Full SAP2000 breadth needs all six, and the design-code list keeps growing after that. The limiting factor is verification effort, not coding speed.
+
+## Parallel tracks
+
+These run alongside the phases; each item names the phase it should land in.
+
+### Performance and algorithms
+Rust gives C++-class speed and safe parallelism, but speed comes from algorithms. Today's equation solver (skyline LDLᵀ with reverse Cuthill-McKee ordering) is fast for small and medium models (480 equations in about 21 ms, 1,062 in about 58 ms) but scales poorly to large 3D models with meshed slabs, where SAP2000's sparse solver is faster. Factorisations are already reused across load cases, and element matrices are computed in parallel.
+
+| Step | Work | When |
+|---|---|---|
+| **P1** | **Benchmark suite:** generated models of about 1k, 10k, 100k and 500k equations (frames, meshed slabs, a tall building); time per stage (assembly, ordering, factorisation, solves, eigen, recovery, design) and peak memory; run on every push and kept as a history | Restructure |
+| **P2** | **Sparse direct solver:** supernodal or multifrontal LDLᵀ (the `faer` crate or our own), fill-reducing ordering (approximate minimum degree / nested dissection) instead of RCM, parallel factorisation; skyline kept as a reference for tests. Same answers to round-off, checked on every verification model | Phase 8, before analysis-time slab meshing multiplies model sizes |
+| **P3** | **Parallel assembly** into the sparse matrix; parallel stress recovery and output stations; parallel design checks and combinations | Phase 8 |
+| **P4** | **Eigen solver:** shift-invert block Lanczos (or LOBPCG) on the sparse factorisation instead of subspace iteration for many modes; Ritz vectors (Phase 10); static-correction modes | Phase 10 |
+| **P5** | **Nonlinear solution:** Newton-Raphson with line search, arc-length for snap-through, event-to-event for hinges, reuse of the symbolic factorisation between iterations; fast nonlinear analysis (FNA) in modal coordinates | Phase 10 |
+| **P6** | **Very large models:** preconditioned iterative solver (PCG with incomplete Cholesky or algebraic multigrid) as an option above about 1M equations; memory-lean results (lazy recovery, compact storage, streaming time histories) | Phase 13 |
+| **P7** | **Live re-analysis ("Model Alive"):** reuse ordering and symbolic factorisation while topology is unchanged; re-solve only changed load cases | Phase 9 |
+| **P8** | **Graphics at scale:** GPU instancing and level of detail for 100k+ members, GPU wireframe mode, incremental scene updates after edits | Phase 9 |
+| **P9** | **Element quality:** MITC3+ triangles, improved drilling stiffness, optional DKMQ thin-plate element; benchmarked against published shell problems | Phase 8–10 |
+
+Targets, to be fixed once P1 gives baselines: a 100k-equation linear static model solved in seconds on a laptop; the interface never blocks during analysis or design; memory within an iPad's limits for typical buildings.
+
+### iPad app
+The engine already runs on iPad with results identical to the Mac (`apps/ipad/`, proved 2026-10-16).
+
+| Step | Work | When |
+|---|---|---|
+| **I1** | Shared `keystone-render` drawing the 3D model into a Metal layer; model and results viewer (open `.ksm` from Files / iCloud, deformed shapes, diagrams, design ratios) | after the restructure |
+| **I2** | Check sheets, tables and reports on iPad; the iPadOS menu bar with Keystone's command set | Phase 9 |
+| **I3** | Touch and Apple Pencil modelling: draw frames and areas with snapping, properties panel, undo via the shared session | Phase 9–10 |
+| **I4** | Run analysis and design on the device with progress and background continuation; memory limits tested on real iPads | Phase 9–10 |
+| **I5** | TestFlight beta, then App Store (needs the Apple Developer Program) | when I1–I3 are solid |
+
+### Verification and trust
+- Every new element, analysis type and design clause ships with hand-calculation or benchmark tests (already the rule).
+- Grow `verification/` into a **verification manual**: textbook and published benchmark problems with expected values and Keystone's results, generated automatically from the test models (Phase 9 draft, Phase 13 published).
+- Cross-checks against results engineers trust (published examples; where possible the same model in other programs).
+- **Practising-engineer review:** every design code and load code is reviewed by an engineer before it is called finished, starting with the Phase 7 check sheets.
+- Regional codes (Saudi SBC, Egyptian ECP) are implemented only from the official documents, never from memory.
+
+### Product
+- **Beta:** free for a group of practising engineers (starting with our first reviewer's network) once Phase 8 is done; collect feedback in-app.
+- **Pricing direction** (research 2026-10-16; list prices vary by region): SAP2000 ranges from about $3,000 (Basic perpetual) to about $17,900 (Ultimate) plus maintenance, or about $760/month leased; RFEM 6 starts around $4,800 plus add-ons; cloud tools around $50/month. Keystone plan: free student tier; standard around $49–99/month after Phase 9; tiers up to about $349/month at full scope; iPad included in every plan; regional pricing.
+- **Needed before selling:** a company, terms of use and liability wording, licence management, installers and updates, support channel, website and documentation.
+- Never use another product's name, logo or icons in the product or marketing; "SAP2000-class analysis" describes capability only.
+
+## Keeping this plan current
+- **After every merge:** tick the finished items in the phase checklist and update "What Keystone has today".
+- **After every phase:** re-check `docs/research/` against the latest SAP2000 and RFEM release notes, re-rank the next phase with the engineers' feedback, and record major choices in `docs/decisions/`.
+- **Every plan item states where it lands** (a phase or a track step), so nothing discussed is lost; ideas without a home go to the list below until they get one.
+- Architecture rules and the folder layout live in [`architecture.md`](architecture.md); this roadmap says *what* and *when*, that file says *where* and *how*.
+
+### Ideas waiting for a home
+- Python scripting console inside the app (planned command; with keystone-python in Phase 9).
+- WebAssembly build of the engine for a browser viewer (the engine has no platform code, so this is cheap once the session crate exists).
+- Cloud runs for very large or many-variant analyses.
+- AI assistance (model checking, explaining check sheets), reviewed carefully for engineering liability.
