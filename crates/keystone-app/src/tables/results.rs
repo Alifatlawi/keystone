@@ -44,6 +44,7 @@ pub fn available_in(state: &crate::state::State) -> Vec<ResultTable> {
 /// The section cut and storey tables, from the state's cached post-processing.
 pub fn post(state: &crate::state::State, u: &UnitSystem, t: ResultTable) -> (Vec<String>, Vec<Row>) {
     let m = &state.model;
+    let u = tables::TableFmt::display(u);
     let table = match t {
         ResultTable::SectionCuts => tables::section_cut_forces(m, &state.post.cuts(&state.session), u),
         ResultTable::StoreyResults | ResultTable::StoreyProperties => match state.post.storeys(&state.session).as_ref() {
@@ -82,6 +83,9 @@ pub fn build(
         Some(s) => all.into_iter().filter(|(x, _)| *x == s).collect(),
         None => all,
     };
+    // On screen: displacements and rotations in their own units, fixed decimals.
+    let u = tables::TableFmt::display(u);
+    let style = u.style;
     let (table, obj_col) = match t {
         ResultTable::JointDisplacements => {
             (tables::joint_displacements(m, r, &sources, u), Some(0))
@@ -90,9 +94,9 @@ pub fn build(
         ResultTable::BaseReactions => (tables::base_reactions(r, &sources, u), None),
         ResultTable::FrameForces => (tables::frame_forces(m, r, &sources, u), Some(0)),
         ResultTable::AreaForces => (tables::area_forces(m, r, &sources, u), Some(0)),
-        ResultTable::ModalPeriods => (tables::modal_periods(m, r), None),
-        ResultTable::ModalParticipation => (tables::modal_participation(m, r), None),
-        ResultTable::SpectrumModes => (tables::spectrum_modes(m, r), None),
+        ResultTable::ModalPeriods => (tables::modal_periods_in(m, r, style), None),
+        ResultTable::ModalParticipation => (tables::modal_participation_in(m, r, style), None),
+        ResultTable::SpectrumModes => (tables::spectrum_modes_in(m, r, style), None),
         ResultTable::JointTimeHistories => (tables::joint_time_histories(m, r, None, u), Some(2)),
         ResultTable::Design | ResultTable::SectionCuts | ResultTable::StoreyResults | ResultTable::StoreyProperties => {
             (tables::Table { name: "", headers: Vec::new(), rows: Vec::new() }, None)

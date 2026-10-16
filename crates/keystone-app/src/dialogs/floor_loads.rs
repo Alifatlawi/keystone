@@ -191,7 +191,7 @@ impl FloorLoadsDialog {
                 ui.label(RichText::new("No floor load areas yet.").weak());
                 return;
             }
-            let force = |v: f64| format!("{} {}", fmt_num(units.to_display(Quantity::Force, v)), Quantity::Force.label(&units));
+            let force = |v: f64| format!("{} {}", units.format(Quantity::Force, v), Quantity::Force.label(&units));
             egui::ScrollArea::vertical().max_height(260.0).id_salt("floor_list").show(ui, |ui| {
                 egui::Grid::new("floor_areas").num_columns(5).striped(true).show(ui, |ui| {
                     ui.strong("Name");
@@ -205,7 +205,7 @@ impl FloorLoadsDialog {
                             select = Some(r.id);
                         }
                         ui.label(r.method.label());
-                        ui.label(format!("{} {}", fmt_num(units.to_display(Quantity::Area, r.area)), Quantity::Area.label(&units)));
+                        ui.label(format!("{} {}", units.format(Quantity::Area, r.area), Quantity::Area.label(&units)));
                         let totals: Vec<String> = r
                             .totals
                             .iter()

@@ -78,7 +78,7 @@ fn is_hidden(state: &State, item: Item) -> bool {
 fn row_text(state: &State, row: &Row) -> (String, String, String) {
     let m = &state.model;
     let u = state.units();
-    let len = |v: f64| format!("{} {}", fmt_num(u.to_display(Quantity::Length, v)), u.length.label());
+    let len = |v: f64| format!("{} {}", u.format(Quantity::Length, v), u.length.label());
     match row.entry {
         Entry::Node(Node::Category(c)) => (c.label().into(), String::new(), format!("{} ({} classes)", c.label(), row.count)),
         Entry::Node(Node::Class(c)) if c.is_design_node() => {
@@ -103,13 +103,13 @@ fn row_text(state: &State, row: &Row) -> (String, String, String) {
             let detail = match item {
                 Item::Joint(id) => m.joints.get(id).map(|j| {
                     let p = j.position;
-                    let f = |v: f64| fmt_num(u.to_display(Quantity::Length, v));
+                    let f = |v: f64| u.format(Quantity::Length, v);
                     format!("({}, {}, {})", f(p[0]), f(p[1]), f(p[2]))
                 }),
                 Item::Frame(id) => m.frames.contains(id).then(|| format!("L = {}", len(m.frame_length(id)))),
                 Item::Area(id) => m.areas.contains(id).then(|| {
                     let a = m.area_size(id);
-                    format!("A = {} {}", fmt_num(u.to_display(Quantity::Area, a)), Quantity::Area.label(&u))
+                    format!("A = {} {}", u.format(Quantity::Area, a), Quantity::Area.label(&u))
                 }),
                 Item::Material(id) => m.materials.get(id).map(|x| x.kind.label().to_string()),
                 Item::Section(_) => Some(plural(row.count, "frame")),

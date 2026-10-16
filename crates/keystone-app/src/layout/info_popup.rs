@@ -9,7 +9,7 @@ use crate::state::State;
 use crate::viewport::Picked;
 use eframe::egui::{self, Context, Pos2, RichText, Ui};
 use keystone_core::*;
-use keystone_io::tables::results::fmt_num;
+use crate::util::fmt_num;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InfoTab {
@@ -60,7 +60,7 @@ impl InfoPopup {
 }
 
 fn len(u: &UnitSystem, v: f64) -> String {
-    fmt_num(u.to_display(Quantity::Length, v))
+    u.format(Quantity::Length, v)
 }
 
 fn point(u: &UnitSystem, p: [f64; 3]) -> String {
@@ -115,7 +115,7 @@ fn geometry(s: &State, p: Picked) -> Vec<(String, String)> {
             let joints: Vec<&str> = ar.joints.iter().map(|&j| m.joints.name_of(j)).collect();
             vec![
                 ("Joints".into(), joints.join(", ")),
-                ("Area".into(), format!("{} {}", fmt_num(u.to_display(Quantity::Area, m.area_size(a))), Quantity::Area.label(&u))),
+                ("Area".into(), format!("{} {}", u.format(Quantity::Area, m.area_size(a)), Quantity::Area.label(&u))),
                 ("Corners".into(), pts.len().to_string()),
             ]
         }
@@ -133,7 +133,7 @@ fn assignments(s: &State, p: Picked) -> Vec<(String, String)> {
             vec![
                 ("Restraints".into(), dofs(&jt.restraint)),
                 ("Springs".into(), if springs { "assigned".into() } else { "none".into() }),
-                ("Additional mass".into(), if mass { format!("{} {}", fmt_num(u.to_display(Quantity::Mass, jt.mass[0])), Quantity::Mass.label(&u)) } else { "none".into() }),
+                ("Additional mass".into(), if mass { format!("{} {}", u.format(Quantity::Mass, jt.mass[0]), Quantity::Mass.label(&u)) } else { "none".into() }),
                 ("Diaphragm".into(), jt.diaphragm.map(|d| m.diaphragms.name_of(d).to_string()).unwrap_or_else(|| "none".into())),
             ]
         }

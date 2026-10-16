@@ -12,12 +12,11 @@ use keystone_library::{EntryRef, Library, MassUnit, PropertySource, Query, Secti
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-/// Unit for section dimensions in lists: mm with SI model units, in otherwise.
+/// Unit for section dimensions in lists: the display unit of section
+/// dimensions (mm with SI model units, in otherwise, unless chosen in
+/// Options › Units and decimals).
 fn dim_unit(u: &UnitSystem) -> LengthUnit {
-    match u.length {
-        LengthUnit::In | LengthUnit::Ft => LengthUnit::In,
-        _ => LengthUnit::Mm,
-    }
+    u.section_unit()
 }
 
 fn mass_unit(u: &UnitSystem) -> MassUnit {
@@ -553,7 +552,7 @@ fn preview(ui: &mut Ui, lib: &Library, r: EntryRef, u: &UnitSystem) {
         ui.strong("Diff.");
         ui.end_row();
         for (prop, label, v, q) in [
-            (compare::Prop::Area, "A", p.area, Quantity::Area),
+            (compare::Prop::Area, "A", p.area, Quantity::SectionArea),
             (compare::Prop::I33, "I33", p.i33, Quantity::Inertia),
             (compare::Prop::I22, "I22", p.i22, Quantity::Inertia),
             (compare::Prop::J, "J", p.torsion, Quantity::Inertia),
@@ -563,10 +562,10 @@ fn preview(ui: &mut Ui, lib: &Library, r: EntryRef, u: &UnitSystem) {
             (compare::Prop::Z22, "Z22", p.z22, Quantity::SectionModulus),
         ] {
             ui.label(label);
-            ui.monospace(format!("{} {}", fmt_num(u.to_display(q, v)), q.label(u)));
+            ui.monospace(u.format_with_unit(q, v));
             match checks.iter().find(|c| c.prop == prop) {
                 Some(c) => {
-                    ui.monospace(fmt_num(u.to_display(q, c.tabulated)));
+                    ui.monospace(u.format(q, c.tabulated));
                     let text = format!("{:+.1} %", 100.0 * c.difference());
                     if c.significant() {
                         ui.colored_label(ui.visuals().warn_fg_color, text).on_hover_text(format!(

@@ -7,7 +7,7 @@ use crate::state::*;
 use crate::views::{ClipState, ViewFilter};
 use eframe::egui::{self, Align2, Color32, FontId, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use keystone_core::*;
-use keystone_io::tables::results::fmt_num;
+use crate::util::fmt_num;
 use keystone_solver::elements::frame::{Mat3, local_axes};
 use keystone_solver::elements::shell::{RESULTANT_LABELS, shell_axes};
 use keystone_solver::{FORCE_LABELS, StaticResult};

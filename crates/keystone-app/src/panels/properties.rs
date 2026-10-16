@@ -8,7 +8,7 @@ use crate::panels::{self, Inspector};
 use crate::state::{ResultView, Selection, State};
 use eframe::egui::{self, Checkbox, Id, RichText, TextEdit, Ui};
 use keystone_core::*;
-use keystone_io::tables::results::fmt_num;
+use crate::util::fmt_num;
 use keystone_solver::{AnalysisResults, FORCE_LABELS, StaticResult};
 
 // ---------------------------------------------------------------------------
@@ -327,7 +327,7 @@ fn combo<I: EntityId, T: Named>(
 fn read_only(ui: &mut Ui, label: &str, v: Shared<f64>, q: Quantity, units: &UnitSystem) {
     ui.label(label);
     match v {
-        Shared::One(x) => ui.label(format!("{} {}", fmt_num(units.to_display(q, x)), q.label(units)).trim_end()),
+        Shared::One(x) => ui.label(units.format_with_unit(q, x)),
         _ => ui.label(varies_text()),
     };
     ui.end_row();
@@ -551,7 +551,7 @@ fn result_grid(ui: &mut Ui, id: &str, labels: &[&str], qs: &[Quantity], ranges: 
             match r {
                 Some((lo, hi)) => {
                     let p = peak(*q);
-                    let f = |v: f64| RichText::new(keystone_io::tables::results::fmt_result(units.to_display(*q, v), p, *q)).monospace();
+                    let f = |v: f64| RichText::new(crate::util::fmt_result(units, units.to_display(*q, v), p, *q)).monospace();
                     if single {
                         ui.label(f(*hi));
                     } else {
@@ -582,19 +582,19 @@ fn joint_results(ui: &mut Ui, model: &Model, sel: &Selection, res: &AnalysisResu
     ui.add_space(4.0);
     let title = format!("Results: {}", model.source_name(src));
     egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt("props_joint_res").default_open(true).show(ui, |ui| {
-        ui.label(RichText::new(format!("Displacements ({} / rad)", Quantity::Length.label(units))).weak());
+        ui.label(RichText::new(format!("Displacements ({} / {})", units.label(Quantity::Displacement), units.label(Quantity::Rotation))).weak());
         let q = [
-            Quantity::Length,
-            Quantity::Length,
-            Quantity::Length,
-            Quantity::Dimensionless,
-            Quantity::Dimensionless,
-            Quantity::Dimensionless,
+            Quantity::Displacement,
+            Quantity::Displacement,
+            Quantity::Displacement,
+            Quantity::Rotation,
+            Quantity::Rotation,
+            Quantity::Rotation,
         ];
         let r: Vec<_> = (0..6).map(|k| range_of(disp.iter().copied(), k)).collect();
         result_grid(ui, "props_jdisp", &DOF_LABELS, &q, &r, single, units);
         if !react.is_empty() {
-            ui.label(RichText::new("Reactions").weak());
+            ui.label(RichText::new(format!("Reactions ({} / {})", units.label(Quantity::Force), units.label(Quantity::Moment))).weak());
             let q = [Quantity::Force, Quantity::Force, Quantity::Force, Quantity::Moment, Quantity::Moment, Quantity::Moment];
             let r: Vec<_> = (0..6).map(|k| range_of(react.iter().copied(), k)).collect();
             result_grid(ui, "props_jreact", &["FX", "FY", "FZ", "MX", "MY", "MZ"], &q, &r, single, units);
@@ -742,7 +742,7 @@ fn area_spring_text(s: Option<&AreaSpring>, units: &UnitSystem) -> String {
 }
 
 fn fmt_angle(v: f64) -> String {
-    keystone_io::tables::results::fmt_num(v)
+    crate::util::fmt_num(v)
 }
 
 fn insertion_text(ins: &InsertionPoint) -> String {
@@ -763,7 +763,7 @@ fn modifier_text(labels: &[&str], values: Option<&[f64]>) -> String {
         .iter()
         .zip(values)
         .filter(|(_, v)| **v != 1.0)
-        .map(|(l, v)| format!("{l} {}", keystone_io::tables::results::fmt_num(*v)))
+        .map(|(l, v)| format!("{l} {}", crate::util::fmt_num(*v)))
         .collect();
     if parts.is_empty() { "none".into() } else { parts.join(", ") }
 }
@@ -785,7 +785,7 @@ fn member_set_row(ui: &mut Ui, model: &Model, frames: &[(FrameId, &Frame)], unit
                 Ok(l) => format!(
                     "{} frames, L = {} {}",
                     set.frames.len(),
-                    keystone_io::tables::results::fmt_num(units.to_display(Quantity::Length, l.length)),
+                    crate::util::fmt_num(units.to_display(Quantity::Length, l.length)),
                     units.length.label()
                 ),
                 Err(e) => format!("not one member: {e}"),

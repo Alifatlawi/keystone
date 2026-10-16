@@ -247,7 +247,7 @@ pub fn plane_objects(model: &Model, view: ViewPlane) -> ObjectSet {
 /// Menu text of storey `k`, e.g. "Storey 2  (Z = 3.5 .. 7 m)".
 pub fn storey_label(model: &Model, k: usize) -> String {
     let u = model.display_units;
-    let f = |v: f64| keystone_io::tables::results::fmt_num(u.to_display(keystone_core::Quantity::Length, v));
+    let f = |v: f64| crate::util::fmt_num(u.to_display(keystone_core::Quantity::Length, v));
     let len = u.length.label();
     let Some((name, bottom, top)) = storey_ranges(model).get(k).cloned() else { return String::new() };
     if k == 0 {

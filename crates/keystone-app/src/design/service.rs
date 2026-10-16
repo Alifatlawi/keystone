@@ -229,7 +229,7 @@ fn deflection_window(ctx: &Context, state: &mut State) {
     let mut open = true;
     let mut run = false;
     let valid = deflections(state).is_some();
-    let table = deflections(state).map(|d| keystone_io::tables::design::member_deflections(d, &units));
+    let table = deflections(state).map(|d| keystone_io::tables::design::member_deflections(d, keystone_io::tables::results::TableFmt::display(&units)));
     let model = state.model.clone();
     let w = &mut state.design_ui.service.deflection;
     crate::util::dialog(ctx, "Deflection check").id(egui::Id::unique("design_deflection")).open(&mut open).default_width(640.0).show(ctx, |ui| {
@@ -292,7 +292,7 @@ fn drift_window(ctx: &Context, state: &mut State) {
     let units = state.units();
     let mut open = true;
     let mut run = false;
-    let table = drift_check(state).map(|c| keystone_io::tables::design::storey_drifts(c, &units));
+    let table = drift_check(state).map(|c| keystone_io::tables::design::storey_drifts(c, keystone_io::tables::results::TableFmt::display(&units)));
     let model = state.model.clone();
     let w = &mut state.design_ui.service.drift;
     crate::util::dialog(ctx, "Storey drift check").id(egui::Id::unique("design_drift")).open(&mut open).default_width(700.0).show(ctx, |ui| {

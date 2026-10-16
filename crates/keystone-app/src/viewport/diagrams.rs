@@ -143,12 +143,12 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
             let d = screen_dir(cam, rect, j.position, [f[0] / mag, f[1] / mag, f[2] / mag]);
             let tail = at - d * 34.0;
             painter.arrow(tail, d * 30.0, stroke);
-            painter.text(tail - d * 4.0, Align2::CENTER_CENTER, fmt_num(u.to_display(Quantity::Force, mag)), font.clone(), pal.load);
+            painter.text(tail - d * 4.0, Align2::CENTER_CENTER, u.format_with_unit(Quantity::Force, mag), font.clone(), pal.load);
         }
         let mmag = (l.values[3].powi(2) + l.values[4].powi(2) + l.values[5].powi(2)).sqrt();
         if mmag > 0.0 {
             painter.circle_stroke(at, 12.0, stroke);
-            painter.text(at + vec2(14.0, -12.0), Align2::LEFT_BOTTOM, format!("M {}", fmt_num(u.to_display(Quantity::Moment, mmag))), font.clone(), pal.load);
+            painter.text(at + vec2(14.0, -12.0), Align2::LEFT_BOTTOM, format!("M {}", u.format_with_unit(Quantity::Moment, mmag)), font.clone(), pal.load);
         }
     }
     let visible: std::collections::HashMap<FrameId, &FrameGeom> = frames.iter().map(|f| (f.id, f)).collect();
@@ -176,9 +176,9 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
                 }
                 painter.add(Shape::line(tails.clone(), Stroke::new(1.0, pal.load)));
                 let text = if (value_start - value_end).abs() < 1e-12 {
-                    fmt_num(u.to_display(Quantity::ForcePerLength, value_start))
+                    u.format_with_unit(Quantity::ForcePerLength, value_start)
                 } else {
-                    format!("{}…{}", fmt_num(u.to_display(Quantity::ForcePerLength, value_start)), fmt_num(u.to_display(Quantity::ForcePerLength, value_end)))
+                    format!("{}…{} {}", u.format(Quantity::ForcePerLength, value_start), u.format(Quantity::ForcePerLength, value_end), u.label(Quantity::ForcePerLength))
                 };
                 painter.text(tails[3] + vec2(0.0, -3.0), Align2::CENTER_BOTTOM, text, font.clone(), pal.load);
             }
@@ -187,11 +187,11 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
                 let d = screen_dir(cam, rect, at3, dir_of(direction)) * value.signum() as f32;
                 let p = cam.project(rect, at3);
                 painter.arrow(p - d * 32.0, d * 30.0, stroke);
-                painter.text(p - d * 36.0, Align2::CENTER_CENTER, fmt_num(u.to_display(Quantity::Force, value.abs())), font.clone(), pal.load);
+                painter.text(p - d * 36.0, Align2::CENTER_CENTER, u.format_with_unit(Quantity::Force, value.abs()), font.clone(), pal.load);
             }
             FrameLoadKind::Temperature { delta } => {
                 let p = fg.sa + (fg.sb - fg.sa) * 0.5;
-                painter.text(p + vec2(0.0, 6.0), Align2::CENTER_TOP, format!("ΔT={}", fmt_num(u.to_display(Quantity::TemperatureChange, delta))), font.clone(), pal.load);
+                painter.text(p + vec2(0.0, 6.0), Align2::CENTER_TOP, format!("ΔT={}", u.format_with_unit(Quantity::TemperatureChange, delta)), font.clone(), pal.load);
             }
         }
     }
@@ -216,9 +216,9 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
                     painter.line_segment([c + vec2(-3.5, -3.5), c + vec2(3.5, 3.5)], stroke);
                     painter.line_segment([c + vec2(-3.5, 3.5), c + vec2(3.5, -3.5)], stroke);
                 }
-                fmt_num(u.to_display(Quantity::Pressure, value.abs()))
+                u.format_with_unit(Quantity::Pressure, value.abs())
             }
-            AreaLoadKind::Temperature { delta } => format!("ΔT={}", fmt_num(u.to_display(Quantity::TemperatureChange, delta))),
+            AreaLoadKind::Temperature { delta } => format!("ΔT={}", u.format_with_unit(Quantity::TemperatureChange, delta)),
         };
         text_no_overlap(painter, &mut placed, text_at, Align2::CENTER_TOP, text, font.clone(), pal.load);
     }
@@ -359,7 +359,7 @@ pub(crate) fn draw_diagrams(painter: &egui::Painter, state: &State, frames: &[Fr
             if label_values {
                 if let Some((k, v)) = vals.iter().copied().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())) {
                     if v.abs() > 1e-6 * peak {
-                        text_no_overlap(painter, &mut placed, tip[k], Align2::CENTER_BOTTOM, keystone_io::tables::results::fmt_result(units.to_display(q, v), units.to_display(q, peak), q), FontId::proportional(10.5), pal.text);
+                        text_no_overlap(painter, &mut placed, tip[k], Align2::CENTER_BOTTOM, format!("{} {}", crate::util::fmt_result(&units, units.to_display(q, v), units.to_display(q, peak), q), units.label(q)), FontId::proportional(10.5), pal.text);
                     }
                 }
             }
@@ -403,12 +403,12 @@ pub(crate) fn draw_reactions(painter: &egui::Painter, state: &State, r: &StaticR
                 dir[k] = v[k].signum();
                 let d = screen_dir(cam, rect, j.position, dir);
                 painter.arrow(at - d * 36.0, d * 30.0, Stroke::new(2.0, pal.support));
-                lines.push(format!("{name}={}", keystone_io::tables::results::fmt_result(units.to_display(Quantity::Force, v[k]), 0.0, Quantity::Force)));
+                lines.push(format!("{name}={} {}", crate::util::fmt_result(&units, units.to_display(Quantity::Force, v[k]), 0.0, Quantity::Force), units.label(Quantity::Force)));
             }
         }
         for (k, name) in ["Mx", "My", "Mz"].iter().enumerate() {
             if v[3 + k].abs() > 1e-9 {
-                lines.push(format!("{name}={}", keystone_io::tables::results::fmt_result(units.to_display(Quantity::Moment, v[3 + k]), 0.0, Quantity::Moment)));
+                lines.push(format!("{name}={} {}", crate::util::fmt_result(&units, units.to_display(Quantity::Moment, v[3 + k]), 0.0, Quantity::Moment), units.label(Quantity::Moment)));
             }
         }
         if !lines.is_empty() {

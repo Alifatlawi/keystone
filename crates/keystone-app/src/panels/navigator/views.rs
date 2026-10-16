@@ -27,7 +27,7 @@ pub(crate) fn views_tab(ui: &mut Ui, app: &mut KeystoneApp) {
         let u = app.state.units();
         let mut go = None;
         for (name, z) in floors {
-            let detail = format!("Z = {} {}", fmt_num(u.to_display(Quantity::Length, z)), u.length.label());
+            let detail = format!("Z = {} {}", u.format(Quantity::Length, z), u.length.label());
             if list_row(ui, current.as_deref() == Some(name.as_str()), &name, &detail, 0.0).on_hover_text("Click: plan at this floor in the active window").clicked() {
                 go = Some(z);
             }

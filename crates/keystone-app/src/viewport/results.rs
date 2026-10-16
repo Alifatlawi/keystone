@@ -181,18 +181,22 @@ pub(crate) fn caption(state: &State) -> Option<String> {
     let mut s = String::new();
     if let Some(res) = &state.results {
         let m = &state.model;
+        let u = state.units();
         let extra = match state.result_view {
             ResultView::None => String::new(),
-            ResultView::Deformed(src) => format!("Deformed shape: {}", m.source_name(src)),
-            ResultView::Forces(src, c) => format!("{} diagram: {}", FORCE_LABELS[c], m.source_name(src)),
-            ResultView::Reactions(src) => format!("Reactions: {}", m.source_name(src)),
+            ResultView::Deformed(src) => format!("Deformed shape: {} (displacements in {})", m.source_name(src), u.label(Quantity::Displacement)),
+            ResultView::Forces(src, c) => {
+                let q = if c < 3 { Quantity::Force } else { Quantity::Moment };
+                format!("{} diagram [{}]: {}", FORCE_LABELS[c], u.label(q), m.source_name(src))
+            }
+            ResultView::Reactions(src) => format!("Reactions [{}, {}]: {}", u.label(Quantity::Force), u.label(Quantity::Moment), m.source_name(src)),
             ResultView::Mode(case, k) => {
                 let period = res.modal(case).and_then(|r| r.modes.get(k)).map(|md| md.period).unwrap_or(0.0);
                 format!("{} mode {} (T = {} s)", m.cases.name_of(case), k + 1, fmt_num(period))
             }
             ResultView::AreaForces(src, c) => {
                 let envelope = res.envelope(src).is_some_and(|(a, b)| !std::ptr::eq(a, b));
-                format!("{} contour: {}{}", RESULTANT_LABELS[c], m.source_name(src), if envelope { " (max)" } else { "" })
+                format!("{} contour [{}]: {}{}", RESULTANT_LABELS[c], resultant_unit(&u, c).1, m.source_name(src), if envelope { " (max)" } else { "" })
             }
         };
         s.push_str(&extra);

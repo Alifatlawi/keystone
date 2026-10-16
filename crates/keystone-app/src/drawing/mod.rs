@@ -10,7 +10,7 @@ use crate::state::{SnapOptions, State, Tool, ViewPlane};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Modifiers, Painter, Pos2, Rect, Shape, Stroke, Vec2, vec2};
 use glam::DVec3;
 use keystone_core::Quantity;
-use keystone_io::tables::results::fmt_num;
+use crate::util::fmt_num;
 
 pub mod expr;
 mod geometry;

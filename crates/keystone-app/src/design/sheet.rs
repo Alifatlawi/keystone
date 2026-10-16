@@ -27,19 +27,26 @@ pub fn unit_of(unit: TraceUnit, units: &UnitSystem) -> (f64, String) {
     match unit {
         TraceUnit::Dimensionless => (1.0, String::new()),
         TraceUnit::Length => q(Quantity::Length),
-        TraceUnit::Area => q(Quantity::Area),
+        TraceUnit::Area => q(Quantity::SectionArea),
         TraceUnit::SectionModulus => q(Quantity::SectionModulus),
         TraceUnit::Inertia => q(Quantity::Inertia),
-        TraceUnit::Warping => (l.powi(6), format!("{ll}^6")),
+        TraceUnit::Warping => q(Quantity::WarpingConstant),
         TraceUnit::Force => q(Quantity::Force),
         TraceUnit::Moment => q(Quantity::Moment),
         TraceUnit::Stress => q(Quantity::Stress),
         TraceUnit::ForcePerLength => q(Quantity::ForcePerLength),
-        TraceUnit::AreaPerLength => (l, format!("{ll}²/{ll}")),
+        TraceUnit::AreaPerLength => {
+            // cm²/m and in²/ft (or in²/in); mm²/mm with millimetre lengths.
+            let sp = match units.length {
+                keystone_core::units::LengthUnit::Mm | keystone_core::units::LengthUnit::Cm => units.length,
+                _ => units.section_property_unit(),
+            };
+            (sp.to_si().powi(2) / l, format!("{}²/{ll}", sp.label()))
+        }
     }
 }
 
-/// A number with four significant digits (scientific outside 1e-3 .. 1e7).
+/// A number with four significant digits, never in exponent notation.
 pub fn fmt_value(v: f64) -> String {
     if v == 0.0 || !v.is_finite() {
         return if v.is_nan() { "NaN".into() } else if v.is_infinite() { if v > 0.0 { "inf".into() } else { "-inf".into() } } else { "0".into() };
@@ -49,7 +56,7 @@ pub fn fmt_value(v: f64) -> String {
         let decimals = (3 - a.log10().floor() as i32).clamp(0, 6) as usize;
         format!("{v:.decimals$}")
     } else {
-        format!("{v:.3e}")
+        keystone_core::units::fmt_sig(v, 4)
     }
 }
 
@@ -604,7 +611,10 @@ mod tests {
         let u = UnitSystem::KN_M_C;
         assert_eq!(fmt_quantity(424_400.0, TraceUnit::Moment, &u), "424.4 kN-m");
         assert_eq!(fmt_quantity(0.83214, TraceUnit::Dimensionless, &u), "0.8321");
-        assert_eq!(fmt_quantity(1.0e-6, TraceUnit::Warping, &u), "1.000e-6 m^6");
+        assert_eq!(fmt_quantity(1.0e-6, TraceUnit::Warping, &u), "1000000 cm^6");
+        assert_eq!(fmt_quantity(5.0e-4, TraceUnit::AreaPerLength, &u), "5.000 cm²/m");
+        assert_eq!(fmt_quantity(5.38e-3, TraceUnit::Area, &u), "53.80 cm²");
+        assert_eq!(fmt_value(1.5e-7), "0.00000015");
         let mm = UnitSystem::N_MM_C;
         assert_eq!(fmt_quantity(345.0e6, TraceUnit::Stress, &mm), "345.0 N/mm²");
         assert_eq!(fmt_quantity(0.5e-3, TraceUnit::AreaPerLength, &mm), "0.5000 mm²/mm");
@@ -640,7 +650,7 @@ mod tests {
         let l = lines(&t, &UnitSystem::KN_M_C);
         assert_eq!(l[0], Line::Heading("Flexure".into()));
         assert_eq!(l[2], Line::Formula("Mn = Fy·Zx".into()));
-        assert_eq!(l[3], Line::Formula("   = 345.0 MPa · 0.001230 m³".into()));
+        assert_eq!(l[3], Line::Formula("   = 345.0 MPa · 1230 cm³".into()));
         assert_eq!(l[4], Line::Result("   = 424.4 kN-m".into()));
         assert_eq!(l[6], Line::Result("L = 6.000 m".into()));
         assert!(matches!(&l[8], Line::Check { passed: false, text } if text.contains("NOT OK")));

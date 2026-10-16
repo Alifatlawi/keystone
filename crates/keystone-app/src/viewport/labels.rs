@@ -11,7 +11,7 @@ pub(crate) fn area_tooltip(state: &State, id: AreaId, src: Option<ResultSource>)
         "Area {}  section {}  A={} {}\nJoints {}",
         area.name,
         m.shell_sections.name_of(area.section),
-        fmt_num(u.to_display(Quantity::Area, m.area_size(id))),
+        u.format(Quantity::Area, m.area_size(id)),
         Quantity::Area.label(&u),
         joints.join(", ")
     );
@@ -30,7 +30,7 @@ pub(crate) fn area_tooltip(state: &State, id: AreaId, src: Option<ResultSource>)
                     let v = ar.forces.iter().map(|f| f[c]).sum::<f64>() / n;
                     let v = if v.abs() < 1e-6 { 0.0 } else { v };
                     let (q, unit) = resultant_unit(&u, c);
-                    s.push_str(&format!("{}{:<3} = {:>10} {:<8}", if c % 2 == 0 { "\n" } else { "  " }, RESULTANT_LABELS[c], fmt_num(u.to_display(q, v)), unit));
+                    s.push_str(&format!("{}{:<3} = {:>10} {:<8}", if c % 2 == 0 { "\n" } else { "  " }, RESULTANT_LABELS[c], u.format(q, v), unit));
                 }
             }
         }
@@ -43,7 +43,7 @@ pub(crate) fn area_tooltip(state: &State, id: AreaId, src: Option<ResultSource>)
 pub(crate) fn tooltip_text(state: &State, joint: Option<JointId>, frame: Option<FrameId>, area: Option<AreaId>, src: Option<ResultSource>) -> Option<String> {
     let m = &state.model;
     let u = state.units();
-    let len = |v: f64| fmt_num(u.to_display(Quantity::Length, v));
+    let len = |v: f64| u.format(Quantity::Length, v);
     if let Some(j) = joint {
         let jt = &m.joints[j];
         let mut s = format!("Joint {}  ({}, {}, {}) {}", jt.name, len(jt.position[0]), len(jt.position[1]), len(jt.position[2]), u.length.label());
@@ -54,19 +54,17 @@ pub(crate) fn tooltip_text(state: &State, joint: Option<JointId>, frame: Option<
         if let (Some(res), Some(src)) = (&state.results, src.or(shown)) {
             if let Some((max, _)) = res.envelope(src) {
                 if let Some(d) = max.displacements.get(&j) {
-                    let peak = d[..3].iter().fold(0.0f64, |a, x| a.max(u.to_display(Quantity::Length, *x).abs()));
-                    let len = |v: f64| keystone_io::tables::results::fmt_result(u.to_display(Quantity::Length, v), peak, Quantity::Length);
-                    let rpeak = d[3..].iter().fold(0.0f64, |a, x| a.max(x.abs()));
-                    let rot = |v: f64| {
-                        let v = keystone_io::tables::results::denoise(v, rpeak, Quantity::Dimensionless);
-                        if v == 0.0 { "0".to_string() } else { format!("{v:.3e}") }
-                    };
-                    s.push_str(&format!("\nU1={} U2={} U3={} {}", len(d[0]), len(d[1]), len(d[2]), u.length.label()));
-                    s.push_str(&format!("\nR1={} R2={} R3={} rad", rot(d[3]), rot(d[4]), rot(d[5])));
+                    let (dq, rq) = (Quantity::Displacement, Quantity::Rotation);
+                    let peak = d[..3].iter().fold(0.0f64, |a, x| a.max(u.to_display(dq, *x).abs()));
+                    let len = |v: f64| crate::util::fmt_result(&u, u.to_display(dq, v), peak, dq);
+                    let rpeak = d[3..].iter().fold(0.0f64, |a, x| a.max(u.to_display(rq, *x).abs()));
+                    let rot = |v: f64| crate::util::fmt_result(&u, u.to_display(rq, v), rpeak, rq);
+                    s.push_str(&format!("\nU1={} U2={} U3={} {}", len(d[0]), len(d[1]), len(d[2]), u.label(dq)));
+                    s.push_str(&format!("\nR1={} R2={} R3={} {}", rot(d[3]), rot(d[4]), rot(d[5]), u.label(rq)));
                 }
                 if let Some(r) = max.reactions.get(&j) {
                     let peak = r[..3].iter().fold(0.0f64, |a, x| a.max(u.to_display(Quantity::Force, *x).abs()));
-                    let f = |v: f64| keystone_io::tables::results::fmt_result(u.to_display(Quantity::Force, v), peak, Quantity::Force);
+                    let f = |v: f64| crate::util::fmt_result(&u, u.to_display(Quantity::Force, v), peak, Quantity::Force);
                     s.push_str(&format!("\nReaction F=({}, {}, {}) {}", f(r[0]), f(r[1]), f(r[2]), u.force.label()));
                 }
             }
@@ -99,14 +97,15 @@ pub(crate) fn tooltip_text(state: &State, joint: Option<JointId>, frame: Option<
                     let hi = a.forces.iter().map(|v| v[c]).fold(f64::NEG_INFINITY, f64::max);
                     let lo = b.forces.iter().map(|v| v[c]).fold(f64::INFINITY, f64::min);
                     let ends = (a.forces[0][c], a.forces.last().unwrap()[c]);
-                    let fv = |v: f64| keystone_io::tables::results::fmt_result(u.to_display(q, v), peaks[c / 3], q);
+                    let fv = |v: f64| crate::util::fmt_result(&u, u.to_display(q, v), peaks[c / 3], q);
                     s.push_str(&format!(
-                        "\n{:<2}  i={:>10}  j={:>10}  max={:>10}  min={:>10}",
+                        "\n{:<2}  i={:>10}  j={:>10}  max={:>10}  min={:>10} {}",
                         FORCE_LABELS[c],
                         fv(ends.0),
                         fv(ends.1),
                         fv(hi),
                         fv(lo),
+                        u.label(q),
                     ));
                 }
             }

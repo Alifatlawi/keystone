@@ -65,7 +65,7 @@ impl SectionImport {
 }
 
 fn shape_fields(ui: &mut Ui, shape: &mut SectionShape, u: &UnitSystem) {
-    let l = Quantity::Length;
+    let l = Quantity::SectionDimension;
     match shape {
         SectionShape::Rectangle { depth, width } => {
             widgets::quantity_row(ui, "Depth (t3)", depth, l, u);
@@ -110,12 +110,12 @@ fn shape_fields(ui: &mut Ui, shape: &mut SectionShape, u: &UnitSystem) {
             widgets::quantity_row(ui, "Separation", separation, l, u);
         }
         SectionShape::General(p) => {
-            widgets::quantity_row(ui, "Area", &mut p.area, Quantity::Area, u);
+            widgets::quantity_row(ui, "Area", &mut p.area, Quantity::SectionArea, u);
             widgets::quantity_row(ui, "Torsional constant J", &mut p.torsion, Quantity::Inertia, u);
             widgets::quantity_row(ui, "I33 (major)", &mut p.i33, Quantity::Inertia, u);
             widgets::quantity_row(ui, "I22 (minor)", &mut p.i22, Quantity::Inertia, u);
-            widgets::quantity_row(ui, "Shear area As2", &mut p.as2, Quantity::Area, u);
-            widgets::quantity_row(ui, "Shear area As3", &mut p.as3, Quantity::Area, u);
+            widgets::quantity_row(ui, "Shear area As2", &mut p.as2, Quantity::SectionArea, u);
+            widgets::quantity_row(ui, "Shear area As3", &mut p.as3, Quantity::SectionArea, u);
         }
     }
 }
@@ -243,16 +243,16 @@ impl SectionsDialog {
                             egui::Grid::new("sec_props").num_columns(4).striped(true).show(ui, |ui| {
                                 let cell = |ui: &mut Ui, name: &str, v: f64, q: Quantity| {
                                     ui.label(name);
-                                    ui.monospace(format!("{} {}", fmt_num(u.to_display(q, v)), q.label(&u)));
+                                    ui.monospace(u.format_with_unit(q, v));
                                 };
-                                cell(ui, "A", p.area, Quantity::Area);
+                                cell(ui, "A", p.area, Quantity::SectionArea);
                                 cell(ui, "J", p.torsion, Quantity::Inertia);
                                 ui.end_row();
                                 cell(ui, "I33", p.i33, Quantity::Inertia);
                                 cell(ui, "I22", p.i22, Quantity::Inertia);
                                 ui.end_row();
-                                cell(ui, "As2", p.as2, Quantity::Area);
-                                cell(ui, "As3", p.as3, Quantity::Area);
+                                cell(ui, "As2", p.as2, Quantity::SectionArea);
+                                cell(ui, "As3", p.as3, Quantity::SectionArea);
                                 ui.end_row();
                                 cell(ui, "S33", p.s33, Quantity::SectionModulus);
                                 cell(ui, "S22", p.s22, Quantity::SectionModulus);

@@ -103,7 +103,7 @@ impl ShellSectionsDialog {
                             }
                         });
                         ui.end_row();
-                        widgets::quantity_row(ui, "Thickness", &mut d.thickness, Quantity::Length, &u);
+                        widgets::quantity_row(ui, "Thickness", &mut d.thickness, Quantity::SectionDimension, &u);
                         ui.label("Membrane stiffness ×");
                         ui.add_enabled(d.kind.membrane(), egui::DragValue::new(&mut d.membrane_modifier).range(0.0..=100.0).speed(0.01));
                         ui.end_row();
@@ -119,7 +119,7 @@ impl ShellSectionsDialog {
                     ui.label(RichText::new(note).weak());
                     if let Some(mat) = state.model.materials.get(d.material) {
                         let w = mat.unit_weight * d.thickness;
-                        ui.label(format!("Self-weight: {} {}", fmt_num(u.to_display(Quantity::Pressure, w)), u.label(Quantity::Pressure)));
+                        ui.label(format!("Self-weight: {}", u.format_with_unit(Quantity::Pressure, w)));
                     }
                     if d.thickness <= 0.0 {
                         ui.colored_label(ui.visuals().error_fg_color, "Thickness must be positive");

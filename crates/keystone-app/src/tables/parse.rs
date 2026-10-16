@@ -2,12 +2,12 @@
 //! optional explicit unit such as "300 mm"), yes/no flags, choices from a list,
 //! and tab-separated text as exchanged with spreadsheets.
 
-use keystone_core::units::{ForceUnit, LengthUnit, TemperatureUnit};
+use keystone_core::units::{ForceUnit, LengthUnit, RotationUnit, TemperatureUnit};
 use keystone_core::{Quantity, UnitSystem};
 
 /// Formats an SI value in display units.
 pub fn fmt_quantity(si: f64, q: Quantity, units: &UnitSystem) -> String {
-    keystone_io::tables::results::fmt_num(units.to_display(q, si))
+    crate::util::fmt_num(units.to_display(q, si))
 }
 
 /// Lower-cases a unit label and drops the characters people write in many
@@ -18,6 +18,8 @@ fn normalize_unit(s: &str) -> String {
         match c {
             '²' => out.push('2'),
             '³' => out.push('3'),
+            '⁴' => out.push('4'),
+            '⁶' => out.push('6'),
             '°' => out.push_str("deg"),
             ' ' | '-' | '*' | '·' | '^' | '.' => {}
             c => out.extend(c.to_lowercase()),
@@ -36,8 +38,14 @@ fn unit_system_for(q: Quantity, suffix: &str, current: &UnitSystem) -> Option<Un
     for force in ForceUnit::ALL {
         for length in LengthUnit::ALL {
             for temperature in [TemperatureUnit::C, TemperatureUnit::F] {
-                let u = UnitSystem::new(force, length, temperature);
-                if normalize_unit(&q.label(&u)) == want {
+                let base = UnitSystem::new(force, length, temperature);
+                // Section dimensions, properties, displacements and rotations
+                // may be written in any unit of their kind ("8356 cm4", "12 mm").
+                let detail = LengthUnit::ALL
+                    .into_iter()
+                    .map(|l| UnitSystem { section: Some(l), section_property: Some(l), displacement: Some(l), ..base })
+                    .chain(RotationUnit::ALL.into_iter().map(|r| UnitSystem { rotation: Some(r), ..base }));
+                if let Some(u) = std::iter::once(base).chain(detail).find(|u| normalize_unit(&q.label(u)) == want) {
                     return Some(u);
                 }
             }
@@ -299,6 +307,21 @@ mod tests {
             parse_number("-12", Quantity::Moment, &mm, None).unwrap(),
             -12.0
         ));
+    }
+
+    #[test]
+    fn section_properties_with_their_units() {
+        let u = UnitSystem::KN_M_C;
+        assert!(close(parse_number("8356", Quantity::Inertia, &u, None).unwrap(), 8356.0e-8));
+        assert!(close(parse_number("8356 cm4", Quantity::Inertia, &u, None).unwrap(), 8356.0e-8));
+        assert!(close(parse_number("8356 cm⁴", Quantity::Inertia, &u, None).unwrap(), 8356.0e-8));
+        assert!(close(parse_number("83560000 mm4", Quantity::Inertia, &u, None).unwrap(), 8356.0e-8));
+        assert!(close(parse_number("1830 in4", Quantity::Inertia, &u, None).unwrap(), 1830.0 * 0.0254f64.powi(4)));
+        assert!(close(parse_number("19", Quantity::SectionDimension, &u, None).unwrap(), 0.019));
+        assert!(close(parse_number("0.75 in", Quantity::SectionDimension, &u, None).unwrap(), 0.75 * 0.0254));
+        assert!(close(parse_number("2.5 mrad", Quantity::Rotation, &u, None).unwrap(), 0.0025));
+        assert_eq!(fmt_quantity(8356.0e-8, Quantity::Inertia, &u), "8356");
+        assert_eq!(Quantity::Inertia.label(&u), "cm^4");
     }
 
     #[test]

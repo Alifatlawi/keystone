@@ -63,7 +63,7 @@ fn member_set_notes(model: &Model, s: &keystone_design::DesignSettings, steel: &
 fn opt_field(ui: &mut Ui, salt: &str, label: Id, v: Shared<Option<f64>>, auto: &str) -> Option<Option<f64>> {
     let id = ui.make_persistent_id(salt);
     let shown = match v {
-        Shared::One(Some(x)) => keystone_io::tables::results::fmt_num(x),
+        Shared::One(Some(x)) => crate::util::fmt_num(x),
         _ => String::new(),
     };
     let draft: Option<String> = ui.data(|d| d.get_temp(id));

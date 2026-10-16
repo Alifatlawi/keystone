@@ -3,7 +3,7 @@
 use crate::state::State;
 use eframe::egui::{self, Context};
 use egui_extras::{Column, TableBuilder};
-use keystone_io::tables::results::{Table, all_tables, export_csv};
+use keystone_io::tables::results::{Table, TableFmt, all_tables_in, export_csv};
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -26,7 +26,7 @@ impl TablesView {
         let key = Arc::as_ptr(&results) as usize;
         let units = state.units();
         if self.cache.as_ref().is_none_or(|(k, u, _)| *k != key || *u != units) {
-            self.cache = Some((key, units, all_tables(&state.model, &results, &units)));
+            self.cache = Some((key, units, all_tables_in(&state.model, &results, TableFmt::display(&units))));
         }
         let all = &self.cache.as_ref().unwrap().2;
         let mut open = true;

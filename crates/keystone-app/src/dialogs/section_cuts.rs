@@ -140,7 +140,7 @@ impl SectionCutsDialog {
                     ui.label("Limit");
                     match limit {
                         Some([a, b]) => {
-                            let f = |p: &[f64; 3]| p.iter().map(|&v| fmt_num(u.to_display(Quantity::Length, v))).collect::<Vec<_>>().join(", ");
+                            let f = |p: &[f64; 3]| p.iter().map(|&v| u.format(Quantity::Length, v)).collect::<Vec<_>>().join(", ");
                             let text = format!("between ({}) and ({})", f(a), f(b));
                             let mut clear = false;
                             ui.horizontal(|ui| {
@@ -225,7 +225,7 @@ impl SectionCutsDialog {
                     let frames = g.contributions.iter().filter(|c| matches!(c, Contribution::Frame { .. })).count();
                     let links = g.contributions.iter().filter(|c| matches!(c, Contribution::Constraint { .. })).count();
                     let areas = g.contributions.len() - frames - links;
-                    let o = g.origin.map(|v| fmt_num(u.to_display(Quantity::Length, v))).join(", ");
+                    let o = g.origin.map(|v| u.format(Quantity::Length, v)).join(", ");
                     let links = if links > 0 { format!(", {links} constrained joint(s)") } else { String::new() };
                     ui.label(format!("Cuts {frames} frame(s) and {areas} area part(s){links}; moments about ({o})"));
                     for n in &g.notes {

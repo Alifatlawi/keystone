@@ -4,7 +4,6 @@
 use crate::state::State;
 use eframe::egui::{self, RichText, Ui};
 use keystone_core::*;
-use keystone_io::tables::results::fmt_num;
 use std::collections::BTreeSet;
 
 /// The distribution choices of the properties panel.
@@ -51,7 +50,7 @@ pub(crate) fn group(ui: &mut Ui, state: &mut State, ids: &BTreeSet<LoadAreaId>) 
             ui.end_row();
             let area: f64 = dists.iter().map(|d| d.layout.area).sum();
             ui.label(if areas.len() > 1 { "Total area" } else { "Area" });
-            ui.label(format!("{} {}", fmt_num(units.to_display(Quantity::Area, area)), Quantity::Area.label(&units)));
+            ui.label(format!("{} {}", units.format(Quantity::Area, area), Quantity::Area.label(&units)));
             ui.end_row();
             if let [(_, a)] = areas.as_slice() {
                 ui.label("Corners");
@@ -63,7 +62,7 @@ pub(crate) fn group(ui: &mut Ui, state: &mut State, ids: &BTreeSet<LoadAreaId>) 
                 } else {
                     ui.vertical(|ui| {
                         for l in &a.loads {
-                            let v = format!("{} {}", fmt_num(units.to_display(Quantity::Pressure, l.value)), Quantity::Pressure.label(&units));
+                            let v = format!("{} {}", units.format(Quantity::Pressure, l.value), Quantity::Pressure.label(&units));
                             let proj = if l.projected { ", projected" } else { "" };
                             ui.label(format!("{}: {v} {}{proj}", model.patterns.name_of(l.pattern), l.direction.label()));
                         }

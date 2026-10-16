@@ -22,7 +22,7 @@ pub(crate) fn label(state: &State, id: SectionCutId, src: Option<ResultSource>) 
     let Some(c) = cuts.iter().find(|c| c.cut == id) else { return name };
     let Some((_, Some(f))) = c.forces.iter().find(|(s, _)| *s == src) else { return name };
     let u = state.units();
-    let fmt = |v: f64| keystone_io::tables::results::fmt_result(u.to_display(Quantity::Force, v), 0.0, Quantity::Force);
+    let fmt = |v: f64| crate::util::fmt_result(&u, u.to_display(Quantity::Force, v), 0.0, Quantity::Force);
     let fl = u.label(Quantity::Force);
     let row = |v: &[f64; 6]| format!("F1 {}  F2 {}  F3 {} {fl}", fmt(v[0]), fmt(v[1]), fmt(v[2]));
     if results_envelope(state, src) {

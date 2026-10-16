@@ -180,7 +180,7 @@ impl ViewPlane {
     /// storey's floor) or "Elevation XZ  Y = 0 m".
     pub fn title(&self, model: &Model, units: &UnitSystem) -> String {
         let grid = &model.grid;
-        let fmt = |v: f64| keystone_io::tables::results::fmt_num(units.to_display(Quantity::Length, v));
+        let fmt = |v: f64| crate::util::fmt_num(units.to_display(Quantity::Length, v));
         let len = units.length.label();
         match (self, self.coordinate(grid)) {
             (Self::Plan(_), Some((_, v))) => match level_name(model, v) {
@@ -194,7 +194,7 @@ impl ViewPlane {
     }
 
     pub fn label(&self, model: &Model, units: &UnitSystem) -> String {
-        let fmt = |v: f64| keystone_io::tables::results::fmt_num(units.to_display(Quantity::Length, v));
+        let fmt = |v: f64| crate::util::fmt_num(units.to_display(Quantity::Length, v));
         match self.coordinate(&model.grid) {
             None => "3D view".into(),
             Some((axis, v)) => {

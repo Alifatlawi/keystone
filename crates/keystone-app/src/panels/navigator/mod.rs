@@ -27,7 +27,7 @@ use eframe::egui::{
     WidgetInfo, pos2, vec2,
 };
 use keystone_core::*;
-use keystone_io::tables::results::fmt_num;
+use crate::util::fmt_num;
 use keystone_solver::FORCE_LABELS;
 use keystone_solver::elements::shell::RESULTANT_LABELS;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

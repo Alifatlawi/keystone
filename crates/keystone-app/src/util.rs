@@ -27,3 +27,18 @@ pub fn dialog<'a>(ctx: &Context, title: impl Into<WidgetText>) -> egui::Window<'
         None => window,
     }
 }
+
+/// A number on screen when its quantity is not known: six significant
+/// digits, never in exponent notation (0.0000015, 12345678). Values of a
+/// known quantity use [`keystone_core::UnitSystem::format`] (fixed decimals
+/// per quantity); CSV export keeps `crate::util::fmt_num`.
+pub fn fmt_num(v: f64) -> String {
+    keystone_core::units::fmt_sig(v, 6)
+}
+
+/// A result value of `q` in display units on screen: round-off against
+/// `peak` (the largest value of the quantity in view) shown as 0, then the
+/// quantity's decimals ([`keystone_io::tables::results::fmt_display`]).
+pub fn fmt_result(units: &keystone_core::UnitSystem, display_value: f64, peak: f64, q: keystone_core::Quantity) -> String {
+    keystone_io::tables::results::fmt_display(units, display_value, peak, q)
+}

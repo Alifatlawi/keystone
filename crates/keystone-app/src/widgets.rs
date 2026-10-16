@@ -66,7 +66,7 @@ pub fn formula_value(ui: &mut Ui, value: &mut f64, suffix: &str, speed: f64) -> 
             r = r.on_hover_text(format!("'{text}' was not applied: {e}"));
         }
         Some(Typed::Formula(text, v)) if !r.has_focus() => {
-            r = r.on_hover_text(format!("{text} = {}", keystone_io::tables::results::fmt_num(v)));
+            r = r.on_hover_text(format!("{text} = {}", crate::util::fmt_num(v)));
         }
         _ => {}
     }
@@ -132,5 +132,5 @@ pub fn numbered_name<I: EntityId, T: Named>(items: &Arena<I, T>, prefix: &str) -
 }
 
 pub fn format_list(values: &[f64], q: Quantity, units: &UnitSystem) -> String {
-    values.iter().map(|&v| keystone_io::tables::results::fmt_num(units.to_display(q, v))).collect::<Vec<_>>().join(", ")
+    values.iter().map(|&v| crate::util::fmt_num(units.to_display(q, v))).collect::<Vec<_>>().join(", ")
 }

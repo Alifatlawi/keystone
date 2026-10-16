@@ -51,7 +51,7 @@ pub fn build(state: &State, u: &UnitSystem) -> (Vec<String>, Vec<(FrameId, Vec<S
                     r.status.label().to_string(),
                     r.ratio.map(|x| format!("{x:.3}")).unwrap_or_default(),
                     r.source.map(|s| run.source_name(m, s).to_string()).unwrap_or_default(),
-                    r.station.map(|x| keystone_io::tables::results::fmt_num(u.to_display(Quantity::Length, x))).unwrap_or_default(),
+                    r.station.map(|x| u.format(Quantity::Length, x)).unwrap_or_default(),
                     r.governing.clone(),
                     opt(r.as_top),
                     opt(r.as_bottom),

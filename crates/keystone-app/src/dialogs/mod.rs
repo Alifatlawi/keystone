@@ -5,7 +5,7 @@ use crate::widgets;
 use eframe::egui::{self, Context, RichText, Ui};
 use keystone_core::*;
 use keystone_io::import::sections_csv;
-use keystone_io::tables::results::fmt_num;
+use crate::util::fmt_num;
 
 mod about;
 mod analysis_options;

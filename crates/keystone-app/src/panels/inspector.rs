@@ -5,7 +5,7 @@ use crate::state::*;
 use crate::widgets;
 use eframe::egui::{self, RichText, Ui};
 use keystone_core::*;
-use keystone_io::tables::results::fmt_num;
+use crate::util::fmt_num;
 use keystone_solver::FORCE_LABELS;
 use keystone_solver::elements::shell::RESULTANT_LABELS;
 use std::collections::BTreeSet;
@@ -438,7 +438,7 @@ fn frame_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSy
             fr.name,
             state.model.joints.name_of(fr.joint_i),
             state.model.joints.name_of(fr.joint_j),
-            fmt_num(units.to_display(Quantity::Length, state.model.frame_length(id))),
+            units.format(Quantity::Length, state.model.frame_length(id)),
             units.length.label()
         ));
     }
@@ -617,7 +617,7 @@ fn area_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSys
             "Area {}: joints {}, A = {} {}",
             a.name,
             joints.join(", "),
-            fmt_num(units.to_display(Quantity::Area, m.area_size(id))),
+            units.format(Quantity::Area, m.area_size(id)),
             Quantity::Area.label(units)
         ));
     }
