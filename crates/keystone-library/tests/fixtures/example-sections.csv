@@ -1,0 +1,25 @@
+# keystone-section-table: 1
+# title: Example sections (test data)
+# source: Keystone test fixture; invented dimensions, not a producer table
+# edition: test
+# licence: Keystone's own test data
+# url:
+# length_unit: mm
+# mass_unit: kg/m
+# notes: One row per family for the loader tests.
+# notes: EX-I 300 lists A with its four root fillets: 5188.06 + (4 - pi) x 15^2 = 5381.20 mm2.
+series,name,shape,d,bf,tf,tw,t,od,s,r,sloped,mass,A,I33,I22,J,S33,S22,Z33,Z22
+EX-I,EX-I 300,I,300,150,10.7,7.1,,,,15,,42.2,5381.2,,,,,,,
+EX-I,EX-I 200,I,200,100,8.5,5.6,,,,12,,,,,,,,,,
+EX-C,EX-C 200,C,200,75,11.5,8.5,,,,,1,,,,,,,,,
+EX-T,EX-T 150,T,150,150,14,10,,,,,,,,,,,,,,
+EX-L,"EX-L 100x75x8",L,100,75,,,8,,,,,,1336,,,,,,,
+EX-L,EX-L 100x75 mixed,L,100,75,7,9,,,,,,,,,,,,,,
+EX-2L,EX-2L 100x75x8 s10,2L,100,75,,,8,,10,,,,2672,,,,,,,
+EX-RHS,EX-RHS 200x100x8,RHS,200,100,,,8,,,,,,,,,,,,,
+EX-CHS,EX-CHS 219.1x8.2,CHS,,,,,8.2,219.1,,,,,,,,,,,,
+EX-FL,EX-FL 100x10,RECT,100,10,,,,,,,,7.85,1000,833333.333,8333.333,,16666.667,1666.667,25000,2500
+EX-RD,EX-RD 20,ROUND,,,,,,20,,,,,314.159,7853.98,7853.98,15708.0,785.398,785.398,1333.33,1333.33
+EX-BAD,EX-BAD 1,ZZ,1,1,,,,,,,,,,,,,,,,
+EX-BAD,EX-BAD 2,I,300,,10,6,,,,,,,,,,,,,,
+EX-BAD,EX-BAD 3,I,300,150,200,6,,,,,,,,,,,,,,
