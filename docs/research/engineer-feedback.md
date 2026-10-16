@@ -512,3 +512,24 @@ What engineers expect, ranked:
 6. Level names in every view.
 
 All six were built in Phase 8 ("Floors" in the roadmap). Splice points and clear heights remain open.
+
+## First tester: grid (2026-10-16)
+
+After the floors were redone the same engineer's remark "check RFEM, not SAP2000" still applied to the grid. Paraphrased from the vendors' online manuals and API reference (read 2026-10-16).
+
+- **RFEM 6 building grid** (manual 000221, RSTAB 9 003355, API `building_grid`):
+  - One object per grid; several grids per model; Active check box.
+  - Coordinates per direction as a list with spaces, ascending or descending; "first coordinate, then n × spacing": "4*5000" adds four more lines 5,000 apart. The input line's tooltip explains it.
+  - Labels per direction (`labels_list_x/y/z`), filled automatically when coordinates are typed and editable; the numbering scheme is not documented.
+  - Origin at a node, typed or picked. Options: lock in graphics, include in "show whole model", show grid points, grid lines, labels, dimensions.
+  - Line extensions at the start and end of each direction; labels at the start and/or end per direction.
+  - Specific grid: Cartesian, inclined (rotated by angles), cylindrical (points rotated about Z: angles and distances), spherical; orientation by three angles, towards a node, parallel to two nodes or to a line/member system; a user coordinate system as reference.
+  - Snapping: the "Building grid" object snap or the CAD toolbar button.
+- **RFEM 6 user coordinate systems** (000124): offset XYZ, 3 points, 2 points + angle, point + 3 angles; axes U, V, W; chosen at the bottom of the CAD toolbar; used for node input, loads, clipping, dimensions, guide lines, results.
+- **SAP2000 Define Grid System Data** (CSI help):
+  - Each grid system is a coordinate system with an origin and orientation relative to the global one (Locate System Origin); Cartesian (X, Y, Z) or cylindrical (R, θ, Z).
+  - Spreadsheets per direction: Grid ID (editable), Ordinate or Spacing ("Display grids as"), Line Type (primary/secondary), Visible, Bubble Loc (default End for X and Z, Start for Y), colour; insert and delete rows; Reorder Ordinates; Quick Start (number, spacing, first line).
+  - Hide all grid lines; Glue to Grid Lines (joints move with moved lines); bubble size.
+- **What engineers expect**, ranked: (1) bays typed as spacings with repeats ("3 × 6 m and 7.5 m"), (2) labels they choose (A, B, C… or 1, 2, 3…, primes like B'), (3) a picture of the grid while typing, (4) moving a grid line moves the structure on it, (5) a rotated wing or a round building on its own grid, with plans and elevations along its lines, (6) dimension strings like on drawings.
+
+**Design decided** (RFEM preferred where they differ): RFEM's "first value, n*spacing" pattern line, with SAP's "Display as Spacing / Ordinates" deciding whether further plain numbers are spacings (default, matches how bays are given) or positions (RFEM's list); SAP's per-line table (label, visible, bubble end) because engineers also want to edit one line; several named grid systems with origin and rotation, Cartesian or cylindrical, which are also the user coordinate systems (SAP: grid systems are coordinate systems; RFEM keeps them separate but uses them the same way); dimension strings per grid (RFEM's option); glue to grid lines (SAP; RFEM glues nodes to guide lines). Inclined and spherical grids, line extensions and lock are left for later.
