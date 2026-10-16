@@ -50,26 +50,18 @@ pub(super) fn check(model: &Model, ctx: &LoadContext, results: Option<&AnalysisR
         (None, Ok(_)) => {}
     }
     // Self weight counted twice in the mass source.
-    let ms = &model.options.mass_source;
-    if ms.element_self_mass {
-        let twice: Vec<String> = ms
-            .patterns
-            .iter()
-            .filter(|pf| pf.factor != 0.0 && model.patterns.get(pf.pattern).is_some_and(|p| p.self_weight != 0.0))
-            .map(|pf| model.patterns.name_of(pf.pattern).to_string())
-            .collect();
-        if !twice.is_empty() {
-            out.push(ReviewItem::new(
-                cat,
-                "modal.mass_source",
-                Status::Warn,
-                "Mass source",
-                format!(
-                    "The mass source takes the element self mass and pattern(s) {} that include the self weight: the self weight is counted twice.",
-                    twice.join(", ")
-                ),
-            ));
-        }
+    let twice: Vec<String> = model.options.mass_source.self_weight_counted_twice(model).iter().map(|&p| model.patterns.name_of(p).to_string()).collect();
+    if !twice.is_empty() {
+        out.push(ReviewItem::new(
+            cat,
+            "modal.mass_source",
+            Status::Warn,
+            "Mass source",
+            format!(
+                "The mass source takes the element self mass and pattern(s) {} that include the self weight: the self weight is counted twice.",
+                twice.join(", ")
+            ),
+        ));
     }
 
     // Modal cases.

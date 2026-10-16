@@ -26,7 +26,10 @@ impl CasesDialog {
                 ui.vertical(|ui| {
                     ui.set_width(160.0);
                     for (id, c) in state.model.cases.iter() {
-                        if ui.selectable_label(self.selected == Some(id), format!("{} ({})", c.name, c.type_label())).clicked() {
+                        let label = format!("{} ({}){}", c.name, c.type_label(), if c.solve { "" } else { " – off" });
+                        let resp = ui.selectable_label(self.selected == Some(id), label);
+                        let resp = if c.description.is_empty() { resp } else { resp.on_hover_text(&c.description) };
+                        if resp.clicked() {
                             self.selected = Some(id);
                             self.draft = Some(c.clone());
                         }
@@ -34,13 +37,10 @@ impl CasesDialog {
                     ui.separator();
                     let mut add = None;
                     if ui.button("Add static case").clicked() {
-                        add = Some(LoadCase {
-                            name: state.model.cases.unique_name("CASE"),
-                            kind: LoadCaseKind::LinearStatic { loads: Vec::new(), use_pdelta: false },
-                        });
+                        add = Some(LoadCase::new(state.model.cases.unique_name("CASE"), LoadCaseKind::LinearStatic { loads: Vec::new(), use_pdelta: false }));
                     }
                     if ui.button("Add modal case").clicked() {
-                        add = Some(LoadCase { name: state.model.cases.unique_name("MODAL"), kind: LoadCaseKind::Modal { modes: 12, use_pdelta: false } });
+                        add = Some(LoadCase::modal(state.model.cases.unique_name("MODAL"), 12));
                     }
                     let modal = state.model.cases.iter().find(|(_, c)| matches!(c.kind, LoadCaseKind::Modal { .. })).map(|(id, _)| id);
                     let spectrum = state.model.spectra.first_id();
@@ -51,16 +51,13 @@ impl CasesDialog {
                         .clicked()
                     {
                         if let (Some(modal_case), Some(function)) = (modal, spectrum) {
-                            add = Some(LoadCase {
-                                name: state.model.cases.unique_name("RS"),
-                                kind: LoadCaseKind::ResponseSpectrum {
-                                    modal_case,
-                                    loads: vec![SpectrumLoad { direction: 0, function, scale: 1.0 }],
-                                    modal_combination: ModalCombination::Cqc,
-                                    directional_combination: DirectionalCombination::Srss,
-                                    damping: 0.05,
-                                },
-                            });
+                            add = Some(LoadCase::new(state.model.cases.unique_name("RS"), LoadCaseKind::ResponseSpectrum {
+                                modal_case,
+                                loads: vec![SpectrumLoad { direction: 0, function, scale: 1.0 }],
+                                modal_combination: ModalCombination::Cqc,
+                                directional_combination: DirectionalCombination::Srss,
+                                damping: 0.05,
+                            }));
                         }
                     }
                     let function = state.model.time_functions.first_id();
@@ -94,10 +91,17 @@ impl CasesDialog {
                         ui.label("Select a load case.");
                         return;
                     };
-                    ui.horizontal(|ui| {
+                    egui::Grid::new("case_head").num_columns(2).show(ui, |ui| {
                         ui.label("Name");
                         ui.text_edit_singleline(&mut d.name);
+                        ui.end_row();
+                        ui.label("Description");
+                        ui.add(egui::TextEdit::singleline(&mut d.description).hint_text("optional"));
+                        ui.end_row();
                     });
+                    ui.checkbox(&mut d.solve, "Analyse this case").on_hover_text(
+                        "When off, the case is analysed only if a combination, a response spectrum or a time history case needs it (RFEM: To solve).",
+                    );
                     let pdelta_defined = state.model.options.p_delta.is_some();
                     match &mut d.kind {
                         LoadCaseKind::LinearStatic { loads, use_pdelta } => {
@@ -128,12 +132,12 @@ impl CasesDialog {
                             ui.add_enabled(pdelta_defined, egui::Checkbox::new(use_pdelta, "Use P-Delta stiffness"))
                                 .on_disabled_hover_text("Define P-Delta loads under Analyze > Options first");
                         }
-                        LoadCaseKind::Modal { modes, use_pdelta } => {
-                            ui.horizontal(|ui| {
-                                ui.label("Number of modes");
-                                ui.add(egui::DragValue::new(modes).range(1..=1000));
-                            });
-                            ui.add_enabled(pdelta_defined, egui::Checkbox::new(use_pdelta, "Use P-Delta stiffness"));
+                        LoadCaseKind::Modal { modes, use_pdelta, target } => {
+                            modal_editor(ui, modes, use_pdelta, target, pdelta_defined);
+                            if let Some(r) = self.selected.and_then(|id| state.results.as_ref()?.modal(id)) {
+                                ui.separator();
+                                participation_readout(ui, r, target.as_ref(), state.model.options.active_dofs);
+                            }
                         }
                         LoadCaseKind::ResponseSpectrum { modal_case, loads, modal_combination, directional_combination, damping } => {
                             egui::Grid::new("rs_settings").num_columns(2).show(ui, |ui| {
@@ -183,7 +187,7 @@ impl CasesDialog {
                                     if let Some(f) = f {
                                         l.function = f;
                                     }
-                                    ui.add(egui::DragValue::new(&mut l.scale).speed(0.01)).on_hover_text("For design spectra this is often Ie/R");
+                                    ui.add(egui::DragValue::new(&mut l.scale).speed(0.01)).on_hover_text("Multiplies Sa. An ASCE 7 spectrum without R/Ie needs Ie/R here; EN 1998 design spectra (with q) and ASCE spectra with R/Ie take 1.");
                                     if ui.small_button("x").clicked() {
                                         remove = Some(k);
                                     }
@@ -192,6 +196,18 @@ impl CasesDialog {
                             });
                             if let Some(k) = remove {
                                 loads.remove(k);
+                            }
+                            let reduced: Vec<&str> = loads
+                                .iter()
+                                .filter(|l| matches!(state.model.spectra.get(l.function).map(|f| &f.kind), Some(SpectrumKind::Asce7(a)) if a.reduction.is_some()))
+                                .map(|l| state.model.spectra.name_of(l.function))
+                                .collect();
+                            if !reduced.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("{} already include Ie/R: keep the scale at 1.", reduced.join(", ")))
+                                        .small()
+                                        .weak(),
+                                );
                             }
                             if ui.button("Add direction").clicked() {
                                 if let Some(f) = state.model.spectra.first_id() {
@@ -233,15 +249,12 @@ fn new_time_history_case(model: &Model, modal: Option<CaseId>, function: TimeFun
     let dt = 0.01;
     let duration = model.time_functions[function].kind.duration();
     let steps = ((duration / dt).ceil() as usize).clamp(100, 100_000);
-    LoadCase {
-        name: model.cases.unique_name("TH"),
-        kind: LoadCaseKind::LinearTimeHistory {
-            method,
-            loads: vec![TimeHistoryLoad { source: TimeHistorySource::GroundAcceleration { direction: 0 }, function, scale: 1.0 }],
-            steps,
-            dt,
-        },
-    }
+    LoadCase::new(model.cases.unique_name("TH"), LoadCaseKind::LinearTimeHistory {
+        method,
+        loads: vec![TimeHistoryLoad { source: TimeHistorySource::GroundAcceleration { direction: 0 }, function, scale: 1.0 }],
+        steps,
+        dt,
+    })
 }
 
 fn th_source_label(model: &Model, source: TimeHistorySource) -> String {
@@ -402,5 +415,116 @@ fn time_history_case_editor(
         if let Some(function) = model.time_functions.first_id() {
             loads.push(TimeHistoryLoad { source: TimeHistorySource::GroundAcceleration { direction: 0 }, function, scale: 1.0 });
         }
+    }
+}
+
+/// Settings of a modal case: a fixed number of modes, or modes until a mass
+/// participation target (with a maximum).
+fn modal_editor(ui: &mut Ui, modes: &mut usize, use_pdelta: &mut bool, target: &mut Option<MassTarget>, pdelta_defined: bool) {
+    ui.horizontal(|ui| {
+        ui.label("Number of modes");
+        if ui.radio(target.is_none(), "Fixed").clicked() {
+            *target = None;
+        }
+        if ui
+            .radio(target.is_some(), "Until a mass participation target")
+            .on_hover_text("Modes are added until the sum of the effective modal masses reaches the target in every checked direction")
+            .clicked()
+            && target.is_none()
+        {
+            *target = Some(MassTarget::default());
+            *modes = (*modes).max(100);
+        }
+    });
+    match target {
+        None => {
+            ui.horizontal(|ui| {
+                ui.label("Modes");
+                ui.add(egui::DragValue::new(modes).range(1..=1000));
+            });
+        }
+        Some(t) => {
+            ui.horizontal(|ui| {
+                ui.label("Target Σ effective mass");
+                let mut pct = 100.0 * t.ratio;
+                if ui.add(egui::DragValue::new(&mut pct).range(50.0..=100.0).speed(0.5).suffix(" %")).changed() {
+                    t.ratio = pct / 100.0;
+                }
+                ui.label("in");
+                for (d, n) in ["X", "Y", "Z"].iter().enumerate() {
+                    ui.checkbox(&mut t.directions[d], *n);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Maximum number of modes");
+                ui.add(egui::DragValue::new(modes).range(1..=1000));
+            });
+            ui.label(
+                RichText::new(
+                    "EN 1998-1 4.3.3.3.1(3): Σ effective modal mass ≥ 90 % of the total mass in each relevant direction, \
+                     and every mode with more than 5 %. ASCE 7-22 12.9.1.1: 100 % with a residual mode, or ≥ 90 % \
+                     in each horizontal direction. Mass on supported joints does not take part.",
+                )
+                .small()
+                .weak(),
+            );
+        }
+    }
+    ui.add_enabled(pdelta_defined, egui::Checkbox::new(use_pdelta, "Use P-Delta stiffness"));
+}
+
+/// Effective modal mass of the last analysis: per mode and cumulative, with
+/// the target check (90 % when the case has no target).
+fn participation_readout(ui: &mut Ui, result: &keystone_solver::ModalResult, target: Option<&MassTarget>, active: [bool; 6]) {
+    ui.label(RichText::new("Effective modal mass (last analysis)").strong());
+    if result.modes.is_empty() {
+        ui.colored_label(ui.visuals().warn_fg_color, "No modes were found (the model has no mass?).");
+        return;
+    }
+    let pct = |v: f64| format!("{:.1}", 100.0 * v);
+    let dirs: Vec<usize> = (0..3).filter(|&d| active[d] && result.total_mass[d] > 0.0).collect();
+    egui::ScrollArea::vertical().id_salt("modal_mass").max_height(150.0).show(ui, |ui| {
+        egui::Grid::new("modal_mass_grid").num_columns(3 + 2 * dirs.len()).striped(true).show(ui, |ui| {
+            ui.label(RichText::new("Mode").strong());
+            ui.label(RichText::new("T (s)").strong());
+            ui.label(RichText::new("f (Hz)").strong());
+            for &d in &dirs {
+                ui.label(RichText::new(format!("{} %", ["UX", "UY", "UZ"][d])).strong());
+            }
+            for &d in &dirs {
+                ui.label(RichText::new(format!("Σ{} %", ["UX", "UY", "UZ"][d])).strong());
+            }
+            ui.end_row();
+            for (k, m) in result.modes.iter().enumerate() {
+                ui.label(format!("{}", k + 1));
+                ui.label(RichText::new(format!("{:.4}", m.period)).monospace());
+                ui.label(RichText::new(format!("{:.3}", m.frequency)).monospace());
+                for &d in &dirs {
+                    let t = RichText::new(pct(m.mass_ratio[d])).monospace();
+                    ui.label(if m.mass_ratio[d] > 0.05 { t.strong() } else { t });
+                }
+                for &d in &dirs {
+                    ui.label(RichText::new(pct(m.cumulative_ratio[d])).monospace());
+                }
+                ui.end_row();
+            }
+        });
+    });
+    let ratio = target.map_or(0.9, |t| t.ratio);
+    let checked: Vec<usize> = match target {
+        Some(t) => dirs.iter().copied().filter(|&d| t.directions[d]).collect(),
+        None => dirs.iter().copied().filter(|&d| d < 2).collect(),
+    };
+    let last = result.modes.last().unwrap().cumulative_ratio;
+    let sums: Vec<String> = dirs.iter().map(|&d| format!("{} {} %", ["UX", "UY", "UZ"][d], pct(last[d]))).collect();
+    let short: Vec<&str> = checked.iter().filter(|&&d| last[d] < ratio - 1e-9).map(|&d| ["UX", "UY", "UZ"][d]).collect();
+    let text = format!("{} modes: Σ {}.", result.modes.len(), sums.join(", "));
+    if short.is_empty() {
+        ui.label(RichText::new(format!("{text} {} % reached in the checked directions.", fmt_num(100.0 * ratio))).small());
+    } else {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            format!("{text} Below {} % in {}: raise the (maximum) number of modes before using this case for a response spectrum.", fmt_num(100.0 * ratio), short.join(", ")),
+        );
     }
 }

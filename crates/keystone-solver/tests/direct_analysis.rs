@@ -77,10 +77,7 @@ fn sway_column(p: f64, kind: MaterialKind, dam: Option<DirectAnalysis>) -> (Mode
         tolerance: 1e-10,
         direct_analysis: dam,
     });
-    let case = m.cases.insert(LoadCase {
-        name: "LAT-PD".into(),
-        kind: LoadCaseKind::LinearStatic { loads: vec![PatternFactor { pattern: lateral, factor: 1.0 }], use_pdelta: true },
-    });
+    let case = m.cases.insert(LoadCase::new("LAT-PD", LoadCaseKind::LinearStatic { loads: vec![PatternFactor { pattern: lateral, factor: 1.0 }], use_pdelta: true }));
     (m, case, base, top)
 }
 
@@ -149,7 +146,7 @@ fn modal_cases_keep_the_unreduced_stiffness() {
         let (mut m, _, _, top) = sway_column(1.0e6, MaterialKind::Steel, dam);
         m.joints[top].mass = [1.0e4, 0.0, 1.0e4, 0.0, 0.0, 0.0];
         m.options.mass_source.joint_mass = true;
-        let modal = m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 1, use_pdelta: true } });
+        let modal = m.cases.insert(LoadCase::new("MODAL", LoadCaseKind::Modal { modes: 1, use_pdelta: true, target: None }));
         let r = analyze(&m).unwrap();
         r.modal(modal).unwrap().modes[0].period
     };
@@ -194,10 +191,7 @@ fn portal_frame_drift_and_column_moments() {
         tolerance: 1e-10,
         direct_analysis: Some(DirectAnalysis { tau_b: TauB::One, asd: false }),
     });
-    let case = m.cases.insert(LoadCase {
-        name: "LAT-PD".into(),
-        kind: LoadCaseKind::LinearStatic { loads: vec![PatternFactor { pattern: lateral, factor: 1.0 }], use_pdelta: true },
-    });
+    let case = m.cases.insert(LoadCase::new("LAT-PD", LoadCaseKind::LinearStatic { loads: vec![PatternFactor { pattern: lateral, factor: 1.0 }], use_pdelta: true }));
     let r = analyze(&m).unwrap();
     let s = static_result(&r, case);
     assert_close(s.displacements[&tl][0], 0.009_538_9, 5e-4, "portal drift");

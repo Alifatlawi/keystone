@@ -62,7 +62,7 @@ fn add_defaults(m: &mut Model) -> Defaults {
     ));
     let (dead, _) = m.add_pattern_with_case("DEAD", PatternType::Dead, 1.0);
     let (live, _) = m.add_pattern_with_case("LIVE", PatternType::Live, 0.0);
-    m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 12, use_pdelta: false } });
+    m.cases.insert(LoadCase::new("MODAL", LoadCaseKind::Modal { modes: 12, use_pdelta: false, target: None }));
     // Mass from loads: the DEAD pattern (self weight plus applied dead loads) is the
     // whole seismic mass, so element self mass is off; with both, self weight would
     // be counted twice.
@@ -98,18 +98,15 @@ pub fn with_legacy_test_combinations(mut m: Model) -> Model {
 /// model's modal case. The scale is 1/R with R = 8 (special moment frame).
 fn add_spectrum_cases(m: &mut Model) {
     let Some(modal) = m.cases.find("MODAL") else { return };
-    let f = m.spectra.insert(SpectrumFunction { name: "ASCE7".into(), kind: SpectrumKind::Asce7 { sds: 1.0, sd1: 0.6, tl: 8.0 } });
+    let f = m.spectra.insert(SpectrumFunction { name: "ASCE7".into(), kind: SpectrumKind::Asce7(crate::Asce7Spectrum::new(1.0, 0.6, 8.0)) });
     for (name, direction) in [("RSX", 0), ("RSY", 1)] {
-        m.cases.insert(LoadCase {
-            name: name.into(),
-            kind: LoadCaseKind::ResponseSpectrum {
-                modal_case: modal,
-                loads: vec![SpectrumLoad { direction, function: f, scale: 1.0 / 8.0 }],
-                modal_combination: ModalCombination::Cqc,
-                directional_combination: DirectionalCombination::Srss,
-                damping: 0.05,
-            },
-        });
+        m.cases.insert(LoadCase::new(name, LoadCaseKind::ResponseSpectrum {
+            modal_case: modal,
+            loads: vec![SpectrumLoad { direction, function: f, scale: 1.0 / 8.0 }],
+            modal_combination: ModalCombination::Cqc,
+            directional_combination: DirectionalCombination::Srss,
+            damping: 0.05,
+        }));
     }
 }
 

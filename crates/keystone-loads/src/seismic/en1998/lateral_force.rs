@@ -26,7 +26,9 @@ pub fn approximate_period(system: keystone_core::seismic::En1998PeriodSystem, h:
 
 /// The design spectrum of the parameters (5 % damping, behaviour factor q).
 pub fn design_spectrum(p: &En1998Lf) -> SpectrumKind {
-    SpectrumKind::Eurocode8 { ag: p.agr * p.gamma_i, soil: p.soil, spectrum_type: p.spectrum_type, damping: 0.05, q: Some(p.q) }
+    let mut e = keystone_core::Ec8Spectrum::new(p.agr, p.soil, p.spectrum_type, Some(p.q));
+    e.gamma_i = p.gamma_i;
+    SpectrumKind::Eurocode8(e)
 }
 
 /// Rayleigh estimate of the fundamental period, T1 = 2π·√(Σ mi·si² / Σ fi·si),

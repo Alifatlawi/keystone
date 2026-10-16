@@ -258,7 +258,7 @@ fn rigid_diaphragm_ties_columns() {
     let (pat, case) = m.add_pattern_with_case("H", PatternType::Wind, 0.0);
     let force = 1.0e4;
     m.add_joint_load(pat, tops[0], [force, 0.0, 0.0, 0.0, 0.0, 0.0]);
-    let modal = m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 6, use_pdelta: false } });
+    let modal = m.cases.insert(LoadCase::new("MODAL", LoadCaseKind::Modal { modes: 6, use_pdelta: false, target: None }));
     let r = analyze(&m).unwrap();
     let st = static_result(&r, case);
     let k = 3.0 * ei / h.powi(3);

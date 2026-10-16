@@ -30,10 +30,22 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
     };
 
     let zero_axial = vec![0.0; prepared.elements.len()];
+    // Cases switched off ("to solve") are left out unless a combination or
+    // an analysed case needs them.
+    let analysed = model.cases_to_analyse();
+    let skipped = model.cases.len() - analysed.len();
+    if skipped > 0 {
+        warnings.push(
+            Message::info(format!("{skipped} load case(s) not analysed: they are switched off and no combination or other case needs them"))
+                .help("Switch \"Analyse this case\" on in Define › Load cases… to get their results.")
+                .open(Topic::LoadCases),
+        );
+    }
+    let cases_iter = || model.cases.iter().filter(|(id, _)| analysed.contains(id));
     // Response spectrum and time history cases are evaluated after the others.
     let solved = |c: &&LoadCase| !matches!(c.kind, LoadCaseKind::ResponseSpectrum { .. } | LoadCaseKind::LinearTimeHistory { .. });
-    let needs_pdelta = model.cases.values().filter(solved).any(|c| c.uses_pdelta());
-    let needs_base = model.cases.values().filter(solved).any(|c| !c.uses_pdelta());
+    let needs_pdelta = cases_iter().map(|(_, c)| c).filter(solved).any(|c| c.uses_pdelta());
+    let needs_base = cases_iter().map(|(_, c)| c).filter(solved).any(|c| !c.uses_pdelta());
 
     let base = if needs_base { Some(prepared.factorize(&zero_axial, None, &mut warnings, false)?) } else { None };
     if let Some(b) = &base {
@@ -47,7 +59,7 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
         })?;
         let (axial, iterations, scales) = prepared.pdelta_axial_forces(opts, &mut warnings)?;
         stats.pdelta_iterations = Some(iterations);
-        let modal_pdelta = model.cases.values().any(|c| matches!(c.kind, LoadCaseKind::Modal { use_pdelta: true, .. }));
+        let modal_pdelta = cases_iter().any(|(_, c)| matches!(c.kind, LoadCaseKind::Modal { use_pdelta: true, .. }));
         let unreduced = if scales.is_some() && modal_pdelta {
             Some(prepared.factorize(&axial, None, &mut warnings, true)?)
         } else {
@@ -62,7 +74,7 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
     let pdelta_for_modal = pdelta_modal.as_ref().or(pdelta.as_ref());
 
     let mut cases = BTreeMap::new();
-    for (id, case) in model.cases.iter() {
+    for (id, case) in cases_iter() {
         let pick = |use_pdelta: bool| if use_pdelta { pdelta.as_ref().unwrap() } else { base.as_ref().unwrap() };
         let result = match &case.kind {
             LoadCaseKind::LinearStatic { loads, use_pdelta } => {
@@ -70,9 +82,9 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
                 let case_loads = prepared.case_loads(loads, &mut warnings, &case.name);
                 CaseResult::Static(prepared.solve_static(state, &case_loads))
             }
-            LoadCaseKind::Modal { modes, use_pdelta } => {
+            LoadCaseKind::Modal { modes, use_pdelta, target } => {
                 let state = if *use_pdelta { pdelta_for_modal.unwrap() } else { base.as_ref().unwrap() };
-                CaseResult::Modal(prepared.modal(state, *modes, &mut warnings, &case.name)?)
+                CaseResult::Modal(prepared.modal(state, *modes, target.as_ref(), &mut warnings, &case.name)?)
             }
             LoadCaseKind::ResponseSpectrum { .. } | LoadCaseKind::LinearTimeHistory { .. } => continue,
         };
@@ -80,7 +92,7 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
     }
 
     // Response spectrum cases use the modal results computed above.
-    for (id, case) in model.cases.iter() {
+    for (id, case) in cases_iter() {
         if let LoadCaseKind::ResponseSpectrum { modal_case, loads, modal_combination, directional_combination, damping } = &case.kind {
             let Some(CaseResult::Modal(modal)) = cases.get(modal_case) else {
                 return Err(AnalysisError::Spectrum(format!("case '{}': its modal case has no results", case.name)));
@@ -99,7 +111,7 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
     }
 
     // Time history cases (modal superposition uses the modal results above).
-    for (id, case) in model.cases.iter() {
+    for (id, case) in cases_iter() {
         let LoadCaseKind::LinearTimeHistory { method, loads, steps, dt } = &case.kind else { continue };
         let r = match *method {
             TimeHistoryMethod::ModalSuperposition { modal_case, damping } => {
