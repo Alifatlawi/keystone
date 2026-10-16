@@ -84,8 +84,20 @@ impl<'a> Prepared<'a> {
             }
             if self_weight && pattern.self_weight != 0.0 {
                 for (e, el) in self.elements.iter().enumerate() {
-                    let w = el.props.weight_per_length * pattern.self_weight * f;
-                    push_dist(&mut out.elements[e], el, LoadDirection::Gravity, 0.0, el.length, w, w);
+                    let factor = pattern.self_weight * f;
+                    match &el.varying {
+                        None => {
+                            let w = el.props.weight_per_length * factor;
+                            push_dist(&mut out.elements[e], el, LoadDirection::Gravity, 0.0, el.length, w, w);
+                        }
+                        // A tapered element: piecewise linear along it.
+                        Some(v) => {
+                            let scale = if v.nominal.weight_per_length > 0.0 { el.props.weight_per_length / v.nominal.weight_per_length } else { 1.0 };
+                            for (a, b, wa, wb) in v.weight_pieces() {
+                                push_dist(&mut out.elements[e], el, LoadDirection::Gravity, a, b, wa * scale * factor, wb * scale * factor);
+                            }
+                        }
+                    }
                 }
                 for (s, shell) in self.shells.iter().enumerate() {
                     out.shells[s].pressure[2] -= shell.weight_per_area * pattern.self_weight * f;

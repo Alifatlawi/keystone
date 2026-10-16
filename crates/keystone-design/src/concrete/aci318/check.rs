@@ -266,6 +266,9 @@ pub(crate) fn frame_material(
     let Some(material) = model.materials.get(section.material) else {
         return Err("section material is missing".into());
     };
+    if section.is_tapered() {
+        return Err(crate::common::tapered_refusal(section, "concrete design"));
+    }
     if material.kind != MaterialKind::Concrete {
         return Err(format!("material '{}' is not concrete", material.name));
     }

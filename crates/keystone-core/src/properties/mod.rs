@@ -1,4 +1,4 @@
-//! Properties assigned to objects: materials, frame sections, shell
+//! Properties assigned to objects: materials, frame sections (tapered too), shell
 //! sections, named support and release (hinge) types, and input presets
 //! (thicknesses, cracked-stiffness factors).
 
@@ -8,6 +8,7 @@ pub mod presets;
 pub mod section;
 pub mod shell;
 pub mod supports;
+pub mod taper;
 
 pub use hinges::{ReleasePreset, ReleaseType, release_messages, releases_summary};
 pub use material::*;
@@ -15,3 +16,4 @@ pub use presets::StiffnessPreset;
 pub use section::*;
 pub use shell::*;
 pub use supports::{DofSupport, SupportPreset, SupportType};
+pub use taper::{InertiaVariation, Taper, TaperLayout, TaperSegment, TaperVariation};

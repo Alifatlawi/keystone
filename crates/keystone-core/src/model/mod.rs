@@ -269,7 +269,11 @@ impl Model {
             return None;
         }
         let (pi, pj) = self.frame_endpoints(id);
-        let c = self.sections.get(f.section).map_or([0.0; 2], |s| s.shape.centroid_from_cardinal(f.insertion.cardinal));
+        // A tapered section's centroid moves along it: the centroid line runs
+        // from the centroid of the shape at joint i to that at joint j.
+        let c = self.sections.get(f.section).map_or([[0.0; 2]; 2], |s| {
+            [s.shape.centroid_from_cardinal(f.insertion.cardinal), s.end_shape().centroid_from_cardinal(f.insertion.cardinal)]
+        });
         axes::frame_eccentricity(pi, pj, f.angle, f.axes_reference.as_ref(), &f.insertion, c)
     }
 
@@ -715,7 +719,7 @@ impl Model {
             if !self.materials.contains(s.material) {
                 err(format!("section '{}' references a missing material", s.name));
             }
-            if let Err(e) = s.shape.validate() {
+            if let Err(e) = s.validate() {
                 err(format!("section '{}': {e}", s.name));
             }
         }

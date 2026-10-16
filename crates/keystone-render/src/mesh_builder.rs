@@ -14,7 +14,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Vec3};
 use crate::ColorMode;
-use keystone_core::{AreaId, FrameId, JointId, MaterialId, Model, SectionId, SectionProfile, ShellSectionId};
+use keystone_core::{AreaId, FrameId, FrameSection, JointId, MaterialId, Model, SectionId, SectionProfile, ShellSectionId};
 use keystone_solver::{AnalysisMesh, FrameResult, MeshNodeId};
 use keystone_solver::elements::frame::local_axes;
 use std::collections::BTreeMap;
@@ -337,25 +337,40 @@ fn edge_normal(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
 /// longitudinal subdivisions.
 pub fn section_prototype(profile: &SectionProfile, segments: u32) -> Prototype {
     let segs = segments.max(1);
-    let stations = segs + 1;
-    let station_t = |s: u32| s as f64 / segs as f64;
-    let mut out = Prototype::default();
-    let loops: Vec<&Vec<[f64; 2]>> = profile.loops.iter().filter(|l| l.len() >= 3).collect();
+    let stations: Vec<(f64, &SectionProfile)> = (0..=segs).map(|s| (s as f64 / segs as f64, profile)).collect();
+    swept_prototype(&stations)
+}
 
-    for pts in &loops {
-        let n = pts.len();
-        let normals: Vec<[f64; 2]> = (0..n).map(|i| edge_normal(pts[i], pts[(i + 1) % n])).collect();
+/// Swept mesh through profiles at stations `t` (increasing from 0 to 1),
+/// all with the same loops and points (a tapered section: each point moves
+/// in a straight line between stations).
+pub fn swept_prototype(stations: &[(f64, &SectionProfile)]) -> Prototype {
+    let nst = stations.len() as u32;
+    let segs = nst - 1;
+    let first = stations[0].1;
+    let mut out = Prototype::default();
+    let loop_ids: Vec<usize> = (0..first.loops.len()).filter(|&l| first.loops[l].len() >= 3).collect();
+    let pts_at = |s: usize, l: usize| -> &Vec<[f64; 2]> { &stations[s].1.loops[l] };
+
+    for &l in &loop_ids {
+        let n = first.loops[l].len();
+        let normals: Vec<Vec<[f64; 2]>> = (0..nst as usize)
+            .map(|s| {
+                let pts = pts_at(s, l);
+                (0..n).map(|i| edge_normal(pts[i], pts[(i + 1) % n])).collect()
+            })
+            .collect();
         let base = out.vertices.len() as u32;
         let mut quad = |a0: u32, b0: u32, a1: u32, b1: u32| out.indices.extend_from_slice(&[a0, b0, b1, a0, b1, a1]);
-        if profile.smooth {
+        if first.smooth {
             // One vertex per profile point and station, normals averaged.
-            let idx = |i: usize, s: u32| base + i as u32 * stations + s;
+            let idx = |i: usize, s: u32| base + i as u32 * nst + s;
             for i in 0..n {
-                let (na, nb) = (normals[(i + n - 1) % n], normals[i]);
-                let (sy, sz) = (na[0] + nb[0], na[1] + nb[1]);
-                let len = sy.hypot(sz).max(1e-300);
-                for s in 0..stations {
-                    out.vertices.push(vertex(pts[i], station_t(s), [0.0, sy / len, sz / len]));
+                for s in 0..nst as usize {
+                    let (na, nb) = (normals[s][(i + n - 1) % n], normals[s][i]);
+                    let (sy, sz) = (na[0] + nb[0], na[1] + nb[1]);
+                    let len = sy.hypot(sz).max(1e-300);
+                    out.vertices.push(vertex(pts_at(s, l)[i], stations[s].0, [0.0, sy / len, sz / len]));
                 }
             }
             for i in 0..n {
@@ -369,12 +384,12 @@ pub fn section_prototype(profile: &SectionProfile, segments: u32) -> Prototype {
             // normal; at a point where the outline turns by no more than
             // CORNER_ANGLE (the arcs of a rounded tube) both sides share the
             // averaged normal so the curve shades smoothly.
-            let idx = |i: usize, s: u32, end: u32| base + (i as u32 * stations + s) * 2 + end;
-            let point_normal = |k: usize, edge: usize| -> [f64; 3] {
-                let (na, nb) = (normals[(k + n - 1) % n], normals[k]);
+            let idx = |i: usize, s: u32, end: u32| base + (i as u32 * nst + s) * 2 + end;
+            let point_normal = |s: usize, k: usize, edge: usize| -> [f64; 3] {
+                let (na, nb) = (normals[s][(k + n - 1) % n], normals[s][k]);
                 let cos = (na[0] * nb[0] + na[1] * nb[1]).clamp(-1.0, 1.0);
                 if cos.acos() > CORNER_ANGLE {
-                    [0.0, normals[edge][0], normals[edge][1]]
+                    [0.0, normals[s][edge][0], normals[s][edge][1]]
                 } else {
                     let (sy, sz) = (na[0] + nb[0], na[1] + nb[1]);
                     let len = sy.hypot(sz).max(1e-300);
@@ -383,10 +398,10 @@ pub fn section_prototype(profile: &SectionProfile, segments: u32) -> Prototype {
             };
             for i in 0..n {
                 let j = (i + 1) % n;
-                let (ni, nj) = (point_normal(i, i), point_normal(j, i));
-                for s in 0..stations {
-                    out.vertices.push(vertex(pts[i], station_t(s), ni));
-                    out.vertices.push(vertex(pts[j], station_t(s), nj));
+                for s in 0..nst as usize {
+                    let pts = pts_at(s, l);
+                    out.vertices.push(vertex(pts[i], stations[s].0, point_normal(s, i, i)));
+                    out.vertices.push(vertex(pts[j], stations[s].0, point_normal(s, j, i)));
                 }
             }
             for i in 0..n {
@@ -395,7 +410,7 @@ pub fn section_prototype(profile: &SectionProfile, segments: u32) -> Prototype {
                 }
             }
             for i in 0..n {
-                let (na, nb) = (normals[(i + n - 1) % n], normals[i]);
+                let (na, nb) = (normals[0][(i + n - 1) % n], normals[0][i]);
                 let cos = (na[0] * nb[0] + na[1] * nb[1]).clamp(-1.0, 1.0);
                 if cos.acos() > CORNER_ANGLE {
                     for s in 0..segs {
@@ -407,22 +422,23 @@ pub fn section_prototype(profile: &SectionProfile, segments: u32) -> Prototype {
     }
 
     // End caps: t = 0 faces −1, t = 1 faces +1.
-    let owned: Vec<Vec<[f64; 2]>> = loops.iter().map(|l| (*l).clone()).collect();
-    // Every counter-clockwise loop starts a region of its own (a double angle
-    // has two); clockwise loops are holes of the region before them.
-    let mut triangles: Vec<[u32; 3]> = Vec::new();
-    let mut k = 0;
-    let mut offset = 0u32;
-    while k < owned.len() {
-        let mut end = k + 1;
-        while end < owned.len() && SectionProfile::loop_area(&owned[end]) < 0.0 {
-            end += 1;
+    for (s, n1) in [(0usize, -1.0), (nst as usize - 1, 1.0)] {
+        let owned: Vec<Vec<[f64; 2]>> = loop_ids.iter().map(|&l| pts_at(s, l).clone()).collect();
+        // Every counter-clockwise loop starts a region of its own (a double
+        // angle has two); clockwise loops are holes of the region before them.
+        let mut triangles: Vec<[u32; 3]> = Vec::new();
+        let mut k = 0;
+        let mut offset = 0u32;
+        while k < owned.len() {
+            let mut end = k + 1;
+            while end < owned.len() && SectionProfile::loop_area(&owned[end]) < 0.0 {
+                end += 1;
+            }
+            triangles.extend(triangulate(&owned[k..end]).into_iter().map(|t| t.map(|i| i + offset)));
+            offset += owned[k..end].iter().map(|l| l.len() as u32).sum::<u32>();
+            k = end;
         }
-        triangles.extend(triangulate(&owned[k..end]).into_iter().map(|t| t.map(|i| i + offset)));
-        offset += owned[k..end].iter().map(|l| l.len() as u32).sum::<u32>();
-        k = end;
-    }
-    for (t, n1) in [(0.0, -1.0), (1.0, 1.0)] {
+        let t = stations[s].0;
         let base = out.vertices.len() as u32;
         for p in owned.iter().flatten() {
             out.vertices.push(vertex(*p, t, [n1, 0.0, 0.0]));
@@ -444,6 +460,56 @@ pub fn section_prototype(profile: &SectionProfile, segments: u32) -> Prototype {
         }
     }
     out
+}
+
+/// Profiles along a tapered section on a frame of length `length` with end
+/// offsets `offsets` (the taper runs along the clear length, as in the
+/// analysis): stations at the [`FRAME_SEGMENTS`] even divisions, the offset
+/// ends and the segment ends (where the outline kinks or steps; a step gets
+/// two stations a hair apart). When the shapes along it do not share one
+/// outline topology (different kinds, a root radius appearing), the start
+/// profile is scaled to each station's depth and width instead.
+pub fn tapered_profiles(section: &FrameSection, length: f64, offsets: (f64, f64)) -> Vec<(f64, SectionProfile)> {
+    let clear = (length - offsets.0 - offsets.1).max(0.0);
+    let Some(layout) = section.layout(clear) else {
+        let p = section.shape.profile();
+        return vec![(0.0, p.clone()), (1.0, p)];
+    };
+    let mut ts: Vec<f64> = (0..=FRAME_SEGMENTS).map(|s| s as f64 / FRAME_SEGMENTS as f64).collect();
+    let to_t = |x: f64| if length > 0.0 { ((offsets.0 + x) / length).clamp(0.0, 1.0) } else { 0.0 };
+    ts.extend([to_t(0.0), to_t(clear)]);
+    let eps = 1e-4;
+    for b in layout.breaks() {
+        let t = to_t(b);
+        ts.extend([t - eps, t, t + eps].into_iter().filter(|t| (0.0..=1.0).contains(t)));
+    }
+    ts.sort_by(f64::total_cmp);
+    ts.dedup_by(|a, b| (*a - *b).abs() < 0.25 * eps);
+    // A shape just before each station on a step, the later one at it.
+    let shape_at = |t: f64| layout.shape_at(t * length - offsets.0).unwrap_or_else(|| section.shape.clone());
+    let profiles: Vec<SectionProfile> = ts.iter().map(|&t| shape_at(t).profile()).collect();
+    let same_topology = profiles.iter().all(|p| {
+        p.loops.len() == profiles[0].loops.len() && p.loops.iter().zip(&profiles[0].loops).all(|(a, b)| a.len() == b.len())
+    });
+    if same_topology {
+        return ts.into_iter().zip(profiles).collect();
+    }
+    let base = section.shape.profile();
+    let (lo, hi) = base.bounds();
+    let (d0, w0) = ((hi[0] - lo[0]).max(1e-9), (hi[1] - lo[1]).max(1e-9));
+    ts.into_iter()
+        .map(|t| {
+            let (d, w) = layout.outline_at(t * length - offsets.0);
+            let (sy, sz) = (d / d0, w / w0);
+            let mut p = base.clone();
+            for l in &mut p.loops {
+                for q in l.iter_mut() {
+                    *q = [q[0] * sy, q[1] * sz];
+                }
+            }
+            (t, p)
+        })
+        .collect()
 }
 
 /// Unit slab: the bilinear patch `(u, v) ∈ [0, 1]²` swept through `w ∈ [−½, ½]`.
@@ -646,7 +712,8 @@ pub struct SectionBatch {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneMeshes {
     pub origin: DVec3,
-    /// One batch per section in use, in section order.
+    /// One batch per section in use, in section order (a tapered section:
+    /// one per frame length and end offsets).
     pub batches: Vec<SectionBatch>,
     /// Frame instances sorted by section (then frame id).
     pub frame_instances: Vec<FrameInstance>,
@@ -681,7 +748,10 @@ pub fn build_scene_styled(model: &Model, origin: DVec3, style: &SceneStyle) -> S
 /// elements (so deflections and contours follow the mesh).
 pub fn build_scene_meshed(model: &Model, origin: DVec3, style: &SceneStyle, mesh: Option<&AnalysisMesh>) -> SceneMeshes {
     let pos = |j: JointId| model.joints.get(j).map(|jt| DVec3::from_array(jt.position));
-    let mut by_section: BTreeMap<SectionId, Vec<FrameInstance>> = BTreeMap::new();
+    // A tapered section's drawing depends on the frame's length and end
+    // offsets (absolute segments, the clear length): one batch per
+    // combination (lengths to 0.1 mm), after the section's own place.
+    let mut by_section: BTreeMap<(SectionId, Option<[i64; 3]>), Vec<FrameInstance>> = BTreeMap::new();
     for (id, f) in model.frames.iter() {
         if model.sections.get(f.section).is_none() || !style.frames {
             continue;
@@ -697,20 +767,27 @@ pub fn build_scene_meshed(model: &Model, origin: DVec3, style: &SceneStyle, mesh
             (pi, pj, f.angle)
         };
         if let Some(inst) = FrameInstance::new(id, pi, pj, angle, origin, color) {
-            by_section.entry(f.section).or_default().push(inst);
+            let key = model.sections[f.section].is_tapered().then(|| {
+                let q = |v: f64| (v * 1.0e4).round() as i64;
+                [q(model.frame_length(id)), q(f.offsets.i.max(0.0)), q(f.offsets.j.max(0.0))]
+            });
+            by_section.entry((f.section, key)).or_default().push(inst);
         }
     }
     let mut batches = Vec::with_capacity(by_section.len());
     let mut frame_instances = Vec::new();
-    for (section, insts) in by_section {
+    for ((section, key), insts) in by_section {
         let start = frame_instances.len() as u32;
         frame_instances.extend(insts);
-        let profile = model.sections[section].shape.profile();
-        batches.push(SectionBatch {
-            section,
-            prototype: section_prototype(&profile, FRAME_SEGMENTS),
-            instances: start..frame_instances.len() as u32,
-        });
+        let prototype = match key {
+            None => section_prototype(&model.sections[section].shape.profile(), FRAME_SEGMENTS),
+            Some([l, oi, oj]) => {
+                let profiles = tapered_profiles(&model.sections[section], l as f64 * 1e-4, (oi as f64 * 1e-4, oj as f64 * 1e-4));
+                let refs: Vec<(f64, &SectionProfile)> = profiles.iter().map(|(t, p)| (*t, p)).collect();
+                swept_prototype(&refs)
+            }
+        };
+        batches.push(SectionBatch { section, prototype, instances: start..frame_instances.len() as u32 });
     }
 
     let joints: Vec<JointId> = model.joints.ids().collect();
@@ -1148,6 +1225,56 @@ mod tests {
         let col = scene.frame_instances[1];
         assert!((Vec3::from(col.e1) - Vec3::Z).length() < 1e-6);
         assert_eq!(bytemuck::cast_slice::<FrameInstance, u8>(&scene.frame_instances).len(), 3 * 64);
+    }
+
+    /// A tapered section is drawn with its depth changing along the frame:
+    /// haunches of absolute length give one batch per frame length, the
+    /// profile follows the interpolated shape exactly (kink at the haunch
+    /// end), and a taper between different kinds scales the start outline.
+    #[test]
+    fn tapered_sections_are_swept_through_their_shapes() {
+        use keystone_core::{Taper, TaperSegment, TaperVariation, InertiaVariation};
+        let mut m = Model::new("taper");
+        let mat = m.materials.insert(Material::steel("S", 355e6, 510e6));
+        let shallow = i_section();
+        let d = D;
+        let deep = SectionShape::ISection { depth: 2.0 * D, flange_width: B, flange_thickness: 0.0107, web_thickness: 0.0071, root_radius: 0.0 };
+        let haunch = Taper {
+            segments: vec![TaperSegment { length: 1.5, absolute: true, ..TaperSegment::to(shallow.clone()) }, TaperSegment::to(shallow.clone())],
+        };
+        let s = m.sections.insert(FrameSection::tapered("H", mat, deep.clone(), haunch));
+        m.add_frame_between([0.0, 0.0, 0.0], [6.0, 0.0, 0.0], s);
+        m.add_frame_between([0.0, 5.0, 0.0], [6.0, 5.0, 0.0], s);
+        m.add_frame_between([0.0, 9.0, 0.0], [9.0, 9.0, 0.0], s);
+        let scene = build_scene(&m, DVec3::ZERO);
+        assert_eq!(scene.batches.len(), 2, "two frame lengths");
+        assert_eq!(scene.batches[0].instances.len() + scene.batches[1].instances.len(), 3);
+        let depth_at = |proto: &Prototype, t: f32| -> f32 {
+            let ys = proto.vertices.iter().filter(|v| (v.t - t).abs() < 1e-6).map(|v| v.yz[0]);
+            ys.clone().fold(f32::MIN, f32::max) - ys.fold(f32::MAX, f32::min)
+        };
+        let six = &scene.batches[0].prototype;
+        assert!((depth_at(six, 0.0) - 2.0 * d as f32).abs() < 1e-5);
+        assert!((depth_at(six, 0.25) - d as f32).abs() < 1e-5, "the haunch ends 1.5 m along a 6 m frame");
+        assert!((depth_at(six, 1.0) - d as f32).abs() < 1e-5);
+        assert!((depth_at(six, 0.125) - 1.5 * d as f32).abs() < 1e-5);
+        // Different kinds of shape: the start outline scaled to the end's.
+        let rect = SectionShape::Rectangle { depth: 0.5 * d, width: 0.1 };
+        let mixed = FrameSection::tapered(
+            "M",
+            mat,
+            deep,
+            Taper {
+                segments: vec![TaperSegment {
+                    variation: TaperVariation::Properties { i33: InertiaVariation::Cubic, i22: InertiaVariation::Linear },
+                    ..TaperSegment::to(rect)
+                }],
+            },
+        );
+        let profiles = tapered_profiles(&mixed, 4.0, (0.0, 0.0));
+        let (lo, hi) = profiles.last().unwrap().1.bounds();
+        assert!((hi[0] - lo[0] - 0.5 * d).abs() < 1e-9 && (hi[1] - lo[1] - 0.1).abs() < 1e-9);
+        assert!(profiles.iter().all(|(_, p)| p.loops[0].len() == profiles[0].1.loops[0].len()));
     }
 
     #[test]

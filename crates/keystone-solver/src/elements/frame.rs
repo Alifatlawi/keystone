@@ -22,7 +22,9 @@
 use nalgebra::{Matrix3, SMatrix, SVector, Vector3};
 
 mod foundation;
+mod taper;
 pub use foundation::{Foundation, FoundationResults};
+pub use taper::{SectionMaterial, SpanFlexibility, VaryingSection, element_props};
 
 pub type Mat12 = SMatrix<f64, 12, 12>;
 pub type Vec12 = SVector<f64, 12>;
@@ -168,6 +170,10 @@ pub struct FrameElement {
     pub eccentricity: Option<[[f64; 3]; 2]>,
     /// Elastic foundation (line springs) along the flexible part.
     pub foundation: Option<Foundation>,
+    /// Tapered (non-prismatic) section: the properties along the element.
+    /// `props` then hold their means over the flexible part, and changing
+    /// them (the direct analysis method's factors) scales the whole profile.
+    pub varying: Option<std::sync::Arc<VaryingSection>>,
 }
 
 impl FrameElement {
@@ -200,12 +206,29 @@ impl FrameElement {
     /// Elastic + geometric stiffness of the flexible part (length `flex_length`).
     /// `axial` is the axial force, tension positive.
     fn flexible_stiffness(&self, axial: f64) -> Mat12 {
-        span_stiffness(&self.props, self.flex_length(), axial)
+        self.span_stiffness(self.rigid_i, self.length - self.rigid_j, axial)
     }
 
     /// Fixed-end forces of the flexible part, in flexible-end coordinates.
     fn flexible_fixed_end_forces(&self, loads: &ElemLoads) -> Vec12 {
-        span_fixed_end_forces(&self.props, loads, self.rigid_i, self.length - self.rigid_j, self.flex_length(), self.rigid_j <= 0.0)
+        self.span_fixed_end_forces(loads, self.rigid_i, self.length - self.rigid_j, self.rigid_j <= 0.0)
+    }
+
+    /// Elastic + geometric stiffness of the span [a, b] (positions from
+    /// joint i) of the flexible part.
+    fn span_stiffness(&self, a: f64, b: f64, axial: f64) -> Mat12 {
+        match &self.varying {
+            None => span_stiffness(&self.props, b - a, axial),
+            Some(v) => self.varying_span_stiffness(v, a, b, axial),
+        }
+    }
+
+    /// Fixed-end forces of the span [a, b]; loads at `b` count when `closed`.
+    fn span_fixed_end_forces(&self, loads: &ElemLoads, a: f64, b: f64, closed: bool) -> Vec12 {
+        match &self.varying {
+            None => span_fixed_end_forces(&self.props, loads, a, b, b - a, closed),
+            Some(v) => self.varying_fixed_end_forces(v, loads, a, b, closed),
+        }
     }
 
     /// Kinematic map from joint DOFs to flexible-end DOFs (local axes).
@@ -295,8 +318,9 @@ impl FrameElement {
             }
             let s = self.section_forces(end, loads, x);
             // Elastic curvature M/EI plus the free thermal curvature.
-            let k3 = if self.props.ei33 > 0.0 { s[5] / self.props.ei33 } else { 0.0 } + loads.curvature[0];
-            let k2 = if self.props.ei22 > 0.0 { -s[4] / self.props.ei22 } else { 0.0 } + loads.curvature[1];
+            let p = self.props_at(x);
+            let k3 = if p.ei33 > 0.0 { s[5] / p.ei33 } else { 0.0 } + self.curvature_at(loads.curvature[0], x, 0);
+            let k2 = if p.ei22 > 0.0 { -s[4] / p.ei22 } else { 0.0 } + self.curvature_at(loads.curvature[1], x, 1);
             (k3, k2)
         };
         // Double integration of curvature with the trapezoidal rule.
@@ -535,6 +559,7 @@ mod tests {
             release_springs: [0.0; 12],
             eccentricity: None,
             foundation: None,
+            varying: None,
         }
     }
 
