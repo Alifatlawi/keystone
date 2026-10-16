@@ -53,6 +53,8 @@ fn beam_check_mode_reports_a_ratio() {
     let params = ConcreteDesignParams {
         beam_mode: BeamMode::Check,
         beam_bars: BeamBars { top_count: 0, bottom_count: 4, bottom_diameter: 0.025, stirrup_legs: 2, stirrup_spacing: 0.15, ..Default::default() },
+        // Bar centres 60 mm from the faces (axis distances given).
+        nominal_cover: None,
         ..Default::default()
     };
     let d = design_frame(&m, frame, &results, &[source], &params);

@@ -96,9 +96,18 @@ pub(super) fn beam_trace(
         let b = r.given(ec2!("5.3.2"), "Width", "b", geo.b, U::Length);
         let h = r.given(ec2!("5.3.2"), "Depth", "h", geo.h, U::Length);
         r.value(ec2!("6.2.2(1)"), "Gross area", "Ac", "{b}·{h}", &[("b", b, U::Length), ("h", h, U::Length)], geo.ag, U::Area);
-        let ct = r.given(ec2!("4.4.1"), "Top face to the centre of the top bars", "c,top", params.cover_top, U::Length);
-        let cb = r.given(ec2!("4.4.1"), "Bottom face to the centre of the bottom bars", "c,bot", params.cover_bottom, U::Length);
-        r.given(ec2!("4.4.1"), "Side face to the centre of the bars", "c,side", params.cover_side, U::Length);
+        let (nominal, link) = (params.nominal_cover, params.stirrup_diameter);
+        let ct = r.axis(ec2!("4.4.1"), "Top face to the centre of the top bars", "c,top", nominal.map(|c| c.top), link, params.top_bar_diameter(), params.cover_top);
+        let cb = r.axis(
+            ec2!("4.4.1"),
+            "Bottom face to the centre of the bottom bars",
+            "c,bot",
+            nominal.map(|c| c.bottom),
+            link,
+            params.bottom_bar_diameter(),
+            params.cover_bottom,
+        );
+        r.axis(ec2!("4.4.1"), "Side face to the centre of the bars", "c,side", nominal.map(|c| c.side), link, params.bar_diameter, params.cover_side);
         r.value(ec2!("6.1"), "Effective depth of the bottom steel (+M3)", "d,bot", "{h} − {c,bot}", &[("h", h, U::Length), ("c,bot", cb, U::Length)], geo.d_bottom, U::Length);
         r.value(ec2!("6.1"), "Effective depth of the top steel (−M3)", "d,top", "{h} − {c,top}", &[("h", h, U::Length), ("c,top", ct, U::Length)], geo.d_top, U::Length);
         if params.beam_mode == crate::concrete::aci318::BeamMode::Check {
@@ -171,7 +180,7 @@ pub(super) fn column_trace(
                 r.value(ec2!("6.1"), "Gross area", "Ac", "π·{D}²/4", &[("D", d, U::Length)], ac, U::Area);
             }
         }
-        r.given(ec2!("4.4.1"), "Face to the centre of the bars", "c", params.cover_side, U::Length);
+        r.axis(ec2!("4.4.1"), "Face to the centre of the bars", "c", params.nominal_cover.map(|c| c.side), params.stirrup_diameter, params.bar_diameter, params.cover_side);
         let n = section.bars.len();
         r.note(|| match setup.base.layout {
             ColumnLayout::Rectangular { bars_along_3, bars_along_2 } => {
@@ -361,6 +370,7 @@ pub fn trace_frame_at(
     params: &ConcreteDesignParams,
     ndp: &Ec2Ndp,
 ) -> Option<CheckTrace> {
+    let params = &params.resolved(model);
     let (shape, mat) = ec2_material(model, frame, params, ndp).ok()?;
     let (max, min) = results.envelope(source)?;
     let (side, r) = if std::ptr::eq(max, min) {

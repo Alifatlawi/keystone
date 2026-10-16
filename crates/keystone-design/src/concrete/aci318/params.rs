@@ -1,6 +1,6 @@
 //! Design input for reinforced-concrete frame members (ACI 318-19).
 
-use keystone_core::FrameId;
+use keystone_core::{FrameId, Material, MaterialId, MaterialKind, Model};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -197,21 +197,45 @@ impl BeamBars {
 #[serde(default)]
 pub struct ConcreteDesignParams {
     pub member_type: ConcreteMemberType,
-    /// Distance from the top face (local +2) to the centre of the top bars.
+    /// Nominal cover to the links per face (see [`NominalCover`]). When
+    /// given, the three axis distances below are derived from it, the link
+    /// diameter and the bar diameters ([`Self::axis_distances`]). `None` is
+    /// the input of files written before the nominal cover existed: the axis
+    /// distances are then used as given, so old settings keep their results
+    /// exactly. In files ([`ConcreteDesignSettings`]) a missing field reads
+    /// as `None`, except for the former default axis distances (60 mm with
+    /// Ø10 links and Ø20 bars), which read as the equivalent default nominal
+    /// cover of 40 mm and are written in the old form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nominal_cover: Option<NominalCover>,
+    /// Axis distance from the top face (local +2) to the centre of the top
+    /// bars. Derived from the nominal cover when it is given.
     pub cover_top: f64,
-    /// Distance from the bottom face (local −2) to the centre of the bottom bars.
+    /// Axis distance from the bottom face (local −2) to the centre of the
+    /// bottom bars. Derived from the nominal cover when it is given.
     pub cover_bottom: f64,
-    /// Distance from the side faces to the centre of the longitudinal bars;
-    /// used on every face of a column.
+    /// Axis distance from the side faces to the centre of the longitudinal
+    /// bars; used on every face of a column. Derived from the nominal cover
+    /// when it is given.
     pub cover_side: f64,
-    /// Longitudinal bar diameter (column check mode, torsion geometry).
+    /// Longitudinal bar diameter (column bars, beam bars in design mode, axis
+    /// distances, torsion geometry).
     pub bar_diameter: f64,
-    /// Stirrup / tie diameter (torsion geometry).
+    /// Stirrup / tie / link diameter (axis distances, torsion geometry).
     pub stirrup_diameter: f64,
-    /// Yield strength of the longitudinal reinforcement.
+    /// Yield strength of the longitudinal reinforcement; used when no rebar
+    /// grade is referenced (or the referenced material cannot be used).
     pub fy: f64,
-    /// Yield strength of the transverse reinforcement.
+    /// Yield strength of the transverse reinforcement; used when no rebar
+    /// grade is referenced for the links.
     pub fyt: f64,
+    /// Rebar grade of the longitudinal bars: a model material of kind Rebar
+    /// whose fy replaces [`Self::fy`] in the design.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebar_material: Option<MaterialId>,
+    /// Rebar grade of the links (transverse bars); its fy replaces [`Self::fyt`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_material: Option<MaterialId>,
     /// Lightweight-concrete modification factor λ (1.0 for normal weight).
     pub lambda: f64,
     /// Apply ACI 318-19 9.6.1.3: the beam minimum need not exceed 4/3 of
@@ -246,6 +270,10 @@ impl Default for ConcreteDesignParams {
     fn default() -> Self {
         Self {
             member_type: ConcreteMemberType::Auto,
+            // cnom = 40 mm with 10 mm links and 20 mm bars: axis distance
+            // 40 + (10 + 20/2) = 60 mm on every face, bit for bit the axis
+            // distance of the defaults before the nominal cover existed.
+            nominal_cover: Some(NominalCover::uniform(0.04)),
             cover_top: 0.06,
             cover_bottom: 0.06,
             cover_side: 0.06,
@@ -253,6 +281,8 @@ impl Default for ConcreteDesignParams {
             stirrup_diameter: 0.010,
             fy: 420.0e6,
             fyt: 420.0e6,
+            rebar_material: None,
+            link_material: None,
             lambda: 1.0,
             four_thirds_rule: true,
             beam_rho_max: 0.04,
@@ -283,9 +313,18 @@ impl ConcreteDesignParams {
                 Err(format!("{what} must be positive"))
             }
         };
-        positive(self.cover_top, "top cover")?;
-        positive(self.cover_bottom, "bottom cover")?;
-        positive(self.cover_side, "side cover")?;
+        match self.nominal_cover {
+            Some(c) => {
+                positive(c.top, "nominal top cover")?;
+                positive(c.bottom, "nominal bottom cover")?;
+                positive(c.side, "nominal side cover")?;
+            }
+            None => {
+                positive(self.cover_top, "top cover")?;
+                positive(self.cover_bottom, "bottom cover")?;
+                positive(self.cover_side, "side cover")?;
+            }
+        }
         positive(self.bar_diameter, "bar diameter")?;
         positive(self.stirrup_diameter, "stirrup diameter")?;
         positive(self.fy, "fy")?;
@@ -328,14 +367,226 @@ impl ConcreteDesignParams {
     }
 }
 
+/// Nominal concrete cover per face: the distance from the concrete surface to
+/// the surface of the outermost reinforcement, the links (cnom of
+/// EN 1992-1-1 4.4.1.1 and Eq. (4.1); the specified cover of ACI 318-19
+/// 20.5.1.3, measured to the stirrups, ties or spirals). Lengths in m.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct NominalCover {
+    /// Top face (local +2).
+    pub top: f64,
+    /// Bottom face (local −2).
+    pub bottom: f64,
+    /// Side faces (local ±3); every face of a column.
+    pub side: f64,
+}
+
+impl NominalCover {
+    /// The same cover on every face.
+    pub fn uniform(c: f64) -> Self {
+        Self { top: c, bottom: c, side: c }
+    }
+}
+
+/// Where a reinforcement yield strength comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RebarStrength<'a> {
+    /// The numeric value of the parameters (no grade referenced).
+    Value(f64),
+    /// The fy of the referenced rebar material.
+    Grade(&'a Material, f64),
+    /// A grade is referenced but cannot be used (missing material, not rebar,
+    /// no fy): the numeric value is used; the text says why.
+    Fallback(f64, String),
+}
+
+impl RebarStrength<'_> {
+    pub fn value(&self) -> f64 {
+        match self {
+            Self::Value(v) | Self::Grade(_, v) | Self::Fallback(v, _) => *v,
+        }
+    }
+}
+
+impl ConcreteDesignParams {
+    /// Axis distance a = cnom + Øw + Ø/2 from a face to the centre of a bar of
+    /// diameter `bar` inside links of the link diameter (summed as
+    /// cnom + (Øw + Ø/2)).
+    pub fn axis_distance(&self, cnom: f64, bar: f64) -> f64 {
+        cnom + (self.stirrup_diameter + 0.5 * bar)
+    }
+
+    /// Diameter of the top bars that sets the top axis distance: the provided
+    /// top bars of a beam in check mode, otherwise the bar diameter.
+    pub fn top_bar_diameter(&self) -> f64 {
+        if self.beam_mode == BeamMode::Check { self.beam_bars.top_diameter } else { self.bar_diameter }
+    }
+
+    /// As [`Self::top_bar_diameter`] for the bottom bars.
+    pub fn bottom_bar_diameter(&self) -> f64 {
+        if self.beam_mode == BeamMode::Check { self.beam_bars.bottom_diameter } else { self.bar_diameter }
+    }
+
+    /// Axis distances (top, bottom, side) used by the design: derived from
+    /// the nominal cover when it is given, otherwise the stored values.
+    pub fn axis_distances(&self) -> [f64; 3] {
+        match self.nominal_cover {
+            Some(c) => [
+                self.axis_distance(c.top, self.top_bar_diameter()),
+                self.axis_distance(c.bottom, self.bottom_bar_diameter()),
+                self.axis_distance(c.side, self.bar_diameter),
+            ],
+            None => [self.cover_top, self.cover_bottom, self.cover_side],
+        }
+    }
+
+    /// The nominal cover equivalent to the current axis distances
+    /// (cnom = a − Øw − Ø/2 per face), for converting old settings. A face
+    /// comes out zero or negative when its axis distance was smaller than a
+    /// link plus half a bar.
+    pub fn equivalent_nominal_cover(&self) -> NominalCover {
+        let [t, b, s] = self.axis_distances();
+        NominalCover {
+            top: t - (self.stirrup_diameter + 0.5 * self.top_bar_diameter()),
+            bottom: b - (self.stirrup_diameter + 0.5 * self.bottom_bar_diameter()),
+            side: s - (self.stirrup_diameter + 0.5 * self.bar_diameter),
+        }
+    }
+
+    /// Stores the derived axis distances in the three cover fields (so that
+    /// files show the values the design uses); call after editing the
+    /// nominal cover or a diameter.
+    pub fn sync_axis_distances(&mut self) {
+        [self.cover_top, self.cover_bottom, self.cover_side] = self.axis_distances();
+    }
+
+    /// Effective depths (of the bottom steel, of the top steel) of a beam of
+    /// depth `h`: d = h − a, which is h − cnom − Øw − Ø/2 with a nominal cover.
+    pub fn effective_depths(&self, h: f64) -> (f64, f64) {
+        let [t, b, _] = self.axis_distances();
+        (h - b, h - t)
+    }
+
+    fn strength(model: &Model, grade: Option<MaterialId>, value: f64) -> RebarStrength<'_> {
+        let Some(id) = grade else { return RebarStrength::Value(value) };
+        match model.materials.get(id) {
+            None => RebarStrength::Fallback(value, "the referenced rebar material no longer exists".into()),
+            Some(m) if m.kind != MaterialKind::Rebar => RebarStrength::Fallback(value, format!("material '{}' is not a rebar material", m.name)),
+            Some(m) if !(m.fy > 0.0 && m.fy.is_finite()) => RebarStrength::Fallback(value, format!("rebar material '{}' has no yield strength", m.name)),
+            Some(m) => RebarStrength::Grade(m, m.fy),
+        }
+    }
+
+    /// Yield strength of the longitudinal bars and where it comes from.
+    pub fn longitudinal_strength<'a>(&self, model: &'a Model) -> RebarStrength<'a> {
+        Self::strength(model, self.rebar_material, self.fy)
+    }
+
+    /// Yield strength of the links and where it comes from.
+    pub fn link_strength<'a>(&self, model: &'a Model) -> RebarStrength<'a> {
+        Self::strength(model, self.link_material, self.fyt)
+    }
+
+    /// The parameters as the design uses them: axis distances derived from
+    /// the nominal cover, fy and fyt from the referenced rebar grades. For
+    /// settings without nominal cover and grades this is an exact copy.
+    pub fn resolved(&self, model: &Model) -> Self {
+        let mut p = *self;
+        p.sync_axis_distances();
+        p.fy = self.longitudinal_strength(model).value();
+        p.fyt = self.link_strength(model).value();
+        p
+    }
+
+    /// Notes for the design results about the input: a referenced rebar
+    /// grade that could not be used.
+    pub fn input_notes(&self, model: &Model) -> Vec<String> {
+        [("longitudinal bars", self.longitudinal_strength(model)), ("links", self.link_strength(model))]
+            .into_iter()
+            .filter_map(|(what, s)| match s {
+                RebarStrength::Fallback(v, why) => {
+                    Some(format!("rebar grade of the {what}: {why}; the value {:.0} MPa of the design parameters is used", v / 1e6))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// Nominal cover of the defaults (40 mm on every face).
+const DEFAULT_NOMINAL_COVER: f64 = 0.04;
+/// Axis distance of the defaults before the nominal cover existed (60 mm).
+const FORMER_DEFAULT_AXIS: f64 = 0.06;
+
+impl ConcreteDesignParams {
+    /// Whether the stored axis distances are the former default (60 mm on
+    /// every face) and the default nominal cover of 40 mm gives exactly
+    /// them with these diameters. Such parameters mean the same in both
+    /// forms, so files keep writing them in the old form.
+    fn has_former_default_cover(&self) -> bool {
+        let nominal = Self { nominal_cover: Some(NominalCover::uniform(DEFAULT_NOMINAL_COVER)), ..*self };
+        [self.cover_top, self.cover_bottom, self.cover_side] == [FORMER_DEFAULT_AXIS; 3] && nominal.axis_distances() == [FORMER_DEFAULT_AXIS; 3]
+    }
+
+    /// Reading a file: parameters without a nominal cover keep their axis
+    /// distances, except the former defaults, which become the (exactly
+    /// equivalent) default nominal cover.
+    fn from_file(mut self) -> Self {
+        if self.nominal_cover.is_none() && self.has_former_default_cover() {
+            self.nominal_cover = Some(NominalCover::uniform(DEFAULT_NOMINAL_COVER));
+        }
+        self
+    }
+
+    /// Writing a file: the default nominal cover with the former default
+    /// axis distances is written in the old form (no `nominal_cover`), so
+    /// files of unchanged models stay as they were.
+    fn to_file(mut self) -> Self {
+        if self.nominal_cover == Some(NominalCover::uniform(DEFAULT_NOMINAL_COVER)) && self.has_former_default_cover() {
+            self.nominal_cover = None;
+        }
+        self
+    }
+}
+
 /// Model-wide defaults plus per-frame overrides.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "ConcreteDesignSettingsFile", into = "ConcreteDesignSettingsFile")]
 pub struct ConcreteDesignSettings {
     pub defaults: ConcreteDesignParams,
     pub overrides: BTreeMap<FrameId, ConcreteDesignParams>,
     /// EN 1992-1-1 Nationally Determined Parameters (model-wide).
     pub ec2: crate::concrete::en1992::Ec2Ndp,
+}
+
+/// [`ConcreteDesignSettings`] as stored in files (see
+/// [`ConcreteDesignParams::nominal_cover`] for the old form of the cover).
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct ConcreteDesignSettingsFile {
+    defaults: ConcreteDesignParams,
+    overrides: BTreeMap<FrameId, ConcreteDesignParams>,
+    ec2: crate::concrete::en1992::Ec2Ndp,
+}
+
+impl From<ConcreteDesignSettingsFile> for ConcreteDesignSettings {
+    fn from(f: ConcreteDesignSettingsFile) -> Self {
+        Self {
+            defaults: f.defaults.from_file(),
+            overrides: f.overrides.into_iter().map(|(k, p)| (k, p.from_file())).collect(),
+            ec2: f.ec2,
+        }
+    }
+}
+
+impl From<ConcreteDesignSettings> for ConcreteDesignSettingsFile {
+    fn from(s: ConcreteDesignSettings) -> Self {
+        Self {
+            defaults: s.defaults.to_file(),
+            overrides: s.overrides.into_iter().map(|(k, p)| (k, p.to_file())).collect(),
+            ec2: s.ec2,
+        }
+    }
 }
 
 impl ConcreteDesignSettings {

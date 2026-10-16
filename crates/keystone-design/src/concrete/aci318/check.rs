@@ -306,6 +306,9 @@ pub(crate) fn design_frame_with(
     traces: Traces,
 ) -> ConcreteDesign {
     let mut out = ConcreteDesign::empty(model, frame_id);
+    out.notes.extend(params.input_notes(model));
+    // Axis distances from the nominal cover, fy from the rebar grades.
+    let params = &params.resolved(model);
     let (shape, mat) = match frame_material(model, frame_id, params) {
         Ok(v) => v,
         Err(e) => return out.unsupported(e),

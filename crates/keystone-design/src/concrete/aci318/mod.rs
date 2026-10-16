@@ -89,5 +89,5 @@ pub use column::{
 pub use trace::trace_frame_at;
 pub use params::{
     BeamBars, BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteDesignSettings,
-    ConcreteMaterial, ConcreteMemberType, Confinement, beta1, phi_from_strain,
+    ConcreteMaterial, ConcreteMemberType, Confinement, NominalCover, RebarStrength, beta1, phi_from_strain,
 };
