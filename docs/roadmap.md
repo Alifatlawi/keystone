@@ -6,6 +6,8 @@ Goal: the analysis depth and trustworthiness engineers expect from SAP2000, comb
 - [`sap2000-inventory.md`](research/sap2000-inventory.md): 633 pages of CSI's public SAP2000 help crawled (about 150 read in full), the 556-page Analysis Reference table of contents, and release notes v24.0–v27.1.
 - [`rfem6-inventory.md`](research/rfem6-inventory.md): the Dlubal RFEM 6 online manuals and add-on manuals, plus the 2026 "What's New" posts.
 
+- [`engineer-feedback.md`](research/engineer-feedback.md): what engineers praise and complain about in SAP2000, RFEM 6 and competitors, plus the Middle East market (thin evidence; confidence marked per finding).
+
 Items marked unverified there are leads, not facts. The best primary source is still practising engineers: ask experienced users for their top five pain points and favourite features in each program, and re-rank this list.
 
 Status below reflects branch `phase7` on 2026-10-16.
@@ -39,6 +41,7 @@ Status below reflects branch `phase7` on 2026-10-16.
 - **Design is wide on codes, narrow on element types.** Many code editions (US, Canada, Eurocode, Australia, Korea, Vietnam and more, with new editions every release), steel optimisation targets for drift and period, floor-vibration checks, but no connection or foundation design. Saudi SBC and Egyptian ECP were not in CSI's design-code list when we checked: an opportunity for Keystone.
 - **RFEM 6's strengths are usability and design integration.** One navigator with status colours (red = invalid, blue = unused); rule-based object selections that double as visibilities, result filters and report filters; lines-then-surfaces topology with NURBS and automatic intersections; snow, wind and area-to-member load wizards; design situations and reusable design "types" (effective lengths, supports) assigned in the model; a live printout report whose images stay linked to the model; result smoothing, result sections and result diagrams with a locked pointer.
 - **RFEM has whole add-ons SAP2000 lacks:** steel joints, concrete footings with punching, timber and CLT with fire, stability analysis that feeds effective lengths into design, construction stages and creep in the same model, imperfections as their own cases, structure modifications per case, CFD wind, geotechnical soil solids, parts lists with cost and CO₂.
+- **What engineers complain about** (engineer-feedback research; evidence thin, see confidence labels): SAP2000's steep learning curve (most repeated), cost, messy Revit/BIM transfer with silent failures, crashes that corrupt files, vague error messages; RFEM 6's file size and memory with many combinations (full results stored per combination), slow design with hundreds of combinations, features missing after the RFEM 5 → 6 change, and add-on pricing. ETABS/SAFE dominate Saudi and Egyptian job ads; selecting a foreign code in them does not give ECP-compliant results, and native SBC/ECP support was not found.
 - **Keep from SAP2000:** analysis depth, the clean pattern → case → combination model, rich links and supports, an open API and database tables, and above all predictable, deterministic behaviour with clear messages.
 
 ## Phases
@@ -198,9 +201,27 @@ The engine already runs on iPad with results identical to the Mac (`apps/ipad/`,
 - **Practising-engineer review:** every design code and load code is reviewed by an engineer before it is called finished, starting with the Phase 7 check sheets.
 - Regional codes (Saudi SBC, Egyptian ECP) are implemented only from the official documents, never from memory.
 
+### Usability and reliability (from engineer feedback)
+| Item | Work | When |
+|---|---|---|
+| **U1** | **Autosave and crash recovery:** periodic background save to a recovery file, restore offer after a crash, atomic saves (already), never a corrupt model | Restructure / early Phase 8 |
+| **U2** | **Specific error messages:** every analysis, design and import error names the objects involved, the likely cause and a fix (select them, open the dialog); instability messages show the mechanism | Phase 8, then every phase |
+| **U3** | **Fast onboarding:** guided first model, example models per typical job, searchable command palette, in-app help per dialog, consistent tool placement | Phase 9 |
+| **U4** | **Results that scale:** keep base case results and compute combinations and envelopes on demand with a cache, instead of storing full results per combination; never write results into the model file unless asked | Phase 8 (with P2/P3) |
+| **U5** | **Design with hundreds of combinations:** real progress, cancel, enumeration and envelope modes without losing deflection results; parallel per member | Phase 8 |
+| **U6** | **Performance report:** an exportable, anonymised profile (model size, timings per stage) users can send without sharing the model | Restructure (with P1) |
+| **U7** | **Show loads for every combination type** in the graphic view | Phase 9 |
+| **U8** | **Import with a report:** every import (CSV, DXF, IFC, `.s2k`/`.e2k`) lists what transferred, what was skipped and why, with repair suggestions; no silent failures | Phase 9 |
+| **U9** | **Independent units:** choose force, length, stress and temperature units separately (presets stay) | Phase 9 |
+| **U10** | **Light mode for small jobs:** quick beam/frame templates and a simplified workflow so a two-storey frame doesn't feel like a skyscraper project | Phase 9 |
+| **U11** | **Work alongside existing tools:** SAP2000 `.s2k` and ETABS `.e2k` import (where technically and legally possible), result table export, so firms can add Keystone before replacing anything | Phase 9 |
+| **U12** | **Stable API with versioning and a changelog** (Python API) | Phase 9 |
+| **U13** | **Arabic interface and bilingual reports (right-to-left):** validate demand with engineers in Saudi Arabia and Egypt first | after Phase 9, if confirmed |
+
 ### Product
 - **Beta:** free for a group of practising engineers (starting with our first reviewer's network) once Phase 8 is done; collect feedback in-app.
 - **Pricing direction** (research 2026-10-16; list prices vary by region): SAP2000 ranges from about $3,000 (Basic perpetual) to about $17,900 (Ultimate) plus maintenance, or about $760/month leased; RFEM 6 starts around $4,800 plus add-ons; cloud tools around $50/month. Keystone plan: free student tier; standard around $49–99/month after Phase 9; tiers up to about $349/month at full scope; iPad included in every plan; regional pricing.
+- **Transparent pricing:** one clear price page, core design checks included rather than sold as many add-ons (RFEM's add-on creep is its lowest-rated aspect).
 - **Needed before selling:** a company, terms of use and liability wording, licence management, installers and updates, support channel, website and documentation.
 - Never use another product's name, logo or icons in the product or marketing; "SAP2000-class analysis" describes capability only.
 
@@ -214,4 +235,6 @@ The engine already runs on iPad with results identical to the Mac (`apps/ipad/`,
 - Python scripting console inside the app (planned command; with keystone-python in Phase 9).
 - WebAssembly build of the engine for a browser viewer (the engine has no platform code, so this is cheap once the session crate exists).
 - Cloud runs for very large or many-variant analyses.
-- AI assistance (model checking, explaining check sheets), reviewed carefully for engineering liability.
+- AI assistance (model checking, explaining check sheets), reviewed carefully for engineering liability; an API that AI tools can drive (new AI start-ups in structural design appeared in 2026).
+- Collaboration: shared models, comments and version history (cloud and collaboration rated weak for SAP2000 in comparisons).
+- Timber, glass, layered and membrane structures (RFEM's reputation for special structures) as a differentiator after the building core.
