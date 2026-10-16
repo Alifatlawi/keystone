@@ -522,6 +522,11 @@ pub fn tooltip_line(state: &State, id: FrameId) -> Option<String> {
     })
 }
 
+/// Sort key for ratio labels: the ratio at display precision (1e-4).
+fn label_key(ratio: f64) -> i64 {
+    if ratio.is_finite() { (ratio * 1e4).round() as i64 } else { i64::MAX }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,9 +588,4 @@ mod tests {
         assert!((v - 1.0).abs() < 1e-12 && u == "in²");
         assert_eq!(fmt_rebar(&UnitSystem::KN_M_C, 1.2346e-3), "1235");
     }
-}
-
-/// Sort key for ratio labels: the ratio at display precision (1e-4).
-fn label_key(ratio: f64) -> i64 {
-    if ratio.is_finite() { (ratio * 1e4).round() as i64 } else { i64::MAX }
 }
