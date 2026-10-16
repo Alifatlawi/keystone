@@ -1,6 +1,7 @@
-//! The desktop's workspace in the model file: saved views, guide lines and
-//! the work plane (with its rounding), stored by the session as an opaque
-//! JSON value (`Session::workspace`, the file's `workspace` section).
+//! The desktop's workspace in the model file: saved views, guide lines, the
+//! work plane (with its rounding), background layers (DXF drawings, with the
+//! drawing) and dimensions, stored by the session as an opaque JSON value
+//! (`Session::workspace`, the file's `workspace` section).
 //!
 //! Every field has a default and empty parts are left out, so a model
 //! without saved views, guides or a fixed work plane writes no workspace and
@@ -31,6 +32,12 @@ pub struct WorkspaceFile {
     /// The work plane and rounding, when they differ from the defaults.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_plane: Option<WorkPlaneFile>,
+    /// Background layers with their drawings (`background`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub backgrounds: Vec<crate::background::BackgroundLayer>,
+    /// Dimension objects (`dimensions`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dimensions: Vec<crate::dimensions::Dimension>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -377,6 +384,9 @@ pub(crate) struct WorkspaceSignature {
     round: bool,
     increment: f64,
     show: bool,
+    /// Revisions of the background layers and dimensions.
+    backgrounds: u64,
+    dimensions: u64,
 }
 
 impl State {
@@ -392,6 +402,8 @@ impl State {
             round: self.aids.round,
             increment: self.aids.increment,
             show: self.aids.show_work_plane,
+            backgrounds: self.backgrounds.rev(),
+            dimensions: self.dimensions.rev(),
         }
     }
 
@@ -410,6 +422,8 @@ impl State {
             views: self.saved_views.iter().map(ViewFile::of).collect(),
             guides: a.guides.iter().map(|g| [g.a, g.b]).collect(),
             work_plane: (work_plane != WorkPlaneFile::default()).then_some(work_plane),
+            backgrounds: self.backgrounds.layers().to_vec(),
+            dimensions: self.dimensions.items().to_vec(),
         };
         (file != WorkspaceFile::default()).then_some(file)
     }
@@ -434,8 +448,10 @@ impl State {
                     self.aids.round = wp.round;
                     self.aids.increment = if wp.increment > 0.0 { wp.increment } else { WorkPlaneFile::default().increment };
                     self.aids.show_work_plane = wp.show;
+                    self.backgrounds.set(w.backgrounds);
+                    self.dimensions.set(w.dimensions);
                 }
-                Err(e) => self.status = format!("Ignored the saved views and guides of this file: {e}"),
+                Err(e) => self.status = format!("Ignored the saved views, guides, background layers and dimensions of this file: {e}"),
             }
         }
         self.workspace_signature = Some(self.workspace_signature());

@@ -46,11 +46,13 @@ pub struct SnapOptions {
     pub area_mid: bool,
     /// Guide lines: points on them and their crossings.
     pub guides: bool,
+    /// Background layers (DXF): end points, midpoints, centres and crossings.
+    pub background: bool,
 }
 
 impl Default for SnapOptions {
     fn default() -> Self {
-        Self { joints: true, grid: true, ends_mid: true, intersections: true, perpendicular: true, on_line: false, area_mid: false, guides: true }
+        Self { joints: true, grid: true, ends_mid: true, intersections: true, perpendicular: true, on_line: false, area_mid: false, guides: true, background: true }
     }
 }
 
@@ -567,6 +569,10 @@ pub struct State {
     /// Colours of "colour by group" (see `selection::group_colours`).
     pub(crate) group_colours: crate::selection::GroupColourCache,
     pub(crate) assign_cache: crate::selection::AssignCache,
+    /// DXF background layers (saved in the workspace section; `background`).
+    pub backgrounds: crate::background::Backgrounds,
+    /// Dimension objects (saved in the workspace section; `dimensions`).
+    pub dimensions: crate::dimensions::Dimensions,
 }
 
 /// How the select tool selects by dragging (Alt+drag always draws a lasso).
@@ -649,6 +655,8 @@ impl State {
             polygon: Default::default(),
             group_colours: Default::default(),
             assign_cache: Default::default(),
+            backgrounds: Default::default(),
+            dimensions: Default::default(),
         };
         s.load_workspace();
         s

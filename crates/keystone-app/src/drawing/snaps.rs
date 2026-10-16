@@ -72,6 +72,7 @@ enum SegKind {
     Frame,
     Grid,
     Guide,
+    Background,
 }
 
 struct Seg {
@@ -96,6 +97,7 @@ struct CacheKey {
     rect: Rect,
     snap: SnapOptions,
     guides: Vec<Guide>,
+    background: u64,
 }
 
 /// Snap candidates of one model window, rebuilt when the model, the view,
@@ -150,6 +152,7 @@ impl SnapCache {
             rect,
             snap: state.snap,
             guides: state.aids.guides.clone(),
+            background: state.backgrounds.rev(),
         };
         if self.key.as_ref() == Some(&key) {
             return;
@@ -236,6 +239,26 @@ impl SnapCache {
                 add_seg(&mut self.segs, &mut self.seg_cells, line.a, line.b, SegKind::Grid);
             }
         }
+        if snap.background {
+            let btol = tol.max(1e-6);
+            for (layer, level, prep) in state.backgrounds.shown(view, grid, btol) {
+                if !layer.snap {
+                    continue;
+                }
+                let plane = layer.placement.plane;
+                for (p, kind) in &prep.points {
+                    let kind = match kind {
+                        crate::background::BgSnap::End => SnapKind::BackgroundEnd,
+                        crate::background::BgSnap::Mid => SnapKind::BackgroundMid,
+                        crate::background::BgSnap::Centre => SnapKind::BackgroundCentre,
+                    };
+                    add_pt(&mut self.pts, &mut self.pt_cells, plane.world(*p, level), kind);
+                }
+                for s in prep.segs.iter().filter(|s| s.straight) {
+                    add_seg(&mut self.segs, &mut self.seg_cells, plane.world(s.a, level), plane.world(s.b, level), SegKind::Background);
+                }
+            }
+        }
         if snap.guides {
             let (reach, bounds) = (guide_reach(state), scene_box(state));
             for g in visible_guides(state) {
@@ -288,6 +311,7 @@ impl SnapCache {
                 let allowed = match (s.kind, t.kind) {
                     (SegKind::Grid, SegKind::Grid) => false,
                     (SegKind::Guide, _) | (_, SegKind::Guide) => snap.guides,
+                    (SegKind::Background, _) | (_, SegKind::Background) => snap.background,
                     _ => snap.intersections,
                 };
                 if allowed {
@@ -299,7 +323,7 @@ impl SnapCache {
         }
         if let (true, Some(from)) = (snap.perpendicular, prev) {
             for (_, s) in &near {
-                if matches!(s.kind, SegKind::Frame | SegKind::Guide) {
+                if matches!(s.kind, SegKind::Frame | SegKind::Guide | SegKind::Background) {
                     if let Some(foot) = perpendicular_foot(from, s.a, s.b).filter(|f| f.distance(from) > tol) {
                         consider(&mut best, foot, SnapKind::Perpendicular);
                     }
