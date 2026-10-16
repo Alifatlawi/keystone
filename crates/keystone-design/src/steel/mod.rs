@@ -1,7 +1,9 @@
 //! Steel member design: the section data shared by the codes, AISC 360-16
-//! ([`aisc360`]) and EN 1993-1-1 ([`en1993`]).
+//! ([`aisc360`], which also holds the implementation shared with 360-22),
+//! AISC 360-22 ([`aisc360_22`]) and EN 1993-1-1 ([`en1993`]).
 
 pub mod aisc360;
+pub mod aisc360_22;
 pub mod en1993;
 pub mod section;
 

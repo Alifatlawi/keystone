@@ -97,6 +97,7 @@ pub(crate) fn remove_if_unused(model: &mut Model, j: JointId) {
         || model.frames.values().any(|f| f.joint_i == j || f.joint_j == j)
         || model.areas.values().any(|a| a.joints.contains(&j))
         || model.load_areas.values().any(|a| a.joints.contains(&j))
+        || model.openings.values().any(|o| o.joints.contains(&j))
         || model.joint_loads.iter().any(|l| l.joint == j)
         || model.joint_displacements.iter().any(|l| l.joint == j);
     if !used {

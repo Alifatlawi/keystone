@@ -18,6 +18,10 @@
 //! the design criteria and assumptions record ([`Session::model_review`],
 //! [`Session::design_basis`]).
 //!
+//! [`openings`] adds polygon areas (any number of corners, checked and
+//! meshed automatically) and openings ([`Session::add_opening`],
+//! [`Session::add_opening_in_areas`]).
+//!
 //! [`profile`] builds the anonymised performance report of the open model
 //! (counts and timings of the last analysis and design runs).
 //!
@@ -40,11 +44,13 @@
 
 pub mod analysis;
 pub mod commands;
+pub mod constraints;
 pub mod design;
 mod floor_loads;
 mod groups;
 mod history;
 pub mod modelling;
+pub mod openings;
 pub mod profile;
 pub mod recovery;
 pub mod review;
@@ -55,11 +61,13 @@ mod wind;
 
 pub use analysis::AnalysisJob;
 pub use commands::{CommandError, CommandResult};
+pub use constraints::ConstraintAssign;
 pub use design::{DesignKind, DesignRun, DesignSession, RunOutput};
 pub use floor_loads::FloorLoadsUpdated;
 pub use groups::SelectMode;
 pub use history::{Changed, HistoryInfo};
 pub use modelling::LabelTargets;
+pub use openings::OpeningShape;
 pub use recovery::{Autosave, AutosaveEvent, Recovery, RecoveryCheck};
 pub use review::{DesignBasis, ModelReview, ReviewItem, ReviewOptions};
 pub use seismic::SeismicGenerated;
@@ -197,13 +205,10 @@ impl Session {
 
     /// [`Session::replace_model`] without touching recovery files.
     fn reset(&mut self, model: Model, path: Option<PathBuf>) {
-        let units = self.model.display_units;
         let limit = self.history_limit;
+        // The new model keeps its own display units (the New model window sets them).
         *self = Self::new(model);
         self.history_limit = limit;
-        if path.is_none() {
-            self.model.display_units = units;
-        }
         self.history[0].description = match path.as_ref().and_then(|p| p.file_name()) {
             Some(name) => format!("Opened {}", name.to_string_lossy()),
             None => "New model".into(),

@@ -70,6 +70,21 @@ fn replicate_portal_shares_column_joints() {
 }
 
 #[test]
+fn replicate_copies_weld_membership_only() {
+    let mut f = fx();
+    let mut sel = portal(&mut f);
+    sel.joints.extend(f.m.joints.ids());
+    let body = f.m.constraints.insert(crate::JointConstraint { name: "B".into(), kind: crate::ConstraintKind::Body { dofs: [true; 6] } });
+    let weld = f.m.constraints.insert(crate::JointConstraint { name: "W".into(), kind: crate::ConstraintKind::Weld { dofs: [true; 6], tolerance: 0.01 } });
+    let top = f.m.joint_at([0.0, 0.0, 3.0], 1e-9).unwrap();
+    f.m.joints[top].constraints = vec![body, weld];
+    replicate_linear(&mut f.m, &sel, [0.0, 5.0, 0.0], 1, &ReplicateOptions::default());
+    let copy = f.m.joint_at([0.0, 5.0, 3.0], 1e-9).unwrap();
+    assert_eq!(f.m.joints[copy].constraints, vec![weld]);
+    assert_eq!(f.m.constraint_joints(body), vec![top]);
+}
+
+#[test]
 fn replicate_without_loads_or_assignments() {
     let mut f = fx();
     let mut sel = portal(&mut f);

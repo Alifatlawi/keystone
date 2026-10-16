@@ -41,6 +41,8 @@ pub enum Cmd {
     Connect,
     AlignJoints,
     AddPointToAreaEdge,
+    AddOpening,
+    DeleteOpenings,
     TrimExtend,
     ChangeLabels,
     // View
@@ -83,6 +85,7 @@ pub enum Cmd {
     MemberSets,
     ShellSections,
     Diaphragms,
+    JointConstraints,
     Storeys,
     LoadPatterns,
     LoadCases,
@@ -102,6 +105,8 @@ pub enum Cmd {
     ToolJoint,
     ToolFrame,
     ToolArea,
+    ToolOpening,
+    ToolOpeningRect,
     ToolLoadArea,
     DrawSectionCut,
     SnapJoints,
@@ -150,6 +155,9 @@ pub enum Cmd {
     InsertionPoint,
     FrameLocalAxes,
     JointLocalAxes,
+    AssignConstraints,
+    LineSprings,
+    AreaSprings,
     FloorAreasFromSelection,
     // Analyze
     AnalysisOptions,
@@ -529,6 +537,12 @@ pub static COMMANDS: &[Command] = &[
         let r = a.state.session.add_points_to_area_edges(&areas, &joints);
         a.state.apply(r);
     }),
+    c(AddOpening, "Add opening to selected areas…", "A rectangular or circular opening centred in each selected area (cut out of every area it overlaps)").when(has_areas_selected).run(|a, _| a.dialogs.add_opening.open()),
+    c(DeleteOpenings, "Delete selected openings", "Delete the selected openings (their corner joints stay)").when(|s| !s.selection.openings.is_empty()).run(|a, _| {
+        let ids = a.state.selection.openings.clone();
+        let r = a.state.session.delete_openings(&ids);
+        a.state.apply(r);
+    }),
     c(TrimExtend, "Trim/extend frames…", "Move the near end of the selected frames to where they meet a target frame").when(|s| s.selection.frames.len() >= 2).run(|a, _| a.dialogs.modelling.open_trim(&a.state)),
     c(ChangeLabels, "Change labels…", "Rename the selected joints, frames or areas: prefix and numbers, in creation order or by position").when(has_selection).run(|a, _| a.dialogs.modelling.open_labels(&a.state)),
     // ---- View ----
@@ -598,6 +612,7 @@ pub static COMMANDS: &[Command] = &[
     c(MemberSets, "Member sets…", "Frames designed together as one continuous member, in the table editor").run(|a, _| open_table(a, crate::tables::schema::TableId::MemberSets)),
     c(ShellSections, "Shell sections…", "Define shell sections").short("Shell sections").icon(Icon::ShellSections).run(|a, _| a.dialogs.shell_sections.open = true),
     c(Diaphragms, "Diaphragms…", "Define rigid floor diaphragms").short("Diaphragms").icon(Icon::Diaphragm).run(|a, _| a.dialogs.diaphragms.open()),
+    c(JointConstraints, "Joint constraints…", "Define body, diaphragm, plate, rod, beam, equal, local and weld constraints that tie joints together").run(|a, _| a.dialogs.constraints.open_define(&a.state)),
     c(Storeys, "Storeys…", "Storeys of the building from the grid, the diaphragms or elevations: storey results, seismic and wind levels, the drift check and Show only storey").run(|a, _| a.dialogs.storeys.open()),
     c(LoadPatterns, "Load patterns…", "Define load patterns").short("Load patterns").icon(Icon::LoadPatterns).run(|a, _| a.dialogs.patterns.open()),
     c(LoadCases, "Load cases…", "Define load cases").short("Load cases").icon(Icon::LoadCases).run(|a, _| a.dialogs.cases.open = true),
@@ -616,7 +631,15 @@ pub static COMMANDS: &[Command] = &[
     c(ToolSelect, "Select objects", "Select objects by clicking or dragging a window").short("Select").tool_key(Key::S).icon(Icon::Select).check(|a| a.state.tool == Tool::Select).run(|a, _| a.set_tool(Tool::Select)),
     c(ToolJoint, "Add joint", "Add joints at snap points").short("Joint").tool_key(Key::J).icon(Icon::DrawJoint).check(|a| a.state.tool == Tool::DrawJoint).run(|a, _| a.set_tool(Tool::DrawJoint)),
     c(ToolFrame, "Draw frame", "Draw frames between snap points; right-click ends a chain").short("Frame").tool_key(Key::F).icon(Icon::DrawFrame).check(|a| a.state.tool == Tool::DrawFrame).run(|a, _| a.set_tool(Tool::DrawFrame)),
-    c(ToolArea, "Draw area", "Draw shell areas by picking 3 or 4 corners; right-click or Enter finishes a triangle").short("Area").tool_key(Key::A).icon(Icon::DrawArea).check(|a| a.state.tool == Tool::DrawArea).run(|a, _| a.set_tool(Tool::DrawArea)),
+    c(ToolArea, "Draw area", "Draw shell areas by picking their corners (any number; concave shapes too); Enter, right-click or the first corner finishes. Areas with more than 4 corners get the automatic mesh").short("Area").tool_key(Key::A).icon(Icon::DrawArea).check(|a| a.state.tool == Tool::DrawArea).run(|a, _| a.set_tool(Tool::DrawArea)),
+    c(ToolOpening, "Draw opening (polygon)", "Draw an opening by picking its corners; it is cut out of every area it overlaps (Enter, right-click or the first corner finishes)").tool_key(Key::O).check(|a| a.state.tool == Tool::DrawOpening && !a.state.opening_rect).run(|a, _| {
+        a.set_tool(Tool::DrawOpening);
+        a.state.opening_rect = false;
+    }),
+    c(ToolOpeningRect, "Draw opening (rectangle)", "Draw a rectangular opening by two opposite corners; it is cut out of every area it overlaps").check(|a| a.state.tool == Tool::DrawOpening && a.state.opening_rect).run(|a, _| {
+        a.set_tool(Tool::DrawOpening);
+        a.state.opening_rect = true;
+    }),
     c(ToolLoadArea, "Draw floor load area", "Floor load areas: click inside a cell of beams (or pick the corner joints); its load goes to the beams around it").short("Floor load area").tool_key(Key::L).icon(Icon::DrawLoadArea).check(|a| a.state.tool == Tool::DrawLoadArea).run(|a, _| {
         a.set_tool(Tool::DrawLoadArea);
         if a.state.floor.loads.is_empty() {
@@ -723,6 +746,9 @@ pub static COMMANDS: &[Command] = &[
     c(InsertionPoint, "Insertion point…", "Cardinal point and joint offsets of the selected frames: where the section sits relative to its joints").when(has_frames_selected).run(|a, _| a.dialogs.modelling.open_insertion(&a.state)),
     c(FrameLocalAxes, "Frame local axes…", "Rotation angle or advanced orientation (a reference vector or point) of the selected frames").when(has_frames_selected).run(|a, _| a.dialogs.modelling.open_frame_axes(&a.state)),
     c(JointLocalAxes, "Joint local axes…", "Local axes of the selected joints: their supports and springs act along them (inclined supports)").when(has_joints_selected).run(|a, _| a.dialogs.modelling.open_joint_axes(&a.state)),
+    c(AssignConstraints, "Constraints…", "Add the selected joints to a joint constraint, or remove them from one").when(has_joints_selected).run(|a, _| a.dialogs.constraints.open_assign(&a.state)),
+    c(LineSprings, "Line springs…", "Elastic foundation along the selected frames (stiffness per unit length, local or global directions)").when(has_frames_selected).run(|a, _| a.dialogs.constraints.open_line_springs(&a.state)),
+    c(AreaSprings, "Area springs…", "Elastic foundation under the selected areas (stiffness per unit area, normal and in plane)").when(has_areas_selected).run(|a, _| a.dialogs.constraints.open_area_springs(&a.state)),
     c(FloorAreasFromSelection, "Floor load areas in cells of selected frames", "Create a floor load area in every closed cell the selected frames bound (with the floor load tool's distribution and loads)").when(has_frames_selected).run(|a, _| {
         let frames = a.state.selection.frames.clone();
         let (cells, msgs) = keystone_loads::area_to_frame::cells_of_frames(&a.state.model, &frames);

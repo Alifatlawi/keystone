@@ -35,6 +35,9 @@ pub(crate) struct GeneralInput<'a> {
     /// nodes of one sub-edge from its start, without its end (the next
     /// chain's start).
     pub boundary: &'a [Vec<u32>],
+    /// Holes, each a closed loop of chains like the boundary (either
+    /// direction); no element is made inside them.
+    pub holes: &'a [Vec<Vec<u32>>],
     /// Constraint chains inside the region, both ends included.
     pub constraints: &'a [Vec<u32>],
     /// Required interior points.
@@ -74,7 +77,9 @@ pub(crate) fn shape_quality(p: &[P2]) -> f64 {
 }
 
 pub(crate) fn mesh(input: &GeneralInput) -> Result<GeneralMesh, String> {
-    let split = input.boundary.iter().all(|c| c.len() % 2 == 0) && input.constraints.iter().all(|c| (c.len() - 1) % 2 == 0);
+    let split = input.boundary.iter().all(|c| c.len() % 2 == 0)
+        && input.holes.iter().flatten().all(|c| c.len() % 2 == 0)
+        && input.constraints.iter().all(|c| (c.len() - 1) % 2 == 0);
     let h = input.size * if split { 2.0 } else { 1.0 };
     let pos = |n: u32| input.fixed[n as usize];
 
@@ -100,6 +105,29 @@ pub(crate) fn mesh(input: &GeneralInput) -> Result<GeneralMesh, String> {
             coarse_loop.extend_from_slice(chain);
         }
     }
+    // Holes: coarse loops like the boundary.
+    let mut coarse_holes: Vec<Vec<u32>> = Vec::new();
+    let mut hole_loops: Vec<Vec<u32>> = Vec::new();
+    for hole in input.holes {
+        let mut coarse = Vec::new();
+        for (c, chain) in hole.iter().enumerate() {
+            let next = hole[(c + 1) % hole.len()][0];
+            if split {
+                let mut k = 0;
+                while k < chain.len() {
+                    let a = chain[k];
+                    let b = if k + 2 < chain.len() { chain[k + 2] } else { next };
+                    coarse.push(a);
+                    mid.insert((a.min(b), a.max(b)), chain[k + 1]);
+                    k += 2;
+                }
+            } else {
+                coarse.extend_from_slice(chain);
+            }
+        }
+        hole_loops.push(hole.iter().flatten().copied().collect());
+        coarse_holes.push(coarse);
+    }
     let mut coarse_constraints: Vec<Vec<u32>> = Vec::new();
     for chain in input.constraints {
         if split {
@@ -114,6 +142,8 @@ pub(crate) fn mesh(input: &GeneralInput) -> Result<GeneralMesh, String> {
     }
     let poly: Vec<P2> = all_loop.iter().map(|&n| pos(n)).collect();
     let coarse_poly: Vec<P2> = coarse_loop.iter().map(|&n| pos(n)).collect();
+    let hole_polys: Vec<Vec<P2>> = hole_loops.iter().map(|l| l.iter().map(|&n| pos(n)).collect()).collect();
+    let in_domain = |p: P2| inside(p, &poly) && !hole_polys.iter().any(|h| inside(p, h));
 
     // Lattice aligned with the longest coarse boundary segment.
     let nc = coarse_poly.len();
@@ -134,6 +164,7 @@ pub(crate) fn mesh(input: &GeneralInput) -> Result<GeneralMesh, String> {
     let segments: Vec<(P2, P2)> = (0..nc)
         .map(|k| (coarse_poly[k], coarse_poly[(k + 1) % nc]))
         .chain(coarse_constraints.iter().flat_map(|c| c.windows(2).map(|w| (pos(w[0]), pos(w[1])))))
+        .chain(coarse_holes.iter().flat_map(|l| (0..l.len()).map(|k| (pos(l[k]), pos(l[(k + 1) % l.len()])))))
         .collect();
     let clearance = 0.6 * h;
     let mut lattice: Vec<P2> = Vec::new();
@@ -146,7 +177,7 @@ pub(crate) fn mesh(input: &GeneralInput) -> Result<GeneralMesh, String> {
         for j in j0..=j1 {
             let (s, t) = (i as f64 * h, j as f64 * h);
             let p = [o[0] + u[0] * s + v[0] * t, o[1] + u[1] * s + v[1] * t];
-            if !inside(p, &poly) {
+            if !in_domain(p) {
                 continue;
             }
             if segments.iter().any(|&(a, b)| point_segment(p, a, b).0 < clearance) {
@@ -182,6 +213,7 @@ pub(crate) fn mesh(input: &GeneralInput) -> Result<GeneralMesh, String> {
     };
     let loop_v: Vec<u32> = coarse_loop.iter().map(|&n| add_fixed(&mut cdt, n)).collect();
     let con_v: Vec<Vec<u32>> = coarse_constraints.iter().map(|c| c.iter().map(|&n| add_fixed(&mut cdt, n)).collect()).collect();
+    let hole_v: Vec<Vec<u32>> = coarse_holes.iter().map(|c| c.iter().map(|&n| add_fixed(&mut cdt, n)).collect()).collect();
     for &n in input.points {
         add_fixed(&mut cdt, n);
     }
@@ -193,8 +225,8 @@ pub(crate) fn mesh(input: &GeneralInput) -> Result<GeneralMesh, String> {
             nodes.push(*p);
         }
     }
-    let distinct: std::collections::HashSet<u32> = loop_v.iter().copied().collect();
-    if distinct.len() != loop_v.len() {
+    let distinct: std::collections::HashSet<u32> = loop_v.iter().chain(hole_v.iter().flatten()).copied().collect();
+    if distinct.len() != loop_v.len() + hole_v.iter().map(Vec::len).sum::<usize>() {
         return Err("boundary nodes coincide".into());
     }
     for k in 0..loop_v.len() {
@@ -205,7 +237,16 @@ pub(crate) fn mesh(input: &GeneralInput) -> Result<GeneralMesh, String> {
             cdt.constrain(w[0], w[1]).map_err(|e| e.0)?;
         }
     }
-    cdt.keep_inside(|c| inside(c, &poly));
+    for l in &hole_v {
+        for k in 0..l.len() {
+            cdt.constrain(l[k], l[(k + 1) % l.len()]).map_err(|e| e.0)?;
+        }
+    }
+    if hole_v.is_empty() {
+        cdt.keep_inside(|c| inside(c, &poly));
+    } else {
+        cdt.keep_inside(in_domain);
+    }
     let tris = cdt.triangles();
     if tris.is_empty() {
         return Err("triangulation is empty".into());

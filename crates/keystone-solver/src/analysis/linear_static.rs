@@ -81,7 +81,7 @@ impl<'a> Prepared<'a> {
     /// Solves one static case and recovers all results.
     pub(crate) fn solve_static(&self, state: &StiffnessState, loads: &CaseLoads) -> StaticResult {
         let (displacements, end_forces, shell_forces) = self.solve_raw(state, loads);
-        self.recover(&displacements, &end_forces, &shell_forces, loads)
+        self.recover(&displacements, &end_forces, &shell_forces, loads, &state.axial)
     }
 
     pub(crate) fn joint_vector(&self, joints: &[usize], displacements: &[[f64; 6]]) -> DVector<f64> {
@@ -174,15 +174,24 @@ impl<'a> Prepared<'a> {
         self.shells[s].transformation() * self.joint_vector(&self.shell_joints[s], displacements)
     }
 
-    pub(crate) fn recover(&self, displacements: &[[f64; 6]], end_forces: &[Vec12], shell_forces: &[DVector<f64>], loads: &CaseLoads) -> StaticResult {
-        let mut result = self.recover_raw(displacements, end_forces, shell_forces, loads);
+    pub(crate) fn recover(&self, displacements: &[[f64; 6]], end_forces: &[Vec12], shell_forces: &[DVector<f64>], loads: &CaseLoads, axial: &[f64]) -> StaticResult {
+        let mut result = self.recover_raw(displacements, end_forces, shell_forces, loads, axial);
         result.clean_roundoff(1e-11);
         result
     }
 
     /// Like [`Self::recover`] without removing round-off. Every value is linear in
-    /// (displacements, end forces, loads), which time history recovery relies on.
-    pub(crate) fn recover_raw(&self, displacements: &[[f64; 6]], end_forces: &[Vec12], shell_forces: &[DVector<f64>], loads: &CaseLoads) -> StaticResult {
+    /// (displacements, end forces, loads), which time history recovery relies
+    /// on. `axial` is the axial force of each element in the stiffness state
+    /// (used by elements on an elastic foundation to recover their interior).
+    pub(crate) fn recover_raw(
+        &self,
+        displacements: &[[f64; 6]],
+        end_forces: &[Vec12],
+        shell_forces: &[DVector<f64>],
+        loads: &CaseLoads,
+        axial: &[f64],
+    ) -> StaticResult {
         let nj = self.node_count();
         let nm = self.joint_ids.len();
         // Reactions: forces the elements need from the joint, minus applied joint loads.
@@ -205,9 +214,11 @@ impl<'a> Prepared<'a> {
         }
         let mut reactions = BTreeMap::new();
         let mut generated_reactions = BTreeMap::new();
+        let mut constraint_forces = BTreeMap::new();
         let mut base = [0.0; 6];
         for j in 0..nj {
-            if !self.reaction_dof[j].iter().any(|&r| r) {
+            let constrained = self.constrained.get(j).is_some_and(|c| c.iter().any(|&v| v));
+            if !self.reaction_dof[j].iter().any(|&r| r) && !constrained {
                 continue;
             }
             let mut r = [0.0; 6];
@@ -216,7 +227,29 @@ impl<'a> Prepared<'a> {
                     r[d] = nodal[j][d] - loads.joint[j][d];
                 }
             }
-            if let Some(rot) = &self.joint_rot[j] {
+            let slaved = self.slaved.get(j).is_some_and(|s| s.iter().any(|&v| v));
+            let area_spring = self.area_spring(j).is_some();
+            if slaved && (area_spring || self.spring(j).iter().any(|&k| k != 0.0)) {
+                // A constrained DOF with a spring: the constraint's force is
+                // in nodal − load as well, so the spring's own force is taken.
+                let fs = self.spring_force(j, &displacements[j]);
+                match &self.joint_rot[j] {
+                    Some(rot) => {
+                        let mut local = super::prepared::rotate_6(rot, &r, true);
+                        let ls = super::prepared::rotate_6(rot, &fs, true);
+                        for d in (0..6).filter(|&d| self.slaved[j][d]) {
+                            local[d] = ls[d];
+                        }
+                        r = super::prepared::rotate_6(rot, &local, false);
+                    }
+                    None => {
+                        for d in (0..6).filter(|&d| self.slaved[j][d] && self.reaction_dof[j][d]) {
+                            r[d] = fs[d];
+                        }
+                    }
+                }
+            }
+            if let (Some(rot), false) = (&self.joint_rot[j], area_spring) {
                 // Keep the components along the supported local axes (the
                 // others are round-off of zero); reported in global axes.
                 let joint = &self.model.joints[self.joint_ids[j]];
@@ -227,6 +260,29 @@ impl<'a> Prepared<'a> {
                     }
                 }
                 r = super::prepared::rotate_6(rot, &local, false);
+            }
+            if constrained && j < nm {
+                // What the joint needs beyond its loads and supports, in the
+                // DOFs its joint constraints take over.
+                let mut c: [f64; 6] = std::array::from_fn(|d| nodal[j][d] - loads.joint[j][d] - r[d]);
+                match &self.joint_rot[j] {
+                    Some(rot) => {
+                        let mut local = super::prepared::rotate_6(rot, &c, true);
+                        for d in (0..6).filter(|&d| !self.constrained[j][d]) {
+                            local[d] = 0.0;
+                        }
+                        c = super::prepared::rotate_6(rot, &local, false);
+                    }
+                    None => {
+                        for d in (0..6).filter(|&d| !self.constrained[j][d]) {
+                            c[d] = 0.0;
+                        }
+                    }
+                }
+                constraint_forces.insert(self.joint_ids[j], c);
+            }
+            if !self.reaction_dof[j].iter().any(|&v| v) {
+                continue;
             }
             let p = Vector3::from(self.positions[j]);
             let force = Vector3::new(r[0], r[1], r[2]);
@@ -242,6 +298,27 @@ impl<'a> Prepared<'a> {
             }
         }
 
+        // Elastic foundations of frames (line springs) are supports too.
+        for (e, el) in self.elements.iter().enumerate() {
+            if el.foundation.is_none() {
+                continue;
+            }
+            let u_local = self.local_displacements(e, displacements);
+            let r = el.foundation_results(axial[e], &loads.elements[e], &u_local, &end_forces[e], &[]);
+            let rt = el.rot.transpose();
+            let e1 = Vector3::new(el.rot[(0, 0)], el.rot[(0, 1)], el.rot[(0, 2)]);
+            let ecc = el.eccentricity.map_or([0.0; 3], |e| e[0]);
+            let start = Vector3::from(self.positions[self.element_joints[e][0]]) + Vector3::from(ecc);
+            for (x, f) in &r.reactions {
+                let force = rt * Vector3::new(f[0], f[1], f[2]);
+                let moment = rt * Vector3::new(f[3], f[4], f[5]) + (start + e1 * *x).cross(&force);
+                for d in 0..3 {
+                    base[d] += force[d];
+                    base[3 + d] += moment[d];
+                }
+            }
+        }
+
         // One result per frame object, assembled from its pieces.
         let frames: BTreeMap<FrameId, FrameResult> = self
             .stations
@@ -253,8 +330,14 @@ impl<'a> Prepared<'a> {
                 for (e, xs) in &st.runs {
                     let (e, el) = (*e, &self.elements[*e]);
                     let el_loads = &loads.elements[e];
-                    forces.extend(xs.iter().map(|&x| el.section_forces(&end_forces[e], el_loads, x)));
                     let u_local = self.local_displacements(e, displacements);
+                    if el.foundation.is_some() {
+                        let r = el.foundation_results(axial[e], el_loads, &u_local, &end_forces[e], xs);
+                        forces.extend(r.forces);
+                        deflections.extend(r.deflections);
+                        continue;
+                    }
+                    forces.extend(xs.iter().map(|&x| el.section_forces(&end_forces[e], el_loads, x)));
                     deflections.extend(el.deflections(&end_forces[e], el_loads, &u_local, xs));
                 }
                 (self.frame_ids[o], FrameResult { stations: st.xs.clone(), forces, deflections })
@@ -325,6 +408,7 @@ impl<'a> Prepared<'a> {
             frames,
             areas,
             generated_reactions,
+            constraint_forces,
             base_reaction: base,
         }
     }

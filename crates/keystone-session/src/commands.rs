@@ -8,7 +8,7 @@
 
 use crate::{Changed, Session};
 use keystone_core::groups::member_set;
-use keystone_core::{AreaId, AreaMesh, FrameId, JointId, SectionId, ShellSectionId, polygon_area};
+use keystone_core::{AreaId, AreaMesh, FrameId, JointId, SectionId, ShellSectionId};
 use std::collections::BTreeSet;
 
 /// A command that was refused, with the reason as the user should read it.
@@ -31,8 +31,9 @@ impl Session {
             return None;
         }
         let sel = self.selection.clone();
-        let n = sel.joints.len() + sel.frames.len() + sel.areas.len() + sel.load_areas.len();
+        let n = sel.joints.len() + sel.frames.len() + sel.areas.len() + sel.load_areas.len() + sel.openings.len();
         let changed = self.edit(&format!("Deleted {n} object(s)"), |m| {
+            m.delete_openings(&sel.openings);
             m.delete_load_areas(&sel.load_areas);
             m.delete_areas(&sel.areas);
             m.delete_frames(&sel.frames);
@@ -65,19 +66,6 @@ impl Session {
     /// Deletes joints that no frame or area uses and that carry nothing.
     pub fn remove_unused_joints(&mut self) -> Option<Changed> {
         self.edit("Removed unused joints", |m| m.delete_orphan_joints())
-    }
-
-    /// Adds an area through `points` (joints are reused or created) with the
-    /// shell section `section`.
-    pub fn add_area(&mut self, points: &[[f64; 3]], section: ShellSectionId) -> CommandResult {
-        let tol = self.model.merge_tolerance();
-        if polygon_area(points) <= tol * tol {
-            return Err(CommandError("The picked points do not enclose an area".into()));
-        }
-        Ok(self.edit("Drew area", |m| {
-            let joints = points.iter().map(|&p| m.joint_at_or_add(p, tol)).collect();
-            m.add_area(joints, section);
-        }))
     }
 
     /// Joins chains of collinear `frames` back into single members.

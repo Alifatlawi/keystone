@@ -65,6 +65,14 @@ gamma_m0 = 1.0
 
 Users choose the set in the design preferences (NDP set); its values are copied into the project's settings, where individual values can still be changed. The preferences then list the values that differ from the set, and the check sheets show the standard as "EN 1993-1-1:2005 + NDPs: recommended (modified)".
 
+## Other code data
+
+| File | Values | Read by |
+|---|---|---|
+| `aisc360/2022/listed-materials.toml` | AISC 360-22 Table A3.1: ASTM designations, permissible grades and limitations of the listed structural steels (A3.1a), per product form | `crates/keystone-design/src/steel/aisc360_22/materials.rs` (note on the 360-22 check sheets whether the material name gives a listed designation) |
+
+The file has a `[table]` header (edition, name, source, licence, revision, date, notes) and one `[[material]]` per table row (`product`, `standard`, `grades`, `limitations`; unknown keys are refused). The test `table_a3_1_loads_with_every_product_form` checks the row count and a sample of rows against the Specification.
+
 ### Adding an edition
 
 A new edition of a code (EN 1993-1-1:2022, ACI 318-25, …) gets its own code module and registers it in `crates/keystone-design/src/common/registry.rs`; its NDP sets go into a new `<edition>` folder here. Old editions stay (decision 0004).

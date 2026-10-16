@@ -1,5 +1,5 @@
 //! Runs the design of the code edition selected in the settings: steel
-//! checks (AISC 360-16 or EN 1993-1-1:2005) and concrete frame design
+//! checks (AISC 360-16, AISC 360-22 or EN 1993-1-1:2005) and concrete frame design
 //! (ACI 318-19 or EN 1992-1-1:2004). The implementation of an edition is
 //! found in [`crate::common::registry`]; adding an edition means registering
 //! it there (and, when its results have a new type, adding a variant to the
@@ -23,6 +23,8 @@ use serde::Serialize;
 /// Member checks of one design code.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum SteelCheckResults {
+    /// AISC 360 member checks of either edition (360-16 or 360-22; the name
+    /// stays for compatibility). Each trace names its edition.
     Aisc360_16(Vec<MemberCheck>),
     En1993_1_1(Vec<Ec3MemberCheck>),
 }

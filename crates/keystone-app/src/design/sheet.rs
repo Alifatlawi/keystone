@@ -196,7 +196,8 @@ pub(crate) fn trace_of(model: &Model, results: Option<&AnalysisResults>, run: &D
     let model = run.envelope.as_ref().map_or(model, |e| &e.model);
     let k = run.rows.iter().position(|r| r.frame == frame)?;
     let t = match &run.output {
-        RunOutput::Steel(SteelCheckResults::Aisc360_16(v)) => summary::aisc(model, v.get(k)?),
+        // AISC 360 results of either edition; the run's settings name it.
+        RunOutput::Steel(SteelCheckResults::Aisc360_16(v)) => summary::aisc(model, v.get(k)?, run.settings.steel_standard().edition),
         RunOutput::Steel(SteelCheckResults::En1993_1_1(v)) => summary::ec3(model, v.get(k)?),
         RunOutput::Concrete(ConcreteResults::Aci318_19(v)) => summary::concrete(model, v.get(k)?),
         RunOutput::Concrete(ConcreteResults::En1992_1_1(v)) => summary::ec2(model, v.get(k)?),

@@ -63,7 +63,14 @@ src/
                 frame_eccentricity: the geometry solver, renderer and edit tools share)
                 storeys/ (mod.rs: Storey, StoreySource, generate; levels.rs: base, level
                 tolerance and clustering shared with the seismic and wind generators),
-                section_cuts.rs (SectionCut: by group or plane, origin, axes)
+                section_cuts.rs (SectionCut: by group or plane, origin, axes),
+                openings.rs (Opening; area_openings, opening_areas, area_net, area_size; the
+                model check's opening problems)
+  polygon.rs    plane polygons: PolygonPlane (Newell plane, 2D axes), area and centroid,
+                point in polygon, is_simple, overlap_moments (exact overlap of two polygons)
+                constraints.rs (JointConstraint, ConstraintKind: body, diaphragm, plate, rod,
+                beam, equal, local, weld; their constraint equations `terms` and balance check
+                `imbalance`; LineSpring, AreaSpring)
   properties/   mod.rs, material.rs, section.rs (shapes, properties, outline), shell.rs
   loads/        mod.rs, patterns.rs, joint.rs, frame.rs, area.rs, cases.rs, combos.rs,
                 spectrum.rs, time_function.rs, seismic.rs and wind.rs (seismic and wind load
@@ -87,9 +94,11 @@ src/
 ```
 **Messages (U2).** Everything that tells the user something is wrong is a `message::Message`: what is wrong (naming the objects), the likely cause, what to do, the joints, frames and areas involved (`ObjectRef`, for Select buttons) and the `Topic` whose window fixes it. The solver, the model check (`ModelIssue::to_message`, advice per `IssueKind`), the review, the desktop messages window and the CLI (`Message::lines`) all use it; `Display` gives the full text.
 
-**Frame and joint geometry.** `Frame` carries `angle`, an optional `axes_reference` (advanced orientation), an `insertion` (cardinal point, joint offsets, whether the analysis transforms the stiffness) and optional assigned `modifiers`; `Area` optional `modifiers` (`ShellModifiers`); `Joint` optional `local_axes` (angles A, B, C). All are left out of files while default, so older files and their results are unchanged. `Frame::local_angle` resolves the reference into an angle about local 1 (callers pass it to `local_axes`); `Model::frame_eccentricity` gives the global vectors from the joints to the centroid line and `Model::frame_drawn_line` the line the section is drawn along.
+**Frame and joint geometry.** `Frame` carries `angle`, an optional `axes_reference` (advanced orientation), an `insertion` (cardinal point, joint offsets, whether the analysis transforms the stiffness) and optional assigned `modifiers`; `Area` optional `modifiers` (`ShellModifiers`); `Joint` optional `local_axes` (angles A, B, C). All are left out of files while default, so older files and their results are unchanged. Joint constraints live in `Model::constraints` with membership in `Joint::constraints` (like `Joint::diaphragm`; edit tools carry it); frames have an optional `line_spring`, areas optional `springs`; also left out of files while unset. `Model::spring_supported_joints` and `has_supports` count line and area springs as supports. `Frame::local_angle` resolves the reference into an angle about local 1 (callers pass it to `local_axes`); `Model::frame_eccentricity` gives the global vectors from the joints to the centroid line and `Model::frame_drawn_line` the line the section is drawn along.
 
 Paths: `keystone_core::check::check`, `keystone_core::edit::{divide_frame, mesh::divide_area, …}`, `keystone_core::groups::member_set::create_member_set`, `keystone_core::groups::{Group, ObjectSet, SelectionRule, Condition}`, `keystone_core::properties::shell::ShellSection` (the common types are also re-exported at the crate root). The combination generators and notional loads live in `keystone-loads` (they apply codes, not model structure).
+
+**Openings.** `Model::openings` (left out of files when empty) holds `Opening`s: closed plane polygons of joints. An opening is not a property of an area: it subtracts from every area in its plane that it overlaps (RFEM's approach, so one opening may cut several panels and areas keep their corners). The areas it cuts are derived from the geometry every time (`Model::area_openings`, `opening_areas`; coplanar within the merge tolerance or 10⁻⁶ of the size, overlap by `polygon::overlap_moments`, Green's theorem over the parts of each outline inside the other, shared edges in the same direction once). `Model::area_net` gives gross area, opening area and the centroid of what remains (the review's load resultants, the panels' net area). The model check requires areas cut by openings to be meshed and reports overlapping openings (an error), openings covering an area, and openings cutting nothing (a warning). Deleting a corner joint deletes the opening; merging joints remaps it.
 
 **Automatic names (P3).** `Arena::next_numeric_name` ("1", "2", … for joints, frames and areas: one more than the largest purely numeric name) is constant time: the arena keeps the largest numeric value and how many items carry it, updated by `insert`, `remove` and `get_mut` (the item handed out is remembered with its old value and settled at the next operation, since it may be renamed through the reference), and rebuilt by one scan after `iter_mut`, `retain`, or when the last item with the largest value is removed or renamed down. It is not serialised (files are unchanged) and is rebuilt on first use after loading. The changing operations of `Arena` therefore require `T: Named`. Names are exactly those of the former full scan (randomised edit sequences compared in `ids.rs` tests); building a 500k-equation model went from 117 s to 27 ms.
 
@@ -120,9 +129,13 @@ src/
   area_to_frame/ floor loads to beams: mod.rs (algorithms and decisions), geometry.rs (plane
                 frame, clipping), layout.rs (sides and the stretches frames carry), methods.rs
                 (one-way strips, two-way bisector regions, tributary sampling), distribute.rs
-                (frame pieces, lever rule for sides without a frame, warnings), generate.rs
+                (frame pieces, lever rule for sides without a frame, warnings), openings.rs (the
+                part under openings: triangles, what each method takes away, summing a side's
+                pieces), generate.rs
                 (compute, apply, is_stale), cells.rs (cells of a beam grid), tests.rs
 ```
+Floor load areas overlapping openings in their plane distribute only the remaining area (`area_to_frame/openings.rs`): the part under the openings is cut into triangles (`keystone_solver::polygons`), and each method takes exactly that part's share away from the sides it would have loaded: two-way the chord of each triangle across a side's bisector region (piecewise linear, exact), one-way the chord along each strip shared between the strip's ends by the lever rule (sampled four times between breakpoints; the two ends together exact), tributary the triangles' pieces in each sampling cell deposited with a negative sign. A side's pieces are then summed into one piecewise linear load, and a warning names the openings and the area left out.
+
 Floor load areas (`Model::load_areas`) have no stiffness: `area_to_frame` writes ordinary frame distributed loads (and joint loads for sides without a frame) marked `GeneratedBy::LoadArea(id)`, which the solver, tables and load display treat like any other load. Updating replaces exactly the marked loads (ids of load areas and patterns kept); the session updates them in every load area command and, when `is_stale` finds them out of date, before an analysis.
 
 ### 2.2a keystone-library
@@ -145,8 +158,10 @@ Tables live in `data/sections/<family>/<source>.csv` with a `#` header naming so
 ```
 src/
   lib.rs, error.rs
-  elements/     mod.rs, frame.rs, shell/ (mod.rs, membrane.rs, plate.rs)   later link.rs, solid.rs, cable.rs
-  assembly/     mod.rs, dofmap.rs (incl. diaphragms, later constraints), assemble.rs
+  elements/     mod.rs, frame.rs (+ frame/foundation.rs: frames on an elastic foundation),
+                shell/ (mod.rs, membrane.rs, plate.rs)   later link.rs, solid.rs, cable.rs
+  assembly/     mod.rs, dofmap.rs (joint DOF maps, floor diaphragms and joint constraints, weld
+                groups, equation numbering), assemble.rs
   linalg/       mod.rs, factorization.rs (Factorization trait, SymmetricMatrix, solver choice, pivot checks),
                 skyline.rs (reference solver), sparse.rs (sparse pattern, supernodal LDLᵀ), ordering.rs (RCM),
                 eigen.rs    later lanczos.rs (P4), iterative.rs (P6)
@@ -154,13 +169,17 @@ src/
                 direct_analysis.rs, modal.rs, spectrum.rs, time_history.rs, frame_mesh.rs, combos.rs,
                 area_mesh/ (mod.rs: build, joints and edge constraints; regions.rs: points of
                 interest, lines in areas, cutting into regions; divide.rs: sub-edge divisions,
-                balancing, meshing a region; mapped.rs; unstructured.rs; cdt.rs: constrained
-                Delaunay triangulation; geometry.rs; tests.rs)
+                balancing, meshing a region; mapped.rs; unstructured.rs (also faces with holes);
+                cdt.rs: constrained Delaunay triangulation; planar.rs: faces of a plane graph
+                with holes and loose edges; geometry.rs; tests.rs)
                 rigidity.rs (centres of rigidity of rigid diaphragms by unit loads),
                 diagnose.rs (mechanism and ill-conditioning messages: what is connected at the joint)
                 later buckling.rs, nonlinear/, staged.rs, moving_load.rs
   results/      mod.rs, static_result.rs, modal.rs, envelopes.rs, mesh.rs (AnalysisMesh, MeshedArea,
                 MeshNodeId, ElementQuality, QualityBand, MeshedAreaResult)
+  polygons.rs   plane regions with holes: split / difference / intersection of a polygon by
+                cutting polygons (openings), triangulate (the CDT); used by the floor loads
+                and the renderer
   post/         mod.rs, section_cuts.rs (cut geometry, forces per case, spectrum and
                 combination), storeys.rs (storey results, column lines and drift statistics
                 shared with the drift check)
@@ -169,7 +188,10 @@ src/
 
 `AnalysisResults::warnings` are `Message`s (serialised as severity, text, cause, help); a mechanism (`AnalysisError::Unstable`, `Buckled`) carries the message `diagnose.rs` built at its joint (unconnected joint, every frame pinned there, a direction no joint supports, or a general mechanism with the frames around it) and `AnalysisError::message(model)` gives every error as a message.
 
-Public: `elements`, `linalg`, `post`, `results` (also glob re-exported at the root) and `analyze`, `analysis_mesh`, `centres_of_rigidity`, `gravity_joint_loads`, `joint_masses`, `pattern_joint_forces`, `AnalysisError`. `analysis` and `assembly` are private. Frame local axes are `keystone_solver::elements::frame::local_axes`; shell axes and resultant labels are in `keystone_solver::elements::shell`.
+Public: `elements`, `linalg`, `polygons`, `post`, `results` (also glob re-exported at the root) and `analyze`, `analysis_mesh`, `centres_of_rigidity`, `gravity_joint_loads`, `joint_masses`, `pattern_joint_forces`, `AnalysisError`. `analysis` and `assembly` are private. Frame local axes are `keystone_solver::elements::frame::local_axes`; shell axes and resultant labels are in `keystone_solver::elements::shell`.
+**Joint constraints** (`assembly/dofmap.rs`). Floor diaphragms and the joint constraints are one master–slave elimination. Each is a `ConstraintSet` (kind, name, nodes; a weld becomes one Body set per group of joints within its tolerance, found by a sorted sweep and union-find). Its master sits at the centre of mass of its joints (`joint_masses`, X mass; the centroid without mass) and gets equations, after all joint equations, for the master DOFs its joints' constrained DOFs need (the kind's `terms` with a lever arm above the merge tolerance and stiffness behind them; a floor diaphragm always UX, UY, RZ). A constrained DOF's map is the combination Σ c·master (at most three terms: u = u₀ + θ₀ × r restricted to the kind). Order: joint equations (RCM), master equations (floor diaphragms first, then constraints by id), Local-constrained local DOFs of joints with local axes, the local-to-global combination of those joints, the other constrained DOFs, edge constraints. Floor diaphragms keep their zero lever-arm terms and numbering, so their results are bit-identical. Restrained DOFs stay out of constraints (warned), a DOF already taken stays with the first constraint (warned), joints with local axes join Local constraints only. Loads (Tᵀf) and lumped masses (Σ c²·m per equation: products of inertia about the master are not kept) go through the maps. `Prepared::slaved` / `constrained` mark the DOFs; `recover_raw` reports `StaticResult::constraint_forces` (nodal − load − support, in the constrained DOFs; joint constraints only, so result files of diaphragm models are unchanged) and, at a constrained DOF with a spring, takes the spring's own force −K·u as its reaction. `Master::source` tells floor diaphragms (used by `centres_of_rigidity`) from constraints; messages name "constraint X master". Plane section cuts take −Σ (constraint forces on the summed side's joints) of a constraint that crosses them.
+
+**Line and area springs.** A frame with a `LineSpring` gets an `elements::frame::Foundation` (3×3 stiffness per length in local axes, from local or global directions): `local_matrices` assembles `pieces` equal sub-elements (beam stiffness of length h plus ∫Nᵀ k N with linear axial and Hermite transverse shape functions, 4-point Gauss) and condenses them node by node (block tridiagonal) to the 12×12 flexible-part stiffness and fixed-end forces, then releases and rigid offsets as for any element. `foundation_results` recovers the flexible-end displacements (released DOFs from the flexible part's equilibrium), the interior nodes by back-substitution, sub-element end forces, section forces with the distributed reaction −k·u(s) (Gauss) and deflections (curvature integrated per piece); `recover_raw` uses it for stations (the sub-element nodes are stations too) and adds the foundation's reactions to the base reaction. Pieces: h ≤ 0.3/β, β = max((k/4EI)^¼, √(k₁/EA)), 1 to 200. Area springs are lumped per element to `Prepared::area_springs` (node, 3×3 global: Rᵀ·diag(k_in, k_in, k_n)·R·∫Nᵢ dA), assembled after the joint springs, counted in the stiffness checks and reported as joint (or mesh joint) reactions. Models without them take the old paths.
 
 **Section cuts and storey results (post-processing).** A `SectionCut` of the model is resolved into contributions (`post::section_cuts::prepare`, with the analysis mesh of meshed areas): frame ends at cut joints (station forces), frames crossed between stations (forces interpolated, moments carried on by the shear), area element corners at cut joints (the elements' nodal forces, `AreaResult::nodal`: global forces on the element at each corner, one per area joint or four per mesh element; combinable like every result value but not written to result files) and area elements crossed between corners (stress resultants integrated with three Gauss points). The resultant is the force the summed side exerts on the rest. Static cases are evaluated directly; response spectrum cases mode by mode and combined by `analysis::spectrum::spectrum_peaks` (the case's own modal and directional rules, shared with `response_spectrum`); combinations apply their rules to the six components. Storey results cut each storey at its bottom and add masses (`joint_masses`), centres of rigidity (`centres_of_rigidity`: Fx, Fy, Mz on each diaphragm master, one factorisation, `solve_many`) and drifts (`post::storeys::column_lines`/`drift_stats`, which the design drift check calls too). The session's storey and cut commands use `Session::edit_keeping_results` (and undo between states that differ only in storeys and cuts keeps the results), since the analysis does not depend on them.
 
@@ -180,6 +202,7 @@ Public: `elements`, `linalg`, `post`, `results` (also glob re-exported at the ro
 3. Mapped regions: node (i, j) where the lines joining the i-th nodes of opposite sides cross, in the bilinear parameters of the corners (with even divisions exactly `edit::divide_area`). Free regions: coarse boundary (every other node) and a square lattice of twice the size, a constrained Delaunay triangulation (Lawson insertion, Sloan constraint recovery, constrained Delaunay flips), greedy pairing into quadrilaterals by shape, every quadrilateral split into four and every triangle into three through the given edge midpoints, Laplacian smoothing that never worsens an element. With an odd count left the split is skipped (quadrilateral-dominant with a few triangles, warned).
 4. Pool points that are model joints stay those joints; the other nodes are *generated joints*, node indices after the model joints in `Prepared` (`positions`, `generated`; `restraint()`, `diaphragm()`, `node_name()` "~n (mesh of area A)"). They get the diaphragm all corners of their area share and, with "restrain edges", the restraints both corners of their edge share. Frames are split at generated joints on them like at any used joint.
 5. A generated joint on an edge of an unmeshed area (one element) gets an edge constraint: its DOF maps are (1 − t)·map(a) + t·map(b) of the edge's joints (`DofMap` combinations of at most three equations; terms of the same equation merge), so it has no equations of its own, its mass goes to a and b, and the sparse pattern and skyline profile follow from the maps as for diaphragms.
+*Openings* (see 2.1): the edges of every opening cutting a meshed area are added to its lines (clipped to it; opening corners are used joints, so they stay model joints and mesh nodes). An area with openings is not cut by the boundary-to-boundary rule of step 1 but into the faces of the plane graph of its boundary and lines (`planar.rs`: every edge walked once each way turning right, edges with the same face on both sides taken out as *loose* edges (constraints of the face they lie in), outlines of pieces inside a face made its holes); faces inside an opening are dropped, joints inside openings ignored. Faces with holes are meshed by the free mesher (hole chains even like the boundary, lattice points and the kept triangles outside the holes, hole edges constrained), so no element lies in an opening and the element area is the net area exactly; frames along an opening's edges are split at the mesh nodes on them. A face whose outline touches itself at one point (an opening touching an edge or another opening at a corner) is an error. Areas without openings take the old path bit for bit.
 6. Results: `AreaResult::forces` keeps one row per area joint (for a meshed area the mean of the elements meeting there), `AreaResult::mesh` (only for meshed areas, not written otherwise) the node displacements and element corner resultants; `StaticResult::generated_reactions`; `AnalysisResults::mesh` the geometry with element quality (aspect, equiangle skew, warp, Jacobian ratio, `QualityBand`) and a summary; `AnalysisStats::area_elements`, `mesh_joints`. All new fields are skipped when empty, so models without meshed areas give byte-identical results and files. `joint_masses`, `gravity_joint_loads` and `pattern_joint_forces` share generated joints' values to the area's corners by mean value coordinates (totals and first moments kept).
 
 **Equation solvers (`linalg`, roadmap P2).** Every analysis assembles a `SymmetricMatrix` in the storage of the model's solver, factorises it once and solves through the `Factorization` trait (`solve`, `solve_many`, `diagnostics`: ill-conditioning warnings per equation and the pivot `Inertia`). Users: static and P-Delta cases and the direct analysis method (`Prepared::factorize`), modal cases (subspace iteration calls `solve_many` once per iteration; response spectrum and modal time history use its modes), and direct integration time history (its effective stiffness K·(1+α)(1+a₁β) + (a₀ + …)M is built on the same storage and factorised once).
@@ -205,9 +228,12 @@ src/
   steel/
     mod.rs
     section.rs  shared section geometry for steel checks
-    aisc360/    mod.rs, params.rs, classify.rs, tension.rs, compression.rs,
+    aisc360/    mod.rs (360-16 registration), edition.rs (Spec: 360-16 / 360-22), params.rs,
+                classify.rs, tension.rs, shear_lag.rs (Table D3.1 HSS cases), compression.rs,
                 flexure/ (mod.rs, i_shapes.rs, tubes.rs, bars.rs), shear.rs, interaction.rs,
                 angles.rs (single/double angles, tees), check.rs, trace.rs
+    aisc360_22/ mod.rs (360-22 registration, what changed, public 360-22 functions),
+                materials.rs (Table A3.1 from data/codes/aisc360/2022/)
     en1993/     mod.rs, params.rs, classify.rs, effective.rs, resistance.rs, buckling.rs, check.rs,
                 sheet/ (mod.rs, classification.rs, cross_section.rs, flexural.rs,
                 lateral_torsional.rs, interaction.rs)
@@ -220,10 +246,10 @@ src/
 ```
 Paths: the crate root re-exports the commonly used items (`check_steel_model`, `design_concrete_model`, `ConcreteResults`, `CheckStatus`, `EnvelopeSide`, `DesignSettings`, `CodeEdition`, `DesignStandard`, …); modules are reached by their full path (`keystone_design::common::trace`, `keystone_design::steel::en1993`, `keystone_design::concrete::aci318::BeamMode`). Tests are named by material and code: `tests/steel_aisc360_*.rs`, `tests/concrete_en1992_*.rs`, `tests/common_*.rs`.
 
-**Code editions (decision 0004).** A design code is a `CodeFamily` (AISC 360, ACI 318, EN 1993-1-1, EN 1992-1-1); a `CodeEdition` is one edition of it ("AISC 360-16", "EN 1993-1-1:2005"), stored in files by that designation. Each code module declares the edition it implements (`EDITION`) and a `REGISTRATION` with its engine (function pointers for checking a model, one frame and tracing a station), listed in `common::registry::REGISTRY`; `common::dispatch` finds the engine of the edition selected in the settings there. A new edition is a new module registered beside the old one, never a change in place.
+**Code editions (decision 0004).** A design code is a `CodeFamily` (AISC 360, ACI 318, EN 1993-1-1, EN 1992-1-1); a `CodeEdition` is one edition of it ("AISC 360-16", "EN 1993-1-1:2005"), stored in files by that designation. Each code module declares the edition it implements (`EDITION`) and a `REGISTRATION` with its engine (function pointers for checking a model, one frame and tracing a station), listed in `common::registry::REGISTRY`; `common::dispatch` finds the engine of the edition selected in the settings there. A new edition is a new module registered beside the old one, never a change in place. Where two editions share most clauses, one implementation may serve both, parameterised by the edition, as long as the older edition's results stay bit for bit the same: AISC 360-16 and 360-22 run the code of `steel/aisc360/` with the edition in the calculation context (`aisc360::Tr` carries an `edition::Spec`), the clauses that changed branch on it, and `steel/aisc360_22/` holds the 360-22 registration, its list of changes and its data (E3). Results of a new edition with the same result type use the existing `SteelCheckResults` variant (the `Aisc360_16` variant holds AISC 360 checks of either edition; each trace names its edition).
 - Settings: `SteelDesignSettings::standard` and `DesignSettings::concrete_standard` hold a `DesignStandard` (edition + NDP set). Absent means the family's *legacy* edition (`CodeFamily::legacy_edition`: AISC 360-16, ACI 318-19, EN 1993-1-1:2005, EN 1992-1-1:2004) with recommended NDPs, now and in later versions, so old files keep their results; the legacy standard is not written. Editions the program does not implement are refused when reading, never designed to another edition.
 - Traces carry their edition (`CheckTrace::edition`); `clause_refs()` qualifies the short clause tags ("AISC 360-16 F2-1"). `DesignSettings::steel_label()/concrete_label()` give the stamped standard ("EN 1993-1-1:2005 + NDPs: recommended (modified)"), shown in check-sheet headers and the design results table (`DesignRun::standard`).
-- `DesignSettings::code_profile()` (also `DesignSession::code_profile()`) lists the selected codes for reports; `CodeProfile::warnings()` and `registry::edition_warnings()` name editions superseded by newer ones (data table `registry::SUPERSEDED`).
+- `DesignSettings::code_profile()` (also `DesignSession::code_profile()`) lists the selected codes for reports; `CodeProfile::warnings()` and `registry::edition_warnings()` name editions superseded by newer ones (data table `registry::SUPERSEDED`); when the newer edition is implemented the note says it is available ("AISC 360-22 is available: select it as the edition.").
 - **Parallel design (P3).** Whole-model runs (`check_steel_model`, `design_concrete_model`, the engines' `check_model` / `design_model`) design members with rayon and collect in frame order; member sets are prepared and checked once each (in parallel) before the frames. The optimiser selects its groups in parallel (each on the current model with only its own sections changed). A member's result depends on that member alone, so results are bit-identical to designing the members one by one (`tests/common_parallel_design.rs` compares the JSON of every member for each code).
 - **Progress and cancel (U5).** `common::progress::run_with` runs a whole-model design on a rayon pool of its own whose threads know the run's `DesignProgress`; the model-wide drivers wrap each member in `progress::member` (in `member_sets::design_frames` for steel, the concrete engines' loops), which counts it and, after `cancel`, unwinds the run with a `Cancelled` payload (no panic hook). Results are bit-identical with or without progress.
 - **Envelope design (U5).** `DesignSettings::mode` (not written while `Enumeration`). `envelope_basis` reduces the selected sources per frame and station to four envelope combinations added to a copy of the model, whose sides are the eight sign corners of P, M2, M3 (shears and torsion at their largest magnitude; moments as magnitudes for steel, signed extremes for concrete). For EN 1993-1-1 `steel_settings` gives every frame the smallest C1 and the largest Cmy, Cmz, CmLT of the user's combinations (`en1993::check::moment_factor_bounds`, new `Ec3Params::cm`), since those factors are not monotone in the moments. The session's `DesignRun::envelope` keeps that model and results; check sheets, tables and the CLI name the envelope combinations through `DesignRun::basis` / `source_name`.
@@ -260,12 +286,18 @@ src/
                 design_progress / cancel_design (DesignPoll::Cancelled keeps the previous run),
                 valid_run(s), row_of, check_deflections, check_drift
   commands.rs   named commands: delete_selection, assign_restraint, assign_frame_section,
-                assign_shell_section, remove_unused_joints, add_area, join_frames,
+                assign_shell_section, remove_unused_joints, join_frames,
                 create_member_set, dissolve_member_sets, generate_member_sets
   modelling.rs  assign_insertion_point, assign_frame_modifiers, assign_area_modifiers,
                 assign_frame_axes, assign_joint_axes; disconnect_joints, connect_joints,
                 add_points_to_area_edges, align_joints, trim_extend_frames, change_labels
                 (LabelTargets); quick_draw_frame / _braces / _secondary_beams / _area
+  openings.rs   polygon_problem (plane, simple, distinct corners), add_area (any simple polygon;
+                the automatic mesh above 4 corners), add_opening, add_opening_in_areas
+                (OpeningShape: rectangle or circle at the centroid), delete_openings, auto_mesh
+  constraints.rs set_joint_constraints, assign_joint_constraint (ConstraintAssign: Add,
+                Remove, Replace), clear_joint_constraints, assign_line_springs,
+                assign_area_springs
   groups.rs     group commands (create_group, rename_group, set_group_color, delete_groups,
                 add_to_group, remove_from_group, add/remove_selection…), saved selections
                 (save_selection_rule, delete_selection_rules), evaluate_rule (design conditions
@@ -309,7 +341,7 @@ Background jobs take a plain `notify` callback (the desktop passes "request a re
 
 **Design records.** `run_design` checks the members without calculation records (`Traces::Skip`, P3: the steel design of a 48,000-member frame no longer doubles peak memory); `DesignRun::trace(model, results, frame)` returns the record, rebuilding it by designing that one member again with the run's settings and sources (identical to the kept record, tested on the verification models). The check sheet caches it per (frame, source, revisions).
 
-**Model review (W1).** `Session::model_review()` returns a checklist of `ReviewItem`s (id, category, status pass/note/warning/fail, title, message in display units, values in SI, object references) in seven categories: equilibrium per static case, load sanity, mass and modal, stability and conditioning, hand-check estimates, model hygiene, drift and deflection. Equilibrium compares the solver's base reactions with applied loads summed *independently* from the load definitions (`review::loads::pattern_resultant`: joint, frame trapezoid and point, area, self weight, notional; generated floor, seismic and wind loads are ordinary loads), forces and moments about the plan centre at the base; joint loads without a load path (unconnected joints, inactive directions) are named. The other checks reuse the solver's `joint_masses`, the model check, the seismic and wind generators (`compute`, the W5 `indicators`) and the session's deflection and drift results. A failed analysis is kept per model revision (`Session::analysis_error`) so a mechanism appears as a failing item with its joint. Thresholds are `ReviewOptions`; every range that is not a code value is labelled a plausibility range or practice target. `Session::design_basis()` builds the design criteria and assumptions record (codes and editions, units, materials, sections, supports, patterns, cases, combinations, mass source, analysis options and solver, design settings, assumptions) as Markdown or text. Front ends: Analyze > Model review… (`dialogs/model_review.rs`) and `keystone review <model> [--json] [--markdown file]`.
+**Model review (W1).** `Session::model_review()` returns a checklist of `ReviewItem`s (id, category, status pass/note/warning/fail, title, message in display units, values in SI, object references) in seven categories: equilibrium per static case, load sanity, mass and modal, stability and conditioning, hand-check estimates, model hygiene, drift and deflection. Equilibrium compares the solver's base reactions with applied loads summed *independently* from the load definitions (`review::loads::pattern_resultant`: joint, frame trapezoid and point, area, self weight, notional; generated floor, seismic and wind loads are ordinary loads), forces and moments about the plan centre at the base; joint loads without a load path (unconnected joints, inactive directions) are named. The other checks reuse the solver's `joint_masses`, the model check, the seismic and wind generators (`compute`, the W5 `indicators`) and the session's deflection and drift results. A failed analysis is kept per model revision (`Session::analysis_error`) so a mechanism appears as a failing item with its joint. With joint constraints, the reactions include the net force and moment of constraints whose forces do not balance (Equal, Rod or Local between offset joints), and an item per static case checks that each constraint's forces balance (`ConstraintKind::imbalance_work`). Thresholds are `ReviewOptions`; every range that is not a code value is labelled a plausibility range or practice target. `Session::design_basis()` builds the design criteria and assumptions record (codes and editions, units, materials, sections, supports, patterns, cases, combinations, mass source, analysis options and solver, design settings, assumptions) as Markdown or text. Front ends: Analyze > Model review… (`dialogs/model_review.rs`) and `keystone review <model> [--json] [--markdown file]`.
 
 **Performance report (U6).** `profile::profile_summary(model, timings)` gives counts (objects, loads, cases by type), analysis size, time per stage, peak memory and the platform, never names, coordinates, sections or load values. `Session::performance_report` fills it from the last analysis (`analysis` stage, equations, profile, equation solver and factor size, modes, P-Delta iterations, warnings) and the valid design runs; the app shows it under Tools > Performance report… with Copy JSON and Save…. `keystone-bench` uses the same `Timings` and `profile_summary`, so benchmark records and user reports have the same fields.
 
@@ -324,9 +356,11 @@ src/
   input.rs        SceneInput and its parts: ColorMode, RenderSelection, VisibilityMask,
                   ClipPlanes, CameraMatrices, ViewColors, GridLine, Ray
   scene.rs        GPU scene (SceneResults, selection flags and keys)
-  mesh_builder.rs CPU-side frame/shell geometry (no GPU calls)
+  mesh_builder.rs CPU-side frame/shell geometry (no GPU calls); area_triangles (polygon areas
+                  and areas less their openings, drawn as triangle instances)
   pipeline.rs, targets.rs   wgpu pipelines, offscreen MSAA colour + reverse-Z depth targets
-  picking.rs      CPU ray and box picking (BVH over frames and areas)
+  picking.rs      CPU ray and box picking (BVH over frames and areas; polygon areas and areas
+                  with openings by their triangles, so an opening is empty)
   screen.rs       toolkit-free screen point and rectangle for box selection
   colormap.rs     result colour maps
 ```
@@ -347,7 +381,9 @@ src/
                 grid segment or cell under the pointer, preview, apply),
                 line_select.rs (Select › Intersecting line), section_cuts.rs (cuts on the view
                 with their forces; Draw › Section cut),
-                mesh.rs (Display › Analysis mesh by quality, contours and deformed shape on the mesh)
+                mesh.rs (Display › Analysis mesh by quality, contours and deformed shape on the mesh),
+                openings.rs (openings hatched, hover and box selection; fill triangles of polygon
+                areas and areas with openings per model revision)
   panels/       mod.rs, navigator/ (mod.rs, tree.rs (incl. the "Groups and selections" and "Building" (storeys, section
                 cuts) folders and floor load areas, seismic and wind loads under Load definitions,
                 each shown when the model has any), data.rs, display.rs, objects.rs, views.rs (groups
@@ -358,7 +394,11 @@ src/
                 seismic_loads.rs, wind_loads.rs, floor_loads.rs (Define › Floor load areas…),
                 spectra.rs,
                 time_functions.rs, time_history_plot.rs, plots.rs, analysis_options.rs,
-                area_mesh.rs (Assign › Area mesh…), modelling.rs (Assign › Insertion point,
+                area_mesh.rs (Assign › Area mesh…), openings.rs (Edit › Edit areas › Add opening to
+                selected areas…), modelling.rs (Assign › Insertion point,
+                area_mesh.rs (Assign › Area mesh…), constraints.rs (Define › Joint constraints…,
+                Assign › Joint › Constraints…, Frame › Line springs…, Area › Area springs…),
+                modelling.rs (Assign › Insertion point,
                 Property modifiers, Frame / Joint local axes; Edit › Align joints, Trim/extend,
                 Change labels),
                 edit_dialogs.rs, model_check.rs, model_review.rs (Analyze > Model review…),
@@ -455,4 +495,5 @@ Steps 1–4 run sequentially in one worktree, because each updates imports in th
 - **Rust engine shared with the iPad app**, SwiftUI for the iPad UI, UniFFI bindings: results identical across platforms (proved by the iPad test, 2026-10-16).
 - **The `.ksm` format stays JSON** with an explicit version and migrations; a table-based text format comes in Phase 9 alongside it.
 - **Design codes are selectable by edition** (decision 0004): editions side by side behind the registry, the edition stored with the model and stamped on check sheets, NDPs as versioned data per edition and annex (2026-10-16, E1/E2).
+- **AISC 360-22 beside 360-16 in one parameterised implementation** (E3, 2026-10-16): the two editions differ in a handful of member clauses, so copying the code would double the AISC module for a few branches; the 360-16 tests and baseline outputs prove the older edition unchanged.
 - **Sparse direct solver from `faer`** (pinned version, pure Rust), with Keystone's own pivot checks; the skyline stays as the reference and for small systems (decision 0007, 2026-10-16).

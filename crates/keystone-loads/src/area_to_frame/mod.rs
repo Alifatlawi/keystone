@@ -44,6 +44,10 @@
 //! loads differ from what the load areas give now (the session records that
 //! as its own undo step, "Updated floor loads before analysis").
 //!
+//! **Openings** ([`openings`]): the part of a load area under openings in
+//! its plane is not loaded; each method takes exactly that part's share
+//! away from the sides, with a warning naming the openings.
+//!
 //! **Cells** ([`cells`]): closed regions bounded by frames in a plane are
 //! found automatically, around a picked point or for a set of frames.
 
@@ -53,6 +57,7 @@ pub mod generate;
 pub mod geometry;
 pub mod layout;
 pub mod methods;
+pub mod openings;
 
 pub use cells::{CellGraph, cell_at, cells_of_frames};
 pub use distribute::{AreaDistribution, Receiver, Region, RelPiece, distribute};

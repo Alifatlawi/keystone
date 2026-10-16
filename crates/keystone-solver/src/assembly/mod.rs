@@ -4,4 +4,4 @@ mod assemble;
 mod dofmap;
 
 pub(crate) use assemble::assemble_all;
-pub(crate) use dofmap::{DofMap, Master, Owner};
+pub(crate) use dofmap::{DofMap, Master, MasterSource, Owner};

@@ -115,7 +115,7 @@ fn geometry(s: &State, p: Picked) -> Vec<(String, String)> {
             let joints: Vec<&str> = ar.joints.iter().map(|&j| m.joints.name_of(j)).collect();
             vec![
                 ("Joints".into(), joints.join(", ")),
-                ("Area".into(), format!("{} {}", fmt_num(u.to_display(Quantity::Area, polygon_area(&pts))), Quantity::Area.label(&u))),
+                ("Area".into(), format!("{} {}", fmt_num(u.to_display(Quantity::Area, m.area_size(a))), Quantity::Area.label(&u))),
                 ("Corners".into(), pts.len().to_string()),
             ]
         }

@@ -77,7 +77,8 @@ fn a_stored_edition_round_trips_and_unknown_editions_are_refused() {
     let err = serde_json::from_str::<DesignSettings>(newer).unwrap_err().to_string();
     assert!(err.contains("ACI 318-25 is not available"), "{err}");
     assert!(serde_json::from_str::<DesignSettings>(r#"{"concrete_standard":{"edition":"SBC 304-2018"}}"#).is_err());
-    assert!(t.set_standard(DesignStandard::of(CodeEdition::AISC_360_22)).is_err());
+    // (AISC 360-22 is implemented since E3; EN 1993-1-1:2022 is not yet.)
+    assert!(t.set_standard(DesignStandard::of(CodeEdition::EN_1993_1_1_2022)).is_err());
     // Changing the code drops a standard of the other code.
     t.set_steel_choice(SteelCodeChoice::AiscLrfd);
     assert_eq!(t.steel_standard().edition, CodeEdition::AISC_360_16);

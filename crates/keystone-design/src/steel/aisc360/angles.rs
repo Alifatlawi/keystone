@@ -1,4 +1,6 @@
-//! AISC 360-16 checks of single angles, tees and double angles.
+//! AISC 360 checks of single angles, tees and double angles (360-16 and
+//! 360-22 alike; the edition only changes the chapter E naming and, for the
+//! F6 treatment of tees, the coefficient of Eq. F6-4).
 //!
 //! * Classification (Table B4.1a/b): single-angle legs (cases 3 and 12), tee
 //!   flanges (cases 1 and 10) and stems (cases 4 and 14), double-angle legs
@@ -45,7 +47,8 @@ use crate::steel::aisc360::classify::{Classification, ElementClass, ElementSlend
 use crate::steel::section::{SteelSection, SteelShape};
 use crate::steel::aisc360::{
     BendingAxis, CompressionStrength, FlexureStrength, Limits, MomentSense, Tr, available_traced,
-    critical_stress_with, cv2_with, effective_area, euler_stress, min_traced, result, yielding,
+    critical_stress_with, cv2_with, effective_area, euler_stress, f6_4_coefficient, min_traced, result,
+    yielding,
 };
 use crate::common::trace::{TraceSection, TraceUnit};
 use serde::Serialize;
@@ -717,9 +720,10 @@ pub(crate) fn angle_compression(
     }
     min_traced(tr, "E3", "Governing elastic buckling stress", "Fe", &candidates, fe, U::Stress);
     tr.note(|| format!("The lowest elastic buckling stress governs: {mode}."));
+    let sp = tr.spec();
     let (fcr, branch) = if fe.is_infinite() {
-        tr.note(|| "No buckling length: the critical stress equals the yield stress.".into());
-        (tr.value("E3", "Critical stress without buckling", "Fcr", "{Fy}", &[("Fy", fy, U::Stress)], fy, U::Stress), "E3-2")
+        tr.note(|| sp.ch_e_owned("No buckling length: the critical stress equals the yield stress.".into()));
+        (tr.value("E3", &sp.ch_e("Critical stress without buckling"), &sp.ch_e("Fcr"), "{Fy}", &[("Fy", fy, U::Stress)], fy, U::Stress), "E3-2")
     } else {
         critical_stress_with(fy, fe, tr)
     };
@@ -735,8 +739,8 @@ pub(crate) fn angle_compression(
         if slender { "E7-1" } else { "E3-1" },
         "Nominal compressive strength",
         "Pn",
-        "{Fcr}·{Ae}",
-        &[("Fcr", fcr, U::Stress), ("Ae", ae, U::Area)],
+        &sp.ch_e("{Fcr}·{Ae}"),
+        &[(&sp.ch_e("Fcr"), fcr, U::Stress), ("Ae", ae, U::Area)],
         fcr * ae,
         U::Force,
     );
@@ -784,8 +788,8 @@ pub(crate) fn flexure(
         Some(p) => p,
         None if sign_matters => {
             // Unknown sign: the weaker sense governs.
-            let pos = flexure_signed(sec, class, axis, lb, cb, sense.with_point(true), &mut Tr::off());
-            let neg = flexure_signed(sec, class, axis, lb, cb, sense.with_point(false), &mut Tr::off());
+            let pos = flexure_signed(sec, class, axis, lb, cb, sense.with_point(true), &mut Tr::off_in(tr.spec()));
+            let neg = flexure_signed(sec, class, axis, lb, cb, sense.with_point(false), &mut Tr::off_in(tr.spec()));
             let positive = pos.nominal <= neg.nominal;
             tr.note(|| {
                 format!(
@@ -1097,11 +1101,14 @@ fn mcr_f9(tr: &mut Tr, e: f64, lb: f64, iy: f64, j: f64, bb: f64) -> f64 {
 fn tee_minor(sec: &SteelSection, class: &Classification, tr: &mut Tr) -> FlexureStrength {
     let p = &sec.props;
     let (e, fy) = (sec.e, sec.fy);
+    let sp = tr.spec();
     tr.note(|| {
-        "Tee bent about its axis of symmetry (axis 2). AISC 360-16 F9 covers bending in the \
-         plane of symmetry only; Keystone applies F6 (yielding and flange local buckling) as \
-         for the flanges of I-shapes."
-            .into()
+        format!(
+            "Tee bent about its axis of symmetry (axis 2). {} F9 covers bending in the \
+             plane of symmetry only; Keystone applies F6 (yielding and flange local buckling) as \
+             for the flanges of I-shapes.",
+            sp.label()
+        )
     });
     let mut limits = Limits::new();
     let mp = tr.value("F6-1", "Plastic moment about axis 2 (not above 1.6FyS22)", "Mp", "min({Fy}·{Z22}, 1.6·{Fy}·{S22})", &[("Fy", fy, U::Stress), ("Z22", p.z22, U::SectionModulus), ("S22", p.s22, U::SectionModulus)], (fy * p.z22).min(1.6 * fy * p.s22), U::Moment);
@@ -1126,7 +1133,8 @@ fn tee_minor(sec: &SteelSection, class: &Classification, tr: &mut Tr) -> Flexure
             );
         }
         ElementClass::Slender => {
-            let fcr = tr.value("F6-4", "Critical stress for flange local buckling", "Fcr", "0.69·{E}/({λf})²", &[("E", e, U::Stress), ("λf", fl.ratio, U::Dimensionless)], 0.69 * e / (fl.ratio * fl.ratio), U::Stress);
+            let k = f6_4_coefficient(sp);
+            let fcr = tr.value("F6-4", "Critical stress for flange local buckling", "Fcr", &format!("{k:.2}·{{E}}/({{λf}})²"), &[("E", e, U::Stress), ("λf", fl.ratio, U::Dimensionless)], k * e / (fl.ratio * fl.ratio), U::Stress);
             limits.add(tr.value("F6-3", "Nominal strength for flange local buckling (slender)", "Mn,FLB", "{Fcr}·{S22}", &[("Fcr", fcr, U::Stress), ("S22", p.s22, U::SectionModulus)], fcr * p.s22, U::Moment), "F6-3 FLB (tee, Keystone)", "Mn,FLB");
         }
     }
@@ -1138,11 +1146,14 @@ fn tee_minor(sec: &SteelSection, class: &Classification, tr: &mut Tr) -> Flexure
 fn double_angle_minor(sec: &SteelSection, class: &Classification, tr: &mut Tr) -> FlexureStrength {
     let p = &sec.props;
     let fy = sec.fy;
+    let sp = tr.spec();
     tr.note(|| {
-        "Double angle bent about its axis of symmetry (axis 2). AISC 360-16 F9 covers bending \
-         in the plane of symmetry only; Keystone treats the angles as in F10 (yielding at \
-         1.5My, not above FyZ22, and leg local buckling of the outstanding legs)."
-            .into()
+        format!(
+            "Double angle bent about its axis of symmetry (axis 2). {} F9 covers bending \
+             in the plane of symmetry only; Keystone treats the angles as in F10 (yielding at \
+             1.5My, not above FyZ22, and leg local buckling of the outstanding legs).",
+            sp.label()
+        )
     });
     let mut limits = Limits::new();
     let my = tr.value("F10-1", "Yield moment about axis 2", "My", "{Fy}·{S22}", &[("Fy", fy, U::Stress), ("S22", p.s22, U::SectionModulus)], fy * p.s22, U::Moment);

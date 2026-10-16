@@ -1,7 +1,8 @@
 //! Keystone member design, organised by material and design code:
 //!
 //! * [`steel`]: steel members to AISC 360-16 ([`steel::aisc360`], LRFD and
-//!   ASD) and EN 1993-1-1 ([`steel::en1993`]), on the shared section data of
+//!   ASD), AISC 360-22 ([`steel::aisc360_22`], the same implementation
+//!   evaluated to the 2022 edition) and EN 1993-1-1 ([`steel::en1993`]), on the shared section data of
 //!   [`steel::section`];
 //! * [`concrete`]: reinforced-concrete frames to ACI 318-19
 //!   ([`concrete::aci318`]) and EN 1992-1-1 ([`concrete::en1992`]), on the

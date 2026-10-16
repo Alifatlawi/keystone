@@ -108,7 +108,7 @@ fn row_text(state: &State, row: &Row) -> (String, String, String) {
                 }),
                 Item::Frame(id) => m.frames.contains(id).then(|| format!("L = {}", len(m.frame_length(id)))),
                 Item::Area(id) => m.areas.contains(id).then(|| {
-                    let a = polygon_area(&m.area_points(id));
+                    let a = m.area_size(id);
                     format!("A = {} {}", fmt_num(u.to_display(Quantity::Area, a)), Quantity::Area.label(&u))
                 }),
                 Item::Material(id) => m.materials.get(id).map(|x| x.kind.label().to_string()),

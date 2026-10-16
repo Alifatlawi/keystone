@@ -63,6 +63,9 @@ pub enum Tool {
     DrawFrame,
     DrawJoint,
     DrawArea,
+    /// Openings: a polygon of corners, or a rectangle from two opposite
+    /// corners ([`State::opening_rect`]).
+    DrawOpening,
     /// Floor load areas: pick cells bounded by frames, or corner joints.
     DrawLoadArea,
     /// Quick draw on the grid of a plan or elevation (see [`QuickTool`]).
@@ -302,8 +305,10 @@ pub struct State {
     pub draw_from: Option<[f64; 3]>,
     pub active_section: Option<SectionId>,
     pub active_shell_section: Option<ShellSectionId>,
-    /// Corner points picked so far with the area tool.
+    /// Corner points picked so far with the area or opening tool.
     pub area_draft: Vec<[f64; 3]>,
+    /// The opening tool draws rectangles (two opposite corners) instead of polygons.
+    pub opening_rect: bool,
     pub fit_requested: bool,
     /// Screen rectangle of the model view in the last frame.
     pub viewport_rect: egui::Rect,
@@ -387,6 +392,7 @@ impl State {
             active_section,
             active_shell_section,
             area_draft: Vec::new(),
+            opening_rect: false,
             fit_requested: true,
             viewport_rect: egui::Rect::NOTHING,
             display_mode: DisplayMode::Extruded,
@@ -536,12 +542,38 @@ impl State {
         if points.len() < 3 {
             return;
         }
+        if self.tool == Tool::DrawOpening {
+            self.add_opening(&points);
+            return;
+        }
         let Some(section) = self.active_shell_section else {
             self.status = "Define a shell section before drawing areas".into();
             return;
         };
         let r = self.session.add_area(&points, section);
         self.apply(r);
+    }
+
+    /// Adds an opening through `points` and reports the areas it cuts.
+    pub fn add_opening(&mut self, points: &[[f64; 3]]) {
+        match self.session.add_opening(points) {
+            Ok((id, cut, changed)) => {
+                if let Some(c) = changed {
+                    self.after_change(c);
+                }
+                self.selection.clear();
+                self.selection.openings.insert(id);
+                if cut.is_empty() {
+                    self.status = "Added an opening that cuts no area (it lies outside every area or not in their plane)".into();
+                }
+            }
+            Err(e) => self.status = e.to_string(),
+        }
+    }
+
+    /// True while the area or opening tool has corners picked.
+    pub fn drafting_polygon(&self) -> bool {
+        matches!(self.tool, Tool::DrawArea | Tool::DrawOpening) && !self.area_draft.is_empty()
     }
 
     /// Adds floor load areas with the tool's distribution and loads, and

@@ -22,6 +22,7 @@ mod labels;
 pub(crate) mod line_select;
 mod load_areas;
 pub(crate) mod mesh;
+pub(crate) mod openings;
 mod overlays;
 pub(crate) mod quick_draw;
 mod results;
@@ -69,6 +70,8 @@ pub struct Viewport {
     floor: load_areas::FloorCache,
     /// The analysis mesh for Display › Analysis mesh.
     mesh: mesh::MeshCache,
+    /// Fill triangles of polygon areas and areas with openings.
+    openings: openings::OpeningCache,
 }
 
 /// Picking hit-test tolerance for centre lines, in pixels.
@@ -446,6 +449,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         let free = hover.filter(|_| hovered_joint.is_none() && hovered_object.is_none() && !showing_results);
         load_areas::draw(&painter, state, &mut vp.floor, rect, &pal, free)
     };
+    let fills = vp.openings.fills(state);
 
     for a in &areas {
         let area = &model.areas[a.id];
@@ -463,7 +467,19 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             } else {
                 base.gamma_multiply(if hovered { 0.45 } else if showing_results { 0.18 } else { 0.28 })
             };
-            fill_polygon(&painter, &shown, fill);
+            match fills.get(&a.id).filter(|_| !clip.is_active()) {
+                // Polygon areas and areas with openings: their triangles.
+                Some(tris) => {
+                    let mut mesh = Mesh::default();
+                    for t in tris {
+                        if t.iter().all(|p| in_front(*p)) {
+                            tri(&mut mesh, project(t[0]), project(t[1]), project(t[2]), fill);
+                        }
+                    }
+                    painter.add(Shape::mesh(mesh));
+                }
+                None => fill_polygon(&painter, &shown, fill),
+            }
         }
         let mut outline = shown.clone();
         outline.push(shown[0]);
@@ -493,6 +509,11 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             text_no_overlap(&painter, &mut placed_labels, at, anchor, label, FontId::proportional(10.5), pal.grid_text);
         }
     }
+
+    let hovered_opening = {
+        let free = hover.filter(|_| hovered_joint.is_none() && hovered_frame.is_none() && !showing_results);
+        openings::draw(&painter, state, rect, &pal, free)
+    };
 
     for f in &frames {
         let frame = &model.frames[f.id];
@@ -574,6 +595,11 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         }
     }
 
+    if state.display.show_supports && !showing_results {
+        draw_constraints(&painter, model, &joints);
+        draw_distributed_springs(&painter, model, &frames, &areas, &pal);
+    }
+
     if let Some(pattern) = state.display.loads.filter(|_| !showing_results) {
         draw_loads(&painter, state, pattern, &frames, &areas, rect, &pal);
     }
@@ -653,11 +679,16 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             painter.add(Shape::dashed_line(&[project(from), sp], Stroke::new(1.5, pal.selected), 6.0, 4.0));
         }
         draw_aid_feedback(&painter, state, rect, hover);
-        if state.tool == Tool::DrawArea {
+        if matches!(state.tool, Tool::DrawArea | Tool::DrawOpening) {
             let n = state.area_draft.len();
-            state.status.push_str(&format!(" — area corner {} of 3-4", n + 1));
-            if n >= 3 {
-                state.status.push_str(" (right-click or Enter to finish)");
+            let what = if state.tool == Tool::DrawArea { "area" } else { "opening" };
+            if state.tool == Tool::DrawOpening && state.opening_rect {
+                state.status.push_str(if n == 0 { " — opening: first corner of the rectangle" } else { " — opening: opposite corner" });
+            } else {
+                state.status.push_str(&format!(" — {what} corner {}", n + 1));
+                if n >= 3 {
+                    state.status.push_str(" (right-click, Enter or the first corner finishes)");
+                }
             }
         }
     } else if state.tool == Tool::DrawFrame && state.draw_from.is_some() {
@@ -703,10 +734,18 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         }
     }
 
-    if state.tool == Tool::DrawArea && !state.area_draft.is_empty() {
+    if state.drafting_polygon() {
         let mut pts: Vec<Pos2> = state.area_draft.iter().map(|p| project(*p)).collect();
-        if let Some(h) = snap.map(project).or(hover) {
+        if state.tool == Tool::DrawOpening && state.opening_rect {
+            // The rectangle to the snapped point.
+            if let Some(c) = snap.and_then(|p| crate::drawing::rectangle_corners(state.area_draft[0], p, tol)) {
+                pts = c.iter().map(|p| project(*p)).collect();
+            }
+        } else if let Some(h) = snap.map(project).or(hover) {
             pts.push(h);
+        }
+        if state.tool == Tool::DrawOpening && pts.len() >= 3 {
+            openings::hatch(&painter, &pts, 7.0, Stroke::new(1.0, pal.selected.gamma_multiply(0.6)));
         }
         if pts.len() >= 3 {
             fill_polygon(&painter, &pts, pal.selected.gamma_multiply(0.15));
@@ -724,7 +763,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     let picking = state.aids.picking.is_some() && !flying;
     let chain_active = picking
         || (state.tool == Tool::DrawFrame && state.draw_from.is_some())
-        || (state.tool == Tool::DrawArea && !state.area_draft.is_empty())
+        || state.drafting_polygon()
         || (state.tool == Tool::DrawLoadArea && !state.floor.draft.is_empty());
     if response.secondary_clicked() && !chain_active && !flying {
         let picked = hovered_joint.map(Picked::Joint).or(hovered_frame.map(Picked::Frame)).or(hovered_area.map(Picked::Area));
@@ -809,6 +848,9 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                     for a in load_areas::in_box(state, rect, r, crossing) {
                         state.selection.load_areas.insert(a);
                     }
+                    for o in openings::in_box(state, rect, r, crossing) {
+                        state.selection.openings.insert(o);
+                    }
                     vp.box_start = None;
                 }
             }
@@ -824,6 +866,10 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                 } else if let Some(f) = hovered_frame {
                     if !state.selection.frames.insert(f) {
                         state.selection.frames.remove(&f);
+                    }
+                } else if let Some(o) = hovered_opening {
+                    if !state.selection.openings.insert(o) {
+                        state.selection.openings.remove(&o);
                     }
                 } else if let Some(a) = hovered_area {
                     if !state.selection.areas.insert(a) {
@@ -880,7 +926,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                 }
             }
         }
-        Some(Tool::DrawArea) => {
+        Some(Tool::DrawArea | Tool::DrawOpening) => {
             if response.clicked_by(PointerButton::Primary) {
                 if let Some(p) = snap {
                     crate::drawing::place_point(state, p);

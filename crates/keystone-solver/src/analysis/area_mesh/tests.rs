@@ -57,7 +57,7 @@ fn random_star_polygons_are_meshed_validly() {
         }
         let h = 0.2 + 0.5 * rng.next();
         let (fixed, boundary) = chains(&poly, h);
-        let input = GeneralInput { fixed: &fixed, boundary: &boundary, constraints: &[], points: &[], size: h };
+        let input = GeneralInput { fixed: &fixed, boundary: &boundary, holes: &[], constraints: &[], points: &[], size: h };
         let m = mesh(&input).unwrap_or_else(|e| panic!("case {case}: {e}"));
         let pos = |x: Node| match x {
             Node::Fixed(i) => fixed[i as usize],

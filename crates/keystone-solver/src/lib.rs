@@ -6,6 +6,7 @@ mod assembly;
 pub mod elements;
 mod error;
 pub mod linalg;
+pub mod polygons;
 pub mod post;
 pub mod results;
 

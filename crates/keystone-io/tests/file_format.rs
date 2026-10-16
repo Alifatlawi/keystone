@@ -137,6 +137,31 @@ fn legacy_files_still_load() {
 }
 
 #[test]
+fn polygon_areas_and_openings_round_trip() {
+    // A polygon area (meshed) with an opening, and an opening across two
+    // areas: written as an `openings` arena, read back identical; files
+    // without openings (the reference file) do not mention them.
+    let mut m = slab_building(1, 6.0, 1, 5.0, 1, 3.0, 2);
+    let ss = m.shell_sections.ids().next().unwrap();
+    let tol = m.merge_tolerance();
+    let l: Vec<JointId> = [[10.0, 0.0], [16.0, 0.0], [16.0, 3.0], [13.0, 3.0], [13.0, 6.0], [10.0, 6.0]]
+        .iter()
+        .map(|p| m.joint_at_or_add([p[0], p[1], 3.0], tol))
+        .collect();
+    let a = m.add_area(l, ss);
+    m.areas[a].mesh = Some(AreaMesh::new(MeshMethod::Auto { size: 0.5 }));
+    let o: Vec<JointId> = [[11.0, 1.0], [12.0, 1.0], [12.0, 2.0], [11.0, 2.0]].iter().map(|p| m.joint_at_or_add([p[0], p[1], 3.0], tol)).collect();
+    m.add_opening(o);
+    let text = keystone_io::to_string(&m).unwrap();
+    assert!(text.contains("\"openings\""));
+    let back = keystone_io::from_str(&text).unwrap();
+    assert_eq!(back, m);
+    assert_eq!(back.area_openings(a).len(), 1);
+    assert_eq!(keystone_io::to_string(&back).unwrap(), text);
+    assert!(!std::fs::read_to_string(FIXTURE_PATH).unwrap().contains("openings"));
+}
+
+#[test]
 fn tube_corner_radius_round_trips() {
     // Square corners write no `corner_radius` (files stay as before) and old
     // files without it read as square; a rounded tube keeps its radius.

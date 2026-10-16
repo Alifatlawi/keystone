@@ -1,0 +1,60 @@
+name: Windows build
+
+# Builds a ready-to-run Windows package (desktop app + command line + example models).
+# Run it by pushing to the `windows-build` branch, or manually from the Actions tab.
+on:
+  push:
+    branches: [windows-build]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Link the C runtime statically so the .exe runs without installing the VC++ redistributable.
+  RUSTFLAGS: -C target-feature=+crt-static
+
+jobs:
+  package:
+    name: Build Windows package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release
+        run: cargo build --release -p keystone-app -p keystone-cli
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "Keystone-windows"
+          New-Item -ItemType Directory -Force -Path "$out/examples" | Out-Null
+          Copy-Item target/release/keystone-app.exe "$out/Keystone.exe"
+          Copy-Item target/release/keystone.exe "$out/keystone-cli.exe"
+          Copy-Item verification/*.ksm "$out/examples/"
+          $commit = (git rev-parse --short HEAD)
+          @"
+          Keystone (preview build $commit)
+
+          How to start
+            1. Unzip this folder anywhere (for example on the Desktop).
+            2. Double-click Keystone.exe.
+               Windows may show "Windows protected your PC" because this preview is not signed yet:
+               click "More info", then "Run anyway".
+            3. File > Open and choose a model from the "examples" folder, or File > New model.
+
+          Example models (examples folder)
+            portal.ksm    2D portal frame
+            building.ksm  3D steel building frame
+            slab.ksm      concrete slab building
+            mixed.ksm     7-storey concrete podium + steel tower (if included in this build)
+
+          Useful keys: F5 analyse, S select, F draw frame, J add joint, Esc cancel, Del delete.
+
+          This is a preview for testing and feedback, not yet for design submissions.
+          Please note anything that looks wrong or is hard to use.
+          "@ | Out-File -Encoding utf8 "$out/README.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Keystone-windows
+          path: Keystone-windows
+          retention-days: 30

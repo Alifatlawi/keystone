@@ -56,6 +56,11 @@ pub fn merge_joints_in(model: &mut Model, tolerance: f64, only: Option<&BTreeSet
             k.mass[i] += d.mass[i];
         }
         k.diaphragm = k.diaphragm.or(d.diaphragm);
+        for c in d.constraints {
+            if !k.constraints.contains(&c) {
+                k.constraints.push(c);
+            }
+        }
         k.local_axes = k.local_axes.or(d.local_axes);
     }
     let re = |j: JointId| remap.get(&j).copied().unwrap_or(j);
@@ -107,5 +112,21 @@ pub fn merge_joints_in(model: &mut Model, tolerance: f64, only: Option<&BTreeSet
         }
     }
     model.delete_load_areas(&dead_load_areas);
+    let mut dead_openings = BTreeSet::new();
+    let ids: Vec<OpeningId> = model.openings.ids().collect();
+    for id in ids {
+        let mut joints: Vec<JointId> = model.openings[id].joints.iter().map(|&j| re(j)).collect();
+        joints.dedup();
+        while joints.len() > 1 && joints.first() == joints.last() {
+            joints.pop();
+        }
+        let distinct: BTreeSet<JointId> = joints.iter().copied().collect();
+        if joints.len() < 3 || distinct.len() != joints.len() {
+            dead_openings.insert(id);
+        } else if model.openings[id].joints != joints {
+            model.openings[id].joints = joints;
+        }
+    }
+    model.delete_openings(&dead_openings);
     remap.len()
 }

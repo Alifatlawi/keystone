@@ -8,6 +8,8 @@
 //! * [`groups`]: member sets, groups and rule-based selections;
 //! * [`edit`]: editing operations (move, replicate, divide, join, merge,
 //!   extrude, delete, mesh);
+//! * [`polygon`]: plane polygons (the plane of a polygon of joints, the
+//!   exact overlap of two polygons, used by openings);
 //! * [`check`]: the model check (issues with severity and quick fixes);
 //! * [`message`]: messages to the user (what, which objects, likely cause,
 //!   what to do), shared by the analysis, the model check and the CLI;
@@ -21,6 +23,7 @@
 
 pub mod check;
 pub mod edit;
+pub mod polygon;
 pub mod groups;
 pub mod ids;
 pub mod loads;

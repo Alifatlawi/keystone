@@ -386,3 +386,72 @@ fn sloped_cells_from_rafters_and_purlins() {
     let (cells, msgs) = cells_of_frames(&m, &all);
     assert_eq!(cells.len(), 2, "{msgs:?}");
 }
+
+/// Adds an opening with the given plan corners at level `Z`.
+fn opening(m: &mut Model, pts: &[[f64; 2]]) -> OpeningId {
+    let joints = pts.iter().map(|p| m.add_joint([p[0], p[1], Z])).collect();
+    m.add_opening(joints)
+}
+
+#[test]
+fn openings_are_left_out_of_the_distributed_area() {
+    // 6 × 5 m with a central 2 × 2 m opening: 26 m² are distributed by
+    // every method, symmetric sides share alike, and a warning names it.
+    for d in [Distribution::TwoWay, Distribution::OneWay { angle: 0.0 }, Distribution::OneWay { angle: 90.0 }, Distribution::Tributary] {
+        let (mut m, j, f) = floor(&RECT);
+        opening(&mut m, &[[2.0, 1.5], [4.0, 1.5], [4.0, 3.5], [2.0, 3.5]]);
+        let id = area(&mut m, j.clone(), d, 1.0);
+        let dist = distribute(&m, &m.load_areas[id]).unwrap();
+        assert!(close(dist.total(), 26.0, 1e-9), "{d:?}: {}", dist.total());
+        assert!(dist.warnings.iter().any(|w| w.contains("opening(s) 1") && w.contains("26.000")), "{d:?}: {:?}", dist.warnings);
+        let tol = if d == Distribution::Tributary { 2e-2 } else { 1e-9 };
+        assert!(close(frame_total(&dist, &m, f[0]), frame_total(&dist, &m, f[2]), tol), "{d:?}");
+        assert!(close(frame_total(&dist, &m, f[1]), frame_total(&dist, &m, f[3]), tol), "{d:?}");
+        for pieces in dist.frames.values() {
+            assert!(pieces.iter().all(|p| p.w0 >= -1e-9 && p.w1 >= -1e-9), "{d:?}: negative load {pieces:?}");
+        }
+        // The generated loads add up to the net area times the pressure.
+        let (fl, jl) = distribute::loads(id, &m.load_areas[id], &dist, &m);
+        let frames: f64 = fl
+            .iter()
+            .map(|l| match l.kind {
+                FrameLoadKind::Distributed { start, end, value_start, value_end, .. } => {
+                    0.5 * (value_start + value_end) * (end - start) * m.frame_length(l.frame)
+                }
+                _ => 0.0,
+            })
+            .sum();
+        let sum = frames + jl.iter().map(|l| -l.values[2]).sum::<f64>();
+        assert!(close(sum, 26.0, 1e-9), "{d:?}: {sum}");
+    }
+    // One-way along X: strips through the opening lose its 2 m, half at each end.
+    let (mut m, j, f) = floor(&RECT);
+    opening(&mut m, &[[2.0, 1.5], [4.0, 1.5], [4.0, 3.5], [2.0, 3.5]]);
+    let id = area(&mut m, j, Distribution::OneWay { angle: 0.0 }, 1.0);
+    let d = distribute(&m, &m.load_areas[id]).unwrap();
+    assert!(close(w_at(&d, f[1], 0.1), 3.0, 1e-9) && close(w_at(&d, f[1], 0.5), 2.0, 1e-9));
+    // Off centre: the lever rule. Opening at x ∈ [0.5, 1.5]: the end at
+    // x = 0 loses 1 − (1.5² − 0.5²)/12 = 5/6, the far end 1/6.
+    let (mut m, j, f) = floor(&RECT);
+    opening(&mut m, &[[0.5, 1.5], [1.5, 1.5], [1.5, 3.5], [0.5, 3.5]]);
+    let id = area(&mut m, j, Distribution::OneWay { angle: 0.0 }, 1.0);
+    let d = distribute(&m, &m.load_areas[id]).unwrap();
+    assert!(close(w_at(&d, f[3], 0.5), 3.0 - 5.0 / 6.0, 1e-9), "{}", w_at(&d, f[3], 0.5));
+    assert!(close(w_at(&d, f[1], 0.5), 3.0 - 1.0 / 6.0, 1e-9), "{}", w_at(&d, f[1], 0.5));
+    assert!(close(d.total(), 28.0, 1e-9));
+    // Two-way: the long side under the opening loses the chord of the
+    // opening across its bisector region: at x = 3 the region reaches
+    // y = 2.5 and the opening covers y ∈ [1.5, 2.5], so 2.5 − 1 = 1.5.
+    let (mut m, j, f) = floor(&RECT);
+    opening(&mut m, &[[2.0, 1.5], [4.0, 1.5], [4.0, 3.5], [2.0, 3.5]]);
+    let id = area(&mut m, j, Distribution::TwoWay, 1.0);
+    let d = distribute(&m, &m.load_areas[id]).unwrap();
+    assert!(close(w_at(&d, f[0], 0.5), 1.5, 1e-9), "{}", w_at(&d, f[0], 0.5));
+    // An opening elsewhere (another level) changes nothing.
+    let (mut m, j, _) = floor(&RECT);
+    let o: Vec<JointId> = [[2.0, 1.5], [4.0, 1.5], [4.0, 3.5]].iter().map(|p| m.add_joint([p[0], p[1], Z + 3.0])).collect();
+    m.add_opening(o);
+    let id = area(&mut m, j, Distribution::TwoWay, 1.0);
+    let d = distribute(&m, &m.load_areas[id]).unwrap();
+    assert!(d.warnings.is_empty() && close(d.total(), 30.0, 1e-12));
+}

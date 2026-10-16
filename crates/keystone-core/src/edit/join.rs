@@ -142,7 +142,8 @@ pub fn join_collinear_frames(model: &mut Model, frames: &BTreeSet<FrameId>) -> u
             let jt = &model.joints[j];
             let assigned = jt.is_supported()
                 || jt.spring.iter().chain(&jt.mass).any(|&v| v != 0.0)
-                || jt.diaphragm.is_some();
+                || jt.diaphragm.is_some()
+                || !jt.constraints.is_empty();
             !used.contains(&j) && !assigned
         })
         .collect();

@@ -121,11 +121,7 @@ pub(super) fn collect_features(
     let in_plane = |p: P3| plane.height(p).abs() <= tol;
     // Segments in 2D (start, end).
     let mut segs: Vec<(P2, P2)> = Vec::new();
-    let add_segment = |a: P3, b: P3, segs: &mut Vec<(P2, P2)>| {
-        if !in_plane(a) || !in_plane(b) {
-            return;
-        }
-        let (a2, b2) = (plane.to2(a), plane.to2(b));
+    let add_segment2 = |a2: P2, b2: P2, segs: &mut Vec<(P2, P2)>| {
         let d = sub2(b2, a2);
         let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
         if len <= tol {
@@ -141,6 +137,11 @@ pub(super) fn collect_features(
                 continue;
             }
             segs.push((lerp2(a2, b2, s), lerp2(a2, b2, e)));
+        }
+    };
+    let add_segment = |a: P3, b: P3, segs: &mut Vec<(P2, P2)>| {
+        if in_plane(a) && in_plane(b) {
+            add_segment2(plane.to2(a), plane.to2(b), segs);
         }
     };
     for f in model.frames.values() {
@@ -184,6 +185,13 @@ pub(super) fn collect_features(
                     segs.push(([p0[0] + d[0] * t0, p0[1] + d[1] * t0], [p0[0] + d[0] * t1, p0[1] + d[1] * t1]));
                 }
             }
+        }
+    }
+    // Edges of the openings cutting the area (already known to lie in its plane).
+    for o in &w.openings {
+        let n = o.len();
+        for k in 0..n {
+            add_segment2(o[k], o[(k + 1) % n], &mut segs);
         }
     }
     let segs = merge_collinear(segs, tol);
@@ -388,7 +396,7 @@ pub(super) fn cut_regions(wi: usize, w: &AreaWork, boundary: Vec<usize>, pool: &
     let polys: Vec<Vec<P2>> = loops.iter().map(|l| l.iter().map(|&i| p2(i)).collect()).collect();
     let mut regions: Vec<Region> = loops
         .into_iter()
-        .map(|boundary| Region { area: wi, boundary, constraints: Vec::new(), interior: Vec::new(), mapped: None })
+        .map(|boundary| Region { area: wi, boundary, constraints: Vec::new(), interior: Vec::new(), holes: Vec::new(), mapped: None })
         .collect();
     let containing = |q: P2| -> usize { polys.iter().position(|p| inside(q, p)).unwrap_or(0) };
     for piece in pending {
@@ -411,4 +419,86 @@ pub(super) fn cut_regions(wi: usize, w: &AreaWork, boundary: Vec<usize>, pool: &
         }
     }
     regions
+}
+
+/// Cuts an area with openings into the faces of the plane graph of its
+/// boundary and lines; faces inside an opening are dropped (see the module
+/// documentation).
+pub(super) fn cut_regions_with_openings(wi: usize, w: &AreaWork, boundary: &[usize], pool: &Pool, tol: f64) -> Result<Vec<Region>, String> {
+    let mut local: HashMap<usize, usize> = HashMap::new();
+    let mut ids: Vec<usize> = Vec::new();
+    let mut id = |p: usize, ids: &mut Vec<usize>| *local.entry(p).or_insert_with(|| {
+        ids.push(p);
+        ids.len() - 1
+    });
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    let nb = boundary.len();
+    for k in 0..nb {
+        edges.push((id(boundary[k], &mut ids), id(boundary[(k + 1) % nb], &mut ids)));
+    }
+    for line in &w.lines {
+        for s in line.windows(2) {
+            edges.push((id(s[0], &mut ids), id(s[1], &mut ids)));
+        }
+    }
+    for &p in &w.interior {
+        id(p, &mut ids);
+    }
+    let pts: Vec<P2> = ids.iter().map(|&p| w.plane.to2(pool.pos[p])).collect();
+    let graph = super::planar::faces(&pts, &edges);
+    let in_opening = |q: P2| w.openings.iter().any(|o| inside(q, o) && boundary_distance(q, o) > tol);
+    let mut regions: Vec<Region> = Vec::new();
+    let mut shapes: Vec<&super::planar::Face> = Vec::new();
+    for face in &graph.faces {
+        let q = super::planar::interior_point(&pts, face);
+        if in_opening(q) {
+            continue;
+        }
+        let to_pool = |l: &[usize]| -> Vec<usize> { l.iter().map(|&i| ids[i]).collect() };
+        let boundary = to_pool(&face.outer);
+        let distinct: HashSet<usize> = boundary.iter().copied().chain(face.holes.iter().flatten().map(|&i| ids[i])).collect();
+        if distinct.len() != boundary.len() + face.holes.iter().map(Vec::len).sum::<usize>() {
+            return Err("an opening touches the edge of the area, a line or another opening at a single point; \
+                        move it clear or let the outlines overlap along an edge"
+                .into());
+        }
+        regions.push(Region { area: wi, boundary, constraints: Vec::new(), interior: Vec::new(), holes: face.holes.iter().map(|h| to_pool(h)).collect(), mapped: None });
+        shapes.push(face);
+    }
+    if regions.is_empty() {
+        return Err("the openings cover the whole area".into());
+    }
+    let containing = |q: P2| shapes.iter().position(|f| super::planar::face_contains(&pts, f, q));
+    for &(a, b) in &graph.loose {
+        let mid = lerp2(pts[a], pts[b], 0.5);
+        if in_opening(mid) {
+            continue;
+        }
+        if let Some(r) = containing(mid) {
+            regions[r].constraints.push(vec![ids[a], ids[b]]);
+        }
+    }
+    let on_edges: HashSet<usize> = edges.iter().flat_map(|&(a, b)| [ids[a], ids[b]]).collect();
+    for &p in &w.interior {
+        let q = w.plane.to2(pool.pos[p]);
+        if on_edges.contains(&p) || in_opening(q) {
+            continue;
+        }
+        if let Some(r) = containing(q) {
+            regions[r].interior.push(p);
+        }
+    }
+    // Mapped candidates: four corners, convex, nothing inside.
+    for r in regions.iter_mut() {
+        if !r.constraints.is_empty() || !r.interior.is_empty() || !r.holes.is_empty() {
+            continue;
+        }
+        let poly: Vec<P2> = r.boundary.iter().map(|&i| w.plane.to2(pool.pos[i])).collect();
+        let angles = interior_angles(&poly);
+        let corners: Vec<usize> = (0..poly.len()).filter(|&k| (angles[k] - std::f64::consts::PI).abs() > 10f64.to_radians()).collect();
+        if corners.len() == 4 && corners.iter().all(|&k| angles[k] < std::f64::consts::PI) && angles.iter().all(|&a| a < std::f64::consts::PI + 1e-9) {
+            r.mapped = Some([corners[0], corners[1], corners[2], corners[3]]);
+        }
+    }
+    Ok(regions)
 }
