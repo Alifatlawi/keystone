@@ -1,78 +1,64 @@
-//! Keystone member design.
+//! Keystone member design, organised by material and design code:
 //!
-//! Steel member checks to EN 1993-1-1 (Eurocode 3) are in [`ec3`]; the
-//! design code is selected with [`DesignCode`] and [`check_steel_model`].
-//! Reinforced-concrete frame design is in [`concrete`] (ACI 318-19) and
-//! [`ec2`] (EN 1992-1-1), selected with [`ConcreteCode`] and
-//! [`concrete::design_concrete_model`].
+//! * [`steel`]: steel members to AISC 360-16 ([`steel::aisc360`], LRFD and
+//!   ASD) and EN 1993-1-1 ([`steel::en1993`]), on the shared section data of
+//!   [`steel::section`];
+//! * [`concrete`]: reinforced-concrete frames to ACI 318-19
+//!   ([`concrete::aci318`]) and EN 1992-1-1 ([`concrete::en1992`]), on the
+//!   shared strain-compatibility column section of [`concrete::section`];
+//! * [`common`]: calculation traces, check status, the design settings and the
+//!   dispatch to the selected code, member result rows, member sets,
+//!   optimisation and the serviceability checks.
 //!
-//! Steel member checks to ANSI/AISC 360-16 (LRFD and ASD) for I-shapes,
-//! channels, rectangular and round HSS, solid bars, single angles, tees and
-//! double angles: local-buckling classification (B4.1), tension (D2, with the
-//! shear lag factor of D3), compression (E3, E4, E5, E7), flexure (F2 to F11),
-//! shear (G2 to G6) and combined forces (H1.1; H2 for single angles). Angles,
-//! tees and double angles are in [`angles`], which lists its assumptions.
+//! The steel code is selected with [`DesignCode`] and run by
+//! [`check_steel_model`]; the concrete code with [`ConcreteCode`] and
+//! [`design_concrete_model`]. Every check also returns a calculation trace
+//! ([`common::trace::CheckTrace`]) of its governing point.
 //!
-//! Every AISC 360-16 check also returns a calculation trace
-//! ([`trace::CheckTrace`]) of its governing point: section properties,
-//! classification, demands, each strength with its formula, substituted
-//! inputs and clause, and the final ratios. [`trace_frame_at`] builds the same
-//! trace for any other station and result source.
-//!
-//! The equations are implemented from the published design formulas; the
-//! comments reference the clause or equation number. All quantities are SI
-//! (N, m, Pa). Required strengths are taken directly from the analysis
-//! results: second-order effects must already be included in the analysis.
-//! When the model's P-Delta options use the direct analysis method
-//! ([`keystone_core::DirectAnalysis`]) the checks take K = 1 for flexural
-//! buckling (C3); otherwise the K factors of the parameters apply.
-//!
-//! Not covered: general sections (reported as not supported), torsion,
-//! H1.2 / H1.3, H2 for shapes other than single angles, web local yielding and
-//! crippling (chapter J), stiffened webs, built-up I-shapes (flange limits of
-//! rolled shapes are used), channels with noncompact elements in major-axis
-//! flexure, rectangular HSS with slender webs in flexure, the E6 connector
-//! requirements of double angles, and the geometric-axis simplification of
-//! F10 for single angles (the principal-axis approach is used).
+//! All quantities are SI (N, m, Pa). Required strengths are taken directly
+//! from the analysis results: second-order effects must already be included
+//! in the analysis. Each code module lists what it covers and what it does
+//! not.
 
-pub mod angles;
-pub mod check;
+pub mod common;
 pub mod concrete;
-pub mod design_settings;
-pub mod dispatch;
-pub mod ec2;
-pub mod ec3;
-pub mod interaction;
-pub mod member_rows;
-pub mod member_sets;
-pub mod optimize;
-pub mod params;
-pub mod section;
-pub mod service_settings;
-pub mod serviceability;
-pub mod strength;
-pub mod trace;
+pub mod steel;
 
-pub use check::{
-    CheckStatus, EnvelopeSide, GoverningPoint, MemberCapacity, MemberCheck, check_frame,
-    check_model, trace_frame_at,
+pub use common::dispatch::{
+    ConcreteResults, SteelCheckResults, check_steel_model, design_concrete_frame,
+    design_concrete_model, trace_concrete_frame_at,
 };
-pub use design_settings::{ConcreteCode, DesignSettings, SteelCodeChoice};
-pub use dispatch::{SteelCheckResults, check_steel_model};
-pub use interaction::{
-    Interaction, cb_for_segment, cb_for_segment_traced, cb_from_moments, h1_interaction,
-    h1_interaction_traced,
-};
-pub use optimize::{
+pub use common::optimize::{
     IterationSummary, MemberOutcome, OptimizeEnd, OptimizeOptions, OptimizeReport, SectionChange,
     SectionComparison, compare_sections, optimize_steel,
     optimize_steel_with_progress, section_weight_per_length, sections_by_weight, total_steel_weight,
 };
-pub use angles::{AngleAxes, AngleMember, angle_axes, h2_interaction, h2_interaction_traced};
-pub use params::{AngleCompression, AngleLeg, DesignCode, DesignMethod, SteelDesignParams, SteelDesignSettings};
-pub use section::{Classification, ElementClass, ElementSlenderness, SteelSection, SteelShape};
-pub use strength::{
+pub use common::settings::{ConcreteCode, DesignCode, DesignSettings, SteelCodeChoice, SteelDesignSettings};
+pub use common::status::{CheckStatus, EnvelopeSide};
+pub use steel::aisc360::angles::{AngleAxes, AngleMember, angle_axes, h2_interaction, h2_interaction_traced};
+pub use steel::aisc360::check::{
+    GoverningPoint, MemberCapacity, MemberCheck, check_frame, check_model, trace_frame_at,
+};
+pub use steel::aisc360::classify::{Classification, ElementClass, ElementSlenderness};
+pub use steel::aisc360::interaction::{
+    Interaction, cb_for_segment, cb_for_segment_traced, cb_from_moments, h1_interaction,
+    h1_interaction_traced,
+};
+pub use steel::aisc360::params::{AngleCompression, AngleLeg, DesignMethod, SteelDesignParams};
+pub use steel::aisc360::{
     BendingAxis, CompressionStrength, FlexureStrength, MomentSense, ShearStrength, TensionStrength,
     compression, compression_of_member, compression_traced, flexure, flexure_for, flexure_traced,
     shear, shear_traced, tension, tension_traced, tension_with_shear_lag,
 };
+pub use steel::section::{SteelSection, SteelShape};
+
+// restructure compat: the module paths before the restructure
+// (`keystone_design::ec3::…`, `keystone_design::trace::…`, …); remove after
+// the app and other crates import from the new paths.
+pub use common::serviceability::settings as service_settings;
+pub use common::settings as design_settings;
+pub use common::{dispatch, member_rows, member_sets, optimize, serviceability, trace};
+pub use concrete::en1992 as ec2;
+pub use steel::aisc360::{angles, check, interaction, params};
+pub use steel::en1993 as ec3;
+pub use steel::section;

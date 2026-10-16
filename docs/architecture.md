@@ -2,7 +2,7 @@
 
 Keystone will grow from about 70k lines today to several hundred thousand: more analysis types, many design codes, loads by code, reports, an iPad app and a Python API. This document fixes the structure that growth goes into, the rules that keep it healthy, and the steps that move today's code there.
 
-Status (2026-10-16): plan agreed; restructure scheduled right after Phase 7, before Phase 8.
+Status (2026-10-16): plan agreed; restructure under way after Phase 7. Done: step 1 (keystone-design by material and code), step 2 (keystone-solver), step 3 (keystone-core by concept; keystone-loads with combinations and notional loads; keystone-library skeleton) and step 4 (keystone-io). Old module paths are kept as compat re-exports marked `restructure compat` until the app imports are updated.
 
 ## 1. Rules
 

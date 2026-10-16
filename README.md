@@ -54,9 +54,14 @@ cargo run --release -p keystone-cli -- check model.ksm
 
 ```
 crates/
-  keystone-core    model data (joints, frames, materials, sections, loads, cases), units, templates
+  keystone-core    model data: model/ (joints, frames, areas, grids, options), properties/, loads/ (patterns, cases,
+                   combinations, spectra, time functions), groups/ (member sets), edit/ (editing operations), check/
+                   (model check), templates/, units
+  keystone-library built-in section and material libraries (skeleton; tables move here in Phase 8)
+  keystone-loads   load generators by code: combinations/ (EN 1990, ASCE 7), notional loads
   keystone-solver  frame and shell elements, skyline LDLᵀ solver with RCM ordering, P-Delta, modal, combinations
-  keystone-design  steel (AISC 360, EN 1993-1-1) and concrete (ACI 318, EN 1992-1-1) member design, traces, optimisation, serviceability
+  keystone-design  member design by material and code: steel/ (section, aisc360/, en1993/), concrete/ (section,
+                   diagram, aci318/, en1992/), common/ (traces, settings, dispatch, member sets, optimisation, serviceability)
   keystone-io      .ksm model files (JSON, SI units) and result tables / CSV export
   keystone-cli     headless `keystone` command
   keystone-app     egui/wgpu desktop application

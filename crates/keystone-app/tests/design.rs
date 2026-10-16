@@ -13,6 +13,7 @@ use keystone_app::design::{self as design_ui, DesignKind, RowKind};
 use keystone_app::state::{DisplayMode, ResultView, State};
 use keystone_app::tables::schema::{ResultTable, TableId};
 use keystone_core::*;
+use keystone_loads::notional;
 use keystone_design::concrete::{BeamBars, BeamMode};
 use keystone_design::{CheckStatus, ConcreteCode, SteelCodeChoice};
 use std::path::PathBuf;

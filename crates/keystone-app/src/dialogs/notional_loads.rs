@@ -1,6 +1,7 @@
 //! Define › Notional loads window.
 
 use super::*;
+use keystone_loads::notional;
 
 /// Define › Notional loads…: creates one notional pattern (and case) per
 /// gravity pattern and direction (AISC 360-16 C2.2b). The forces are computed

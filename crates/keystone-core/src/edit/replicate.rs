@@ -1,0 +1,269 @@
+//! Replicating objects (linear, radial, mirror) with the affine transform they use.
+
+use super::*;
+
+/// `p' = origin + M (p - origin) + t`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Xform {
+    m: M3,
+    origin: V3,
+    t: V3,
+    /// `true` for improper transforms (mirror).
+    reflects: bool,
+}
+
+impl Xform {
+    pub(super) fn translate(t: V3) -> Self {
+        Self { m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], origin: [0.0; 3], t, reflects: false }
+    }
+
+    pub(super) fn rotate(origin: V3, axis: Axis, angle_deg: f64) -> Self {
+        let (s, c) = angle_deg.to_radians().sin_cos();
+        let m = match axis {
+            Axis::Z => [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]],
+            Axis::X => [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]],
+            Axis::Y => [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]],
+        };
+        Self { m, origin, t: [0.0; 3], reflects: false }
+    }
+
+    pub(super) fn mirror(plane: MirrorPlane) -> Self {
+        let n = unit(plane.normal);
+        let mut m = [[0.0; 3]; 3];
+        for (r, row) in m.iter_mut().enumerate() {
+            for (c, v) in row.iter_mut().enumerate() {
+                *v = if r == c { 1.0 } else { 0.0 } - 2.0 * n[r] * n[c];
+            }
+        }
+        Self { m, origin: plane.point, t: [0.0; 3], reflects: true }
+    }
+
+    pub(super) fn vector(&self, v: V3) -> V3 {
+        [dot(self.m[0], v), dot(self.m[1], v), dot(self.m[2], v)]
+    }
+
+    pub(super) fn point(&self, p: V3) -> V3 {
+        add(add(self.origin, self.vector(sub(p, self.origin))), self.t)
+    }
+
+    pub(super) fn is_translation(&self) -> bool {
+        !self.reflects && self.m == Xform::translate([0.0; 3]).m
+    }
+
+    /// Components that a load of unit magnitude in `dir` has after the transform.
+    /// `flip_local3` negates `Local3` (frames under reflection).
+    pub(super) fn direction(&self, dir: LoadDirection, flip_local3: bool) -> Vec<(LoadDirection, f64)> {
+        let col = |k: usize| [self.m[0][k], self.m[1][k], self.m[2][k]];
+        let comps = |k: usize| -> Vec<(LoadDirection, f64)> {
+            let c = col(k);
+            [LoadDirection::GlobalX, LoadDirection::GlobalY, LoadDirection::GlobalZ]
+                .into_iter()
+                .zip(c)
+                .filter(|(_, s)| s.abs() > 1e-12)
+                .collect()
+        };
+        match dir {
+            LoadDirection::GlobalX => comps(0),
+            LoadDirection::GlobalY => comps(1),
+            LoadDirection::GlobalZ => comps(2),
+            LoadDirection::Local3 if flip_local3 && self.reflects => vec![(dir, -1.0)],
+            other => vec![(other, 1.0)],
+        }
+    }
+
+    pub(super) fn joint_values(&self, v: [f64; 6]) -> [f64; 6] {
+        let f = self.vector([v[0], v[1], v[2]]);
+        // Moments are pseudovectors: they pick up the determinant.
+        let s = if self.reflects { -1.0 } else { 1.0 };
+        let m = scale(self.vector([v[3], v[4], v[5]]), s);
+        [f[0], f[1], f[2], m[0], m[1], m[2]]
+    }
+}
+
+pub(super) fn xform_frame_kind(kind: &FrameLoadKind, xf: &Xform) -> Vec<FrameLoadKind> {
+    match kind {
+        FrameLoadKind::Distributed { direction, start, end, value_start, value_end } => xf
+            .direction(*direction, true)
+            .into_iter()
+            .map(|(d, s)| FrameLoadKind::Distributed {
+                direction: d,
+                start: *start,
+                end: *end,
+                value_start: value_start * s,
+                value_end: value_end * s,
+            })
+            .collect(),
+        FrameLoadKind::Point { direction, at, value } => xf
+            .direction(*direction, true)
+            .into_iter()
+            .map(|(d, s)| FrameLoadKind::Point { direction: d, at: *at, value: value * s })
+            .collect(),
+        FrameLoadKind::Temperature { delta } => vec![FrameLoadKind::Temperature { delta: *delta }],
+    }
+}
+
+pub(super) fn xform_area_kind(kind: &AreaLoadKind, xf: &Xform) -> Vec<AreaLoadKind> {
+    match kind {
+        // Mirrored areas have their joint order reversed, so Local3 needs no flip.
+        AreaLoadKind::Uniform { direction, value } => xf
+            .direction(*direction, false)
+            .into_iter()
+            .map(|(d, s)| AreaLoadKind::Uniform { direction: d, value: value * s })
+            .collect(),
+        AreaLoadKind::Temperature { delta } => vec![AreaLoadKind::Temperature { delta: *delta }],
+    }
+}
+
+/// Copies the selection `count` times at `delta`, `2·delta`, ... Returns the
+/// selection of newly created objects (joints: copies of explicitly selected joints).
+pub fn replicate_linear(model: &mut Model, sel: &Selection, delta: V3, count: usize, opts: &ReplicateOptions) -> Selection {
+    let xs: Vec<Xform> = (1..=count).map(|k| Xform::translate(scale(delta, k as f64))).collect();
+    replicate(model, sel, &xs, opts)
+}
+
+/// Copies the selection `count` times, rotating by `angle_deg`, `2·angle_deg`, ...
+/// about the line through `axis_point` parallel to `axis`. Joint order of members is
+/// kept. Global-direction loads are rotated (a load that is not axis-aligned after
+/// rotation is split into global components); local and gravity loads are unchanged.
+/// Copies that coincide with existing members (e.g. 360°) are skipped.
+pub fn replicate_radial(
+    model: &mut Model,
+    sel: &Selection,
+    axis_point: V3,
+    axis: Axis,
+    angle_deg: f64,
+    count: usize,
+    opts: &ReplicateOptions,
+) -> Selection {
+    let xs: Vec<Xform> = (1..=count).map(|k| Xform::rotate(axis_point, axis, angle_deg * k as f64)).collect();
+    replicate(model, sel, &xs, opts)
+}
+
+/// Mirrors the selection through `plane` (one copy).
+///
+/// Frames keep their i/j order, section, releases and offsets. The right-handed
+/// local axes cannot be reflected as such, so the mirrored member keeps its local
+/// axis 1 and 2 (reflected) and local 3 becomes the reflection of the old 3 with
+/// its sign reversed (3 = 1 × 2). `angle` is recomputed so that this holds for any
+/// plane; `Local3` frame loads are negated and global vectors are reflected.
+/// Areas have their joint order reversed so their normal (local 3) is reflected,
+/// leaving `Local3` area loads unchanged. Moments reflect as pseudovectors.
+pub fn replicate_mirror(model: &mut Model, sel: &Selection, plane: MirrorPlane, opts: &ReplicateOptions) -> Selection {
+    if !(norm(plane.normal) > 0.0) {
+        return Selection::default();
+    }
+    replicate(model, sel, &[Xform::mirror(plane)], opts)
+}
+
+pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], opts: &ReplicateOptions) -> Selection {
+    let tol = model.merge_tolerance();
+    let used = sel.all_joints(model);
+    let mut out = Selection::default();
+    // Snapshot the sources so that earlier copies (merged into source joints) never feed later ones.
+    let sources: BTreeMap<JointId, crate::model::Joint> =
+        used.iter().filter_map(|&j| model.joints.get(j).map(|s| (j, s.clone()))).collect();
+    for xf in xforms {
+        // Joints.
+        let mut map: BTreeMap<JointId, JointId> = BTreeMap::new();
+        for &old in &used {
+            let Some(src) = sources.get(&old).cloned() else { continue };
+            let pos = xf.point(src.position);
+            let existing = model.joint_at(pos, tol);
+            let id = existing.unwrap_or_else(|| model.add_joint(pos));
+            map.insert(old, id);
+            if !sel.joints.contains(&old) {
+                continue;
+            }
+            out.joints.insert(id);
+            if opts.copy_joint_assignments {
+                let j = &mut model.joints[id];
+                if existing.is_none() {
+                    j.restraint = src.restraint;
+                    j.spring = src.spring;
+                    j.mass = src.mass;
+                    j.diaphragm = src.diaphragm;
+                } else {
+                    for k in 0..6 {
+                        j.restraint[k] |= src.restraint[k];
+                        if j.spring[k] == 0.0 {
+                            j.spring[k] = src.spring[k];
+                        }
+                        if j.mass[k] == 0.0 {
+                            j.mass[k] = src.mass[k];
+                        }
+                    }
+                    j.diaphragm = j.diaphragm.or(src.diaphragm);
+                }
+            }
+            if opts.copy_loads && existing.is_none() {
+                let jl: Vec<JointLoad> = model.joint_loads.iter().filter(|l| l.joint == old).cloned().collect();
+                for l in jl {
+                    model.joint_loads.push(JointLoad { pattern: l.pattern, joint: id, values: xf.joint_values(l.values) });
+                }
+                let jd: Vec<JointDisplacement> =
+                    model.joint_displacements.iter().filter(|l| l.joint == old).cloned().collect();
+                for l in jd {
+                    model.joint_displacements.push(JointDisplacement { pattern: l.pattern, joint: id, values: xf.joint_values(l.values) });
+                }
+            }
+        }
+        // Frames.
+        for &fid in &sel.frames {
+            let Some(src) = model.frames.get(fid).cloned() else { continue };
+            let (ni, nj) = (map[&src.joint_i], map[&src.joint_j]);
+            if ni == nj || model.frame_between(ni, nj).is_some() {
+                continue;
+            }
+            let (pi, pj) = (model.joints[src.joint_i].position, model.joints[src.joint_j].position);
+            let angle = if xf.is_translation() {
+                src.angle
+            } else {
+                axes(pi, pj, src.angle)
+                    .and_then(|(_, e2, _)| angle_for_e2(model.joints[ni].position, model.joints[nj].position, xf.vector(e2)))
+                    .unwrap_or(src.angle)
+            };
+            let nf = model.add_frame(ni, nj, src.section);
+            let f = &mut model.frames[nf];
+            f.angle = angle;
+            f.releases = src.releases;
+            f.offsets = src.offsets;
+            out.frames.insert(nf);
+            if opts.copy_loads {
+                let fl: Vec<_> = model.frame_loads.iter().filter(|l| l.frame == fid).cloned().collect();
+                for l in fl {
+                    for kind in xform_frame_kind(&l.kind, xf) {
+                        model.add_frame_load(l.pattern, nf, kind);
+                    }
+                }
+            }
+        }
+        // Areas.
+        for &aid in &sel.areas {
+            let Some(src) = model.areas.get(aid).cloned() else { continue };
+            let mut joints: Vec<JointId> = src.joints.iter().map(|j| map[j]).collect();
+            if xf.reflects {
+                joints[1..].reverse();
+            }
+            let key: BTreeSet<JointId> = joints.iter().copied().collect();
+            let duplicate = key.len() != joints.len()
+                || model
+                    .areas
+                    .values()
+                    .any(|a| a.joints.len() == joints.len() && a.joints.iter().copied().collect::<BTreeSet<_>>() == key);
+            if duplicate {
+                continue;
+            }
+            let na = model.add_area(joints, src.section);
+            out.areas.insert(na);
+            if opts.copy_loads {
+                let al: Vec<_> = model.area_loads.iter().filter(|l| l.area == aid).cloned().collect();
+                for l in al {
+                    for kind in xform_area_kind(&l.kind, xf) {
+                        model.add_area_load(l.pattern, na, kind);
+                    }
+                }
+            }
+        }
+    }
+    out
+}

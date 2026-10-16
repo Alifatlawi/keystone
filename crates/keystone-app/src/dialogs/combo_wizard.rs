@@ -1,12 +1,13 @@
 //! Combination wizard (Define > Combination wizard…): assigns an action category to
 //! each load case, generates the EN 1990 or ASCE 7 combinations from the code rules in
-//! `keystone_core::combo_gen`, previews them and adds them to the model.
+//! `keystone_loads::combinations`, previews them and adds them to the model.
 
 use crate::state::State;
 use eframe::egui::{self, Context, RichText, Ui};
 use egui_extras::{Column, TableBuilder};
-use keystone_core::combo_gen::{self as cg, Action, ActionCategory, Asce7Options, En1990Options, Generated, ImposedCategory, SnowSite, UlsMethod};
+use keystone_loads::combo_gen::{self as cg, Action, ActionCategory, Asce7Options, En1990Options, Generated, ImposedCategory, SnowSite, UlsMethod};
 use keystone_core::*;
+use keystone_loads::notional;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Code {

@@ -7,6 +7,7 @@
 //! cantilevers of height h/2 (inflection point at mid-height).
 
 use keystone_core::*;
+use keystone_loads::notional;
 use keystone_solver::*;
 
 const E: f64 = 200.0e9;
