@@ -9,6 +9,7 @@
 //! [`spectrum`] and [`time_history`] build on the modes, and [`driver`] runs a
 //! whole model.
 
+pub(crate) mod area_mesh;
 mod combos;
 mod direct_analysis;
 mod driver;
@@ -22,4 +23,4 @@ pub mod spectrum;
 mod time_history;
 
 pub(crate) use prepared::Prepared;
-pub use driver::{analyze, gravity_joint_loads, joint_masses, pattern_joint_forces};
+pub use driver::{analysis_mesh, analyze, gravity_joint_loads, joint_masses, pattern_joint_forces};

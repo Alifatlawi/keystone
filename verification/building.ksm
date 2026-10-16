@@ -12619,7 +12619,7 @@
       ],
       "p_delta": null,
       "mass_source": {
-        "element_self_mass": true,
+        "element_self_mass": false,
         "joint_mass": true,
         "patterns": [
           {

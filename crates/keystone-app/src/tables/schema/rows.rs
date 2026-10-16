@@ -50,6 +50,7 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
                 joints: Vec::new(),
                 section,
                 modifiers: None,
+                mesh: None,
             })
         }
         TableId::MemberSets => Obj::MemberSet(MemberSet {

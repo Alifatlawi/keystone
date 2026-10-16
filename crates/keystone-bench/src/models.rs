@@ -29,6 +29,16 @@ pub enum Kind {
         storeys: usize,
         mesh: usize,
     },
+    /// The same building drawn with one slab area per bay, meshed `mesh` x
+    /// `mesh` at analysis time (`AreaMesh` maximum size = bay / mesh): the
+    /// same analysis model, so the difference to `SlabBuilding` is the cost
+    /// of the automatic meshing.
+    MeshedSlabBuilding {
+        bays_x: usize,
+        bays_y: usize,
+        storeys: usize,
+        mesh: usize,
+    },
 }
 
 /// One named benchmark model.
@@ -62,6 +72,16 @@ impl Spec {
             } => {
                 format!(
                     "concrete slab building {bays_x}x{bays_y} bays, {storeys} storeys, mesh {mesh}x{mesh}"
+                )
+            }
+            Kind::MeshedSlabBuilding {
+                bays_x,
+                bays_y,
+                storeys,
+                mesh,
+            } => {
+                format!(
+                    "concrete slab building {bays_x}x{bays_y} bays, {storeys} storeys, one area per bay meshed {mesh}x{mesh} at analysis time"
                 )
             }
         }
@@ -105,6 +125,18 @@ pub const SPECS: &[Spec] = &[
         large: false,
     },
     Spec {
+        name: "meshed-10k",
+        kind: Kind::MeshedSlabBuilding {
+            bays_x: 4,
+            bays_y: 4,
+            storeys: 12,
+            mesh: 4,
+        },
+        target_equations: 10_000,
+        quick: false,
+        large: false,
+    },
+    Spec {
         name: "frame-100k",
         kind: Kind::SteelFrame {
             bays_x: 16,
@@ -118,6 +150,18 @@ pub const SPECS: &[Spec] = &[
     Spec {
         name: "slab-100k",
         kind: Kind::SlabBuilding {
+            bays_x: 8,
+            bays_y: 8,
+            storeys: 14,
+            mesh: 6,
+        },
+        target_equations: 100_000,
+        quick: false,
+        large: false,
+    },
+    Spec {
+        name: "meshed-100k",
+        kind: Kind::MeshedSlabBuilding {
             bays_x: 8,
             bays_y: 8,
             storeys: 14,
@@ -164,6 +208,12 @@ pub fn nominal_equations(spec: &Spec) -> usize {
             bays_y,
             storeys,
             mesh,
+        }
+        | Kind::MeshedSlabBuilding {
+            bays_x,
+            bays_y,
+            storeys,
+            mesh,
         } => {
             let floor = (bays_x * mesh + 1) * (bays_y * mesh + 1);
             storeys * (3 * floor + 3)
@@ -184,7 +234,13 @@ pub fn generate(spec: &Spec) -> Model {
             bays_y,
             storeys,
             mesh,
-        } => slab_building(spec.name, bays_x, bays_y, storeys, mesh),
+        } => slab_building(spec.name, bays_x, bays_y, storeys, mesh, false),
+        Kind::MeshedSlabBuilding {
+            bays_x,
+            bays_y,
+            storeys,
+            mesh,
+        } => slab_building(spec.name, bays_x, bays_y, storeys, mesh, true),
     }
 }
 
@@ -332,10 +388,15 @@ fn steel_frame(name: &str, nx: usize, ny: usize, storeys: usize) -> Model {
     m
 }
 
-fn slab_building(name: &str, nx: usize, ny: usize, storeys: usize, mesh: usize) -> Model {
+/// `auto`: one slab area per bay, meshed at analysis time; otherwise the
+/// slab is drawn as `mesh` x `mesh` areas per bay.
+fn slab_building(name: &str, nx: usize, ny: usize, storeys: usize, mesh: usize, auto: bool) -> Model {
     let (bay, dz) = (8.0, 3.5);
     let cell = bay / mesh as f64;
     let mut m = Model::new(format!("Benchmark {name}"));
+    if auto {
+        m.options.area_mesh = keystone_core::AreaMesh::new(keystone_core::MeshMethod::MaxSize { size: cell });
+    }
     let conc = m.materials.insert(Material::concrete("C30", 30.0e6));
     let column = m.sections.insert(FrameSection::new(
         "C600",
@@ -373,14 +434,20 @@ fn slab_building(name: &str, nx: usize, ny: usize, storeys: usize, mesh: usize) 
         let dia = m.diaphragms.insert(Diaphragm {
             name: format!("D{k}"),
         });
+        // With analysis-time meshing only the bay corners are joints.
         let mut floor = Vec::with_capacity(px * py);
         for b in 0..py {
             for a in 0..px {
+                if auto && (a % mesh != 0 || b % mesh != 0) {
+                    floor.push(JointId(u32::MAX));
+                    continue;
+                }
                 let id = m.add_joint([a as f64 * cell, b as f64 * cell, z]);
                 m.joints[id].diaphragm = Some(dia);
                 floor.push(id);
             }
         }
+        let step = if auto { mesh } else { 1 };
         for (p, base) in below.iter().enumerate() {
             if let Some(base) = base {
                 m.add_frame(*base, floor[p], column);
@@ -399,11 +466,12 @@ fn slab_building(name: &str, nx: usize, ny: usize, storeys: usize, mesh: usize) 
                 m.add_frame(floor[a], floor[a + mesh * px], beam);
             }
         }
-        for b in 0..py - 1 {
-            for a in 0..px - 1 {
+        for b in (0..py - 1).step_by(step) {
+            for a in (0..px - 1).step_by(step) {
                 let p = b * px + a;
+                let (s, sp) = (step, step * px);
                 let area = m.add_area(
-                    vec![floor[p], floor[p + 1], floor[p + 1 + px], floor[p + px]],
+                    vec![floor[p], floor[p + s], floor[p + s + sp], floor[p + sp]],
                     slab,
                 );
                 m.add_area_load(

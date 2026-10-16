@@ -22,12 +22,14 @@ fn on_edge(points: &[V3], p: V3, tol: f64) -> Option<usize> {
 /// Makes each of `joints` that lies on an edge of one of `areas` (strictly
 /// between its corners) a corner of that area, so the area connects to it.
 ///
-/// Areas have at most four corners. A triangle becomes a quadrilateral with
-/// the joint as its new corner. A quadrilateral is split in two: the joint is
-/// joined to the nearer of the two opposite corners (the shorter diagonal),
-/// giving a triangle and a quadrilateral. Pieces keep the section, modifiers,
-/// loads and groups of the area they came from. Returns the number of
-/// joints added to areas.
+/// An area that is meshed at analysis time (its own mesh or the model
+/// default, see `Model::area_mesh`) and a triangle simply gain the joint as
+/// a new corner (a meshed area may be any polygon). An unmeshed area has at
+/// most four corners, so an unmeshed quadrilateral is split in two: the joint
+/// is joined to the nearer of the two opposite corners (the shorter
+/// diagonal), giving a triangle and a quadrilateral. Pieces keep the
+/// section, modifiers, mesh, loads and groups of the area they came from.
+/// Returns the number of joints added to areas.
 pub fn add_points_to_area_edges(model: &mut Model, areas: &BTreeSet<AreaId>, joints: &BTreeSet<JointId>) -> usize {
     let tol = model.merge_tolerance();
     let mut work: Vec<AreaId> = areas.iter().copied().filter(|a| model.areas.contains(*a)).collect();
@@ -47,7 +49,7 @@ pub fn add_points_to_area_edges(model: &mut Model, areas: &BTreeSet<AreaId>, joi
         added += 1;
         let area = model.areas[id].clone();
         let n = area.joints.len();
-        if n < 4 {
+        if n < 4 || !model.area_mesh(id).method.is_none() {
             model.areas[id].joints.insert(edge + 1, j);
             continue; // look at the same area again
         }
@@ -60,6 +62,7 @@ pub fn add_points_to_area_edges(model: &mut Model, areas: &BTreeSet<AreaId>, joi
         model.areas[id].joints = first;
         let piece = model.add_area(second, area.section);
         model.areas[piece].modifiers = area.modifiers;
+        model.areas[piece].mesh = area.mesh;
         let loads: Vec<_> = model.area_loads.iter().filter(|l| l.area == id).cloned().collect();
         for l in loads {
             model.add_area_load(l.pattern, piece, l.kind);

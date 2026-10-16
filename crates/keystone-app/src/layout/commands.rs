@@ -132,6 +132,7 @@ pub enum Cmd {
     SupportFree,
     AssignSection,
     AssignShellSection,
+    AreaMesh,
     AutoSelectList,
     PropertyModifiers,
     InsertionPoint,
@@ -159,6 +160,7 @@ pub enum Cmd {
     LocalAxes,
     ShowLoadAreas,
     TributaryMap,
+    ShowMesh,
     // Design
     SteelPreferences,
     SteelCombos,
@@ -654,6 +656,7 @@ pub static COMMANDS: &[Command] = &[
             a.state.apply(Ok(change));
         }
     }),
+    c(AreaMesh, "Area mesh…", "How the selected areas (or all areas by default) are divided into shell elements at analysis time").run(|a, _| a.dialogs.area_mesh.open(&a.state)),
     c(AutoSelectList, "Auto-select list…", "Give the selected frames an auto-select section list for steel optimisation").when(has_frames_selected).run(|a, _| a.section_lists.open_assign(&a.state)),
     planned(PropertyModifiers, "Property modifiers…"),
     planned(InsertionPoint, "Insertion point…"),
@@ -705,6 +708,12 @@ pub static COMMANDS: &[Command] = &[
         a.state.display.tributary_map = !a.state.display.tributary_map;
         if a.state.display.tributary_map {
             a.state.display.show_load_areas = true;
+        }
+    }),
+    c(ShowMesh, "Analysis mesh", "Draw the analysis mesh of meshed areas, coloured by element quality").check(|a| a.state.display.show_mesh).run(|a, _| {
+        a.state.display.show_mesh = !a.state.display.show_mesh;
+        if a.state.display.show_mesh {
+            a.state.result_view = ResultView::None;
         }
     }),
     // ---- Design ----

@@ -237,11 +237,12 @@ impl ViewRenderer {
         })
     }
 
-    fn ensure_scene(&mut self, model: &Model, model_rev: u64, origin: DVec3, style: &mesh_builder::SceneStyle) {
-        if self.scene.as_ref().is_some_and(|s| s.model_rev == model_rev && s.origin == origin && s.style_key == style.key()) {
+    fn ensure_scene(&mut self, model: &Model, model_rev: u64, origin: DVec3, style: &mesh_builder::SceneStyle, mesh: Option<(&keystone_solver::AnalysisMesh, u64)>) {
+        let mesh_key = mesh.map_or(0, |m| m.1);
+        if self.scene.as_ref().is_some_and(|s| s.model_rev == model_rev && s.origin == origin && s.style_key == style.key() && s.mesh_key == mesh_key) {
             return;
         }
-        let scene = GpuScene::build(&self.device, &self.pipelines.scene_layout, &self.ramp, &self.sampler, model, model_rev, origin, style);
+        let scene = GpuScene::build(&self.device, &self.pipelines.scene_layout, &self.ramp, &self.sampler, model, model_rev, origin, style, mesh);
         self.stats.scene_builds += 1;
         self.stats.last_build_ms = scene.build_ms;
         self.stats.last_upload_ms = scene.upload_ms;
@@ -255,7 +256,7 @@ impl ViewRenderer {
         if !(width >= 1.0 && height >= 1.0) {
             return None;
         }
-        self.ensure_scene(p.model, p.model_rev, p.camera.origin, p.style);
+        self.ensure_scene(p.model, p.model_rev, p.camera.origin, p.style, p.mesh);
         // Buffer writes land before the next submit: windows already encoded this
         // frame must be submitted before another window's results overwrite theirs.
         let new_results = matches!((&p.results, &self.scene), (Some(r), Some(s)) if s.results_key() != Some(r.key));

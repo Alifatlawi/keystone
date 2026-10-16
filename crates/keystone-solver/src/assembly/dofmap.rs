@@ -47,7 +47,7 @@ impl<'a> Prepared<'a> {
     /// equations (RCM) and builds the skyline profile.
     pub(crate) fn number_equations(&mut self) {
         let model = self.model;
-        let nj = self.joint_ids.len();
+        let nj = self.node_count();
 
         // Which DOFs carry stiffness? DOFs with none are dropped (e.g. rotations
         // at joints where every member is pinned).
@@ -94,8 +94,8 @@ impl<'a> Prepared<'a> {
         // with local axes, a local DOF with a component along an inactive
         // global DOF has none.
         let mut dof_active = vec![active; nj];
-        for (j, &jid) in self.joint_ids.iter().enumerate() {
-            let joint = &model.joints[jid];
+        for j in 0..nj {
+            let (restraint, spring) = (self.restraint(j), self.spring(j));
             if let Some(r) = &rot[j] {
                 let block = &blocks[&j];
                 let mut leaning = Vec::new();
@@ -104,23 +104,23 @@ impl<'a> Prepared<'a> {
                     let scale = if d < 3 { tscale } else { rscale };
                     let local: f64 =
                         (0..3).flat_map(|a| (0..3).map(move |b| (a, b))).map(|(a, b)| r[(l, a)] * block[base + a][base + b] * r[(l, b)]).sum();
-                    has_stiffness[j][d] = local > 1.0e-10 * scale || joint.spring[d] > 0.0;
+                    has_stiffness[j][d] = local > 1.0e-10 * scale || spring[d] > 0.0;
                     let on_inactive = (0..3).any(|g| !active[base + g] && r[(l, g)].abs() > 1.0e-9);
                     let on_active = (0..3).any(|g| active[base + g] && r[(l, g)].abs() > 1.0e-9);
                     dof_active[j][d] = !on_inactive;
-                    if on_inactive && on_active && !joint.restraint[d] {
+                    if on_inactive && on_active && !restraint[d] {
                         leaning.push(LOCAL_DOF_LABELS[d]);
                     }
                 }
                 for d in 0..6 {
                     let (base, g) = (d - d % 3, d % 3);
                     reaction_dof[j][d] = active[d]
-                        && (0..3).any(|l| (joint.restraint[base + l] || joint.spring[base + l] > 0.0) && r[(l, g)].abs() > 1.0e-12);
+                        && (0..3).any(|l| (restraint[base + l] || spring[base + l] > 0.0) && r[(l, g)].abs() > 1.0e-12);
                 }
                 if !leaning.is_empty() {
                     self.warnings.push(format!(
                         "joint '{}': local {} lean out of the active degrees of freedom and are held fixed",
-                        joint.name,
+                        self.node_name(j),
                         leaning.join(", ")
                     ));
                 }
@@ -128,8 +128,8 @@ impl<'a> Prepared<'a> {
             }
             for d in 0..6 {
                 let scale = if d < 3 { tscale } else { rscale };
-                has_stiffness[j][d] = diag[j][d] > 1.0e-10 * scale || joint.spring[d] > 0.0;
-                reaction_dof[j][d] = active[d] && (joint.restraint[d] || joint.spring[d] > 0.0);
+                has_stiffness[j][d] = diag[j][d] > 1.0e-10 * scale || spring[d] > 0.0;
+                reaction_dof[j][d] = active[d] && (restraint[d] || spring[d] > 0.0);
             }
         }
 
@@ -137,12 +137,12 @@ impl<'a> Prepared<'a> {
         // centre of mass (so the transformed mass matrix stays diagonal).
         let mut slaved = vec![[false; 6]; nj];
         let mut members: BTreeMap<DiaphragmId, Vec<usize>> = BTreeMap::new();
-        for (j, &jid) in self.joint_ids.iter().enumerate() {
-            if let Some(d) = model.joints[jid].diaphragm {
+        for j in 0..nj {
+            if let Some(d) = self.diaphragm(j) {
                 if rot[j].is_some() {
                     self.warnings.push(format!(
                         "joint '{}' has local axes and is left out of diaphragm '{}'",
-                        model.joints[jid].name,
+                        self.node_name(j),
                         model.diaphragms.name_of(d)
                     ));
                     continue;
@@ -174,10 +174,10 @@ impl<'a> Prepared<'a> {
                     for &j in joints {
                         master_of[j] = Some(index);
                         for d in [0, 1, 5] {
-                            if model.joints[self.joint_ids[j]].restraint[d] {
+                            if self.restraint(j)[d] {
                                 self.warnings.push(format!(
                                     "joint '{}' is restrained in {} and also in diaphragm '{}'; the restraint governs",
-                                    model.joints[self.joint_ids[j]].name,
+                                    self.node_name(j),
                                     DOF_LABELS[d],
                                     self.masters[index].name
                                 ));
@@ -191,9 +191,15 @@ impl<'a> Prepared<'a> {
         }
 
         // Node ordering (RCM) over joints that have independent equations.
-        let free = |j: usize, d: usize| {
-            dof_active[j][d] && !slaved[j][d] && !model.joints[self.joint_ids[j]].restraint[d] && has_stiffness[j][d]
-        };
+        // Generated joints tied to an edge of an unmeshed area have no equations
+        // of their own (see below).
+        let mut tied = vec![false; nj];
+        for c in &self.edge_constraints {
+            tied[c.node] = true;
+        }
+        let restraints: Vec<[bool; 6]> = (0..nj).map(|j| self.restraint(j)).collect();
+        let free = |j: usize, d: usize| dof_active[j][d] && !slaved[j][d] && !tied[j] && !restraints[j][d] && has_stiffness[j][d];
+
         let has_eq: Vec<bool> = (0..nj).map(|j| (0..6).any(|d| free(j, d))).collect();
         let mut adjacency = vec![Vec::new(); nj];
         let connect = |adjacency: &mut Vec<Vec<usize>>, joints: &[usize]| {
@@ -263,6 +269,39 @@ impl<'a> Prepared<'a> {
             }
             if slaved[j][5] {
                 dof[j][5] = DofMap::single(rz);
+            }
+        }
+        // Edge constraints: u(node) = (1 − t)·u(a) + t·u(b), DOF by DOF.
+        for c in &self.edge_constraints {
+            for d in 0..6 {
+                if slaved[c.node][d] {
+                    continue;
+                }
+                let mut terms: Vec<(usize, f64)> = Vec::new();
+                for (m, w) in [(c.a, 1.0 - c.t), (c.b, c.t)] {
+                    for (p, coef) in dof[m][d].terms() {
+                        match terms.iter_mut().find(|x| x.0 == p) {
+                            Some(x) => x.1 += w * coef,
+                            None => terms.push((p, w * coef)),
+                        }
+                    }
+                }
+                terms.retain(|x| x.1 != 0.0);
+                if terms.len() > 3 {
+                    self.warnings.push(format!(
+                        "joint '{}' {} could not be tied to its edge (too many constraints meet there)",
+                        self.node_name(c.node),
+                        DOF_LABELS[d]
+                    ));
+                    continue;
+                }
+                let mut map = DofMap::default();
+                for (k, (p, coef)) in terms.into_iter().enumerate() {
+                    map.eq[k] = p;
+                    map.c[k] = coef;
+                    map.n = k as u8 + 1;
+                }
+                dof[c.node][d] = map;
             }
         }
         let neq = owners.len();

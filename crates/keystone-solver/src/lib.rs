@@ -8,6 +8,6 @@ mod error;
 pub mod linalg;
 pub mod results;
 
-pub use analysis::{analyze, gravity_joint_loads, joint_masses, pattern_joint_forces};
+pub use analysis::{analysis_mesh, analyze, gravity_joint_loads, joint_masses, pattern_joint_forces};
 pub use error::AnalysisError;
 pub use results::*;

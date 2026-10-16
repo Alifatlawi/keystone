@@ -71,6 +71,14 @@ fn add_point_to_area_edge_splits_quads_and_grows_triangles() {
     let q = m.add_joint([0.0, 1.5, 0.0]);
     assert_eq!(add_points_to_area_edges(&mut m, &BTreeSet::from([quad]), &BTreeSet::from([q])), 1);
     assert_eq!(m.areas[quad].joints, vec![j[0], p, j[3], q]);
+    // A meshed quadrilateral becomes a pentagon instead of being split.
+    let other = m.areas.ids().find(|&a| a != quad).unwrap();
+    m.areas[other].mesh = Some(crate::model::AreaMesh::new(crate::model::MeshMethod::MaxSize { size: 0.5 }));
+    let r = m.add_joint([4.0, 1.0, 0.0]);
+    assert_eq!(add_points_to_area_edges(&mut m, &BTreeSet::from([other]), &BTreeSet::from([r])), 1);
+    assert_eq!(m.areas.len(), 2);
+    assert_eq!(m.areas[other].joints.len(), 5);
+    assert!(m.validate().iter().all(|i| i.severity != crate::model::Severity::Error), "{:?}", m.validate());
 }
 
 #[test]

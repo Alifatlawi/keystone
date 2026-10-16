@@ -1,6 +1,7 @@
 //! Analysis options: P-Delta, direct analysis method, mass source, active DOFs.
 
 use crate::loads::*;
+use crate::model::AreaMesh;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -120,6 +121,11 @@ pub struct AnalysisOptions {
     /// is `Auto`, so files saved with the default stay unchanged.
     #[serde(default, skip_serializing_if = "EquationSolver::is_auto")]
     pub equation_solver: EquationSolver,
+    /// Analysis-time meshing of areas that have no setting of their own
+    /// ([`crate::Area::mesh`]). Not written to files while it is "none", so
+    /// files and results of models without meshing stay unchanged.
+    #[serde(default, skip_serializing_if = "AreaMesh::is_none")]
+    pub area_mesh: AreaMesh,
 }
 
 /// Which direct solver factorises the stiffness matrix (roadmap P2).
@@ -173,6 +179,7 @@ impl Default for AnalysisOptions {
             output_stations: 11,
             auto_mesh_frames: true,
             equation_solver: EquationSolver::Auto,
+            area_mesh: AreaMesh::NONE,
         }
     }
 }

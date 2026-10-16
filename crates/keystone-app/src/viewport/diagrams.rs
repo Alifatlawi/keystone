@@ -161,7 +161,17 @@ pub(crate) fn deformation_scale(state: &State, a: &StaticResult, b: &StaticResul
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_deformed(painter: &egui::Painter, state: &State, frames: &[FrameGeom], areas: &[AreaGeom], r: &StaticResult, scale: f64, cam: &crate::viewport::camera::Camera, rect: Rect, stroke: Stroke) {
+    // Meshed areas: the deformed analysis mesh.
+    let mesh = state.results.as_ref().map(|res| &res.mesh).filter(|m| !m.is_empty());
+    if let Some(m) = mesh {
+        let shown: std::collections::HashSet<AreaId> = areas.iter().map(|a| a.id).collect();
+        let project = |p: [f64; 3]| cam.project_checked(rect, p);
+        super::mesh::draw_deformed(painter, m, r, scale, &|id| shown.contains(&id), &project, stroke);
+    }
     for a in areas {
+        if mesh.is_some_and(|m| m.areas.contains_key(&a.id)) {
+            continue;
+        }
         let mut pts: Vec<Pos2> = state.model.areas[a.id]
             .joints
             .iter()

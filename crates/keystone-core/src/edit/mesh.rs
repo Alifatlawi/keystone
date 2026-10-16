@@ -59,6 +59,7 @@ pub fn divide_area_with(model: &mut Model, id: AreaId, nx: usize, ny: usize, spl
             let joints = vec![grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]];
             let a = model.add_area(joints, area.section);
             model.areas[a].modifiers = area.modifiers;
+            model.areas[a].mesh = area.mesh;
             for l in &loads {
                 model.add_area_load(l.pattern, a, l.kind.clone());
             }

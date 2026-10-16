@@ -1,11 +1,14 @@
-//! Area objects (3- or 4-joint shells, membranes and plates).
+//! Area objects (shells, membranes and plates).
 
 use crate::ids::*;
 use crate::properties::shell::ShellModifiers;
+use crate::model::AreaMesh;
 use serde::{Deserialize, Serialize};
 
-/// A 3- or 4-joint area element. Joints are listed around the perimeter; the
-/// local 3 axis follows the right-hand rule (counter-clockwise seen from +3).
+/// An area object. Joints are listed around the perimeter; the local 3 axis
+/// follows the right-hand rule (counter-clockwise seen from +3). Without
+/// meshing an area is one shell element and has 3 or 4 joints; a meshed area
+/// may be any simple polygon (convex or not).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Area {
     pub name: String,
@@ -15,6 +18,10 @@ pub struct Area {
     /// top of the shell section's membrane and bending modifiers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modifiers: Option<ShellModifiers>,
+    /// Analysis-time meshing of this area; `None` uses the model default
+    /// ([`crate::AnalysisOptions::area_mesh`]). Not written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<AreaMesh>,
 }
 
 impl Named for Area {
