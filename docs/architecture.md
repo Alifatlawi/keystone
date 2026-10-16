@@ -110,7 +110,10 @@ src/
   groups/       mod.rs, member_set.rs, group.rs (Group, ObjectSet, ObjectRef; membership kept
                 through deletes, merges, splits), rules.rs (SelectionRule, Condition, RuleContext;
                 and/or/not evaluation, label wildcards) + rules/tests.rs
-  edit/         mod.rs, move_objects.rs, replicate.rs, divide.rs, merge.rs, extrude.rs,
+  edit/         mod.rs, move_objects.rs, replicate.rs (ReplicateOptions::copy_groups: copies join
+                the groups of their originals), similar.rs (corresponding_objects /
+                with_corresponding: the objects of the same kind at the same plan position and
+                relative height on the storeys of a FloorScope), divide.rs, merge.rs, extrude.rs,
                 join.rs, delete.rs, mesh.rs, connect.rs (disconnect / connect joints),
                 area_edge.rs (add point to area edge), align.rs, trim.rs (trim / extend to a target),
                 labels.rs (change labels by pattern), quick_draw.rs (grid segments and cells,
@@ -412,7 +415,9 @@ src/
   supports.rs   support types (add / edit / delete / assign, assign_support_preset,
                 remove_supports, support_types_from_joints) and release types (same,
                 ReleaseCommand with stability warnings)
-  groups.rs     group commands (create_group, rename_group, set_group_color, delete_groups,
+  groups.rs     group commands, each one undo step that keeps the analysis results
+                (history::analysis_unchanged ignores storeys, section cuts, groups and saved
+                selections) (create_group, rename_group, set_group_color, delete_groups,
                 add_to_group, remove_from_group, add/remove_selection…), saved selections
                 (save_selection_rule, delete_selection_rules), evaluate_rule (design conditions
                 from the valid runs), select_objects / select_group / select_by_rule with
@@ -481,12 +486,19 @@ src/
   input.rs        SceneInput and its parts: ColorMode, RenderSelection, VisibilityMask,
                   ClipPlanes, CameraMatrices, ViewColors, GridLine, Ray
   scene.rs        GPU scene (SceneResults, selection flags and keys)
-  mesh_builder.rs CPU-side frame/shell geometry (no GPU calls); area_triangles (polygon areas
+  mesh_builder.rs CPU-side frame/shell geometry (no GPU calls); colours by section, material,
+                  object type or group (ColorMode::Group: first group of the list, member sets
+                  included, UNGROUPED grey; group_override for a chosen subset); ColorOverride
+                  holds per-frame and per-area colours (design ratios: frames only); area_triangles (polygon areas
                   and areas less their openings, drawn as triangle instances)
   pipeline.rs, targets.rs   wgpu pipelines, offscreen MSAA colour + reverse-Z depth targets
-  picking.rs      CPU ray and box picking (BVH over frames and areas; polygon areas and areas
+  picking.rs      CPU ray, box, lasso and polygon picking (region_select / region_hit: window =
+                  every point inside and, for a non-convex outline, no edge leaving it;
+                  crossing = also touching or holding the region) (BVH over frames and areas; polygon areas and areas
                   with openings by their triangles, so an opening is empty)
-  screen.rs       toolkit-free screen point and rectangle for box selection
+  screen.rs       toolkit-free screen point, rectangle and Region (box or outline: even-odd
+                  containment, segment touching and outline crossing; clockwise on screen =
+                  window, counter-clockwise = crossing)
   colormap.rs     result colour maps
 ```
 Depends on `wgpu` (the exact version eframe uses), `glam`, `bytemuck` and keystone-core/solver only; no egui. With `SceneInput::mesh` (the analysis mesh and a key) the scene draws meshed areas as one instance per mesh element; generated joints follow the model joints in the deflection buffer, and `SceneResults::mesh_contour` gives contour values per element corner, so deformed shapes and contours follow the mesh. A front end describes each view with a plain `SceneInput` (model, results, selection, visibility mask, clip planes, camera matrices, colours) and gets a texture back. The desktop registers it with egui and draws labels, joints, loads and diagrams as painter overlays (`keystone-app/src/render_glue.rs` builds the `SceneInput`); the iPad can draw it into a `CAMetalLayer`.
@@ -506,6 +518,13 @@ src/
                 names, load directions per member or joint/area axes, on-screen table headers
                 (copies and CSV keep the built headers), force names inside sentences
   building.rs   PostCache: section cut and storey results and the Σ loads check per model/results revision
+  selection.rs  the floor scope applied to selecting and assigning (State::on_other_floors,
+                select_region_objects, click_select, assign_targets: the selection plus its
+                counterparts, cached; every Assign window and the section/support commands use
+                it), the group brush (set_group_brush, brush: one undo step per click or
+                region), colour by group (group_colours, cached per revision and shown groups),
+                find by label (find_objects, find_and_show, marker_point), select in plane
+                through three points (plane_rule, select_in_plane), PolygonDraft
   state.rs      State = Session + UI state (tool, camera, view, display, status, aids, design windows);
                 ViewPlane: 3D, global plans/elevations by index, and SystemLine (a plan or a vertical
                 plane through any line of a further grid system: plane(), contains(), camera_angles())
@@ -517,7 +536,10 @@ src/
                 results.rs, load_areas.rs (floor load areas, tributary map, cell picking),
                 line_select.rs (Select › Intersecting line), quick_draw.rs (Draw › Quick draw:
                 grid segment or cell under the pointer, preview, apply),
-                line_select.rs (Select › Intersecting line), section_cuts.rs (cuts on the view
+                line_select.rs (Select › Intersecting line), region_select.rs (box, lasso
+                (Select › Lasso or Alt+drag) and polygon (Select › Polygon) selection through
+                keystone_render::screen::Region, the group brush on clicks and regions, the
+                find marker arrows, the colour-by-group legend), section_cuts.rs (cuts on the view
                 with their forces; Draw › Section cut),
                 mesh.rs (Display › Analysis mesh by quality, contours and deformed shape on the mesh),
                 openings.rs (openings hatched, hover and box selection; fill triangles of polygon
@@ -565,12 +587,14 @@ src/
                 elevation preview shared by New model and Storeys), section_cuts.rs (Define ›
                 Section cuts…),
                 storey_plot.rs (Display › Building › Storey response plot…),
-                groups.rs (Define › Groups…; select / show / hide helpers), select_by.rs (Select ›
+                groups.rs (Define › Groups…; select / show / hide helpers; Assign by clicking),
+                find.rs (Select › Find by label…, Ctrl+F), select_by.rs (Select ›
                 By group, property, label, box, plane), selection_rules.rs (Select › Rule-based
                 selection…)
   tables/       mod.rs, editor.rs, editor_ui.rs, parse.rs, paste.rs, results.rs, results_window.rs,
-                schema/ (mod.rs, table_id.rs (incl. Storeys and Section cuts, edited keeping the
-                results, and the read-only Seismic and wind loads), columns.rs, rows.rs, cells.rs,
+                schema/ (mod.rs, table_id.rs (incl. Storeys, Section cuts and Groups (name, colour
+                #RRGGBB or R, G, B, member lists), edited keeping the results, and the read-only
+                Seismic and wind loads), columns.rs, rows.rs, cells.rs,
                 objects.rs, edit.rs)
   drawing/      mod.rs, snaps.rs, work_plane.rs, guides.rs, expr.rs, ui.rs, geometry.rs,
                 points.rs, paint.rs
@@ -694,4 +718,6 @@ code (T-I), not by this preference.
 - **Design codes are selectable by edition** (decision 0004): editions side by side behind the registry, the edition stored with the model and stamped on check sheets, NDPs as versioned data per edition and annex (2026-10-16, E1/E2).
 - **AISC 360-22 beside 360-16 in one parameterised implementation** (E3, 2026-10-16): the two editions differ in a handful of member clauses, so copying the code would double the AISC module for a few branches; the 360-16 tests and baseline outputs prove the older edition unchanged.
 - **Dialogs edit a copy; nothing unapplied is dropped silently** (T-K, 2026-10-17): OK / Cancel / Apply in RFEM's order, one undo step per apply, a prompt on close or list switch with unapplied edits; terminology from one SAP ↔ EN table chosen by the project's axis naming, on screen only.
+- **No separate layers** (2026-10-17): RFEM 6's CAD layers (current layer for new objects, visible / locked, own colour; an add-on there) overlap Keystone's groups (named sets with a colour), visibilities (show only / hide by group, rule or selection, saved views) and colour by group. A second membership concept would make engineers keep two parallel classifications. What layers add beyond that, locking objects against edits and "new objects go to the current group", are open items for groups, not a new object type. DXF background layers for tracing stay a separate (drawing aid) item.
+- **Similar floors act on selecting and assigning** (2026-10-17): ETABS's "one / similar / all stories" choice applies to drawing, selecting and assigning; Keystone applies it in every window (ETABS: plan views only), because drawing already did and the counterparts are shown selected in 3D. Correspondence: same kind, same plan position, same relative height in the storey (the storey stretch of drawing on similar floors). Selections bring the counterparts along (visible, so assignments follow the selection); assign commands also take the counterparts of a selection made with "this floor only" before the scope was changed; the properties panel edits only the selection.
 - **Sparse direct solver from `faer`** (pinned version, pure Rust), with Keystone's own pivot checks; the skyline stays as the reference and for small systems (decision 0007, 2026-10-16).
