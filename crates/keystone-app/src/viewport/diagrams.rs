@@ -76,7 +76,7 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
     for l in m.frame_loads.iter().filter(|l| l.pattern == pattern) {
         let Some(fg) = visible.get(&l.frame) else { continue };
         let frame = &m.frames[l.frame];
-        let Some(rot) = local_axes(fg.a, fg.b, frame.angle) else { continue };
+        let Some(rot) = local_axes(fg.a, fg.b, frame.local_angle(fg.a, fg.b)) else { continue };
         let dir_of = |d: LoadDirection| global_direction(d, Some(&rot));
         match l.kind {
             FrameLoadKind::Distributed { direction, start, end, value_start, value_end } => {
@@ -245,7 +245,7 @@ pub(crate) fn draw_diagrams(painter: &egui::Painter, state: &State, frames: &[Fr
         for f in frames {
             let Some(fr) = r.frames.get(&f.id) else { continue };
             let frame = &state.model.frames[f.id];
-            let Some(rot) = local_axes(f.a, f.b, frame.angle) else { continue };
+            let Some(rot) = local_axes(f.a, f.b, frame.local_angle(f.a, f.b)) else { continue };
             let (axis, sign) = diagram_axis(&rot, comp);
             let len = keystone_core::distance(f.a, f.b);
             let base: Vec<Pos2> = fr.stations.iter().map(|&x| cam.project(rect, lerp(f.a, f.b, x / len))).collect();

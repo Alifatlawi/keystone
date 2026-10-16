@@ -688,7 +688,15 @@ pub fn build_scene_meshed(model: &Model, origin: DVec3, style: &SceneStyle, mesh
         }
         let (Some(pi), Some(pj)) = (pos(f.joint_i), pos(f.joint_j)) else { continue };
         let color = style.frame_color(model, id, f.section);
-        if let Some(inst) = FrameInstance::new(id, pi, pj, f.angle, origin, color) {
+        // The section at its true position (insertion point, joint offsets)
+        // and orientation (advanced local axes).
+        let (pi, pj, angle) = if f.insertion.is_eccentric() || f.axes_reference.is_some() {
+            let (a, b, angle) = model.frame_drawn_line(id);
+            (DVec3::from_array(a), DVec3::from_array(b), angle)
+        } else {
+            (pi, pj, f.angle)
+        };
+        if let Some(inst) = FrameInstance::new(id, pi, pj, angle, origin, color) {
             by_section.entry(f.section).or_default().push(inst);
         }
     }

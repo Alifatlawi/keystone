@@ -214,6 +214,21 @@ impl Model {
         axes::frame_eccentricity(pi, pj, f.angle, f.axes_reference.as_ref(), &f.insertion, c)
     }
 
+    /// The line frame `id`'s section is drawn along (its centroid line: the
+    /// joints moved by the insertion point and joint offsets, whether or not
+    /// the analysis transforms the stiffness) and its rotation about local 1.
+    pub fn frame_drawn_line(&self, id: FrameId) -> ([f64; 3], [f64; 3], f64) {
+        let (pi, pj) = self.frame_endpoints(id);
+        match self.frame_eccentricity(id) {
+            None => (pi, pj, self.frames[id].local_angle(pi, pj)),
+            Some(e) => {
+                let a = std::array::from_fn(|k| pi[k] + e.offset_i[k]);
+                let b = std::array::from_fn(|k| pj[k] + e.offset_j[k]);
+                (a, b, self.frames[id].local_angle(a, b))
+            }
+        }
+    }
+
     /// Geometric tolerance for merging joints, scaled to the model size.
     pub fn merge_tolerance(&self) -> f64 {
         let (lo, hi) = self.bounds();

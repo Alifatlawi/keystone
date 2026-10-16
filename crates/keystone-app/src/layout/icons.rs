@@ -54,6 +54,7 @@ pub enum Icon {
     DrawFrame,
     DrawArea,
     DrawLoadArea,
+    QuickDraw,
     SelectAll,
     PreviousSelection,
     ClearSelection,
@@ -92,7 +93,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, in toolbar order.
-    pub const ALL: [Icon; 74] = [
+    pub const ALL: [Icon; 75] = [
         Icon::New,
         Icon::Open,
         Icon::Save,
@@ -133,6 +134,7 @@ impl Icon {
         Icon::DrawFrame,
         Icon::DrawArea,
         Icon::DrawLoadArea,
+        Icon::QuickDraw,
         Icon::SelectAll,
         Icon::PreviousSelection,
         Icon::ClearSelection,
@@ -212,6 +214,7 @@ impl Icon {
             Icon::DrawFrame => "Draw frame",
             Icon::DrawArea => "Draw area",
             Icon::DrawLoadArea => "Draw floor load area",
+            Icon::QuickDraw => "Quick draw on the grid",
             Icon::SelectAll => "Select all",
             Icon::PreviousSelection => "Previous selection",
             Icon::ClearSelection => "Clear selection",
@@ -751,6 +754,19 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, style: &IconStyle) 
             pen.line_w(&[(14.5, 17.5), (10.25, 13.25)], muted, 0.9);
             pen.arrow((8.5, 1.5), (8.5, 7.5), accent);
             pen.plus((16.5, 4.0), 2.6, accent);
+        }
+        Icon::QuickDraw => {
+            // Grid lines, one bay filled by a click: its beam and X braces.
+            for x in [3.0, 10.0, 17.0] {
+                pen.line_w(&[(x, 1.5), (x, 18.5)], muted, 0.9);
+            }
+            for y in [3.0, 10.0, 17.0] {
+                pen.line_w(&[(1.5, y), (18.5, y)], muted, 0.9);
+            }
+            pen.line(&[(3.0, 10.0), (10.0, 10.0)], fg);
+            pen.line(&[(3.0, 10.0), (10.0, 17.0)], accent);
+            pen.line(&[(10.0, 10.0), (3.0, 17.0)], accent);
+            pen.dot((14.5, 6.5), 1.6, accent);
         }
         Icon::SelectAll | Icon::PreviousSelection | Icon::ClearSelection => {
             pen.dashed_rect((2.0, 2.0), (18.0, 18.0), fg);

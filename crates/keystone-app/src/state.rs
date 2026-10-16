@@ -65,6 +65,53 @@ pub enum Tool {
     DrawArea,
     /// Floor load areas: pick cells bounded by frames, or corner joints.
     DrawLoadArea,
+    /// Quick draw on the grid of a plan or elevation (see [`QuickTool`]).
+    QuickDraw,
+}
+
+/// What a click on the grid draws with [`Tool::QuickDraw`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuickKind {
+    /// A frame on the grid line segment under the pointer.
+    #[default]
+    Frames,
+    /// Braces in the grid cell under the pointer.
+    Braces,
+    /// Secondary beams in the grid cell under the pointer.
+    Beams,
+    /// An area in the grid cell under the pointer.
+    Areas,
+}
+
+impl QuickKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Frames => "frames",
+            Self::Braces => "braces",
+            Self::Beams => "secondary beams",
+            Self::Areas => "areas",
+        }
+    }
+}
+
+/// The quick draw tool and its options.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuickTool {
+    pub kind: QuickKind,
+    pub brace: keystone_core::edit::quick_draw::BraceKind,
+    /// Number of secondary beams per cell.
+    pub beams: usize,
+    /// Secondary beams parallel to the first in-plane axis (X in plan and
+    /// in XZ elevations, Y in YZ elevations), else to the second.
+    pub along_u: bool,
+    /// Braces and secondary beams get pinned ends (moment releases).
+    pub pinned: bool,
+}
+
+impl Default for QuickTool {
+    fn default() -> Self {
+        Self { kind: QuickKind::Frames, brace: Default::default(), beams: 2, along_u: true, pinned: true }
+    }
 }
 
 /// The floor load area tool: how areas are picked and what new ones get.
@@ -281,6 +328,8 @@ pub struct State {
     pub design_ui: crate::design::DesignUi,
     /// The floor load area tool and the defaults of new load areas.
     pub floor: FloorTool,
+    /// The quick draw tool's options.
+    pub quick: QuickTool,
     /// Select › Intersecting line: the next drag in a model window draws a
     /// line and selects the frames and areas it crosses.
     pub select_line: bool,
@@ -339,6 +388,7 @@ impl State {
             aids: Default::default(),
             design_ui: Default::default(),
             floor: FloorTool::default(),
+            quick: QuickTool::default(),
             select_line: false,
         }
     }

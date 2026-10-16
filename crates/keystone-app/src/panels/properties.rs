@@ -444,6 +444,15 @@ fn joint_group(
                 changes.push(Change::JointDiaphragm(d));
             }
             ui.end_row();
+            text_row(
+                ui,
+                "Local axes",
+                joints.iter().map(|j| match j.rotation().and(j.local_axes) {
+                    None => "global".to_string(),
+                    Some(a) => format!("A {}°, B {}°, C {}°", fmt_angle(a[0]), fmt_angle(a[1]), fmt_angle(a[2])),
+                }),
+                "Supports and springs act along the joint's local axes (Assign › Joint local axes…)",
+            );
         });
         ui.add_space(4.0);
         egui::Grid::new("props_joint_dofs").num_columns(4).spacing([8.0, 3.0]).show(ui, |ui| {
@@ -625,6 +634,24 @@ fn frame_group(
                 changes.push(Change::FrameRigid(v));
             }
             ui.end_row();
+            text_row(ui, "Insertion point", frames.iter().map(|f| insertion_text(&f.1.insertion)), "Assign › Insertion point…");
+            text_row(
+                ui,
+                "Modifiers",
+                frames.iter().map(|f| modifier_text(&PropertyModifiers::LABELS, f.1.modifiers.map(|m| m.to_array()).as_ref().map(|a| &a[..]))),
+                "Assigned property modifiers (Assign › Property modifiers…), on top of the section's",
+            );
+            if frames.iter().any(|f| f.1.axes_reference.is_some()) {
+                text_row(
+                    ui,
+                    "Local axes",
+                    frames.iter().map(|f| match f.1.axes_reference {
+                        None => "angle".to_string(),
+                        Some(r) => format!("{} plane by reference", if r.plane == AxesPlane::Plane12 { "1-2" } else { "1-3" }),
+                    }),
+                    "Assign › Frame local axes…",
+                );
+            }
             read_only(ui, "Length", s.length, Quantity::Length, units);
             ui.label("Joint I");
             ui.label(joint_name(model, s.joint_i));
@@ -655,6 +682,46 @@ fn frame_group(
             frame_results(ui, model, sel, res, src, units);
         }
     });
+}
+
+/// A read-only text row showing the value shared by every selected object,
+/// or "varies".
+fn text_row(ui: &mut Ui, label: &str, mut values: impl Iterator<Item = String>, hint: &str) {
+    ui.label(label);
+    let first = values.next().unwrap_or_default();
+    if values.all(|v| v == first) {
+        ui.label(first).on_hover_text(hint);
+    } else {
+        ui.label(varies_text()).on_hover_text(hint);
+    }
+    ui.end_row();
+}
+
+fn fmt_angle(v: f64) -> String {
+    keystone_io::tables::results::fmt_num(v)
+}
+
+fn insertion_text(ins: &InsertionPoint) -> String {
+    let mut s = format!("{} {}", ins.cardinal.number(), ins.cardinal.label().to_lowercase());
+    if ins.offset_i != [0.0; 3] || ins.offset_j != [0.0; 3] {
+        s.push_str(" + joint offsets");
+    }
+    if ins.is_eccentric() && !ins.transform_stiffness {
+        s.push_str(" (drawing only)");
+    }
+    s
+}
+
+/// The factors that are not 1 ("I33 0.35"), or "none".
+fn modifier_text(labels: &[&str], values: Option<&[f64]>) -> String {
+    let Some(values) = values else { return "none".into() };
+    let parts: Vec<String> = labels
+        .iter()
+        .zip(values)
+        .filter(|(_, v)| **v != 1.0)
+        .map(|(l, v)| format!("{l} {}", keystone_io::tables::results::fmt_num(*v)))
+        .collect();
+    if parts.is_empty() { "none".into() } else { parts.join(", ") }
 }
 
 /// The member set of the selected frames (read-only; sets are edited with
@@ -732,6 +799,12 @@ fn area_group(ui: &mut Ui, model: &Model, areas: &[(AreaId, &Area)], changes: &m
             };
             ui.label(mat);
             ui.end_row();
+            text_row(
+                ui,
+                "Modifiers",
+                areas.iter().map(|a| modifier_text(&ShellModifiers::LABELS, a.1.modifiers.map(|m| m.to_array()).as_ref().map(|x| &x[..]))),
+                "Assigned stiffness modifiers (Assign › Property modifiers…), on top of the shell section's",
+            );
             read_only(ui, "Area", s.area, Quantity::Area, units);
             if s.n > 1 {
                 read_only(ui, "Total area", Shared::One(s.total_area), Quantity::Area, units);

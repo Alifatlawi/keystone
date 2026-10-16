@@ -22,7 +22,7 @@ pub const TOP: &[&[Cmd]] = &[
 
 /// Left tool strip groups.
 pub const STRIP: &[&[Cmd]] = &[
-    &[ToolSelect, ToolJoint, ToolFrame, ToolArea, ToolLoadArea],
+    &[ToolSelect, ToolJoint, ToolFrame, ToolArea, ToolLoadArea, QuickDraw],
     &[SelectAll, PreviousSelection, ClearSelection],
     &[SnapJoints, SnapGrid, SnapEndsMid, SnapIntersections, SnapPerpendicular, SnapOnLine, SnapAreaMid, SnapGuides],
     &[SupportFixed, SupportPinned, SupportRoller, SupportFree],
@@ -82,6 +82,10 @@ pub fn top(ui: &mut Ui, app: &mut KeystoneApp) {
                 });
             }
         }
+        if app.state.tool == Tool::QuickDraw {
+            ui.separator();
+            quick_draw_options(ui, &mut app.state);
+        }
         if app.state.tool == Tool::DrawLoadArea {
             ui.separator();
             let mut open_dialog = false;
@@ -102,6 +106,52 @@ pub fn top(ui: &mut Ui, app: &mut KeystoneApp) {
             if open_dialog {
                 app.dialogs.floor_loads.open();
             }
+        }
+    });
+}
+
+/// Options of Draw › Quick draw: what a click draws and with which section.
+fn quick_draw_options(ui: &mut Ui, s: &mut crate::state::State) {
+    use crate::state::QuickKind;
+    use keystone_core::edit::quick_draw::BraceKind;
+    ui.horizontal(|ui| {
+        let q = &mut s.quick;
+        ui.label("Quick draw");
+        egui::ComboBox::from_id_salt("quick_kind").selected_text(q.kind.label()).show_ui(ui, |ui| {
+            for k in [QuickKind::Frames, QuickKind::Braces, QuickKind::Beams, QuickKind::Areas] {
+                ui.selectable_value(&mut q.kind, k, k.label());
+            }
+        });
+        if q.kind == QuickKind::Areas {
+            ui.label("Shell section");
+            crate::widgets::pick(ui, "quick_shell_section", &mut s.active_shell_section, &s.session.model.shell_sections);
+            return;
+        }
+        ui.label("Section");
+        crate::widgets::pick(ui, "quick_section", &mut s.active_section, &s.session.model.sections);
+        let q = &mut s.quick;
+        match q.kind {
+            QuickKind::Braces => {
+                egui::ComboBox::from_id_salt("quick_brace").selected_text(q.brace.label()).show_ui(ui, |ui| {
+                    for b in BraceKind::ALL {
+                        ui.selectable_value(&mut q.brace, b, b.label());
+                    }
+                });
+            }
+            QuickKind::Beams => {
+                ui.add(egui::DragValue::new(&mut q.beams).range(1..=20)).on_hover_text("Number of beams per cell");
+                let (u, v) = match s.view.coordinate(&s.session.model.grid).map(|c| c.0) {
+                    Some(0) => ("Y", "Z"),
+                    Some(1) => ("X", "Z"),
+                    _ => ("X", "Y"),
+                };
+                ui.selectable_value(&mut q.along_u, true, format!("along {u}"));
+                ui.selectable_value(&mut q.along_u, false, format!("along {v}"));
+            }
+            _ => {}
+        }
+        if q.kind != QuickKind::Frames {
+            ui.checkbox(&mut q.pinned, "Pinned ends").on_hover_text("Release the end moments of the new braces or beams");
         }
     });
 }
