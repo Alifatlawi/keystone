@@ -9,10 +9,12 @@ use keystone_core::check::ObjectRef;
 use keystone_core::{FrameId, LoadCaseKind, Model, PatternType, Quantity};
 use keystone_loads::seismic::generate::{PatternSlot, case_slots, pattern_slots};
 use keystone_loads::seismic::{self, Direction};
+use keystone_loads::wind;
 use keystone_solver::{AnalysisResults, CaseResult};
 
 pub(super) fn check(model: &Model, ctx: &LoadContext, results: Option<&AnalysisResults>, opts: &ReviewOptions, out: &mut Vec<ReviewItem>) {
     seismic_check(model, ctx, results, opts, out);
+    wind_check(model, ctx, results, opts, out);
     gravity_check(model, ctx, results, opts, out);
 }
 
@@ -21,6 +23,14 @@ fn seismic_check(model: &Model, ctx: &LoadContext, results: Option<&AnalysisResu
     let u = &model.display_units;
     let f = |v: f64| quantity(u, Quantity::Force, v);
     let Some(def) = &model.seismic else { return };
+    let period = match &def.code {
+        keystone_core::seismic::SeismicCode::Asce7_22(p) => p.period,
+        keystone_core::seismic::SeismicCode::En1998_1(p) => p.period,
+    };
+    if results.is_none() && matches!(period, keystone_core::seismic::PeriodSource::Modal { .. }) {
+        out.push(ReviewItem::new(cat, "hand.seismic", Status::Note, "Seismic loads", "Not checked: the base shear uses the modal period; run the analysis."));
+        return;
+    }
     let outcome = match seismic::compute(model, def, results) {
         Ok(o) => o,
         Err(e) => {
@@ -112,6 +122,87 @@ fn seismic_check(model: &Model, ctx: &LoadContext, results: Option<&AnalysisResu
             }
         }
     }
+}
+
+/// Generated wind loads against the generator's storey forces, and the
+/// average pressure on the windward face as a plausibility number.
+fn wind_check(model: &Model, ctx: &LoadContext, results: Option<&AnalysisResults>, opts: &ReviewOptions, out: &mut Vec<ReviewItem>) {
+    let cat = Category::HandCheck;
+    let u = &model.display_units;
+    let f = |v: f64| quantity(u, Quantity::Force, v);
+    let Some(def) = &model.wind else { return };
+    let outcome = match wind::compute(model, def) {
+        Ok(o) => o,
+        Err(e) => {
+            out.push(ReviewItem::new(cat, "hand.wind", Status::Warn, "Wind loads", format!("The wind definition cannot be evaluated: {e}")));
+            return;
+        }
+    };
+    let top = outcome.storeys.storeys.iter().map(|s| s.zone[1]).fold(0.0, f64::max);
+    for r in &outcome.directions {
+        let face = r.crosswind * top;
+        let mut item = ReviewItem::new(
+            cat,
+            format!("hand.wind.{}", r.direction.label()),
+            Status::Note,
+            format!("Wind base shear along {}", r.direction.label()),
+            format!(
+                "{}: V = {} on a windward face B × H = {} × {} gives {} on average (windward plus leeward){}.",
+                outcome.code,
+                f(r.base_shear),
+                quantity(u, Quantity::Length, r.crosswind),
+                quantity(u, Quantity::Length, top),
+                if face > 0.0 { quantity(u, Quantity::Pressure, r.base_shear / face) } else { "n/a".into() },
+                if r.below > 0.0 { format!("; {} on the wall below the lowest storey goes straight into the base", f(r.below)) } else { String::new() }
+            ),
+        )
+        .value("V", r.base_shear, Quantity::Force);
+        if face > 0.0 {
+            item = item.value("Average pressure", r.base_shear / face, Quantity::Pressure);
+        }
+        out.push(item);
+    }
+    let generated: Vec<_> = def.patterns.iter().copied().filter(|&p| model.patterns.contains(p)).collect();
+    let tol = opts.seismic_tolerance;
+    let (mut ok, mut objects_bad) = (0, Vec::new());
+    for wp in &outcome.patterns {
+        let name = format!("{}{}", def.prefix, wp.suffix);
+        let expected = wind::generate::storey_loads(&outcome, wp).iter().fold([0.0; 2], |a, s| [a[0] + s.force[0], a[1] + s.force[1]]);
+        let size = (expected[0].powi(2) + expected[1].powi(2)).sqrt();
+        let Some(&pid) = generated.iter().find(|&&p| model.patterns[p].name == name) else {
+            objects_bad.push(format!("pattern {name} is missing"));
+            continue;
+        };
+        let a = ctx.patterns[&pid].force;
+        let diff = ((a[0] - expected[0]).powi(2) + (a[1] - expected[1]).powi(2)).sqrt();
+        if diff > tol * size.max(1e-9) && size > 0.0 {
+            objects_bad.push(format!("pattern {name} applies ({}, {}) instead of ({}, {})", f(a[0]), f(a[1]), f(expected[0]), f(expected[1])));
+            continue;
+        }
+        // The generated case of the pattern carries it to the supports.
+        if let (Some(results), Some(cid)) = (results, def.cases.iter().copied().find(|&c| model.cases.get(c).is_some_and(|x| x.name == name))) {
+            if let Some(CaseResult::Static(s)) = results.cases.get(&cid) {
+                let b = s.base_reaction;
+                let e = ((a[0] + b[0]).powi(2) + (a[1] + b[1]).powi(2)).sqrt();
+                if e > tol * size.max(1e-9) && size > 0.0 {
+                    objects_bad.push(format!("case {name} base shear ({}, {}) does not balance it", f(-b[0]), f(-b[1])));
+                    continue;
+                }
+            }
+        }
+        ok += 1;
+    }
+    out.push(ReviewItem::new(
+        cat,
+        "hand.wind.patterns",
+        if objects_bad.is_empty() { Status::Pass } else { Status::Warn },
+        "Generated wind patterns",
+        if objects_bad.is_empty() {
+            format!("{ok} generated pattern(s) apply the generator's storey forces{}.", if results.is_some() { " and their cases' base shears balance them" } else { "" })
+        } else {
+            format!("{}: generate the wind loads again.", objects_bad.join("; "))
+        },
+    ));
 }
 
 /// Columns: vertical frames. Base columns stand on a supported joint.

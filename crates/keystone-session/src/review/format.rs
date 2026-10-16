@@ -35,6 +35,9 @@ pub fn quantity(u: &UnitSystem, q: Quantity, si: f64) -> String {
 
 /// A fraction as a percentage ("0.12 %").
 pub fn percent(f: f64) -> String {
+    if f.abs() < 1e-12 {
+        return "0 %".into();
+    }
     format!("{} %", num(100.0 * f))
 }
 

@@ -150,13 +150,16 @@ pub(super) fn check(model: &Model, ctx: &LoadContext, results: Option<&AnalysisR
     }
 }
 
+/// (x, y, mass, ux, uy) of a joint in a mode.
+type MassPoint = (f64, f64, f64, f64, f64);
+
 /// Share of a mode's horizontal kinetic energy (Σ m·u², UX and UY) in the
 /// rigid rotation of each level about its centre of mass. `None` without
 /// horizontal motion or when no level has two or more joints with mass.
 pub(super) fn torsional_share(model: &Model, masses: &[(JointId, [f64; 6])], mode: &Mode) -> Option<f64> {
     let disp = &mode.shape.displacements;
     // (x, y, mass, ux, uy) per joint, grouped by level (1 cm bins).
-    let mut levels: BTreeMap<i64, Vec<(f64, f64, f64, f64, f64)>> = BTreeMap::new();
+    let mut levels: BTreeMap<i64, Vec<MassPoint>> = BTreeMap::new();
     let pos: HashMap<JointId, [f64; 3]> = masses.iter().filter_map(|(j, _)| model.joints.get(*j).map(|x| (*j, x.position))).collect();
     let mut total = 0.0;
     for (j, m) in masses {

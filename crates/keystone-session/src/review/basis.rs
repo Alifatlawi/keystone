@@ -149,6 +149,9 @@ pub(super) fn build(session: &Session) -> DesignBasis {
             ),
         });
     }
+    if let Some(def) = &model.wind {
+        lines.push(format!("Wind loads: {} (main wind force resisting system, storey forces; parameters in the wind load trace)", def.code.label()));
+    }
     for p in model.patterns.values() {
         if let Some(nl) = p.notional {
             lines.push(format!(
@@ -274,6 +277,9 @@ pub(super) fn build(session: &Session) -> DesignBasis {
             let mut notes = Vec::new();
             if model.seismic.as_ref().is_some_and(|s| s.patterns.contains(&pid)) {
                 notes.push("generated seismic loads".to_string());
+            }
+            if model.wind.as_ref().is_some_and(|s| s.patterns.contains(&pid)) {
+                notes.push("generated wind loads".to_string());
             }
             if model.frame_loads.iter().any(|l| l.pattern == pid && l.generated.is_some()) || model.joint_loads.iter().any(|l| l.pattern == pid && l.generated.is_some()) {
                 notes.push("includes floor load areas".into());
