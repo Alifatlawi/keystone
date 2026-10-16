@@ -648,7 +648,8 @@
             "i": 0.0,
             "j": 0.0,
             "rigid_factor": 1.0
-          }
+          },
+          "auto_select": 1
         },
         "3": {
           "name": "3",
@@ -1199,6 +1200,242 @@
       "output_stations": 11,
       "auto_mesh_frames": true
     },
-    "parameters": {}
+    "parameters": {},
+    "section_lists": {
+      "next": 2,
+      "items": {
+        "1": {
+          "name": "BEAMS",
+          "sections": [
+            1,
+            2,
+            3
+          ]
+        }
+      }
+    },
+    "member_sets": {
+      "next": 2,
+      "items": {
+        "1": {
+          "name": "MS1",
+          "frames": [
+            1,
+            2
+          ]
+        }
+      }
+    }
+  },
+  "design": {
+    "steel": {
+      "defaults": {
+        "method": "Asd",
+        "k33": 1.0,
+        "k22": 1.0,
+        "kz": 1.0,
+        "unbraced_length_ratio_major": 1.0,
+        "unbraced_length_ratio_minor": 1.0,
+        "unbraced_length_ratio_ltb": 1.0,
+        "cb": null,
+        "net_area_ratio": 1.0,
+        "shear_lag_factor": 1.0,
+        "angle_compression": "PlanarTruss",
+        "angle_connected_leg": "Vertical"
+      },
+      "overrides": {
+        "1": {
+          "method": "Asd",
+          "k33": 1.2,
+          "k22": 1.0,
+          "kz": 1.0,
+          "unbraced_length_ratio_major": 1.0,
+          "unbraced_length_ratio_minor": 1.0,
+          "unbraced_length_ratio_ltb": 0.5,
+          "cb": 1.14,
+          "net_area_ratio": 1.0,
+          "shear_lag_factor": 1.0,
+          "angle_compression": "PlanarTruss",
+          "angle_connected_leg": "Vertical"
+        }
+      },
+      "code": "Aisc360_16",
+      "ec3": {
+        "defaults": {
+          "gamma_m0": 1.0,
+          "gamma_m1": 1.1,
+          "gamma_m2": 1.25,
+          "ltb_method": "General",
+          "lambda_lt_0": 0.4,
+          "beta_lt": 0.75,
+          "ltb_f_modification": true,
+          "shear_eta": 1.0,
+          "hollow_process": "ColdFormed",
+          "k33": 1.0,
+          "k22": 1.0,
+          "kz": 1.0,
+          "unbraced_length_ratio_major": 1.0,
+          "unbraced_length_ratio_minor": 1.0,
+          "unbraced_length_ratio_ltb": 1.0,
+          "c1": null,
+          "net_area_ratio": 1.0
+        },
+        "overrides": {
+          "2": {
+            "gamma_m0": 1.0,
+            "gamma_m1": 1.0,
+            "gamma_m2": 1.25,
+            "ltb_method": "General",
+            "lambda_lt_0": 0.4,
+            "beta_lt": 0.75,
+            "ltb_f_modification": true,
+            "shear_eta": 1.0,
+            "hollow_process": "ColdFormed",
+            "k33": 1.0,
+            "k22": 1.0,
+            "kz": 1.0,
+            "unbraced_length_ratio_major": 1.0,
+            "unbraced_length_ratio_minor": 1.0,
+            "unbraced_length_ratio_ltb": 1.0,
+            "c1": 1.35,
+            "net_area_ratio": 1.0
+          }
+        }
+      }
+    },
+    "concrete_code": "Aci318_19",
+    "concrete": {
+      "defaults": {
+        "member_type": "Auto",
+        "cover_top": 0.06,
+        "cover_bottom": 0.06,
+        "cover_side": 0.06,
+        "bar_diameter": 0.02,
+        "stirrup_diameter": 0.01,
+        "fy": 420000000.0,
+        "fyt": 420000000.0,
+        "lambda": 1.0,
+        "four_thirds_rule": true,
+        "beam_rho_max": 0.04,
+        "column_layout": null,
+        "column_mode": "Design",
+        "confinement": "Tied",
+        "k33": 1.0,
+        "k22": 1.0,
+        "unsupported_ratio_33": 1.0,
+        "unsupported_ratio_22": 1.0,
+        "sway": false,
+        "beta_dns": 0.6,
+        "beam_mode": "Design",
+        "beam_bars": {
+          "top_count": 3,
+          "top_diameter": 0.02,
+          "bottom_count": 3,
+          "bottom_diameter": 0.02,
+          "stirrup_legs": 2,
+          "stirrup_spacing": 0.15
+        },
+        "creep_ratio": 2.0
+      },
+      "overrides": {
+        "1": {
+          "member_type": "Auto",
+          "cover_top": 0.06,
+          "cover_bottom": 0.06,
+          "cover_side": 0.06,
+          "bar_diameter": 0.02,
+          "stirrup_diameter": 0.01,
+          "fy": 420000000.0,
+          "fyt": 420000000.0,
+          "lambda": 1.0,
+          "four_thirds_rule": true,
+          "beam_rho_max": 0.04,
+          "column_layout": {
+            "Rectangular": {
+              "bars_along_3": 3,
+              "bars_along_2": 4
+            }
+          },
+          "column_mode": "Design",
+          "confinement": "Tied",
+          "k33": 1.0,
+          "k22": 1.0,
+          "unsupported_ratio_33": 1.0,
+          "unsupported_ratio_22": 1.0,
+          "sway": false,
+          "beta_dns": 0.6,
+          "beam_mode": "Design",
+          "beam_bars": {
+            "top_count": 3,
+            "top_diameter": 0.02,
+            "bottom_count": 3,
+            "bottom_diameter": 0.02,
+            "stirrup_legs": 2,
+            "stirrup_spacing": 0.15
+          },
+          "creep_ratio": 2.0
+        }
+      },
+      "ec2": {
+        "gamma_c": 1.5,
+        "gamma_s": 1.15,
+        "alpha_cc": 1.0,
+        "alpha_ct": 1.0,
+        "crd_c": 0.18,
+        "k1": 0.15,
+        "cot_theta_min": 1.0,
+        "cot_theta_max": 2.5,
+        "nu_coefficient": 0.6,
+        "rho_w_min": 0.08,
+        "as_min_fctm": 0.26,
+        "as_min_floor": 0.0013,
+        "as_max": 0.04,
+        "col_as_min_axial": 0.1,
+        "col_as_min_floor": 0.002,
+        "col_as_max": 0.04,
+        "theta_0": 0.005,
+        "lambda_lim": 20.0,
+        "xu_d_max": 0.45,
+        "xu_d_max_high": 0.35
+      }
+    },
+    "steel_combos": [
+      {
+        "Combo": 1
+      }
+    ],
+    "concrete_combos": null,
+    "service": {
+      "deflection": {
+        "live_divisor": 480.0,
+        "total_divisor": 240.0,
+        "cantilever_factor": 2.0,
+        "detect_cantilevers": true,
+        "beams_only": true,
+        "sources": [
+          [
+            {
+              "Combo": 1
+            },
+            "Total"
+          ]
+        ]
+      },
+      "drift": {
+        "seismic": true,
+        "wind_divisor": 400.0,
+        "cd": 5.5,
+        "ie": 1.0,
+        "allowable": 0.02,
+        "sources": [
+          [
+            {
+              "Combo": 1
+            },
+            true
+          ]
+        ]
+      }
+    }
   }
 }

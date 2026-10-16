@@ -54,6 +54,8 @@ pub enum IssueKind {
     DistortedArea,
     UnusedPattern,
     EmptyCase,
+    /// A member set whose frames do not form one continuous member.
+    MemberSet,
 }
 
 impl IssueKind {
@@ -74,6 +76,7 @@ impl IssueKind {
             Self::DistortedArea => "Distorted area",
             Self::UnusedPattern => "Unused load pattern",
             Self::EmptyCase => "Empty load case",
+            Self::MemberSet => "Member set",
         }
     }
 }
@@ -95,6 +98,8 @@ pub enum QuickFix {
     DeleteAreas(Vec<AreaId>),
     /// Split the frames where they cross each other or pass through joints.
     DivideFrames(Vec<FrameId>),
+    /// Remove a member set (its frames are then designed one by one).
+    DissolveMemberSet(MemberSetId),
 }
 
 impl QuickFix {
@@ -105,6 +110,7 @@ impl QuickFix {
             Self::DeleteFrames(_) => "Delete duplicates",
             Self::DeleteAreas(_) => "Delete duplicates",
             Self::DivideFrames(_) => "Divide at crossings",
+            Self::DissolveMemberSet(_) => "Dissolve set",
         }
     }
 
@@ -119,6 +125,7 @@ impl QuickFix {
             Self::DivideFrames(v) => {
                 edit_ops::divide_frames_at_intersections(model, &v.iter().copied().collect());
             }
+            Self::DissolveMemberSet(id) => model.delete_member_set(*id),
         }
     }
 }
@@ -193,6 +200,7 @@ pub fn check(model: &Model, opts: &CheckOptions) -> Vec<ModelIssue> {
     short_frames(model, tol, opts, &mut out);
     area_quality(model, tol, opts, &mut out);
     load_definitions(model, &mut out);
+    member_sets(model, &mut out);
     let mut out = cap_per_kind(out, opts.max_per_kind);
     out.sort_by_key(|i| i.severity);
     out
@@ -745,6 +753,42 @@ fn area_quality(model: &Model, tol: f64, opts: &CheckOptions, out: &mut Vec<Mode
 
 // ---- loads -------------------------------------------------------------------------------
 
+// ---- member sets ---------------------------------------------------------------------
+
+/// Member sets whose frames are not one continuous, straight member, sets
+/// with frames of different sections (designed frame by frame) and frames
+/// listed in more than one set.
+fn member_sets(model: &Model, out: &mut Vec<ModelIssue>) {
+    let mut owner: HashMap<FrameId, MemberSetId> = HashMap::new();
+    for (id, set) in model.member_sets.iter() {
+        let objects: Vec<ObjectRef> = set.frames.iter().copied().filter(|&f| model.frames.contains(f)).map(ObjectRef::Frame).collect();
+        let fix = Some(QuickFix::DissolveMemberSet(id));
+        if let Err(e) = crate::member_set::layout(model, &set.frames) {
+            let msg = format!("Member set {} is not one continuous member: {e}; its frames are designed one by one", set.name);
+            push(out, Severity::Warning, IssueKind::MemberSet, msg, objects, fix);
+            continue;
+        }
+        let sections: BTreeSet<SectionId> = set.frames.iter().map(|&f| model.frames[f].section).collect();
+        if sections.len() > 1 {
+            let msg = format!("The frames of member set {} have different sections; they are designed one by one", set.name);
+            push(out, Severity::Warning, IssueKind::MemberSet, msg, objects.clone(), fix.clone());
+        }
+        for &f in &set.frames {
+            if let Some(first) = owner.insert(f, id).filter(|&o| o != id) {
+                let msg = format!(
+                    "Frame {} is in member sets {} and {}; only {} is used",
+                    fname(model, f),
+                    model.member_sets.name_of(first),
+                    set.name,
+                    model.member_sets.name_of(first)
+                );
+                push(out, Severity::Warning, IssueKind::MemberSet, msg, vec![ObjectRef::Frame(f)], fix.clone());
+                owner.insert(f, first);
+            }
+        }
+    }
+}
+
 fn load_definitions(model: &Model, out: &mut Vec<ModelIssue>) {
     // Patterns that carry any load, with the loaded objects.
     let mut loaded: HashMap<PatternId, Vec<ObjectRef>> = HashMap::new();
@@ -1076,6 +1120,7 @@ mod tests {
             angle: 0.0,
             releases: Default::default(),
             offsets: Default::default(),
+            auto_select: None,
         });
     }
 

@@ -2,8 +2,10 @@
 //!
 //! * **Data** — a searchable tree of every object class (joints by level,
 //!   frames by section, areas by shell section, properties, load definitions
-//!   and functions). Every node has a context menu (new, edit, delete, select,
-//!   hide / show only, zoom). Selection is shared with the model windows
+//!   and functions) and a Design branch (steel and concrete design, member
+//!   sets, frames with overwrites, frames the code does not cover). Every node
+//!   has a context menu (new, edit, delete, select, hide / show only, zoom;
+//!   design nodes: preferences, overwrites, check sheet). Selection is shared with the model windows
 //!   through `state.selection` in both directions: picking in a window
 //!   highlights the matching tree entry and scrolls to it.
 //! * **Display** — what the model windows draw and how objects are coloured.
@@ -28,7 +30,7 @@ use keystone_core::*;
 use keystone_io::tables::fmt_num;
 use keystone_solver::FORCE_LABELS;
 use keystone_solver::shell::RESULTANT_LABELS;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Height of one tree row.
 const ROW_HEIGHT: f32 = 20.0;
@@ -70,10 +72,11 @@ pub enum Category {
     Properties,
     Loading,
     Functions,
+    Design,
 }
 
 impl Category {
-    pub const ALL: [Category; 4] = [Category::Structure, Category::Properties, Category::Loading, Category::Functions];
+    pub const ALL: [Category; 5] = [Category::Structure, Category::Properties, Category::Loading, Category::Functions, Category::Design];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -81,6 +84,7 @@ impl Category {
             Category::Properties => "Properties",
             Category::Loading => "Load definitions",
             Category::Functions => "Functions",
+            Category::Design => "Design",
         }
     }
 
@@ -90,6 +94,7 @@ impl Category {
             Category::Properties => &[Class::Materials, Class::Sections, Class::ShellSections, Class::Diaphragms],
             Category::Loading => &[Class::Patterns, Class::Cases, Class::Combos],
             Category::Functions => &[Class::Spectra, Class::TimeFunctions],
+            Category::Design => &[Class::SteelDesign, Class::ConcreteDesign, Class::MemberSets, Class::DesignOverwrites, Class::DesignUnsupported],
         }
     }
 }
@@ -109,6 +114,15 @@ pub enum Class {
     Combos,
     Spectra,
     TimeFunctions,
+    /// Steel frames (designed by the steel design).
+    SteelDesign,
+    /// Concrete frames.
+    ConcreteDesign,
+    MemberSets,
+    /// Frames with design overwrites.
+    DesignOverwrites,
+    /// Frames the design code does not cover (from the last design runs).
+    DesignUnsupported,
 }
 
 impl Class {
@@ -126,7 +140,17 @@ impl Class {
             Class::Combos => "Load combinations",
             Class::Spectra => "Spectrum functions",
             Class::TimeFunctions => "Time functions",
+            Class::SteelDesign => "Steel design",
+            Class::ConcreteDesign => "Concrete design",
+            Class::MemberSets => "Member sets",
+            Class::DesignOverwrites => "Frames with overwrites",
+            Class::DesignUnsupported => "Not supported by the code",
         }
+    }
+
+    /// Design nodes without children: a click selects their frames.
+    pub fn is_design_node(self) -> bool {
+        matches!(self, Class::SteelDesign | Class::ConcreteDesign | Class::DesignOverwrites | Class::DesignUnsupported)
     }
 
     fn icon(self) -> Icon {
@@ -143,6 +167,11 @@ impl Class {
             Class::Combos => Icon::Combinations,
             Class::Spectra => Icon::Spectrum,
             Class::TimeFunctions => Icon::Deformed,
+            Class::SteelDesign => Icon::FrameSections,
+            Class::ConcreteDesign => Icon::Materials,
+            Class::MemberSets => Icon::DrawFrame,
+            Class::DesignOverwrites => Icon::Options,
+            Class::DesignUnsupported => Icon::Help,
         }
     }
 
@@ -169,6 +198,11 @@ impl Class {
             Class::Combos => m.combos.len(),
             Class::Spectra => m.spectra.len(),
             Class::TimeFunctions => m.time_functions.len(),
+            Class::SteelDesign => crate::design_ui::member_count(m, crate::design_ui::DesignKind::Steel),
+            Class::ConcreteDesign => crate::design_ui::member_count(m, crate::design_ui::DesignKind::Concrete),
+            Class::MemberSets => m.member_sets.len(),
+            // Counted from the design state when drawn (see `row_text`).
+            Class::DesignOverwrites | Class::DesignUnsupported => 0,
         }
     }
 }
@@ -201,6 +235,7 @@ pub enum Item {
     Combo(ComboId),
     Spectrum(SpectrumId),
     TimeFunction(TimeFunctionId),
+    MemberSet(MemberSetId),
 }
 
 impl Item {
@@ -218,6 +253,7 @@ impl Item {
             Item::Combo(_) => Class::Combos,
             Item::Spectrum(_) => Class::Spectra,
             Item::TimeFunction(_) => Class::TimeFunctions,
+            Item::MemberSet(_) => Class::MemberSets,
         }
     }
 
@@ -236,6 +272,7 @@ impl Item {
             Item::Combo(id) => &m.combos.get(id)?.name,
             Item::Spectrum(id) => &m.spectra.get(id)?.name,
             Item::TimeFunction(id) => &m.time_functions.get(id)?.name,
+            Item::MemberSet(id) => &m.member_sets.get(id)?.name,
         };
         Some(name)
     }
@@ -255,6 +292,7 @@ impl Item {
             Item::Combo(_) => "Combination",
             Item::Spectrum(_) => "Spectrum function",
             Item::TimeFunction(_) => "Time function",
+            Item::MemberSet(_) => "Member set",
         }
     }
 
@@ -269,7 +307,7 @@ impl Item {
             Item::Combo(id) => DefineItem::Combo(id),
             Item::Spectrum(id) => DefineItem::Spectrum(id),
             Item::TimeFunction(id) => DefineItem::TimeFunction(id),
-            Item::Joint(_) | Item::Frame(_) | Item::Area(_) => return None,
+            Item::Joint(_) | Item::Frame(_) | Item::Area(_) | Item::MemberSet(_) => return None,
         })
     }
 }
@@ -388,6 +426,8 @@ fn class_groups(m: &Model, class: Class, needle: &str) -> Groups {
         Class::Combos => flat(m.combos.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::Combo(id), 0)).collect()),
         Class::Spectra => flat(m.spectra.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::Spectrum(id), 0)).collect()),
         Class::TimeFunctions => flat(m.time_functions.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::TimeFunction(id), 0)).collect()),
+        Class::MemberSets => flat(m.member_sets.iter().filter(|(_, x)| hit(&x.name)).map(|(id, x)| (Item::MemberSet(id), x.frames.len() as u32)).collect()),
+        Class::SteelDesign | Class::ConcreteDesign | Class::DesignOverwrites | Class::DesignUnsupported => Vec::new(),
     }
 }
 
@@ -406,6 +446,13 @@ fn build_tree(m: &Model, expanded: &HashSet<Node>, needle: &str) -> Vec<Row> {
         }
         let mut body = Vec::new();
         for &class in cat.classes() {
+            if class.is_design_node() {
+                // No children; hidden while searching.
+                if !search {
+                    body.push(node(1, Node::Class(class), class.len(m)));
+                }
+                continue;
+            }
             if !open(Node::Class(class)) {
                 body.push(node(1, Node::Class(class), class.len(m)));
                 continue;
@@ -454,6 +501,16 @@ pub fn objects(m: &Model, entry: Entry) -> Selection {
             Class::Joints => s.joints = m.joints.ids().collect(),
             Class::Frames => s.frames = m.frames.ids().collect(),
             Class::Areas => s.areas = m.areas.ids().collect(),
+            Class::MemberSets => s.frames = m.member_set_index().into_keys().collect(),
+            Class::SteelDesign | Class::ConcreteDesign => {
+                let kind = if c == Class::SteelDesign { MaterialKind::Steel } else { MaterialKind::Concrete };
+                s.frames = m
+                    .frames
+                    .iter()
+                    .filter(|(_, f)| m.sections.get(f.section).and_then(|x| m.materials.get(x.material)).is_some_and(|x| x.kind == kind))
+                    .map(|(id, _)| id)
+                    .collect();
+            }
             _ => {}
         },
         Entry::Node(Node::Level(k)) => s.joints = m.joints.iter().filter(|(_, j)| level_key(j.position[2]) == k).map(|(id, _)| id).collect(),
@@ -484,11 +541,47 @@ pub fn objects(m: &Model, entry: Entry) -> Selection {
                 s.frames = m.frame_loads.iter().filter(|l| l.pattern == p).map(|l| l.frame).collect();
                 s.areas = m.area_loads.iter().filter(|l| l.pattern == p).map(|l| l.area).collect();
             }
+            Item::MemberSet(id) => {
+                if let Some(set) = m.member_sets.get(id) {
+                    s.frames = set.frames.iter().copied().collect();
+                }
+            }
             Item::Section(_) | Item::ShellSection(_) | Item::Case(_) | Item::Combo(_) | Item::Spectrum(_) | Item::TimeFunction(_) => {}
         },
     }
     s.prune(m);
     s
+}
+
+/// The frames a design node stands for: steel or concrete frames, frames in
+/// member sets, frames with design overwrites, or frames the design code does
+/// not cover in the current design runs.
+pub fn design_frames(state: &State, class: Class) -> BTreeSet<FrameId> {
+    match class {
+        Class::DesignOverwrites => state.model.frames.ids().filter(|&f| state.design.settings.has_overwrite(f)).collect(),
+        Class::DesignUnsupported => crate::design_ui::valid_runs(state)
+            .flat_map(|r| r.rows.iter().filter(|row| matches!(row.status, keystone_design::CheckStatus::NotSupported(_))).map(|row| row.frame))
+            .collect(),
+        c => objects(&state.model, Entry::Node(Node::Class(c))).frames,
+    }
+}
+
+/// The number of frames of a design node, cheap enough for every repaint
+/// (`built` is the count the tree was built with, valid for the model).
+fn design_count(state: &State, class: Class, built: usize) -> usize {
+    match class {
+        Class::DesignOverwrites => {
+            let s = &state.design.settings;
+            let steel: Box<dyn Iterator<Item = &FrameId>> = match s.steel.code {
+                keystone_design::DesignCode::Aisc360_16 => Box::new(s.steel.overrides.keys()),
+                keystone_design::DesignCode::En1993_1_1 => Box::new(s.steel.ec3.overrides.keys()),
+            };
+            let ids: BTreeSet<FrameId> = steel.chain(s.concrete.overrides.keys()).copied().filter(|&f| state.model.frames.contains(f)).collect();
+            ids.len()
+        }
+        Class::DesignUnsupported => design_frames(state, class).len(),
+        _ => built,
+    }
 }
 
 /// What "Select all of this kind" selects: a joint, frame or area stands for
@@ -635,13 +728,12 @@ fn remove(m: &mut Model, item: Item) {
         Item::Material(id) => {
             m.materials.remove(id);
         }
-        Item::Section(id) => {
-            m.sections.remove(id);
-        }
+        Item::Section(id) => m.delete_section(id),
         Item::ShellSection(id) => {
             m.shell_sections.remove(id);
         }
         Item::Diaphragm(id) => m.delete_diaphragm(id),
+        Item::MemberSet(id) => m.delete_member_set(id),
         Item::Pattern(id) => m.delete_pattern(id),
         Item::Case(id) => m.delete_case(id),
         Item::Combo(id) => m.delete_combo(id),
@@ -667,6 +759,21 @@ pub enum MenuCommand {
     ZoomTo,
 }
 
+/// Context-menu commands of the design nodes (and member sets).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesignCommand {
+    /// Select the frames of the node.
+    Select,
+    /// Design preferences of steel or concrete.
+    Preferences(crate::design_ui::DesignKind),
+    /// Select the frames and show their overwrites in the properties panel.
+    Overwrites,
+    /// The check sheet of the frame with the largest ratio.
+    CheckSheet,
+    /// Start the steel or concrete design.
+    Start(crate::design_ui::DesignKind),
+}
+
 /// What happened in the tree this frame (applied after drawing).
 #[derive(Debug, Clone, Copy)]
 enum Action {
@@ -674,6 +781,7 @@ enum Action {
     Click(usize, Modifiers),
     Double(Entry),
     Menu(MenuCommand, Entry),
+    Design(DesignCommand, Entry),
 }
 
 /// Left-panel navigator state.
@@ -913,8 +1021,9 @@ fn data_tab(ui: &mut Ui, app: &mut KeystoneApp, nav: &mut Navigator) {
         });
     });
     nav.rows = rows;
+    let ctx = ui.ctx().clone();
     for a in actions {
-        apply(app, nav, a);
+        apply(app, nav, a, &ctx);
     }
 }
 
@@ -927,6 +1036,10 @@ fn is_selected(state: &State, nav: &Navigator, item: Item) -> bool {
         Item::Section(id) => state.active_section == Some(id) || nav.current == Some(item),
         Item::ShellSection(id) => state.active_shell_section == Some(id) || nav.current == Some(item),
         Item::Pattern(id) => state.display.loads == Some(id) || nav.current == Some(item),
+        Item::MemberSet(id) => {
+            nav.current == Some(item)
+                || state.model.member_sets.get(id).is_some_and(|x| !x.frames.is_empty() && x.frames.iter().all(|f| s.frames.contains(f)))
+        }
         _ => nav.current == Some(item),
     }
 }
@@ -948,6 +1061,10 @@ fn row_text(state: &State, row: &Row) -> (String, String, String) {
     let len = |v: f64| format!("{} {}", fmt_num(u.to_display(Quantity::Length, v)), u.length.label());
     match row.entry {
         Entry::Node(Node::Category(c)) => (c.label().into(), String::new(), format!("{} ({} classes)", c.label(), row.count)),
+        Entry::Node(Node::Class(c)) if c.is_design_node() => {
+            let n = design_count(state, c, row.count as usize);
+            (c.label().into(), n.to_string(), format!("{} ({n})", c.label()))
+        }
         Entry::Node(Node::Class(c)) => (c.label().into(), row.count.to_string(), format!("{} ({})", c.label(), row.count)),
         Entry::Node(Node::Level(k)) => {
             let text = format!("Z = {}", len(k as f64 / 1000.0));
@@ -983,6 +1100,10 @@ fn row_text(state: &State, row: &Row) -> (String, String, String) {
                 Item::Combo(id) => m.combos.get(id).map(|c| c.kind.label().to_string()),
                 Item::Spectrum(id) => m.spectra.get(id).map(|f| f.kind.label().to_string()),
                 Item::TimeFunction(id) => m.time_functions.get(id).map(|f| f.kind.label().to_string()),
+                Item::MemberSet(id) => Some(match m.member_set_layout(id) {
+                    Ok(l) => format!("{}, L = {}", plural(row.count, "frame"), len(l.length)),
+                    Err(_) => format!("{}, not continuous", plural(row.count, "frame")),
+                }),
             };
             let label = format!("{} {name}", item.noun());
             (name, detail.unwrap_or_default(), label)
@@ -1024,7 +1145,8 @@ fn row_ui(ui: &mut Ui, state: &State, nav: &Navigator, row: &Row, index: usize, 
         };
         let mut x = rect.left() + 4.0 + row.depth as f32 * INDENT;
         let cy = rect.center().y;
-        if let Entry::Node(node) = row.entry {
+        let leaf_node = matches!(row.entry, Entry::Node(Node::Class(c)) if c.is_design_node());
+        if let (Entry::Node(node), false) = (row.entry, leaf_node) {
             let open = !nav.search.trim().is_empty() || nav.expanded.contains(&node);
             let c = pos2(x + 4.0, cy);
             let pts = if open {
@@ -1076,6 +1198,7 @@ fn row_ui(ui: &mut Ui, state: &State, nav: &Navigator, row: &Row, index: usize, 
         actions.push(Action::Double(row.entry));
     } else if resp.clicked() {
         match row.entry {
+            Entry::Node(Node::Class(c)) if c.is_design_node() => actions.push(Action::Design(DesignCommand::Select, row.entry)),
             Entry::Node(n) => actions.push(Action::Toggle(n)),
             Entry::Item(_) => actions.push(Action::Click(index, ui.input(|i| i.modifiers))),
         }
@@ -1083,8 +1206,58 @@ fn row_ui(ui: &mut Ui, state: &State, nav: &Navigator, row: &Row, index: usize, 
     resp.context_menu(|ui| context_menu(ui, state, row.entry, actions));
 }
 
+/// The frames a design or member set entry stands for.
+fn entry_frames(state: &State, entry: Entry) -> BTreeSet<FrameId> {
+    match entry {
+        Entry::Node(Node::Class(c)) if c.is_design_node() => design_frames(state, c),
+        _ => objects(&state.model, entry).frames,
+    }
+}
+
+/// The right-click menu of a design node.
+fn design_menu(ui: &mut Ui, state: &State, class: Class, actions: &mut Vec<Action>) {
+    use crate::design_ui::DesignKind;
+    ui.set_min_width(210.0);
+    let entry = Entry::Node(Node::Class(class));
+    let frames = entry_frames(state, entry);
+    let n = frames.len();
+    let mut item = |ui: &mut Ui, enabled: bool, text: &str, tip: &str, cmd: Action| {
+        if ui.add_enabled(enabled, egui::Button::new(text)).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+            actions.push(cmd);
+            ui.close();
+        }
+    };
+    item(ui, n > 0, "Select these frames", "Select the frames of this node in the model windows", Action::Design(DesignCommand::Select, entry));
+    item(ui, n > 0, "Zoom to these", "Zoom the active window to these frames", Action::Menu(MenuCommand::ZoomTo, entry));
+    item(ui, n > 0, "Show only these", "Hide every other object in the model windows", Action::Menu(MenuCommand::ShowOnly, entry));
+    ui.separator();
+    let kinds: &[DesignKind] = match class {
+        Class::SteelDesign => &[DesignKind::Steel],
+        Class::ConcreteDesign => &[DesignKind::Concrete],
+        _ => &[DesignKind::Steel, DesignKind::Concrete],
+    };
+    for &k in kinds {
+        let text = format!("{} preferences…", k.title());
+        item(ui, true, &text, "Design code and default member parameters", Action::Design(DesignCommand::Preferences(k), entry));
+    }
+    item(ui, n > 0, "Overwrites…", "Select these frames and edit their design overwrites in the properties panel", Action::Design(DesignCommand::Overwrites, entry));
+    let sheet = frames.iter().any(|&f| crate::design_ui::row_of(state, f).is_some());
+    item(ui, sheet, "Check sheet…", "Calculation record of the frame with the largest ratio (run the design first)", Action::Design(DesignCommand::CheckSheet, entry));
+    ui.separator();
+    for &k in kinds {
+        let text = format!("Start {} design", k.noun());
+        item(ui, state.design.busy_with().is_none(), &text, "Check every member (runs the analysis first when needed)", Action::Design(DesignCommand::Start(k), entry));
+    }
+}
+
 /// Entries of the right-click menu of a tree row.
 fn context_menu(ui: &mut Ui, state: &State, entry: Entry, actions: &mut Vec<Action>) {
+    if let Entry::Node(Node::Class(c)) = entry {
+        if c.is_design_node() {
+            design_menu(ui, state, c, actions);
+            return;
+        }
+    }
     ui.set_min_width(190.0);
     let m = &state.model;
     let class = entry.class();
@@ -1118,9 +1291,63 @@ fn context_menu(ui: &mut Ui, state: &State, entry: Entry, actions: &mut Vec<Acti
     item(ui, count(&objs) > 0, "Show only these", "Hide every other object in the model windows", MenuCommand::ShowOnly);
     item(ui, count(&objs) > 0, "Hide these", "Hide these objects in the model windows", MenuCommand::Hide);
     item(ui, !state.visibility.is_empty(), "Show all", "Show every hidden object again", MenuCommand::ShowAll);
+    if matches!(entry, Entry::Item(Item::MemberSet(_)) | Entry::Node(Node::Class(Class::MemberSets))) {
+        ui.separator();
+        let frames = entry_frames(state, entry);
+        let sheet = frames.iter().any(|&f| crate::design_ui::row_of(state, f).is_some());
+        if ui.add_enabled(!frames.is_empty(), egui::Button::new("Overwrites…")).on_hover_text("Select the frames and edit their design overwrites (a set uses those of its first frame with one)").clicked() {
+            actions.push(Action::Design(DesignCommand::Overwrites, entry));
+            ui.close();
+        }
+        if ui.add_enabled(sheet, egui::Button::new("Check sheet…")).on_hover_text("Calculation record of the set (run the design first)").on_disabled_hover_text("Run the design first").clicked() {
+            actions.push(Action::Design(DesignCommand::CheckSheet, entry));
+            ui.close();
+        }
+    }
 }
 
-fn apply(app: &mut KeystoneApp, nav: &mut Navigator, action: Action) {
+/// Runs a design command on a design node or member set entry.
+pub fn run_design(app: &mut KeystoneApp, nav: &mut Navigator, cmd: DesignCommand, entry: Entry, ctx: &egui::Context) {
+    let frames = entry_frames(&app.state, entry);
+    let s = &mut app.state;
+    match cmd {
+        DesignCommand::Select => {
+            s.selection.clear();
+            s.selection.frames = frames;
+            s.status = format!("Selected {} frame(s)", s.selection.frames.len());
+            if nav.follow {
+                let sel = s.selection.clone();
+                zoom_to(s, &sel);
+            }
+        }
+        DesignCommand::Preferences(kind) => crate::design_ui::windows::open_preferences(s, kind),
+        DesignCommand::Overwrites => {
+            s.selection.clear();
+            s.selection.frames = frames;
+            app.show_inspector = true;
+            app.state.status = "Design overwrites: Design group of the properties panel".into();
+        }
+        DesignCommand::CheckSheet => {
+            let best = frames
+                .iter()
+                .filter_map(|&f| crate::design_ui::row_of(s, f).map(|(_, r)| (f, r.color_ratio.unwrap_or(-1.0))))
+                .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
+                .map(|x| x.0);
+            if let Some(f) = best {
+                s.selection.clear();
+                s.selection.frames.insert(f);
+                crate::design_ui::sheet::open(s, f);
+            }
+        }
+        DesignCommand::Start(kind) => crate::design_ui::start(s, kind, ctx),
+    }
+    if let Entry::Item(item) = entry {
+        nav.current = Some(item);
+    }
+    nav.seen = app.state.selection.clone();
+}
+
+fn apply(app: &mut KeystoneApp, nav: &mut Navigator, action: Action, ctx: &egui::Context) {
     match action {
         Action::Toggle(node) => {
             let open = nav.expanded.contains(&node);
@@ -1142,6 +1369,7 @@ fn apply(app: &mut KeystoneApp, nav: &mut Navigator, action: Action) {
             }
         },
         Action::Menu(cmd, entry) => run(app, nav, cmd, entry),
+        Action::Design(cmd, entry) => run_design(app, nav, cmd, entry, ctx),
     }
 }
 
@@ -1204,6 +1432,18 @@ fn click_item(app: &mut KeystoneApp, nav: &mut Navigator, index: usize, item: It
         Item::Pattern(id) => {
             s.display.loads = if s.display.loads == Some(id) { None } else { Some(id) };
         }
+        Item::MemberSet(id) => {
+            if !modifiers.command && !modifiers.ctrl {
+                s.selection.clear();
+            }
+            if let Some(set) = s.model.member_sets.get(id) {
+                s.selection.frames.extend(set.frames.iter().copied());
+            }
+            if nav.follow {
+                let sel = s.selection.clone();
+                zoom_to(s, &sel);
+            }
+        }
         _ => {}
     }
     nav.current = Some(item);
@@ -1217,6 +1457,10 @@ pub fn run(app: &mut KeystoneApp, nav: &mut Navigator, cmd: MenuCommand, entry: 
     match cmd {
         MenuCommand::New => new_object(app, entry),
         MenuCommand::Edit => match entry {
+            Entry::Item(Item::MemberSet(_)) | Entry::Node(Node::Class(Class::MemberSets)) => {
+                app.table_editor.open = true;
+                app.table_editor.set_table(crate::table_editor::schema::TableId::MemberSets);
+            }
             Entry::Item(item) if item.define_item().is_some() => {
                 app.dialogs.edit_item(&app.state, item.define_item().expect("define item"));
                 nav.current = Some(item);
@@ -1253,6 +1497,19 @@ pub fn run(app: &mut KeystoneApp, nav: &mut Navigator, cmd: MenuCommand, entry: 
 fn new_object(app: &mut KeystoneApp, entry: Entry) {
     let d = &mut app.dialogs;
     match entry {
+        _ if entry.class() == Some(Class::MemberSets) => {
+            let frames = app.state.selection.frames.clone();
+            let mut probe = app.state.model.clone();
+            match keystone_core::member_set::create_member_set(&mut probe, &frames, None) {
+                Ok(id) => {
+                    let name = probe.member_sets[id].name.clone();
+                    app.state.edit(&format!("Created member set {name} from {} frame(s)", frames.len()), |m| {
+                        let _ = keystone_core::member_set::create_member_set(m, &frames, Some(&name));
+                    });
+                }
+                Err(e) => app.state.status = format!("New member set: select the frames of one continuous member first ({e})"),
+            }
+        }
         Entry::Node(Node::FramesOf(s)) => {
             app.state.active_section = Some(s);
             app.set_tool(Tool::DrawFrame);
@@ -1274,7 +1531,9 @@ fn new_object(app: &mut KeystoneApp, entry: Entry) {
             Some(Class::Combos) => d.combos.open = true,
             Some(Class::Spectra) => d.spectra.open = true,
             Some(Class::TimeFunctions) => d.time_functions.open(),
-            None => {}
+            Some(Class::SteelDesign) => crate::design_ui::windows::open_preferences(&mut app.state, crate::design_ui::DesignKind::Steel),
+            Some(Class::ConcreteDesign) => crate::design_ui::windows::open_preferences(&mut app.state, crate::design_ui::DesignKind::Concrete),
+            Some(Class::MemberSets | Class::DesignOverwrites | Class::DesignUnsupported) | None => {}
         },
     }
 }
@@ -1467,11 +1726,15 @@ fn results_tab(ui: &mut Ui, app: &mut KeystoneApp) {
         _ => sources.first().map(|x| x.0),
     };
     let mut view = s.result_view;
+    let design_on = crate::design_ui::display_active(s);
+    let has_design = crate::design_ui::valid_runs(s).next().is_some();
+    let mut design_pick = None;
 
     heading(ui, "Show");
     let radio = |ui: &mut Ui, on: bool, enabled: bool, text: &str| ui.add_enabled(enabled, egui::RadioButton::new(on, text)).clicked();
-    if radio(ui, view == ResultView::None, true, "Undeformed model") {
+    if radio(ui, view == ResultView::None && !design_on, true, "Undeformed model") {
         view = ResultView::None;
+        design_pick = Some(false);
     }
     if let Some(src) = src {
         if radio(ui, matches!(view, ResultView::Deformed(_)), true, "Deformed shape") {
@@ -1491,6 +1754,10 @@ fn results_tab(ui: &mut Ui, app: &mut KeystoneApp) {
         if radio(ui, matches!(view, ResultView::Mode(..)), true, "Mode shapes") {
             view = ResultView::Mode(*case, 0);
         }
+    }
+    if has_design && radio(ui, design_on && view == ResultView::None, true, "Design ratios") {
+        view = ResultView::None;
+        design_pick = Some(true);
     }
 
     match &mut view {
@@ -1583,6 +1850,13 @@ fn results_tab(ui: &mut Ui, app: &mut KeystoneApp) {
         ui.add(egui::Slider::new(&mut s.display.scale, 0.05..=20.0).logarithmic(true));
     }
     s.result_view = view;
+    if let Some(on) = design_pick {
+        crate::design_ui::set_display(s, on);
+    }
+    if crate::design_ui::display_active(s) && crate::design_ui::navigator_section(ui, s) {
+        app.table_editor.open = true;
+        app.table_editor.set_table(crate::table_editor::schema::TableId::Result(crate::table_editor::schema::ResultTable::Design));
+    }
 }
 
 #[cfg(test)]

@@ -89,6 +89,7 @@ impl JointSummary {
 pub(crate) struct FrameSummary {
     pub n: usize,
     pub section: Shared<SectionId>,
+    pub auto_select: Shared<Option<SectionListId>>,
     pub angle: Shared<f64>,
     pub rel_i: [Shared<bool>; 6],
     pub rel_j: [Shared<bool>; 6],
@@ -105,6 +106,7 @@ impl FrameSummary {
         Self {
             n: frames.len(),
             section: Shared::of(frames, |f| f.1.section),
+            auto_select: Shared::of(frames, |f| f.1.auto_select),
             angle: Shared::of(frames, |f| f.1.angle),
             rel_i: std::array::from_fn(|k| Shared::of(frames, |f| f.1.releases.i[k])),
             rel_j: std::array::from_fn(|k| Shared::of(frames, |f| f.1.releases.j[k])),
@@ -152,6 +154,7 @@ pub(crate) enum Change {
     JointMass(usize, f64),
     JointDiaphragm(Option<DiaphragmId>),
     FrameSection(SectionId),
+    FrameAutoSelect(Option<SectionListId>),
     FrameAngle(f64),
     FrameRelease { end_j: bool, dof: usize, on: bool },
     FrameOffset { end_j: bool, value: f64 },
@@ -168,6 +171,7 @@ impl Change {
             Self::JointMass(..) => "Set joint mass",
             Self::JointDiaphragm(..) => "Set joint diaphragm",
             Self::FrameSection(..) => "Set frame section",
+            Self::FrameAutoSelect(..) => "Set auto-select list",
             Self::FrameAngle(..) => "Set frame angle",
             Self::FrameRelease { .. } => "Set frame release",
             Self::FrameOffset { .. } => "Set frame end offset",
@@ -208,6 +212,7 @@ impl Change {
                     let Some(f) = model.frames.get_mut(id) else { continue };
                     match *self {
                         Self::FrameSection(s) => f.section = s,
+                        Self::FrameAutoSelect(l) => f.auto_select = l,
                         Self::FrameAngle(a) => f.angle = a,
                         Self::FrameRelease { end_j, dof, on } => {
                             if end_j {
@@ -236,13 +241,13 @@ impl Change {
 // Field widgets
 // ---------------------------------------------------------------------------
 
-fn varies_text() -> RichText {
+pub(crate) fn varies_text() -> RichText {
     RichText::new("varies").italics().weak()
 }
 
 /// Numeric text field. Shows the shared value or an empty field with a "varies"
 /// hint; returns the new SI value when an edit is committed (Enter or focus loss).
-fn num_field(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, label: Option<Id>, v: Shared<f64>, q: Quantity, units: &UnitSystem) -> Option<f64> {
+pub(crate) fn num_field(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, label: Option<Id>, v: Shared<f64>, q: Quantity, units: &UnitSystem) -> Option<f64> {
     let id = ui.make_persistent_id(salt);
     let shown = match v {
         Shared::One(x) => fmt_num(units.to_display(q, x)),
@@ -254,6 +259,14 @@ fn num_field(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, label: O
     let mut resp: egui::Response = (*te.show(ui).response).clone();
     if let Some(l) = label {
         resp = resp.labelled_by(l);
+    }
+    // Entering the field selects its value, so typing replaces it.
+    if resp.gained_focus() {
+        if let Some(mut st) = TextEdit::load_state(ui.ctx(), id) {
+            let n = buf.chars().count();
+            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
+            TextEdit::store_state(ui.ctx(), id, st);
+        }
     }
     let mut out = None;
     if resp.lost_focus() {
@@ -275,7 +288,7 @@ fn num_field(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, label: O
 }
 
 /// Checkbox that shows an indeterminate state for mixed values.
-fn tri_check(ui: &mut Ui, v: Shared<bool>, text: &str) -> Option<bool> {
+pub(crate) fn tri_check(ui: &mut Ui, v: Shared<bool>, text: &str) -> Option<bool> {
     let mixed = v == Shared::Varies;
     let mut on = matches!(v, Shared::One(true));
     let r = ui.add(Checkbox::new(&mut on, text).indeterminate(mixed));
@@ -379,6 +392,10 @@ pub(crate) fn properties(ui: &mut Ui, state: &mut State) {
                 c.apply(m, &sel);
             }
         });
+    }
+    // Design overwrites of the selected frames (design settings, not model edits).
+    if !sel.frames.is_empty() {
+        crate::design_ui::props::design_group(ui, state, &sel.frames);
     }
 }
 
@@ -494,11 +511,21 @@ fn result_grid(ui: &mut Ui, id: &str, labels: &[&str], qs: &[Quantity], ranges: 
             ui.label(RichText::new("Max").weak());
         }
         ui.end_row();
+        // Round-off is judged against the largest value of the same quantity in the grid.
+        let peak = |q: Quantity| {
+            qs.iter()
+                .zip(ranges)
+                .filter(|(qq, _)| **qq == q)
+                .filter_map(|(_, r)| *r)
+                .map(|(lo, hi)| units.to_display(q, lo).abs().max(units.to_display(q, hi).abs()))
+                .fold(0.0, f64::max)
+        };
         for ((l, q), r) in labels.iter().zip(qs).zip(ranges) {
             ui.label(*l);
             match r {
                 Some((lo, hi)) => {
-                    let f = |v: f64| RichText::new(fmt_num(units.to_display(*q, v))).monospace();
+                    let p = peak(*q);
+                    let f = |v: f64| RichText::new(keystone_io::tables::fmt_result(units.to_display(*q, v), p, *q)).monospace();
                     if single {
                         ui.label(f(*hi));
                     } else {
@@ -569,6 +596,12 @@ fn frame_group(
                 changes.push(Change::FrameSection(id));
             }
             ui.end_row();
+            ui.label("Auto-select");
+            if let Some(l) = combo(ui, "props_fautoselect", s.auto_select, &model.section_lists, Some("None")) {
+                changes.push(Change::FrameAutoSelect(l));
+            }
+            ui.end_row();
+            member_set_row(ui, model, frames, units);
             let l = ui.label("Angle (deg)");
             if let Some(v) = num_field(ui, "fangle", Some(l.id), s.angle, Quantity::Angle, units) {
                 changes.push(Change::FrameAngle(v));
@@ -619,6 +652,40 @@ fn frame_group(
             frame_results(ui, model, sel, res, src, units);
         }
     });
+}
+
+/// The member set of the selected frames (read-only; sets are edited with
+/// Design > Member sets and in the member sets table).
+fn member_set_row(ui: &mut Ui, model: &Model, frames: &[(FrameId, &Frame)], units: &UnitSystem) {
+    ui.label("Member set");
+    if model.member_sets.is_empty() {
+        ui.label(RichText::new("None").weak());
+        ui.end_row();
+        return;
+    }
+    let index = model.member_set_index();
+    match Shared::of(frames, |f| index.get(&f.0).copied()) {
+        Shared::One(Some(id)) => {
+            let set = &model.member_sets[id];
+            let detail = match model.member_set_layout(id) {
+                Ok(l) => format!(
+                    "{} frames, L = {} {}",
+                    set.frames.len(),
+                    keystone_io::tables::fmt_num(units.to_display(Quantity::Length, l.length)),
+                    units.length.label()
+                ),
+                Err(e) => format!("not one member: {e}"),
+            };
+            ui.label(&set.name).on_hover_text(format!("Designed as one member: {detail}"));
+        }
+        Shared::One(None) | Shared::Empty => {
+            ui.label(RichText::new("None").weak());
+        }
+        Shared::Varies => {
+            ui.label(varies_text());
+        }
+    }
+    ui.end_row();
 }
 
 fn frame_results(ui: &mut Ui, model: &Model, sel: &Selection, res: &AnalysisResults, src: ResultSource, units: &UnitSystem) {

@@ -2,6 +2,8 @@
 
 pub mod app;
 mod camera;
+mod combo_wizard;
+pub mod design_ui;
 mod dialogs;
 pub mod drawing;
 mod drawing_ui;
@@ -14,6 +16,7 @@ pub mod navigator;
 mod panels;
 mod properties;
 pub mod render;
+mod section_lists;
 pub mod state;
 pub mod table_editor;
 mod tables_view;

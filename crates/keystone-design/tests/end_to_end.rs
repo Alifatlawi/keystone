@@ -1,7 +1,8 @@
 //! Analysis → design round trips on small models.
 
 use keystone_core::{
-    FrameLoadKind, FrameSection, LoadDirection, Model, ResultSource, SectionShape, templates,
+    FrameLoadKind, FrameSection, LoadDirection, Model, ResultSource, SectionProperties, SectionShape,
+    templates,
 };
 use keystone_design::*;
 
@@ -179,15 +180,16 @@ fn check_model_reports_unsupported_and_skips_non_steel() {
     let (mut m, source) = simple_beam();
     let steel = m.materials.find("STEEL").unwrap();
     let conc = m.materials.find("CONC").unwrap();
-    let angle = m.sections.insert(FrameSection::new(
-        "L100",
+    let general = m.sections.insert(FrameSection::new(
+        "GEN",
         steel,
-        SectionShape::Angle {
-            depth: 0.1,
-            width: 0.1,
-            flange_thickness: 0.01,
-            web_thickness: 0.01,
-        },
+        SectionShape::General(SectionProperties {
+            area: 0.002,
+            i33: 2.0e-6,
+            i22: 1.0e-6,
+            torsion: 1.0e-8,
+            ..Default::default()
+        }),
     ));
     let rc = m.sections.insert(FrameSection::new(
         "RC",
@@ -211,7 +213,7 @@ fn check_model_reports_unsupported_and_skips_non_steel() {
     let j0 = m.add_joint([0.0, 0.0, 3.0]);
     let j1 = m.add_joint([4.0, 0.0, 3.0]);
     let j2 = m.add_joint([8.0, 0.0, 3.0]);
-    let a = m.add_frame(j0, j1, angle);
+    let a = m.add_frame(j0, j1, general);
     m.add_frame(j1, j2, rc);
     let t = m.add_frame(j0, j2, tube);
     // Only the original beam has analysis results; unsupported shapes are
@@ -226,8 +228,8 @@ fn check_model_reports_unsupported_and_skips_non_steel() {
     assert_eq!(checks.len(), 3, "concrete frame skipped");
     let by_frame = |id| checks.iter().find(|c| c.frame == id).unwrap();
     match &by_frame(a).status {
-        CheckStatus::NotSupported(r) => assert!(r.contains("Angle"), "{r}"),
-        s => panic!("angle: {s:?}"),
+        CheckStatus::NotSupported(r) => assert!(r.contains("General"), "{r}"),
+        s => panic!("general section: {s:?}"),
     }
     match &by_frame(t).status {
         CheckStatus::NotSupported(r) => assert!(r.contains("slender web"), "{r}"),

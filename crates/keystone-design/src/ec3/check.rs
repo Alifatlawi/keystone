@@ -30,8 +30,10 @@ use crate::ec3::params::{Ec3DesignSettings, Ec3Params, LtbMethod};
 use crate::ec3::resistance::{
     SectionCheck, SectionResistance, section_check, section_resistance, shear_buckling_scope,
 };
+use crate::ec3::sheet::{self, PointInput};
 use crate::interaction::interpolate;
 use crate::section::{SteelSection, SteelShape};
+use crate::trace::CheckTrace;
 use keystone_core::{FrameId, MaterialKind, Model, ResultSource};
 use keystone_solver::{AnalysisResults, FrameResult};
 use serde::Serialize;
@@ -112,6 +114,11 @@ pub struct Ec3MemberCheck {
     pub effective: Option<EffectiveProperties>,
     pub section: Option<SectionDetail>,
     pub member: Option<MemberDetail>,
+    /// Calculation trace (check sheet) of the governing point: the
+    /// cross-section verification at the governing station and the member
+    /// stability verification of the restraint segment containing it, for
+    /// the governing result source. `None` when the member was not checked.
+    pub trace: Option<CheckTrace>,
     pub notes: Vec<String>,
 }
 
@@ -141,6 +148,7 @@ impl Ec3MemberCheck {
             effective: None,
             section: None,
             member: None,
+            trace: None,
             notes: Vec::new(),
         }
     }
@@ -151,6 +159,7 @@ impl Ec3MemberCheck {
         self.governing = None;
         self.section = None;
         self.member = None;
+        self.trace = None;
         self
     }
 
@@ -169,6 +178,13 @@ struct Prepared<'a> {
     buckling: FlexuralBuckling,
     /// Reason the compression resistance cannot be evaluated (class 4 without support).
     compression_unsupported: Option<String>,
+    /// Class 4 effective properties, when the shape supports them.
+    eff: Option<EffectiveProperties>,
+    length: f64,
+    /// Distance between lateral-torsional restraints.
+    lb: f64,
+    frame_name: String,
+    section_name: String,
 }
 
 impl Prepared<'_> {
@@ -214,7 +230,7 @@ fn segments(length: f64, lb: f64) -> Vec<(f64, f64)> {
 }
 
 /// The span of length `span` (a fraction of the member) containing `x`.
-fn span_containing(x: f64, length: f64, span: f64) -> (f64, f64) {
+pub(crate) fn span_containing(x: f64, length: f64, span: f64) -> (f64, f64) {
     segments_at(x, length, span)
         .first()
         .copied()
@@ -385,49 +401,44 @@ fn check_segment(
     }
 }
 
-/// Checks one frame to EN 1993-1-1 for the given result sources.
-pub fn check_frame(
+/// Section data, classes, resistances and flexural buckling of one frame,
+/// shared by every station and result source. Notes for the member go to
+/// `out`; `Err` gives the reason the member is not supported.
+fn prepare<'a>(
     model: &Model,
     frame_id: FrameId,
-    results: &AnalysisResults,
-    combos: &[ResultSource],
-    params: &Ec3Params,
-) -> Ec3MemberCheck {
-    let mut out = Ec3MemberCheck::empty(model, frame_id);
+    params: &'a Ec3Params,
+    out: &mut Ec3MemberCheck,
+) -> Result<Prepared<'a>, String> {
     let Some(frame) = model.frames.get(frame_id) else {
-        return out.unsupported("frame does not exist");
+        return Err("frame does not exist".into());
     };
     if let Err(e) = params.validate() {
-        return out.unsupported(format!("invalid design parameters: {e}"));
+        return Err(format!("invalid design parameters: {e}"));
     }
     let Some(section) = model.sections.get(frame.section) else {
-        return out.unsupported("frame section is missing");
+        return Err("frame section is missing".into());
     };
     let Some(material) = model.materials.get(section.material) else {
-        return out.unsupported("section material is missing");
+        return Err("section material is missing".into());
     };
     if material.kind != MaterialKind::Steel {
-        return out.unsupported(format!("material '{}' is not steel", material.name));
+        return Err(format!("material '{}' is not steel", material.name));
     }
-    if SteelShape::from_shape(&section.shape).is_err() {
-        return out.unsupported(format!(
+    if !SteelShape::from_shape(&section.shape).is_ok_and(|s| !s.is_angle_or_tee()) {
+        return Err(format!(
             "{} sections are not supported by the EN 1993-1-1 checks",
             section.shape.kind_label()
         ));
     }
-    let sec = match SteelSection::new(&section.shape, material) {
-        Ok(s) => s,
-        Err(e) => return out.unsupported(e),
-    };
+    let sec = SteelSection::new(&section.shape, material)?;
     let classes = Ec3Classes {
         compression: classify_compression(&sec),
         bending_y: classify_bending_y(&sec),
         bending_z: classify_bending_z(&sec),
     };
     out.classes = Some(classes.clone());
-    if let Err(e) = shear_buckling_scope(&sec, params.shear_eta) {
-        return out.unsupported(e);
-    }
+    shear_buckling_scope(&sec, params.shear_eta)?;
     let eff = effective_properties(&sec);
     let any_class4 = [&classes.compression, &classes.bending_y, &classes.bending_z]
         .iter()
@@ -477,15 +488,36 @@ pub fn check_frame(
                 .into(),
         );
     }
-    let prep = Prepared {
+    Ok(Prepared {
         sec,
         params,
         classes,
         res,
         buckling,
         compression_unsupported,
-    };
+        eff: eff.ok(),
+        length,
+        lb,
+        frame_name: out.frame_name.clone(),
+        section_name: out.section_name.clone(),
+    })
+}
 
+/// Checks one frame to EN 1993-1-1 for the given result sources.
+pub fn check_frame(
+    model: &Model,
+    frame_id: FrameId,
+    results: &AnalysisResults,
+    combos: &[ResultSource],
+    params: &Ec3Params,
+) -> Ec3MemberCheck {
+    let mut out = Ec3MemberCheck::empty(model, frame_id);
+    let prep = match prepare(model, frame_id, params, &mut out) {
+        Ok(p) => p,
+        Err(e) => return out.unsupported(e),
+    };
+    let length = prep.length;
+    let lb = prep.lb;
     let lt_segments = segments(length, lb);
     let mut unsupported: Option<String> = None;
     let mut best_section: Option<SectionDetail> = None;
@@ -586,9 +618,188 @@ pub fn check_frame(
         out.notes
             .push("torsional moments T are not checked (6.2.7 not implemented)".into());
     }
+    let member_point = if mem_ratio > sec_ratio {
+        best_member.as_ref().map(|m| (m.segment, m.point.station))
+    } else {
+        None
+    };
+    out.trace = governing_trace(model, frame_id, results, &prep, &out, member_point);
     out.section = best_section;
     out.member = best_member;
     out
+}
+
+/// The frame result of one side of a result source, and whether the source
+/// is an envelope (distinct max and min sides).
+fn frame_result(
+    results: &AnalysisResults,
+    frame_id: FrameId,
+    source: ResultSource,
+    side: EnvelopeSide,
+) -> Option<(&FrameResult, bool)> {
+    let (max, min) = results.envelope(source)?;
+    let envelope = !std::ptr::eq(max, min);
+    let set = match side {
+        EnvelopeSide::Max => max,
+        EnvelopeSide::Min => min,
+    };
+    set.frames.get(&frame_id).map(|fr| (fr, envelope))
+}
+
+/// Trace of the governing point. `member_point` is the governing restraint
+/// segment and its representative location when member stability governs;
+/// otherwise the governing cross-section station is used.
+fn governing_trace(
+    model: &Model,
+    frame_id: FrameId,
+    results: &AnalysisResults,
+    prep: &Prepared,
+    out: &Ec3MemberCheck,
+    member_point: Option<((f64, f64), f64)>,
+) -> Option<CheckTrace> {
+    let g = out.governing.as_ref()?;
+    let (fr, envelope) = frame_result(results, frame_id, g.source, g.side)?;
+    let nearest = |x: f64, within: Option<(f64, f64)>| {
+        let tol = 1e-9 * prep.length.max(1.0);
+        fr.stations
+            .iter()
+            .enumerate()
+            .filter(|&(_, &s)| within.is_none_or(|(a, b)| s >= a - tol && s <= b + tol))
+            .min_by(|p, q| (p.1 - x).abs().total_cmp(&(q.1 - x).abs()))
+            .map(|(i, _)| i)
+    };
+    let (idx, segment) = match member_point {
+        Some((seg, x)) => (
+            nearest(x, Some(seg)).or_else(|| nearest(x, None))?,
+            Some(seg),
+        ),
+        None => (nearest(g.station, None)?, None),
+    };
+    let mut trace = point_trace(model, prep, fr, envelope, g.source, g.side, idx, segment)?;
+    let summary = trace.section("Member summary (all stations and result sources)");
+    summary.note(format!(
+        "Governing check of the member: {} with ratio {:.4} at x = {:.3} m ({}{}).",
+        g.check,
+        g.ratio,
+        g.station,
+        model.source_name(g.source),
+        side_label(g.side, envelope),
+    ));
+    summary.note(format!(
+        "Largest ratios over the member: cross-section (6.2) {:.4}, member stability (6.3) \
+         {:.4}, shear Vz,Ed/Vpl,z,Rd {:.4}, shear Vy,Ed/Vpl,y,Rd {:.4}. Use the on-demand \
+         trace for any other station or result source.",
+        out.max_section_ratio, out.max_member_ratio, out.max_shear_2, out.max_shear_3
+    ));
+    Some(trace)
+}
+
+fn side_label(side: EnvelopeSide, envelope: bool) -> &'static str {
+    match (envelope, side) {
+        (false, _) => "",
+        (true, EnvelopeSide::Max) => ", envelope maximum",
+        (true, EnvelopeSide::Min) => ", envelope minimum",
+    }
+}
+
+/// Trace at station `idx` of `fr`: the cross-section verification there and
+/// the member verification of `segment`, or of the restraint segment
+/// containing the station (the one with the larger ratio at a boundary).
+#[allow(clippy::too_many_arguments)]
+fn point_trace(
+    model: &Model,
+    prep: &Prepared,
+    fr: &FrameResult,
+    envelope: bool,
+    source: ResultSource,
+    side: EnvelopeSide,
+    idx: usize,
+    segment: Option<(f64, f64)>,
+) -> Option<CheckTrace> {
+    let x = *fr.stations.get(idx)?;
+    let f = *fr.forces.get(idx)?;
+    let n_ed = -f[0];
+    let classification = classify(&prep.sec, n_ed, f[5], f[4]);
+    let res = prep.resistance(classification.class).ok()?;
+    let chk = section_check(&prep.sec, prep.params, res, n_ed, f[1], f[2], f[5], f[4]);
+    let candidates = match segment {
+        Some(s) => vec![s],
+        None => segments_at(x, prep.length, prep.lb),
+    };
+    let mut member: Option<MemberDetail> = None;
+    for seg in candidates {
+        let o = check_segment(prep, fr, source, side, seg, prep.length);
+        if o.unsupported.is_some() {
+            return None;
+        }
+        if member.as_ref().is_none_or(|m| o.detail.ratio > m.ratio) {
+            member = Some(o.detail);
+        }
+    }
+    let member = member?;
+    let member_w = prep.w(member.point.class).ok()?;
+    let source_name = model.source_name(source);
+    let input = PointInput {
+        title: format!(
+            "EN 1993-1-1 — frame {} ({}), {}{}, x = {:.3} m",
+            prep.frame_name,
+            prep.section_name,
+            source_name,
+            side_label(side, envelope),
+            x
+        ),
+        location: format!(
+            "{}{}, x = {:.3} m from joint i of a {:.3} m member",
+            source_name,
+            side_label(side, envelope),
+            x,
+            prep.length
+        ),
+        sec: &prep.sec,
+        params: prep.params,
+        classes: &prep.classes,
+        eff: prep.eff.as_ref(),
+        length: prep.length,
+        fr,
+        station: x,
+        forces: f,
+        classification: &classification,
+        res,
+        check: &chk,
+        member: &member,
+        member_w,
+    };
+    Some(sheet::build(&input))
+}
+
+/// Calculation trace of the EN 1993-1-1 checks at station `station_index` of
+/// `frame` for one side of a result source (any station or combination, on
+/// demand). It contains the cross-section verification at the station and the
+/// member stability verification of the lateral-torsional restraint segment
+/// containing it. `None` when the frame cannot be checked (not supported,
+/// invalid parameters) or there are no results at that station.
+pub fn trace_frame_at(
+    model: &Model,
+    frame: FrameId,
+    results: &AnalysisResults,
+    source: ResultSource,
+    side: EnvelopeSide,
+    station_index: usize,
+    params: &Ec3Params,
+) -> Option<CheckTrace> {
+    let mut scratch = Ec3MemberCheck::empty(model, frame);
+    let prep = prepare(model, frame, params, &mut scratch).ok()?;
+    let (fr, envelope) = frame_result(results, frame, source, side)?;
+    point_trace(
+        model,
+        &prep,
+        fr,
+        envelope,
+        source,
+        side,
+        station_index,
+        None,
+    )
 }
 
 /// Checks every frame whose section material is steel to EN 1993-1-1. Shapes

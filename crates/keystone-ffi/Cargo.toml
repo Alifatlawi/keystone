@@ -1,0 +1,34 @@
+[package]
+name = "keystone-ffi"
+description = "Keystone engine bindings for Swift (iPad / iOS) via UniFFI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+# Only a Rust library in the normal workspace build, so `cargo test --workspace`
+# does not link large static/dynamic libraries on CI. The iOS build script
+# (apps/ipad/build-engine.sh) builds the `staticlib` for the device and simulator
+# and a host `cdylib` for the binding generator with `cargo rustc --crate-type`.
+crate-type = ["lib"]
+
+[[bin]]
+# Swift binding generator (headers, modulemap, Swift sources) for the build script.
+name = "uniffi-bindgen-swift"
+path = "src/bin/uniffi-bindgen-swift.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli", "uniffi/cargo-metadata"]
+
+[dependencies]
+keystone-core.workspace = true
+keystone-solver.workspace = true
+keystone-io.workspace = true
+keystone-design.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uniffi = { version = "=0.32.2", default-features = false }
+
+[lints]
+workspace = true

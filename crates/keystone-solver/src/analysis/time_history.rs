@@ -472,7 +472,7 @@ impl Prepared<'_> {
         }
         let samples = self.th_samples(case, loads, steps, dt)?;
         let zero_axial = vec![0.0; self.elements.len()];
-        let k = self.assemble_stiffness(&zero_axial);
+        let k = self.assemble_stiffness(&zero_axial, None);
         let mass = self.mass_vector(warnings);
         if mass.iter().all(|&m| m == 0.0) {
             warnings.push(format!(

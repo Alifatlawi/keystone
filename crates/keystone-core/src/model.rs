@@ -105,9 +105,27 @@ pub struct Frame {
     pub releases: Releases,
     #[serde(default)]
     pub offsets: EndOffsets,
+    /// Auto-select section list: design optimisation picks this frame's
+    /// section from the list (the current section stays the analysis section).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_select: Option<SectionListId>,
 }
 
 impl Named for Frame {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// A named list of frame sections that design optimisation chooses from
+/// (an "auto-select list"). Order is the user's; optimisation sorts by weight.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SectionList {
+    pub name: String,
+    pub sections: Vec<SectionId>,
+}
+
+impl Named for SectionList {
     fn name(&self) -> &str {
         &self.name
     }
@@ -146,11 +164,80 @@ pub struct PDeltaOptions {
     pub max_iterations: usize,
     /// Relative displacement change used as the convergence test.
     pub tolerance: f64,
+    /// AISC 360-16 direct analysis method: reduced stiffness of the steel
+    /// members in the P-Delta stiffness (static P-Delta cases only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_analysis: Option<DirectAnalysis>,
 }
 
 impl Default for PDeltaOptions {
     fn default() -> Self {
-        Self { loads: Vec::new(), max_iterations: 20, tolerance: 1.0e-4 }
+        Self { loads: Vec::new(), max_iterations: 20, tolerance: 1.0e-4, direct_analysis: None }
+    }
+}
+
+/// How the flexural stiffness reduction τb of AISC 360-16 C2.3(b) is applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TauB {
+    /// τb from αPr/Pns of every steel member (C2-2a/b), iterated with the
+    /// P-Delta axial forces.
+    #[default]
+    Iterate,
+    /// τb = 1 for every member; the notional loads must then include the
+    /// additional 0.001·α·Yi of C2.3(c) (the notional load generator uses a
+    /// ratio of 0.003 instead of 0.002).
+    One,
+}
+
+impl TauB {
+    pub const ALL: [TauB; 2] = [Self::Iterate, Self::One];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Iterate => "τb from αPr/Pns (iterated)",
+            Self::One => "τb = 1 with additional notional load 0.001·Yi",
+        }
+    }
+}
+
+/// Direct analysis method settings (AISC 360-16 Chapter C).
+///
+/// In the P-Delta stiffness used by static P-Delta cases, every frame whose
+/// material is steel gets 0.8·EA and 0.8·τb·EI (C2.3); concrete and other
+/// members keep their stiffness. Modal cases keep the unreduced stiffness.
+/// With `asd` the P-Delta loads are taken as ASD-level loads: their axial
+/// forces are multiplied by α = 1.6 for the geometric stiffness and for τb
+/// (C2.1(4): second-order analysis under 1.6 × ASD loads, results / 1.6).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DirectAnalysis {
+    pub tau_b: TauB,
+    /// ASD basis (α = 1.6) instead of LRFD (α = 1.0).
+    pub asd: bool,
+}
+
+impl DirectAnalysis {
+    /// α of C2.2b and C2.3.
+    pub fn alpha(&self) -> f64 {
+        if self.asd { 1.6 } else { 1.0 }
+    }
+
+    /// Notional load ratio Ni/Yi: 0.002 (C2.2b), plus 0.001 when τb = 1 (C2.3(c)).
+    pub fn notional_ratio(&self) -> f64 {
+        match self.tau_b {
+            TauB::Iterate => 0.002,
+            TauB::One => 0.003,
+        }
+    }
+
+    /// Flexural stiffness reduction factor τb for a member with required
+    /// axial compression `pr` (≥ 0) and axial yield strength `pns` (C2-2a/b).
+    pub fn tau_b_factor(&self, pr: f64, pns: f64) -> f64 {
+        if self.tau_b == TauB::One || !(pns > 0.0) {
+            return 1.0;
+        }
+        let r = self.alpha() * pr.max(0.0) / pns;
+        if r <= 0.5 { 1.0 } else { (4.0 * r * (1.0 - r)).max(0.0) }
     }
 }
 
@@ -188,6 +275,13 @@ pub struct AnalysisOptions {
 
 fn default_true() -> bool {
     true
+}
+
+impl AnalysisOptions {
+    /// Direct analysis method settings, when P-Delta is defined and the method is on.
+    pub fn direct_analysis(&self) -> Option<&DirectAnalysis> {
+        self.p_delta.as_ref().and_then(|p| p.direct_analysis.as_ref())
+    }
 }
 
 impl Default for AnalysisOptions {
@@ -246,6 +340,13 @@ pub struct Model {
     /// Named parameters usable in numeric input fields (`span/2 + 0.3`), SI values.
     #[serde(default)]
     pub parameters: std::collections::BTreeMap<String, f64>,
+    /// Auto-select section lists for design optimisation.
+    #[serde(default)]
+    pub section_lists: Arena<SectionListId, SectionList>,
+    /// Member sets: frames designed together as one continuous member
+    /// (see [`crate::member_set`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub member_sets: Arena<MemberSetId, crate::member_set::MemberSet>,
 }
 
 impl Default for Model {
@@ -290,6 +391,8 @@ impl Model {
             combos: Arena::new(),
             options: AnalysisOptions::default(),
             parameters: std::collections::BTreeMap::new(),
+            section_lists: Arena::new(),
+            member_sets: Arena::new(),
         }
     }
 
@@ -321,6 +424,7 @@ impl Model {
             angle: 0.0,
             releases: Releases::NONE,
             offsets: EndOffsets::default(),
+            auto_select: None,
         })
     }
 
@@ -380,6 +484,7 @@ impl Model {
             self.frames.remove(*id);
         }
         self.frame_loads.retain(|l| !ids.contains(&l.frame));
+        self.prune_member_sets(ids);
     }
 
     pub fn delete_areas(&mut self, ids: &BTreeSet<AreaId>) {
@@ -428,6 +533,11 @@ impl Model {
 
     pub fn delete_pattern(&mut self, id: PatternId) {
         self.patterns.remove(id);
+        for (_, p) in self.patterns.iter_mut() {
+            if p.notional.is_some_and(|n| n.gravity == id) {
+                p.notional = None;
+            }
+        }
         self.joint_loads.retain(|l| l.pattern != id);
         self.joint_displacements.retain(|l| l.pattern != id);
         self.frame_loads.retain(|l| l.pattern != id);
@@ -482,6 +592,35 @@ impl Model {
         })
     }
 
+    /// Deletes a frame section and removes it from every section list. Frames
+    /// that still use it are left as they are (callers check
+    /// [`Model::section_in_use`] first).
+    pub fn delete_section(&mut self, id: SectionId) {
+        self.sections.remove(id);
+        // Touch only the lists that change, so undo snapshots keep sharing the rest.
+        let lists: Vec<SectionListId> =
+            self.section_lists.iter().filter(|(_, l)| l.sections.contains(&id)).map(|(k, _)| k).collect();
+        for k in lists {
+            self.section_lists[k].sections.retain(|&s| s != id);
+        }
+    }
+
+    /// Deletes a section list and clears the auto-select assignment of every
+    /// frame that used it.
+    pub fn delete_section_list(&mut self, id: SectionListId) {
+        self.section_lists.remove(id);
+        let frames: Vec<FrameId> =
+            self.frames.iter().filter(|(_, f)| f.auto_select == Some(id)).map(|(k, _)| k).collect();
+        for k in frames {
+            self.frames[k].auto_select = None;
+        }
+    }
+
+    /// True when a frame uses `id` as its auto-select list.
+    pub fn section_list_in_use(&self, id: SectionListId) -> bool {
+        self.frames.values().any(|f| f.auto_select == Some(id))
+    }
+
     pub fn section_in_use(&self, id: SectionId) -> bool {
         self.frames.values().any(|f| f.section == id)
     }
@@ -526,7 +665,7 @@ impl Model {
     // ---- convenience for building models in code ---------------------------------
 
     pub fn add_pattern(&mut self, name: &str, kind: PatternType, self_weight: f64) -> PatternId {
-        self.patterns.insert(LoadPattern { name: name.to_string(), kind, self_weight })
+        self.patterns.insert(LoadPattern { name: name.to_string(), kind, self_weight, notional: None })
     }
 
     /// Adds a pattern and a linear static case of the same name using it.
@@ -576,6 +715,11 @@ impl Model {
                 err(format!("section '{}': {e}", s.name));
             }
         }
+        for (_, l) in self.section_lists.iter() {
+            if l.sections.iter().any(|&s| !self.sections.contains(s)) {
+                err(format!("section list '{}' references a missing section", l.name));
+            }
+        }
         let tol = self.merge_tolerance();
         for (_, f) in self.frames.iter() {
             let (Some(ji), Some(jj)) = (self.joints.get(f.joint_i), self.joints.get(f.joint_j)) else {
@@ -584,6 +728,9 @@ impl Model {
             };
             if !self.sections.contains(f.section) {
                 err(format!("frame '{}' references a missing section", f.name));
+            }
+            if f.auto_select.is_some_and(|l| !self.section_lists.contains(l)) {
+                err(format!("frame '{}' references a missing section list", f.name));
             }
             let len = distance(ji.position, jj.position);
             if len <= tol {
@@ -646,6 +793,18 @@ impl Model {
         for (_, f) in self.time_functions.iter() {
             if let Err(e) = f.kind.validate() {
                 err(format!("time function '{}': {e}", f.name));
+            }
+        }
+        for (_, p) in self.patterns.iter() {
+            if let Some(n) = p.notional {
+                match self.patterns.get(n.gravity) {
+                    None => err(format!("notional pattern '{}' references a missing gravity pattern", p.name)),
+                    Some(g) if g.notional.is_some() => {
+                        err(format!("notional pattern '{}' is based on another notional pattern '{}'", p.name, g.name))
+                    }
+                    Some(_) if !n.ratio.is_finite() => err(format!("notional pattern '{}' has an invalid ratio", p.name)),
+                    Some(_) => {}
+                }
             }
         }
         for (_, c) in self.cases.iter() {
@@ -777,4 +936,39 @@ pub fn polygon_area(points: &[[f64; 3]]) -> f64 {
 
 pub fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+#[cfg(test)]
+mod section_list_tests {
+    use super::*;
+    use crate::templates;
+
+    #[test]
+    fn deleting_sections_and_lists_cascades() {
+        let mut m = templates::portal_frame_2d(1, 6.0, 1, 3.0);
+        let col = m.sections.find("COL").unwrap();
+        let beam = m.sections.find("BEAM").unwrap();
+        let pipe = m.sections.find("PIPE").unwrap();
+        let list = m.section_lists.insert(SectionList { name: "BEAMS".into(), sections: vec![beam, pipe, col] });
+        let other = m.section_lists.insert(SectionList { name: "COLS".into(), sections: vec![col] });
+        let f = m.frames.first_id().unwrap();
+        m.frames[f].auto_select = Some(list);
+        assert!(m.section_list_in_use(list) && !m.section_list_in_use(other));
+        assert!(m.validate().iter().all(|i| i.severity != Severity::Error));
+
+        m.delete_section(pipe);
+        assert_eq!(m.section_lists[list].sections, vec![beam, col]);
+        assert_eq!(m.section_lists[other].sections, vec![col]);
+
+        m.delete_section_list(list);
+        assert!(m.frames[f].auto_select.is_none());
+        assert_eq!(m.section_lists.len(), 1);
+
+        // Dangling references are reported.
+        m.frames[f].auto_select = Some(list);
+        m.section_lists[other].sections.push(pipe);
+        let errors: Vec<String> = m.validate().into_iter().map(|i| i.message).collect();
+        assert!(errors.iter().any(|e| e.contains("missing section list")), "{errors:?}");
+        assert!(errors.iter().any(|e| e.contains("section list 'COLS' references a missing section")), "{errors:?}");
+    }
 }

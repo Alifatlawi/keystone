@@ -31,6 +31,7 @@
 //! not of the facets. The cut-off at φPn,max gives ratio ≥ Pu/(φPn,max).
 
 use super::params::{ConcreteMaterial, Confinement, EPS_CU, ES, PHI_TENSION, phi_from_strain};
+use crate::ec2::Ec2Material;
 use serde::Serialize;
 use std::f64::consts::{PI, TAU};
 
@@ -46,6 +47,20 @@ pub enum ColumnShape {
     },
 }
 
+/// Stress–strain rules of the section resultants.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub enum SectionLaw {
+    /// ACI 318-19 (22.2, 21.2.2): rectangular block 0.85·f'c over β1·c,
+    /// εcu = 0.003, steel at ±fy, φ from the net tensile strain and the
+    /// φPn,max cut-off (22.4.2.1).
+    Aci,
+    /// EN 1992-1-1 (6.1, Figure 6.1): parabola-rectangle diagram with
+    /// fcd (3.1.7(1)), steel at ±fyd, strains pivoting about εcu2 at the
+    /// extreme fibre or εc2 at (1 − εc2/εcu2)·h when the whole section is
+    /// compressed; no strength reduction factor (φ = 1). See [`crate::ec2::section`].
+    Ec2(Ec2Material),
+}
+
 /// Column cross-section with its longitudinal bars.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ColumnSection {
@@ -54,8 +69,11 @@ pub struct ColumnSection {
     pub bars: Vec<[f64; 2]>,
     /// Area of one bar, m².
     pub bar_area: f64,
+    /// ACI material (for EN 1992-1-1 sections: f'c = fck, fy = fyk, used to
+    /// normalise the surface only).
     pub mat: ConcreteMaterial,
     pub confinement: Confinement,
+    pub law: SectionLaw,
 }
 
 /// Nominal resultants at one neutral-axis position.
@@ -163,6 +181,7 @@ impl ColumnSection {
             bar_area,
             mat,
             confinement,
+            law: SectionLaw::Aci,
         }
     }
 
@@ -189,6 +208,7 @@ impl ColumnSection {
             bar_area,
             mat,
             confinement,
+            law: SectionLaw::Aci,
         }
     }
 
@@ -197,6 +217,11 @@ impl ColumnSection {
             bar_area,
             ..self.clone()
         }
+    }
+
+    /// The same section with other stress–strain rules.
+    pub fn with_law(self, law: SectionLaw) -> Self {
+        Self { law, ..self }
     }
 
     pub fn gross_area(&self) -> f64 {
@@ -222,24 +247,38 @@ impl ColumnSection {
         }
     }
 
-    /// Po = 0.85·f'c·(Ag − Ast) + fy·Ast (22.4.2.2).
+    /// Po = 0.85·f'c·(Ag − Ast) + fy·Ast (22.4.2.2). EN 1992-1-1: the
+    /// design resistance in pure compression NRd,0 = fcd·(Ac − As) + σs(εc2)·As.
     pub fn po(&self) -> f64 {
         let ast = self.steel_area();
-        0.85 * self.mat.fc * (self.gross_area() - ast) + self.mat.fy * ast
+        match self.law {
+            SectionLaw::Aci => 0.85 * self.mat.fc * (self.gross_area() - ast) + self.mat.fy * ast,
+            SectionLaw::Ec2(m) => m.fcd * (self.gross_area() - ast) + m.sigma_s(m.eps_c2) * ast,
+        }
     }
 
     /// φ·Pn,max = φ·(0.80 or 0.85)·Po (22.4.2.1, φ compression-controlled).
+    /// EN 1992-1-1 has no cut-off: NRd,0.
     pub fn phi_pn_max(&self) -> f64 {
-        self.confinement.phi_compression() * self.confinement.pn_max_factor() * self.po()
+        match self.law {
+            SectionLaw::Aci => {
+                self.confinement.phi_compression() * self.confinement.pn_max_factor() * self.po()
+            }
+            SectionLaw::Ec2(_) => self.po(),
+        }
     }
 
-    /// Design axial tensile strength φ·fy·Ast (22.4.3), as a positive number.
+    /// Design axial tensile strength φ·fy·Ast (22.4.3), as a positive number
+    /// (EN 1992-1-1: fyd·As).
     pub fn phi_pnt(&self) -> f64 {
-        PHI_TENSION * self.mat.fy * self.steel_area()
+        match self.law {
+            SectionLaw::Aci => PHI_TENSION * self.mat.fy * self.steel_area(),
+            SectionLaw::Ec2(m) => m.fyd * self.steel_area(),
+        }
     }
 
     /// Extreme-fibre coordinate along the compression direction n.
-    fn u_max(&self, n: [f64; 2]) -> f64 {
+    pub(crate) fn u_max(&self, n: [f64; 2]) -> f64 {
         match self.shape {
             ColumnShape::Rectangle { h, b } => 0.5 * h * n[0].abs() + 0.5 * b * n[1].abs(),
             ColumnShape::Circle { d } => d / 2.0,
@@ -250,6 +289,9 @@ impl ColumnSection {
     /// uniform εcu state (pure compression), `c = 0` the uniform yield
     /// tension state (pure tension).
     pub fn point(&self, theta: f64, c: f64) -> InteractionPoint {
+        if let SectionLaw::Ec2(m) = &self.law {
+            return crate::ec2::section::point(self, m, theta, c);
+        }
         let mat = &self.mat;
         let n = [theta.cos(), theta.sin()];
         let fy = mat.fy;

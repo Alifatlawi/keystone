@@ -77,7 +77,8 @@ impl Viewport {
 /// The classes shown and the colour mode (Display options), for the GPU scene.
 fn scene_style(state: &State) -> render::mesh_builder::SceneStyle {
     let d = &state.display;
-    render::mesh_builder::SceneStyle { colors: d.color_mode, frames: d.show_frames, areas: d.show_areas }
+    let frame_colors = crate::design_ui::display::current_colors(state);
+    render::mesh_builder::SceneStyle { colors: d.color_mode, frames: d.show_frames, areas: d.show_areas, frame_colors }
 }
 
 /// Frame or area under the pointer ray. Solid views pick the nearest visible
@@ -198,6 +199,9 @@ fn unpack(c: u32) -> Color32 {
 
 /// Wireframe colour of a frame in the current colour mode.
 fn frame_color(state: &State, id: FrameId) -> Color32 {
+    if let Some(c) = crate::design_ui::display::frame_color(state, id) {
+        return c;
+    }
     match state.display.color_mode {
         ColorMode::Section => section_color(state.model.frames[id].section),
         mode => render::mesh_builder::frame_color(&state.model, id, mode).map_or(Color32::GRAY, unpack),
@@ -412,6 +416,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     } else {
         1.0
     };
+    let design_view = crate::design_ui::display_active(state);
     let contour_data = match (&results, result_view) {
         (Some(res), ResultView::AreaForces(src, comp)) => res.envelope(src).and_then(|(max, _)| contour_values(state, &areas, max, comp)),
         _ => None,
@@ -456,7 +461,8 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                 results: results.as_ref().map(|_| SceneResults { key: results_key, deform: solid.deform, contour: corner_values.as_ref() }),
                 deform_scale: solid.scale,
                 contour_range: contour_data.as_ref().map(|(_, range)| *range),
-                fade: solid.fade,
+                // Design ratios: slabs and walls fade so the members stand out.
+                fade: if design_view { [0.0, 0.6] } else { solid.fade },
                 style: scene_style(state),
                 visibility: &state.visibility,
                 clip,
@@ -498,7 +504,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         let area = &model.areas[a.id];
         let selected = state.selection.areas.contains(&a.id);
         let hovered = hovered_area == Some(a.id);
-        let base = if showing_results { pal.faint } else { area_color(state, a.id) };
+        let base = if showing_results || design_view { pal.faint } else { area_color(state, a.id) };
         // The part inside the clip region (the whole area without clipping).
         let shown: Vec<Pos2> = if clip.is_active() && !solid { clip.clip_polygon(&a.pts).into_iter().map(project).collect() } else { a.screen.clone() };
         if shown.len() < 3 {
@@ -592,6 +598,12 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                 }
             }
         }
+    }
+
+    if design_view {
+        let lines: Vec<(FrameId, Pos2, Pos2)> = frames.iter().map(|f| (f.id, f.sa, f.sb)).collect();
+        let colors = crate::design_ui::display::OverlayColors { text: pal.text, background: pal.background, frame: pal.grid };
+        crate::design_ui::display::draw_overlay(&painter, state, &lines, rect, &colors);
     }
 
     if state.display.show_joints || !state.selection.joints.is_empty() {
@@ -1272,7 +1284,7 @@ fn draw_loads(painter: &egui::Painter, state: &State, pattern: PatternId, frames
                     painter.line_segment([c + vec2(-3.5, -3.5), c + vec2(3.5, 3.5)], stroke);
                     painter.line_segment([c + vec2(-3.5, 3.5), c + vec2(3.5, -3.5)], stroke);
                 }
-                fmt_num(u.to_display(Quantity::Stress, value.abs()))
+                fmt_num(u.to_display(Quantity::Pressure, value.abs()))
             }
             AreaLoadKind::Temperature { delta } => format!("ΔT={}", fmt_num(u.to_display(Quantity::TemperatureChange, delta))),
         };
@@ -1405,7 +1417,7 @@ fn draw_diagrams(painter: &egui::Painter, state: &State, frames: &[FrameGeom], m
             if label_values {
                 if let Some((k, v)) = vals.iter().copied().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())) {
                     if v.abs() > 1e-6 * peak {
-                        text_no_overlap(painter, &mut placed, tip[k], Align2::CENTER_BOTTOM, fmt_num(units.to_display(q, v)), FontId::proportional(10.5), pal.text);
+                        text_no_overlap(painter, &mut placed, tip[k], Align2::CENTER_BOTTOM, keystone_io::tables::fmt_result(units.to_display(q, v), units.to_display(q, peak), q), FontId::proportional(10.5), pal.text);
                     }
                 }
             }
@@ -1449,12 +1461,12 @@ fn draw_reactions(painter: &egui::Painter, state: &State, r: &StaticResult, cam:
                 dir[k] = v[k].signum();
                 let d = screen_dir(cam, rect, j.position, dir);
                 painter.arrow(at - d * 36.0, d * 30.0, Stroke::new(2.0, pal.support));
-                lines.push(format!("{name}={}", fmt_num(units.to_display(Quantity::Force, v[k]))));
+                lines.push(format!("{name}={}", keystone_io::tables::fmt_result(units.to_display(Quantity::Force, v[k]), 0.0, Quantity::Force)));
             }
         }
         for (k, name) in ["Mx", "My", "Mz"].iter().enumerate() {
             if v[3 + k].abs() > 1e-9 {
-                lines.push(format!("{name}={}", fmt_num(units.to_display(Quantity::Moment, v[3 + k]))));
+                lines.push(format!("{name}={}", keystone_io::tables::fmt_result(units.to_display(Quantity::Moment, v[3 + k]), 0.0, Quantity::Moment)));
             }
         }
         if !lines.is_empty() {
@@ -1636,6 +1648,9 @@ fn draw_legend(painter: &egui::Painter, state: &State, rect: Rect, comp: usize, 
 }
 
 fn caption(state: &State) -> Option<String> {
+    if let Some(text) = crate::design_ui::display::caption(state) {
+        return Some(text);
+    }
     let mut s = String::new();
     if let Some(res) = &state.results {
         let m = &state.model;
@@ -1777,11 +1792,19 @@ pub(crate) fn tooltip_text(state: &State, joint: Option<JointId>, frame: Option<
         if let (Some(res), Some(src)) = (&state.results, src.or(shown)) {
             if let Some((max, _)) = res.envelope(src) {
                 if let Some(d) = max.displacements.get(&j) {
+                    let peak = d[..3].iter().fold(0.0f64, |a, x| a.max(u.to_display(Quantity::Length, *x).abs()));
+                    let len = |v: f64| keystone_io::tables::fmt_result(u.to_display(Quantity::Length, v), peak, Quantity::Length);
+                    let rpeak = d[3..].iter().fold(0.0f64, |a, x| a.max(x.abs()));
+                    let rot = |v: f64| {
+                        let v = keystone_io::tables::denoise(v, rpeak, Quantity::Dimensionless);
+                        if v == 0.0 { "0".to_string() } else { format!("{v:.3e}") }
+                    };
                     s.push_str(&format!("\nU1={} U2={} U3={} {}", len(d[0]), len(d[1]), len(d[2]), u.length.label()));
-                    s.push_str(&format!("\nR1={:.3e} R2={:.3e} R3={:.3e} rad", d[3], d[4], d[5]));
+                    s.push_str(&format!("\nR1={} R2={} R3={} rad", rot(d[3]), rot(d[4]), rot(d[5])));
                 }
                 if let Some(r) = max.reactions.get(&j) {
-                    let f = |v: f64| fmt_num(u.to_display(Quantity::Force, v));
+                    let peak = r[..3].iter().fold(0.0f64, |a, x| a.max(u.to_display(Quantity::Force, *x).abs()));
+                    let f = |v: f64| keystone_io::tables::fmt_result(u.to_display(Quantity::Force, v), peak, Quantity::Force);
                     s.push_str(&format!("\nReaction F=({}, {}, {}) {}", f(r[0]), f(r[1]), f(r[2]), u.force.label()));
                 }
             }
@@ -1804,22 +1827,32 @@ pub(crate) fn tooltip_text(state: &State, joint: Option<JointId>, frame: Option<
     if let (Some(res), Some(src)) = (&state.results, src.or(shown)) {
         if let Some((max, min)) = res.envelope(src) {
             if let (Some(a), Some(b)) = (max.frames.get(&f), min.frames.get(&f)) {
+                // Largest |force| and |moment| of the frame, for rounding off noise.
+                let peak = |range: std::ops::Range<usize>, q: Quantity| {
+                    a.forces.iter().chain(&b.forces).flat_map(|v| v[range.clone()].iter().map(|x| u.to_display(q, *x).abs())).fold(0.0, f64::max)
+                };
+                let peaks = [peak(0..3, Quantity::Force), peak(3..6, Quantity::Moment)];
                 for c in 0..6 {
                     let q = if c < 3 { Quantity::Force } else { Quantity::Moment };
                     let hi = a.forces.iter().map(|v| v[c]).fold(f64::NEG_INFINITY, f64::max);
                     let lo = b.forces.iter().map(|v| v[c]).fold(f64::INFINITY, f64::min);
                     let ends = (a.forces[0][c], a.forces.last().unwrap()[c]);
+                    let fv = |v: f64| keystone_io::tables::fmt_result(u.to_display(q, v), peaks[c / 3], q);
                     s.push_str(&format!(
                         "\n{:<2}  i={:>10}  j={:>10}  max={:>10}  min={:>10}",
                         FORCE_LABELS[c],
-                        fmt_num(u.to_display(q, ends.0)),
-                        fmt_num(u.to_display(q, ends.1)),
-                        fmt_num(u.to_display(q, hi)),
-                        fmt_num(u.to_display(q, lo)),
+                        fv(ends.0),
+                        fv(ends.1),
+                        fv(hi),
+                        fv(lo),
                     ));
                 }
             }
         }
+    }
+    if let Some(line) = crate::design_ui::display::tooltip_line(state, f) {
+        s.push('\n');
+        s.push_str(&line);
     }
     Some(s)
 }

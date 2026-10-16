@@ -23,6 +23,10 @@ mod time_history;
 
 use frame_mesh::{ObjectStations, Piece};
 
+/// Smallest τb used in the analysis: a member whose αPr reaches Pns would
+/// otherwise lose all flexural stiffness.
+const TAU_B_MIN: f64 = 0.05;
+
 /// Runs every load case and combination in the model.
 pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
     let start = Instant::now();
@@ -45,22 +49,31 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
     let needs_pdelta = model.cases.values().filter(solved).any(|c| c.uses_pdelta());
     let needs_base = model.cases.values().filter(solved).any(|c| !c.uses_pdelta());
 
-    let base = if needs_base { Some(prepared.factorize(&zero_axial, &mut warnings, false)?) } else { None };
+    let base = if needs_base { Some(prepared.factorize(&zero_axial, None, &mut warnings, false)?) } else { None };
     if let Some(b) = &base {
         stats.profile = b.matrix.profile();
     }
-    let pdelta = if needs_pdelta {
+    // With the direct analysis method the static P-Delta state carries the
+    // reduced stiffness; modal cases keep the unreduced one (`pdelta_modal`).
+    let (pdelta, pdelta_modal) = if needs_pdelta {
         let opts = model.options.p_delta.as_ref().ok_or_else(|| {
             AnalysisError::InvalidModel("a load case uses P-Delta stiffness but no P-Delta loads are defined".into())
         })?;
-        let (axial, iterations) = prepared.pdelta_axial_forces(opts, &mut warnings)?;
+        let (axial, iterations, scales) = prepared.pdelta_axial_forces(opts, &mut warnings)?;
         stats.pdelta_iterations = Some(iterations);
-        let f = prepared.factorize(&axial, &mut warnings, true)?;
+        let modal_pdelta = model.cases.values().any(|c| matches!(c.kind, LoadCaseKind::Modal { use_pdelta: true, .. }));
+        let unreduced = if scales.is_some() && modal_pdelta {
+            Some(prepared.factorize(&axial, None, &mut warnings, true)?)
+        } else {
+            None
+        };
+        let f = prepared.factorize(&axial, scales, &mut warnings, true)?;
         stats.profile = stats.profile.max(f.matrix.profile());
-        Some(f)
+        (Some(f), unreduced)
     } else {
-        None
+        (None, None)
     };
+    let pdelta_for_modal = pdelta_modal.as_ref().or(pdelta.as_ref());
 
     let mut cases = BTreeMap::new();
     for (id, case) in model.cases.iter() {
@@ -72,7 +85,7 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
                 CaseResult::Static(prepared.solve_static(state, &case_loads))
             }
             LoadCaseKind::Modal { modes, use_pdelta } => {
-                let state = pick(*use_pdelta);
+                let state = if *use_pdelta { pdelta_for_modal.unwrap() } else { base.as_ref().unwrap() };
                 CaseResult::Modal(prepared.modal(state, *modes, &mut warnings, &case.name)?)
             }
             LoadCaseKind::ResponseSpectrum { .. } | LoadCaseKind::LinearTimeHistory { .. } => continue,
@@ -108,7 +121,7 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
                     return Err(AnalysisError::TimeHistory(format!("case '{}': its modal case has no results", case.name)));
                 };
                 let modal_pdelta = model.cases.get(modal_case).is_some_and(|c| c.uses_pdelta());
-                let state = if modal_pdelta { pdelta.as_ref() } else { base.as_ref() };
+                let state = if modal_pdelta { pdelta_for_modal } else { base.as_ref() };
                 let axial = state.map_or(zero_axial.as_slice(), |s| s.axial.as_slice());
                 prepared.time_history_modal(&case.name, modal, axial, loads, damping, *steps, *dt, &mut warnings)?
             }
@@ -126,11 +139,41 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
     Ok(AnalysisResults { cases, combos, warnings, stats })
 }
 
+/// Gravity load (positive downward) that `pattern` puts on every joint: its
+/// joint loads plus the equivalent joint loads (fixed-end forces) of its frame
+/// and area loads and self weight. These are the `Yi` from which notional
+/// loads are computed (AISC 360-16 C2.2b). Joints without load are left out.
+pub fn gravity_joint_loads(model: &Model, pattern: PatternId) -> Result<Vec<(JointId, f64)>, AnalysisError> {
+    let prepared = Prepared::new(model)?;
+    let mut scratch = Vec::new();
+    let y = prepared.gravity_joint_loads(pattern, &mut scratch, "gravity");
+    Ok(prepared.joint_ids.iter().copied().zip(y).filter(|(_, v)| *v != 0.0).collect())
+}
+
+/// Joint forces [Fx, Fy, Fz] of one pattern as the analysis applies them,
+/// including the notional loads derived from a gravity pattern (joints with
+/// joint loads only; member and area loads are not included).
+pub fn pattern_joint_forces(model: &Model, pattern: PatternId) -> Result<Vec<(JointId, [f64; 3])>, AnalysisError> {
+    let prepared = Prepared::new(model)?;
+    let mut scratch = Vec::new();
+    let loads = prepared.case_loads(&[PatternFactor { pattern, factor: 1.0 }], &mut scratch, "pattern");
+    Ok(prepared
+        .joint_ids
+        .iter()
+        .copied()
+        .zip(loads.joint)
+        .map(|(j, f)| (j, [f[0], f[1], f[2]]))
+        .filter(|(_, f)| f.iter().any(|v| *v != 0.0))
+        .collect())
+}
+
 /// A factorised stiffness state (unstressed or P-Delta).
 struct StiffnessState {
     matrix: Skyline,
     diag: Vec<f64>,
     axial: Vec<f64>,
+    /// Direct analysis method stiffness factors per element, [EA, EI].
+    scales: Option<Vec<[f64; 2]>>,
 }
 
 struct CaseLoads {
@@ -202,6 +245,11 @@ struct Prepared<'a> {
     neq: usize,
     /// Output stations per frame object.
     stations: Vec<ObjectStations>,
+    /// Per analysis element: its frame object (index into `frame_ids`) and,
+    /// for steel members, the axial yield strength Pns = Fy·Ag used for τb
+    /// of the direct analysis method.
+    element_frame: Vec<usize>,
+    element_steel: Vec<Option<f64>>,
     warnings: Vec<String>,
 }
 
@@ -253,6 +301,8 @@ impl<'a> Prepared<'a> {
         let mut element_joints = Vec::new();
         let mut frame_pieces = Vec::new();
         let mut frame_lengths = Vec::new();
+        let mut element_frame = Vec::new();
+        let mut element_steel = Vec::new();
         for (fid, frame) in model.frames.iter() {
             let ji = joint_index[&frame.joint_i];
             let jj = joint_index[&frame.joint_j];
@@ -315,6 +365,8 @@ impl<'a> Prepared<'a> {
                 }
                 pieces.push(Piece { element: elements.len(), t0, t1 });
                 elements.push(FrameElement { length, rigid_i, rigid_j, rot, props, releases });
+                element_frame.push(frame_ids.len());
+                element_steel.push((material.kind == MaterialKind::Steel).then_some(material.fy.max(0.0) * p.area));
                 element_joints.push([a, b]);
             }
             frame_ids.push(fid);
@@ -380,6 +432,8 @@ impl<'a> Prepared<'a> {
             first: Vec::new(),
             neq: 0,
             stations,
+            element_frame,
+            element_steel,
             warnings,
         };
         prepared.number_equations();
@@ -626,10 +680,25 @@ impl<'a> Prepared<'a> {
         }
     }
 
+    /// Analysis element `e`, with the direct analysis method stiffness
+    /// factors applied when `scales` is given.
+    fn element(&self, e: usize, scales: Option<&[[f64; 2]]>) -> std::borrow::Cow<'_, FrameElement> {
+        match scales.map(|s| s[e]) {
+            Some([fa, fb]) if fa != 1.0 || fb != 1.0 => {
+                let mut el = self.elements[e].clone();
+                el.props.ea *= fa;
+                el.props.ei33 *= fb;
+                el.props.ei22 *= fb;
+                std::borrow::Cow::Owned(el)
+            }
+            _ => std::borrow::Cow::Borrowed(&self.elements[e]),
+        }
+    }
+
     /// Assembled (unfactorised) stiffness matrix.
-    fn assemble_stiffness(&self, axial: &[f64]) -> Skyline {
+    fn assemble_stiffness(&self, axial: &[f64], scales: Option<&[[f64; 2]]>) -> Skyline {
         let frame_k: Vec<Mat12> =
-            self.elements.par_iter().zip(axial.par_iter()).map(|(e, &p)| e.global_stiffness(p)).collect();
+            (0..self.elements.len()).into_par_iter().map(|e| self.element(e, scales).global_stiffness(axial[e])).collect();
         let shell_k: Vec<DMatrix<f64>> = self.shells.par_iter().map(|s| s.global_stiffness()).collect();
         let mut k = Skyline::new(self.first.clone());
         for (km, joints) in frame_k.iter().zip(&self.element_joints) {
@@ -646,11 +715,17 @@ impl<'a> Prepared<'a> {
         k
     }
 
-    fn factorize(&self, axial: &[f64], warnings: &mut Vec<String>, pdelta: bool) -> Result<StiffnessState, AnalysisError> {
-        let mut k = self.assemble_stiffness(axial);
+    fn factorize(
+        &self,
+        axial: &[f64],
+        scales: Option<Vec<[f64; 2]>>,
+        warnings: &mut Vec<String>,
+        pdelta: bool,
+    ) -> Result<StiffnessState, AnalysisError> {
+        let mut k = self.assemble_stiffness(axial, scales.as_deref());
         let diag: Vec<f64> = (0..self.neq).map(|i| k.diag(i)).collect();
         self.factor_checked(&mut k, warnings, pdelta)?;
-        Ok(StiffnessState { matrix: k, diag, axial: axial.to_vec() })
+        Ok(StiffnessState { matrix: k, diag, axial: axial.to_vec(), scales })
     }
 
     /// Factorises `k` in place, reporting ill-conditioning and mechanisms by joint.
@@ -689,10 +764,52 @@ impl<'a> Prepared<'a> {
 
     /// Converts pattern loads into per-element local loads and joint load vectors.
     fn case_loads(&self, factors: &[PatternFactor], warnings: &mut Vec<String>, case: &str) -> CaseLoads {
+        self.case_loads_with(factors, warnings, case, true)
+    }
+
+    /// Gravity load per joint (positive downward, −Z) of one pattern: its
+    /// joint loads plus the equivalent joint loads of its frame and area loads
+    /// and self weight (the fixed-end forces of each element, so the loads of
+    /// a member are shared between its joints by statics). Imposed
+    /// displacements are not loads and are left out.
+    fn gravity_joint_loads(&self, pattern: PatternId, warnings: &mut Vec<String>, case: &str) -> Vec<f64> {
+        let loads = self.case_loads_with(&[PatternFactor { pattern, factor: 1.0 }], warnings, case, false);
+        let mut fz: Vec<f64> = loads.joint.iter().map(|l| l[2]).collect();
+        for (e, el) in self.elements.iter().enumerate() {
+            if loads.elements[e].is_empty() {
+                continue;
+            }
+            let (_, f0) = el.local_matrices(0.0, &loads.elements[e]);
+            let fg = -(el.transformation().transpose() * f0);
+            for (n, &j) in self.element_joints[e].iter().enumerate() {
+                fz[j] += fg[6 * n + 2];
+            }
+        }
+        for (s, sh) in self.shells.iter().enumerate() {
+            if loads.shells[s].is_empty() {
+                continue;
+            }
+            let (_, f0) = sh.local_matrices(&loads.shells[s]);
+            let fg = -(sh.transformation().transpose() * f0);
+            for (n, &j) in self.shell_joints[s].iter().enumerate() {
+                fz[j] += fg[6 * n + 2];
+            }
+        }
+        fz.iter().map(|v| -v).collect()
+    }
+
+    fn case_loads_with(&self, factors: &[PatternFactor], warnings: &mut Vec<String>, case: &str, notional: bool) -> CaseLoads {
         let mut out = self.empty_loads();
         for pf in factors {
             let f = pf.factor;
             let Some(pattern) = self.model.patterns.get(pf.pattern) else { continue };
+            if let Some(n) = pattern.notional.filter(|_| notional) {
+                // AISC 360-16 C2.2b: Ni = ratio·Yi at every joint carrying gravity.
+                let yi = self.gravity_joint_loads(n.gravity, warnings, case);
+                for (j, y) in yi.iter().enumerate() {
+                    out.joint[j][n.direction.index()] += n.ratio * y * f;
+                }
+            }
             if pattern.self_weight != 0.0 {
                 for (e, el) in self.elements.iter().enumerate() {
                     let w = el.props.weight_per_length * pattern.self_weight * f;
@@ -796,11 +913,9 @@ impl<'a> Prepared<'a> {
 
     /// Returns joint displacements (global), frame end forces and shell nodal forces (local).
     fn solve_raw(&self, state: &StiffnessState, loads: &CaseLoads) -> (Vec<[f64; 6]>, Vec<Vec12>, Vec<DVector<f64>>) {
-        let frame_mats: Vec<(Mat12, Vec12)> = self
-            .elements
-            .par_iter()
-            .enumerate()
-            .map(|(e, el)| el.local_matrices(state.axial[e], &loads.elements[e]))
+        let frame_mats: Vec<(Mat12, Vec12)> = (0..self.elements.len())
+            .into_par_iter()
+            .map(|e| self.element(e, state.scales.as_deref()).local_matrices(state.axial[e], &loads.elements[e]))
             .collect();
         let shell_mats: Vec<(DMatrix<f64>, DVector<f64>)> =
             self.shells.par_iter().zip(&loads.shells).map(|(s, l)| s.local_matrices(l)).collect();
@@ -965,31 +1080,95 @@ impl<'a> Prepared<'a> {
         }
     }
 
-    fn pdelta_axial_forces(&self, opts: &PDeltaOptions, warnings: &mut Vec<String>) -> Result<(Vec<f64>, usize), AnalysisError> {
+    /// Axial forces of the P-Delta loads, found by iteration, with the
+    /// direct analysis method stiffness factors when the method is on.
+    ///
+    /// Direct analysis (AISC 360-16 C2.3): every steel element gets 0.8·EA and
+    /// 0.8·τb·EI, with τb from αPr/Pns of the previous iteration (C2-2a/b) or
+    /// τb = 1; the axial forces are multiplied by α (1.6 for ASD, C2.1(4)).
+    #[allow(clippy::type_complexity)]
+    fn pdelta_axial_forces(
+        &self,
+        opts: &PDeltaOptions,
+        warnings: &mut Vec<String>,
+    ) -> Result<(Vec<f64>, usize, Option<Vec<[f64; 2]>>), AnalysisError> {
         let loads = self.case_loads(&opts.loads, warnings, "P-Delta");
         if !self.shells.is_empty() {
             warnings.push("P-Delta: geometric stiffness is included for frames only, not for shells".into());
         }
+        let dam = opts.direct_analysis;
+        let alpha = dam.map_or(1.0, |d| d.alpha());
+        let scales_for = |axial: &[f64]| -> Option<Vec<[f64; 2]>> {
+            let d = dam?;
+            Some(
+                self.element_steel
+                    .iter()
+                    .zip(axial)
+                    .map(|(steel, &p)| match steel {
+                        // `p` already includes α; τb takes Pr without it.
+                        Some(pns) => [0.8, 0.8 * d.tau_b_factor(-p / alpha, *pns).max(TAU_B_MIN)],
+                        None => [1.0, 1.0],
+                    })
+                    .collect(),
+            )
+        };
         let mut axial = vec![0.0; self.elements.len()];
         let mut previous: Option<Vec<f64>> = None;
         let max_iterations = opts.max_iterations.max(2);
         for iteration in 1..=max_iterations {
             let mut scratch = Vec::new();
-            let state = self.factorize(&axial, &mut scratch, iteration > 1)?;
+            let state = self.factorize(&axial, scales_for(&axial), &mut scratch, iteration > 1)?;
             let (disp, forces, _) = self.solve_raw(&state, &loads);
             let u: Vec<f64> = disp.iter().flatten().copied().collect();
-            let new_axial: Vec<f64> = forces.iter().map(|f| 0.5 * (f[6] - f[0])).collect();
+            let new_axial: Vec<f64> = forces.iter().map(|f| alpha * 0.5 * (f[6] - f[0])).collect();
             if let Some(prev) = &previous {
                 let norm = u.iter().map(|v| v * v).sum::<f64>().sqrt();
                 let change = u.iter().zip(prev).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
                 if change <= opts.tolerance * norm || norm == 0.0 {
-                    return Ok((new_axial, iteration));
+                    let scales = scales_for(&new_axial);
+                    if let Some(d) = dam {
+                        self.direct_analysis_warnings(d, &new_axial, alpha, warnings);
+                    }
+                    return Ok((new_axial, iteration, scales));
                 }
             }
             previous = Some(u);
             axial = new_axial;
         }
         Err(AnalysisError::PDeltaNotConverged(max_iterations))
+    }
+
+    /// Reports steel members whose αPr reaches Pns (τb would vanish) and steel
+    /// without a yield stress (τb cannot be evaluated).
+    fn direct_analysis_warnings(&self, d: DirectAnalysis, axial: &[f64], alpha: f64, warnings: &mut Vec<String>) {
+        if d.tau_b != TauB::Iterate {
+            return;
+        }
+        let mut over = Vec::new();
+        let mut no_fy = Vec::new();
+        for (e, steel) in self.element_steel.iter().enumerate() {
+            let Some(pns) = *steel else { continue };
+            let name = &self.model.frames[self.frame_ids[self.element_frame[e]]].name;
+            if !(pns > 0.0) {
+                no_fy.push(name.clone());
+            } else if d.tau_b_factor(-axial[e] / alpha, pns) < TAU_B_MIN {
+                over.push(name.clone());
+            }
+        }
+        over.dedup();
+        no_fy.dedup();
+        if !over.is_empty() {
+            warnings.push(format!(
+                "direct analysis: αPr reaches the axial yield strength Pns in frame(s) {}; τb is limited to {TAU_B_MIN}",
+                over.join(", ")
+            ));
+        }
+        if !no_fy.is_empty() {
+            warnings.push(format!(
+                "direct analysis: steel frame(s) {} have no yield stress Fy; τb = 1 is used",
+                no_fy.join(", ")
+            ));
+        }
     }
 
     /// Lumped mass per joint DOF (global axes).

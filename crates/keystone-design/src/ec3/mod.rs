@@ -20,6 +20,10 @@
 //!   lateral-torsional buckling by 6.3.2.2 or 6.3.2.3, and 6.3.3 with the
 //!   Annex B (Method 2) interaction factors.
 //!
+//! Every checked member carries a calculation trace of its governing point
+//! ([`Ec3MemberCheck::trace`]); [`trace_frame_at`] builds the same trace for
+//! any station and result source on demand.
+//!
 //! Not covered (reported as not supported, never as passing): tees, angles
 //! and general sections; class 4 channels and class 4 CHS; webs needing a
 //! shear buckling check (hw/tw > 72ε/η). Not checked: torsion (6.2.7),
@@ -33,15 +37,16 @@ pub mod classify;
 pub mod effective;
 pub mod params;
 pub mod resistance;
+mod sheet;
 
 pub use buckling::{
-    AnnexBInput, BeamColumnInteraction, BucklingCurve, FlexuralBuckling, LateralTorsional,
-    MomentDiagram, annex_b, flexural_buckling, flexural_curves, lateral_torsional, ltb_curve, mcr,
+    AnnexBInput, BeamColumnInteraction, BucklingCurve, C1Factor, C1Method, FlexuralBuckling,
+    LateralTorsional, MomentDiagram, SN003_C1_LINEAR, annex_b, c1_linear_published, flexural_buckling, flexural_curves, lateral_torsional, ltb_curve, mcr,
     reduction_factor,
 };
 pub use check::{
     Ec3Classes, Ec3GoverningPoint, Ec3MemberCheck, MemberDetail, SectionDetail, check_frame,
-    check_model,
+    check_model, trace_frame_at,
 };
 pub use classify::{
     Ec3Classification, PartClass, PartKind, SectionClass, classify, classify_bending_y,

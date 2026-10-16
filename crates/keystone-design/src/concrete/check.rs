@@ -3,16 +3,20 @@
 //! reinforcement (beams) or the governing capacity ratio (columns).
 
 use super::beam::{
-    FlexureDesign, ShearDesign, TorsionDesign, design_flexure, design_shear, design_torsion_rect,
-    torsion_threshold,
+    FlexureCheck, FlexureDesign, ShearCheck, ShearDesign, TorsionDesign, check_flexure_traced,
+    check_shear_traced, design_flexure_traced, design_shear_traced, design_torsion_rect_traced,
+    torsion_threshold_traced,
 };
 use super::column::{AxisInput, Magnification, magnify_nonsway};
+use super::diagram::{ColumnInteraction, DemandPoint};
 use super::interaction::{CapacityRatio, ColumnSection, ColumnShape};
 use super::params::{
-    ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteDesignSettings, ConcreteMaterial,
-    ConcreteMemberType, Confinement, PHI_SHEAR,
+    BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteDesignSettings,
+    ConcreteMaterial, ConcreteMemberType, Confinement, PHI_SHEAR,
 };
+use super::trace::{Rec, beam_trace, column_trace};
 use crate::check::{CheckStatus, EnvelopeSide};
+use crate::trace::{CheckTrace, Comparison, TraceUnit as U};
 use keystone_core::{FrameId, MaterialKind, Model, ResultSource, SectionShape};
 use keystone_solver::{AnalysisResults, FrameResult};
 use serde::Serialize;
@@ -65,6 +69,11 @@ pub struct BeamStation {
     pub negative: Option<Governed<FlexureDesign>>,
     pub shear: Option<Governed<ShearDesign>>,
     pub torsion: Option<Governed<TorsionDesign>>,
+    /// Check mode: largest demand/capacity ratio at the station (0 in design mode).
+    pub ratio: f64,
+    /// Check mode: the flexural and shear checks with the largest ratio.
+    pub flexure_check: Option<Governed<FlexureCheck>>,
+    pub shear_check: Option<Governed<ShearCheck>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -74,6 +83,11 @@ pub struct BeamDesign {
     /// Effective depths for +M3 (bottom steel) and −M3 (top steel), m.
     pub d_bottom: f64,
     pub d_top: f64,
+    pub mode: BeamMode,
+    /// Check mode: provided top and bottom steel (m²) and stirrups Av/s (m²/m).
+    pub provided: Option<[f64; 3]>,
+    /// Check mode: largest demand/capacity ratio over all stations.
+    pub ratio: Option<f64>,
     pub stations: Vec<BeamStation>,
     pub max_as_top: f64,
     pub max_as_bottom: f64,
@@ -112,6 +126,9 @@ pub struct ColumnDesign {
     pub shear_2: Option<Governed<ShearDesign>>,
     pub shear_3: Option<Governed<ShearDesign>>,
     pub torsion_required: bool,
+    /// Section and design actions for the interaction diagram (not serialised).
+    #[serde(skip)]
+    pub interaction: Option<ColumnInteraction>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -122,13 +139,19 @@ pub struct ConcreteDesign {
     pub length: f64,
     pub kind: Option<ConcreteMemberKind>,
     pub status: CheckStatus,
-    /// Column capacity ratio; `None` for beams (see the required areas).
+    /// Column capacity ratio, or the beam ratio in beam check mode; `None`
+    /// for beams in design mode (see the required areas).
     pub ratio: Option<f64>,
     pub governing: Option<ConcreteGoverning>,
     pub material: Option<ConcreteMaterial>,
     pub beam: Option<BeamDesign>,
     pub column: Option<ColumnDesign>,
     pub notes: Vec<String>,
+    /// Calculation trace of the governing point (see [`trace_frame_at`]
+    /// for any other point).
+    ///
+    /// [`trace_frame_at`]: super::trace_frame_at
+    pub trace: Option<CheckTrace>,
 }
 
 impl ConcreteDesign {
@@ -154,6 +177,7 @@ impl ConcreteDesign {
             beam: None,
             column: None,
             notes: Vec::new(),
+            trace: None,
         }
     }
 
@@ -167,10 +191,10 @@ impl ConcreteDesign {
     }
 }
 
-type SideResult<'a> = (ResultSource, EnvelopeSide, &'a FrameResult);
+pub(crate) type SideResult<'a> = (ResultSource, EnvelopeSide, &'a FrameResult);
 
 /// Both envelope sides of every source that has results for the frame.
-fn gather<'a>(
+pub(crate) fn gather<'a>(
     model: &Model,
     frame: FrameId,
     results: &'a AnalysisResults,
@@ -221,32 +245,30 @@ pub fn resolve_kind(model: &Model, frame: FrameId, kind: ConcreteMemberType) -> 
     }
 }
 
-/// Designs one concrete frame for the given result sources.
-pub fn design_frame(
+/// Section shape and design material of a concrete frame, or why it
+/// cannot be designed.
+pub(crate) fn frame_material(
     model: &Model,
     frame_id: FrameId,
-    results: &AnalysisResults,
-    combos: &[ResultSource],
     params: &ConcreteDesignParams,
-) -> ConcreteDesign {
-    let mut out = ConcreteDesign::empty(model, frame_id);
+) -> Result<(SectionShape, ConcreteMaterial), String> {
     let Some(frame) = model.frames.get(frame_id) else {
-        return out.unsupported("frame does not exist");
+        return Err("frame does not exist".into());
     };
     if let Err(e) = params.validate() {
-        return out.unsupported(format!("invalid design parameters: {e}"));
+        return Err(format!("invalid design parameters: {e}"));
     }
     let Some(section) = model.sections.get(frame.section) else {
-        return out.unsupported("frame section is missing");
+        return Err("frame section is missing".into());
     };
     let Some(material) = model.materials.get(section.material) else {
-        return out.unsupported("section material is missing");
+        return Err("section material is missing".into());
     };
     if material.kind != MaterialKind::Concrete {
-        return out.unsupported(format!("material '{}' is not concrete", material.name));
+        return Err(format!("material '{}' is not concrete", material.name));
     }
     if !(material.fc > 0.0) {
-        return out.unsupported(format!(
+        return Err(format!(
             "material '{}' has no specified compressive strength f'c",
             material.name
         ));
@@ -258,14 +280,29 @@ pub fn design_frame(
         params.fyt,
         params.lambda,
     );
+    Ok((section.shape.clone(), mat))
+}
+
+/// Designs one concrete frame for the given result sources.
+pub fn design_frame(
+    model: &Model,
+    frame_id: FrameId,
+    results: &AnalysisResults,
+    combos: &[ResultSource],
+    params: &ConcreteDesignParams,
+) -> ConcreteDesign {
+    let mut out = ConcreteDesign::empty(model, frame_id);
+    let (shape, mat) = match frame_material(model, frame_id, params) {
+        Ok(v) => v,
+        Err(e) => return out.unsupported(e),
+    };
     out.material = Some(mat);
     let kind = resolve_kind(model, frame_id, params.member_type);
     out.kind = Some(kind);
-    if material.fc > 0.0 && material.fc / 1.0e6 < 17.0 {
+    if mat.fc > 0.0 && mat.fc / 1.0e6 < 17.0 {
         out.notes
             .push("f'c below 17 MPa, the minimum of 19.2.1.1".into());
     }
-    let shape = section.shape.clone();
     match kind {
         ConcreteMemberKind::Beam => design_beam(model, out, &shape, results, combos, params, &mat),
         ConcreteMemberKind::Column => {
@@ -296,12 +333,212 @@ pub fn design_model(
         .collect()
 }
 
-fn keep_larger<T>(slot: &mut Option<Governed<T>>, new: Governed<T>, key: impl Fn(&T) -> f64) {
+pub(crate) fn keep_larger<T>(slot: &mut Option<Governed<T>>, new: Governed<T>, key: impl Fn(&T) -> f64) {
     if slot
         .as_ref()
         .is_none_or(|g| key(&new.value) > key(&g.value))
     {
         *slot = Some(new);
+    }
+}
+
+/// Rectangular beam geometry derived from the section and the covers.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BeamGeometry {
+    pub b: f64,
+    pub h: f64,
+    pub ag: f64,
+    pub d_bottom: f64,
+    pub d_top: f64,
+    /// Face to closed-stirrup centreline at the sides, top and bottom.
+    pub inset_side: f64,
+    pub inset_top: f64,
+    pub inset_bottom: f64,
+    /// Closed-stirrup centreline dimensions.
+    pub x1: f64,
+    pub y1: f64,
+}
+
+pub(crate) fn beam_geometry(
+    shape: &SectionShape,
+    params: &ConcreteDesignParams,
+) -> Result<BeamGeometry, String> {
+    let SectionShape::Rectangle { depth: h, width: b } = *shape else {
+        return Err(format!(
+            "beam design supports rectangular sections only (section is {})",
+            shape.kind_label()
+        ));
+    };
+    let d_bottom = h - params.cover_bottom;
+    let d_top = h - params.cover_top;
+    if params.cover_top + params.cover_bottom >= h || 2.0 * params.cover_side >= b {
+        return Err("covers leave no room for the reinforcement".into());
+    }
+    // Closed-stirrup centreline: bar centre minus half a bar and half a stirrup.
+    let inset = |cover: f64| {
+        let v = cover - 0.5 * (params.bar_diameter + params.stirrup_diameter);
+        if v > 0.0 { v } else { cover }
+    };
+    let (inset_side, inset_top, inset_bottom) = (
+        inset(params.cover_side),
+        inset(params.cover_top),
+        inset(params.cover_bottom),
+    );
+    Ok(BeamGeometry {
+        b,
+        h,
+        ag: b * h,
+        d_bottom,
+        d_top,
+        inset_side,
+        inset_top,
+        inset_bottom,
+        x1: b - 2.0 * inset_side,
+        y1: h - inset_top - inset_bottom,
+    })
+}
+
+/// Designs of one beam station for one force vector.
+pub(super) struct BeamSample {
+    pub positive: Option<FlexureDesign>,
+    pub negative: Option<FlexureDesign>,
+    pub shear: ShearDesign,
+    pub torsion: TorsionDesign,
+    /// Check mode: checks of the provided bars, the largest ratio and what it is.
+    pub flexure_check: Option<FlexureCheck>,
+    pub shear_check: Option<ShearCheck>,
+    pub ratio: f64,
+    pub item: &'static str,
+}
+
+/// Item names of the beam checks.
+pub(crate) const ITEM_FLEX_POS: &str = "bottom flexure (+M3)";
+pub(crate) const ITEM_FLEX_NEG: &str = "top flexure (−M3)";
+pub(crate) const ITEM_SHEAR: &str = "shear V2";
+pub(crate) const ITEM_TORSION: &str = "shear + torsion stirrups";
+
+/// Largest of the check ratios and its item.
+pub(crate) fn governing_ratio(m3: f64, flexure: Option<f64>, shear: Option<f64>, torsion: Option<f64>) -> (f64, &'static str) {
+    let flex_item = if m3 >= 0.0 { ITEM_FLEX_POS } else { ITEM_FLEX_NEG };
+    [(flexure, flex_item), (shear, ITEM_SHEAR), (torsion, ITEM_TORSION)]
+        .into_iter()
+        .filter_map(|(r, item)| Some((r?, item)))
+        .fold((0.0, flex_item), |best, x| if x.0 > best.0 { x } else { best })
+}
+
+/// Recorder writing to a new section of `trace` (or nowhere).
+pub(crate) fn rec<'a>(trace: &'a mut Option<&mut CheckTrace>, heading: &str) -> Rec<'a> {
+    Rec::new(trace.as_deref_mut().map(|t| t.section(heading)))
+}
+
+/// Flexure, shear and torsion design for the forces `f` = [P, V2, V3, T,
+/// M2, M3] at one station, recording the steps when `trace` is given.
+pub(super) fn beam_sample(
+    geo: &BeamGeometry,
+    params: &ConcreteDesignParams,
+    mat: &ConcreteMaterial,
+    f: &[f64; 6],
+    mut trace: Option<&mut CheckTrace>,
+) -> BeamSample {
+    let (p, v2, t, m3) = (f[0], f[1], f[3], f[5]);
+    let nu = -p;
+    let flexure = |d: f64, d_prime: f64, tr: &mut Rec| {
+        tr.given(
+            aci!("9.7.1"),
+            "Depth of the tension steel",
+            "d",
+            d,
+            U::Length,
+        );
+        tr.given(
+            aci!("9.7.1"),
+            "Depth of the compression-face steel",
+            "d'",
+            d_prime,
+            U::Length,
+        );
+        tr.value(
+            aci!("9.4.1"),
+            "Factored moment",
+            "Mu",
+            "|{M3}|",
+            &[("M3", m3, U::Moment)],
+            m3.abs(),
+            U::Moment,
+        );
+        design_flexure_traced(
+            geo.b,
+            d,
+            d_prime,
+            m3,
+            mat,
+            params.four_thirds_rule,
+            params.beam_rho_max,
+            tr,
+        )
+    };
+    let (mut positive, mut negative) = (None, None);
+    if m3 > 0.0 {
+        let mut tr = rec(&mut trace, "Flexure, +M3 (bottom steel in tension)");
+        positive = Some(flexure(geo.d_bottom, params.cover_top, &mut tr));
+    } else if m3 < 0.0 {
+        let mut tr = rec(&mut trace, "Flexure, −M3 (top steel in tension)");
+        negative = Some(flexure(geo.d_top, params.cover_bottom, &mut tr));
+    } else {
+        rec(&mut trace, "Flexure").note(|| "M3 = 0: no flexural demand at this point".into());
+    }
+    let shear = {
+        let mut tr = rec(&mut trace, "Shear V2");
+        let d = geo.d_bottom.min(geo.d_top);
+        tr.given(aci!("22.5.2.1"), "Web width", "bw", geo.b, U::Length);
+        tr.value(
+            aci!("22.5.2.1"),
+            "Effective depth for shear (smaller of the two)",
+            "d",
+            "min({d,bot}, {d,top})",
+            &[
+                ("d,bot", geo.d_bottom, U::Length),
+                ("d,top", geo.d_top, U::Length),
+            ],
+            d,
+            U::Length,
+        );
+        design_shear_traced(v2, nu, geo.ag, geo.b, d, mat, &mut tr)
+    };
+    let torsion = {
+        let mut tr = rec(&mut trace, "Torsion");
+        design_torsion_rect_traced(t, geo.b, geo.h, geo.x1, geo.y1, nu, &shear, mat, &mut tr)
+    };
+    let (mut flexure_check, mut shear_check, mut ratio, mut item) = (None, None, 0.0, ITEM_FLEX_POS);
+    if params.beam_mode == BeamMode::Check {
+        let bars = &params.beam_bars;
+        let (top, bottom) = (bars.as_top(), bars.as_bottom());
+        if m3 != 0.0 {
+            let (heading, d, as_t, d_prime, as_c) = if m3 > 0.0 {
+                ("Flexural strength, +M3 (provided bars)", geo.d_bottom, bottom, params.cover_top, top)
+            } else {
+                ("Flexural strength, −M3 (provided bars)", geo.d_top, top, params.cover_bottom, bottom)
+            };
+            let mut tr = rec(&mut trace, heading);
+            tr.given(aci!("9.7.1"), "Depth of the tension steel", "d", d, U::Length);
+            tr.given(aci!("9.7.1"), "Depth of the compression-face steel", "d'", d_prime, U::Length);
+            flexure_check = Some(check_flexure_traced(geo.b, geo.h, d, as_t, d_prime, as_c, m3, mat, &mut tr));
+        }
+        let mut tr = rec(&mut trace, "Shear strength (provided stirrups)");
+        let av_s = bars.av_s(params.stirrup_diameter);
+        let sc = check_shear_traced(&shear, Some(&torsion), av_s, mat, &mut tr);
+        (ratio, item) = governing_ratio(m3, flexure_check.as_ref().map(|c| c.ratio), Some(sc.ratio), sc.torsion_ratio);
+        shear_check = Some(sc);
+    }
+    BeamSample {
+        positive,
+        negative,
+        shear,
+        torsion,
+        flexure_check,
+        shear_check,
+        ratio,
+        item,
     }
 }
 
@@ -314,25 +551,11 @@ fn design_beam(
     params: &ConcreteDesignParams,
     mat: &ConcreteMaterial,
 ) -> ConcreteDesign {
-    let SectionShape::Rectangle { depth: h, width: b } = *shape else {
-        return out.unsupported(format!(
-            "ACI beam design supports rectangular sections only (section is {})",
-            shape.kind_label()
-        ));
+    let geo = match beam_geometry(shape, params) {
+        Ok(g) => g,
+        Err(e) => return out.unsupported(e),
     };
-    let d_bottom = h - params.cover_bottom;
-    let d_top = h - params.cover_top;
-    if params.cover_top + params.cover_bottom >= h || 2.0 * params.cover_side >= b {
-        return out.unsupported("covers leave no room for the reinforcement");
-    }
-    // Closed-stirrup centreline: bar centre minus half a bar and half a stirrup.
-    let inset = |cover: f64| {
-        let v = cover - 0.5 * (params.bar_diameter + params.stirrup_diameter);
-        if v > 0.0 { v } else { cover }
-    };
-    let x1 = b - 2.0 * inset(params.cover_side);
-    let y1 = h - inset(params.cover_top) - inset(params.cover_bottom);
-    let ag = b * h;
+    let (b, h, d_bottom, d_top, ag) = (geo.b, geo.h, geo.d_bottom, geo.d_top, geo.ag);
     let sides = gather(model, out.frame, results, combos, &mut out.notes);
     if sides.is_empty() {
         out.status = CheckStatus::NoResults;
@@ -342,6 +565,9 @@ fn design_beam(
     let stations_x = &sides[0].2.stations;
     let mut stations = Vec::with_capacity(n_st);
     let mut failure: Option<(String, ConcreteGoverning)> = None;
+    let check = params.beam_mode == BeamMode::Check;
+    // Check mode: the largest ratio and where it occurs.
+    let mut check_best: Option<(f64, ConcreteGoverning)> = None;
     let (mut max_m2, mut max_m3, mut max_v3, mut max_p) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     for i in 0..n_st {
         let x = stations_x[i];
@@ -354,10 +580,13 @@ fn design_beam(
             negative: None,
             shear: None,
             torsion: None,
+            ratio: 0.0,
+            flexure_check: None,
+            shear_check: None,
         };
         for &(source, side, fr) in &sides {
             let f = fr.forces[i];
-            let (p, v2, t, m3) = (f[0], f[1], f[3], f[5]);
+            let (p, m3) = (f[0], f[5]);
             max_m2 = max_m2.max(f[4].abs());
             max_v3 = max_v3.max(f[2].abs());
             max_m3 = max_m3.max(m3.abs());
@@ -378,17 +607,35 @@ fn design_beam(
                     ));
                 }
             };
-            if m3 > 0.0 {
-                let fd = design_flexure(
-                    b,
-                    d_bottom,
-                    params.cover_top,
-                    m3,
-                    mat,
-                    params.four_thirds_rule,
-                    params.beam_rho_max,
-                );
-                fail(&fd.failure, "bottom flexure (+M3)", [nu, 0.0, m3]);
+            let sample = beam_sample(&geo, params, mat, &f, None);
+            if check {
+                if check_best.as_ref().is_none_or(|b| sample.ratio > b.0) {
+                    check_best = Some((
+                        sample.ratio,
+                        ConcreteGoverning {
+                            source,
+                            side,
+                            station: x,
+                            item: sample.item.to_string(),
+                            forces: f,
+                            design: [nu, 0.0, m3],
+                        },
+                    ));
+                }
+                st.ratio = st.ratio.max(sample.ratio);
+                if let Some(c) = sample.flexure_check {
+                    keep_larger(&mut st.flexure_check, Governed { source, side, value: c }, |c| c.ratio);
+                }
+                if let Some(c) = sample.shear_check {
+                    keep_larger(&mut st.shear_check, Governed { source, side, value: c }, |c| {
+                        c.ratio.max(c.torsion_ratio.unwrap_or(0.0))
+                    });
+                }
+            }
+            if let Some(fd) = sample.positive {
+                if !check {
+                    fail(&fd.failure, ITEM_FLEX_POS, [nu, 0.0, m3]);
+                }
                 keep_larger(
                     &mut st.positive,
                     Governed {
@@ -398,17 +645,10 @@ fn design_beam(
                     },
                     |d| d.as_required,
                 );
-            } else if m3 < 0.0 {
-                let fd = design_flexure(
-                    b,
-                    d_top,
-                    params.cover_bottom,
-                    m3,
-                    mat,
-                    params.four_thirds_rule,
-                    params.beam_rho_max,
-                );
-                fail(&fd.failure, "top flexure (−M3)", [nu, 0.0, m3]);
+            } else if let Some(fd) = sample.negative {
+                if !check {
+                    fail(&fd.failure, ITEM_FLEX_NEG, [nu, 0.0, m3]);
+                }
                 keep_larger(
                     &mut st.negative,
                     Governed {
@@ -419,9 +659,8 @@ fn design_beam(
                     |d| d.as_required,
                 );
             }
-            let sd = design_shear(v2, nu, ag, b, d_bottom.min(d_top), mat);
-            fail(&sd.failure, "shear V2", [nu, 0.0, m3]);
-            let td = design_torsion_rect(t, b, h, x1, y1, nu, &sd, mat);
+            let (sd, td) = (sample.shear, sample.torsion);
+            fail(&sd.failure, ITEM_SHEAR, [nu, 0.0, m3]);
             fail(&td.failure, "shear + torsion", [nu, 0.0, m3]);
             keep_larger(
                 &mut st.shear,
@@ -456,11 +695,15 @@ fn design_beam(
     let fold = |f: &dyn Fn(&BeamStation) -> f64| stations.iter().map(f).fold(0.0, f64::max);
     let tors = |st: &BeamStation| st.torsion.as_ref().map(|g| g.value.clone());
     let torsion_required = stations.iter().any(|s| tors(s).is_some_and(|t| t.required));
-    let beam = BeamDesign {
+    let bars = &params.beam_bars;
+    let mut beam = BeamDesign {
         width: b,
         depth: h,
         d_bottom,
         d_top,
+        mode: params.beam_mode,
+        provided: check.then(|| [bars.as_top(), bars.as_bottom(), bars.av_s(params.stirrup_diameter)]),
+        ratio: None,
         max_as_top: fold(&|s| s.as_top),
         max_as_bottom: fold(&|s| s.as_bottom),
         max_av_s: fold(&|s| s.av_s),
@@ -491,7 +734,29 @@ fn design_beam(
             0.10 * mat.fc * ag / 1e3
         ));
     }
-    if let Some((msg, g)) = failure {
+    if check {
+        let below_min = beam.stations.iter().any(|s| {
+            s.flexure_check.as_ref().is_some_and(|c| c.value.below_min) || s.shear_check.as_ref().is_some_and(|c| c.value.below_min)
+        });
+        if below_min {
+            out.notes.push("provided bars or stirrups are below the code minimum somewhere (9.6.1.2, 9.6.3.4); see the check sheet".into());
+        }
+        let (ratio, g) = match check_best {
+            Some((r, g)) => (r, Some(g)),
+            None => (0.0, None),
+        };
+        beam.ratio = Some(ratio);
+        out.ratio = Some(ratio);
+        out.governing = g;
+        out.status = if ratio > 1.0 { CheckStatus::Overstressed } else { CheckStatus::Pass };
+        if let Some((msg, g)) = failure {
+            out.notes.push(msg);
+            if ratio <= 1.0 {
+                out.governing = Some(g);
+            }
+            out.status = CheckStatus::Overstressed;
+        }
+    } else if let Some((msg, g)) = failure {
         out.notes.push(msg);
         out.governing = Some(g);
         out.status = CheckStatus::Overstressed;
@@ -540,12 +805,32 @@ fn design_beam(
             });
         }
     }
+    if let Some(g) = &out.governing {
+        let trace = sides
+            .iter()
+            .find(|s| s.0 == g.source && s.1 == g.side)
+            .and_then(|s| {
+                let k = s.2.stations.iter().position(|&sx| sx == g.station)?;
+                Some(beam_trace(
+                    model,
+                    results,
+                    out.frame,
+                    &geo,
+                    params,
+                    mat,
+                    (g.source, g.side, g.station),
+                    &s.2.forces[k],
+                    Some(&g.item),
+                ))
+            });
+        out.trace = trace;
+    }
     out.beam = Some(beam);
     out
 }
 
 /// Default bar layout: bars at no more than ~150 mm centres.
-fn default_layout(shape: &ColumnShape, cover: f64) -> ColumnLayout {
+pub(crate) fn default_layout(shape: &ColumnShape, cover: f64) -> ColumnLayout {
     let spacing = 0.15;
     match *shape {
         ColumnShape::Rectangle { h, b } => {
@@ -561,32 +846,47 @@ fn default_layout(shape: &ColumnShape, cover: f64) -> ColumnLayout {
     }
 }
 
-struct ColumnDemand {
-    source: ResultSource,
-    side: EnvelopeSide,
-    station: f64,
-    forces: [f64; 6],
+pub(super) struct ColumnDemand {
+    pub source: ResultSource,
+    pub side: EnvelopeSide,
+    pub station: f64,
+    pub forces: [f64; 6],
     /// Pu (compression +), Mu2, Mu3 after magnification.
-    design: [f64; 3],
-    slenderness: Vec<Magnification>,
+    pub design: [f64; 3],
+    pub slenderness: Vec<Magnification>,
+    /// Transverse load between the supports about local 3 and local 2 (Cm = 1).
+    pub transverse: [bool; 2],
 }
 
-fn design_column(
-    model: &Model,
-    mut out: ConcreteDesign,
+/// Column geometry, reinforcement layout and per-axis slenderness input.
+#[derive(Debug, Clone)]
+pub(crate) struct ColumnSetup {
+    pub shape: ColumnShape,
+    pub layout: ColumnLayout,
+    /// Section with bars of the longitudinal bar diameter.
+    pub section: ColumnSection,
+    pub ag: f64,
+    pub axis3: AxisInput,
+    pub axis2: AxisInput,
+    /// (bw, d) for V2 and for V3.
+    pub shear_geometry: [(f64, f64); 2],
+    pub acp: f64,
+    pub pcp: f64,
+}
+
+pub(crate) fn column_setup(
     shape: &SectionShape,
-    results: &AnalysisResults,
-    combos: &[ResultSource],
     params: &ConcreteDesignParams,
     mat: &ConcreteMaterial,
-) -> ConcreteDesign {
+    length: f64,
+) -> Result<ColumnSetup, String> {
     let cover = params.cover_side;
     let col_shape = match *shape {
         SectionShape::Rectangle { depth, width } => ColumnShape::Rectangle { h: depth, b: width },
         SectionShape::Circle { diameter } => ColumnShape::Circle { d: diameter },
         _ => {
-            return out.unsupported(format!(
-                "ACI column design supports rectangular and circular sections only (section is {})",
+            return Err(format!(
+                "column design supports rectangular and circular sections only (section is {})",
                 shape.kind_label()
             ));
         }
@@ -596,7 +896,7 @@ fn design_column(
         ColumnShape::Circle { d } => d,
     };
     if 2.0 * cover >= min_dim {
-        return out.unsupported("cover leaves no room for the reinforcement");
+        return Err("cover leaves no room for the reinforcement".into());
     }
     let layout = params
         .column_layout
@@ -622,18 +922,10 @@ fn design_column(
         (ColumnShape::Circle { d }, ColumnLayout::Circular { bars }) => {
             ColumnSection::circular(d, cover, bars, one_bar, *mat, params.confinement)
         }
-        _ => return out.unsupported("the column bar layout does not match the section shape"),
+        _ => return Err("the column bar layout does not match the section shape".into()),
     };
     let ag = section.gross_area();
     let props = shape.properties();
-    let sides = gather(model, out.frame, results, combos, &mut out.notes);
-    if sides.is_empty() {
-        out.status = CheckStatus::NoResults;
-        return out;
-    }
-
-    // Slenderness and design actions.
-    let length = out.length;
     let (dim2, dim3) = match col_shape {
         ColumnShape::Rectangle { h, b } => (h, b),
         ColumnShape::Circle { d } => (d, d),
@@ -656,91 +948,249 @@ fn design_column(
         ec: mat.ec,
         beta_dns: params.beta_dns,
     };
+    let (bw2, d2, bw3, d3) = match col_shape {
+        ColumnShape::Rectangle { h, b } => (b, h - cover, h, b - cover),
+        // 22.5.2.2: circular sections use bw = D and d = 0.8·D.
+        ColumnShape::Circle { d } => (d, 0.8 * d, d, 0.8 * d),
+    };
+    let (acp, pcp) = match col_shape {
+        ColumnShape::Rectangle { h, b } => (h * b, 2.0 * (h + b)),
+        ColumnShape::Circle { d } => (PI * d * d / 4.0, PI * d),
+    };
+    Ok(ColumnSetup {
+        shape: col_shape,
+        layout,
+        section,
+        ag,
+        axis3,
+        axis2,
+        shear_geometry: [(bw2, d2), (bw3, d3)],
+        acp,
+        pcp,
+    })
+}
+
+/// Design actions of every station of one result (both axes magnified for
+/// non-sway slender columns) and the first station where the column is
+/// unstable. `None` when the result has no stations.
+pub(super) fn source_demands(
+    setup: &ColumnSetup,
+    params: &ConcreteDesignParams,
+    source: ResultSource,
+    side: EnvelopeSide,
+    fr: &FrameResult,
+) -> Option<(Vec<ColumnDemand>, Option<ConcreteGoverning>)> {
+    let n = fr.forces.len();
+    if n == 0 {
+        return None;
+    }
+    let pu = fr
+        .forces
+        .iter()
+        .map(|f| -f[0])
+        .fold(f64::NEG_INFINITY, f64::max);
+    let transverse = |k: usize| {
+        let vmax = fr.forces.iter().map(|f| f[k].abs()).fold(0.0, f64::max);
+        vmax > 0.0 && (fr.forces[0][k] - fr.forces[n - 1][k]).abs() > 1e-3 * vmax
+    };
+    let (first, last) = (fr.forces[0], fr.forces[n - 1]);
+    let flags = [transverse(1), transverse(2)];
+    let mags = if params.sway {
+        Vec::new()
+    } else {
+        vec![
+            magnify_nonsway(&setup.axis3, pu, first[5], last[5], flags[0]),
+            magnify_nonsway(&setup.axis2, pu, first[4], last[4], flags[1]),
+        ]
+    };
+    let mut unstable: Option<ConcreteGoverning> = None;
+    let mut demands = Vec::with_capacity(n);
+    for (&x, f) in fr.stations.iter().zip(&fr.forces) {
+        let mut design = [-f[0], f[4], f[5]];
+        for (mag, (slot, end)) in mags.iter().zip([(2usize, 5usize), (1, 4)]) {
+            if !mag.slender {
+                continue;
+            }
+            let Some(_) = mag.delta else {
+                if unstable.is_none() {
+                    unstable = Some(ConcreteGoverning {
+                        source,
+                        side,
+                        station: x,
+                        item: format!("moment magnification ({}): Pu ≥ 0.75·Pc", mag.axis),
+                        forces: *f,
+                        design,
+                    });
+                }
+                continue;
+            };
+            // Sign of the station moment, else of the larger end moment.
+            let m = design[slot];
+            let reference = if m != 0.0 {
+                m
+            } else if first[end].abs() >= last[end].abs() {
+                first[end]
+            } else {
+                last[end]
+            };
+            let sign = if reference < 0.0 { -1.0 } else { 1.0 };
+            design[slot] = sign * m.abs().max(mag.mc);
+        }
+        demands.push(ColumnDemand {
+            source,
+            side,
+            station: x,
+            forces: *f,
+            design,
+            slenderness: mags.clone(),
+            transverse: flags,
+        });
+    }
+    Some((demands, unstable))
+}
+
+/// Shear about both axes (with the axial force) and whether torsion
+/// exceeds the threshold, for the forces `f` at one station.
+pub(super) fn column_shear(
+    setup: &ColumnSetup,
+    mat: &ConcreteMaterial,
+    f: &[f64; 6],
+    mut trace: Option<&mut CheckTrace>,
+) -> ([ShearDesign; 2], bool) {
+    let nu = -f[0];
+    let mut shear = |v: f64, (bw, d): (f64, f64), heading: &str, note: &str| {
+        let mut tr = rec(&mut trace, heading);
+        tr.note(|| note.to_string());
+        tr.given(aci!("22.5.2.1"), "Web width", "bw", bw, U::Length);
+        tr.given(aci!("22.5.2.1"), "Effective depth", "d", d, U::Length);
+        design_shear_traced(v, nu, setup.ag, bw, d, mat, &mut tr)
+    };
+    let (note2, note3) = match setup.shape {
+        ColumnShape::Rectangle { .. } => (
+            "bw = b, d = h − cover (shear along local 2)",
+            "bw = h, d = b − cover (shear along local 3)",
+        ),
+        ColumnShape::Circle { .. } => (
+            "circular section: bw = D, d = 0.8·D (22.5.2.2)",
+            "circular section: bw = D, d = 0.8·D (22.5.2.2)",
+        ),
+    };
+    let s2 = shear(
+        f[1],
+        setup.shear_geometry[0],
+        "Shear V2 (with axial force)",
+        note2,
+    );
+    let s3 = shear(
+        f[2],
+        setup.shear_geometry[1],
+        "Shear V3 (with axial force)",
+        note3,
+    );
+    let mut tr = rec(&mut trace, "Torsion threshold");
+    tr.given(
+        aci!("22.7.4.1"),
+        "Area enclosed by the outside perimeter",
+        "Acp",
+        setup.acp,
+        U::Area,
+    );
+    tr.given(
+        aci!("22.7.4.1"),
+        "Outside perimeter",
+        "pcp",
+        setup.pcp,
+        U::Length,
+    );
+    let tth = torsion_threshold_traced(setup.acp, setup.pcp, nu, setup.ag, mat, &mut tr);
+    let phi_tth = tr.value(
+        aci!("21.2.1"),
+        "Design threshold torsion",
+        "φTth",
+        "{φ}·{Tth}",
+        &[("φ", PHI_SHEAR, U::Dimensionless), ("Tth", tth, U::Moment)],
+        PHI_SHEAR * tth,
+        U::Moment,
+    );
+    let required = f[3].abs() >= PHI_SHEAR * tth && f[3] != 0.0;
+    if required {
+        tr.note(|| {
+            format!(
+                "Tu = {:.2} kN·m ≥ φTth: torsion must be considered (22.7.4.1); torsion \
+                 reinforcement is not designed for columns",
+                f[3].abs() / 1e3
+            )
+        });
+    } else if f[3] != 0.0 {
+        tr.check(
+            aci!("22.7.4.1"),
+            "Torsion below the threshold: it may be neglected",
+            "Tu",
+            f[3].abs(),
+            Comparison::Less,
+            phi_tth,
+        );
+    } else {
+        tr.note(|| "no torsion at this point".into());
+    }
+    ([s2, s3], required)
+}
+
+fn design_column(
+    model: &Model,
+    mut out: ConcreteDesign,
+    shape: &SectionShape,
+    results: &AnalysisResults,
+    combos: &[ResultSource],
+    params: &ConcreteDesignParams,
+    mat: &ConcreteMaterial,
+) -> ConcreteDesign {
+    let setup = match column_setup(shape, params, mat, out.length) {
+        Ok(s) => s,
+        Err(e) => return out.unsupported(e),
+    };
+    let (col_shape, layout, section, ag) = (setup.shape, setup.layout, &setup.section, setup.ag);
+    let (axis3, axis2) = (setup.axis3, setup.axis2);
+    let sides = gather(model, out.frame, results, combos, &mut out.notes);
+    if sides.is_empty() {
+        out.status = CheckStatus::NoResults;
+        return out;
+    }
+
+    // Slenderness and design actions.
     let mut demands = Vec::new();
     let mut unstable: Option<ConcreteGoverning> = None;
     let mut klu_r_max = 0.0f64;
     for &(source, side, fr) in &sides {
-        let n = fr.forces.len();
-        if n == 0 {
+        let Some((d, u)) = source_demands(&setup, params, source, side, fr) else {
             continue;
-        }
-        let pu = fr
-            .forces
-            .iter()
-            .map(|f| -f[0])
-            .fold(f64::NEG_INFINITY, f64::max);
-        let transverse = |k: usize| {
-            let vmax = fr.forces.iter().map(|f| f[k].abs()).fold(0.0, f64::max);
-            vmax > 0.0 && (fr.forces[0][k] - fr.forces[n - 1][k]).abs() > 1e-3 * vmax
-        };
-        let (first, last) = (fr.forces[0], fr.forces[n - 1]);
-        let mags = if params.sway {
-            Vec::new()
-        } else {
-            vec![
-                magnify_nonsway(&axis3, pu, first[5], last[5], transverse(1)),
-                magnify_nonsway(&axis2, pu, first[4], last[4], transverse(2)),
-            ]
         };
         klu_r_max = klu_r_max
             .max(axis3.klu / (axis3.ig / ag).sqrt())
             .max(axis2.klu / (axis2.ig / ag).sqrt());
-        for (&x, f) in fr.stations.iter().zip(&fr.forces) {
-            let mut design = [-f[0], f[4], f[5]];
-            for (mag, (slot, end)) in mags.iter().zip([(2usize, 5usize), (1, 4)]) {
-                if !mag.slender {
-                    continue;
-                }
-                let Some(_) = mag.delta else {
-                    if unstable.is_none() {
-                        unstable = Some(ConcreteGoverning {
-                            source,
-                            side,
-                            station: x,
-                            item: format!("moment magnification ({}): Pu ≥ 0.75·Pc", mag.axis),
-                            forces: *f,
-                            design,
-                        });
-                    }
-                    continue;
-                };
-                // Sign of the station moment, else of the larger end moment.
-                let m = design[slot];
-                let reference = if m != 0.0 {
-                    m
-                } else if first[end].abs() >= last[end].abs() {
-                    first[end]
-                } else {
-                    last[end]
-                };
-                let sign = if reference < 0.0 { -1.0 } else { 1.0 };
-                design[slot] = sign * m.abs().max(mag.mc);
-            }
-            demands.push(ColumnDemand {
-                source,
-                side,
-                station: x,
-                forces: *f,
-                design,
-                slenderness: mags.clone(),
-            });
+        if unstable.is_none() {
+            unstable = u;
         }
+        demands.extend(d);
     }
 
     // Capacity ratio for a given bar area.
+    // (governing ratio, demand index, evaluation) and the ratio of every demand.
     let evaluate = |sec: &ColumnSection| {
         let surface = sec.surface();
         let mut best: Option<(f64, usize, CapacityRatio)> = None;
+        let mut ratios = Vec::with_capacity(demands.len());
         for (k, d) in demands.iter().enumerate() {
             let r = surface.ratio(d.design[0], d.design[1], d.design[2]);
+            ratios.push(r.ratio);
             if best.as_ref().is_none_or(|b| r.ratio > b.0) {
                 best = Some((r.ratio, k, r));
             }
         }
-        best
+        (best, ratios)
     };
     let n_bars = section.bars.len();
-    let (final_section, best) = match params.column_mode {
+    let (final_section, (best, ratios)) = match params.column_mode {
         ColumnMode::Check => {
             let rho = section.steel_ratio();
             if !(0.01 - 1e-12..=0.08 + 1e-12).contains(&rho) {
@@ -749,19 +1199,19 @@ fn design_column(
                     100.0 * rho
                 ));
             }
-            let best = evaluate(&section);
-            (section, best)
+            let best = evaluate(section);
+            (section.clone(), best)
         }
         ColumnMode::Design => {
             let with_rho = |rho: f64| section.with_bar_area(rho * ag / n_bars as f64);
             let lo_sec = with_rho(0.01);
             let lo = evaluate(&lo_sec);
-            if lo.as_ref().is_none_or(|b| b.0 <= 1.0) {
+            if lo.0.as_ref().is_none_or(|b| b.0 <= 1.0) {
                 (lo_sec, lo)
             } else {
                 let hi_sec = with_rho(0.08);
                 let hi = evaluate(&hi_sec);
-                if hi.as_ref().is_some_and(|b| b.0 > 1.0) {
+                if hi.0.as_ref().is_some_and(|b| b.0 > 1.0) {
                     out.notes
                         .push("8 % longitudinal steel (10.6.1.1 maximum) is not sufficient".into());
                     (hi_sec, hi)
@@ -772,7 +1222,7 @@ fn design_column(
                         let mid = 0.5 * (a + b);
                         let sec = with_rho(mid);
                         let r = evaluate(&sec);
-                        if r.as_ref().is_none_or(|x| x.0 <= 1.0) {
+                        if r.0.as_ref().is_none_or(|x| x.0 <= 1.0) {
                             b = mid;
                             best = (sec, r);
                         } else {
@@ -786,15 +1236,6 @@ fn design_column(
     };
 
     // Shear (22.5) with the axial force, about both axes.
-    let (bw2, d2, bw3, d3) = match col_shape {
-        ColumnShape::Rectangle { h, b } => (b, h - cover, h, b - cover),
-        // 22.5.2.2: circular sections use bw = D and d = 0.8·D.
-        ColumnShape::Circle { d } => (d, 0.8 * d, d, 0.8 * d),
-    };
-    let (acp, pcp) = match col_shape {
-        ColumnShape::Rectangle { h, b } => (h * b, 2.0 * (h + b)),
-        ColumnShape::Circle { d } => (PI * d * d / 4.0, PI * d),
-    };
     let mut shear_2: Option<Governed<ShearDesign>> = None;
     let mut shear_3: Option<Governed<ShearDesign>> = None;
     let mut shear_failure: Option<(String, ConcreteGoverning)> = None;
@@ -802,11 +1243,11 @@ fn design_column(
     for &(source, side, fr) in &sides {
         for (&x, f) in fr.stations.iter().zip(&fr.forces) {
             let nu = -f[0];
-            for (v, bw, d, slot, item) in [
-                (f[1], bw2, d2, &mut shear_2, "shear V2"),
-                (f[2], bw3, d3, &mut shear_3, "shear V3"),
+            let ([sd2, sd3], tors) = column_shear(&setup, mat, f, None);
+            for (sd, slot, item) in [
+                (sd2, &mut shear_2, "shear V2"),
+                (sd3, &mut shear_3, "shear V3"),
             ] {
-                let sd = design_shear(v, nu, ag, bw, d, mat);
                 if let (Some(m), None) = (&sd.failure, &shear_failure) {
                     shear_failure = Some((
                         m.clone(),
@@ -830,10 +1271,7 @@ fn design_column(
                     |d| d.av_s_required + 1e-12 * d.vu,
                 );
             }
-            let tth = torsion_threshold(acp, pcp, nu, ag, mat);
-            if f[3].abs() >= PHI_SHEAR * tth && f[3] != 0.0 {
-                torsion_required = true;
-            }
+            torsion_required |= tors;
         }
     }
     if torsion_required {
@@ -888,8 +1326,24 @@ fn design_column(
         shear_2,
         shear_3,
         torsion_required,
+        interaction: Some(ColumnInteraction {
+            section: final_section.clone(),
+            demands: demands
+                .iter()
+                .zip(&ratios)
+                .map(|(d, &ratio)| DemandPoint { source: d.source, side: d.side, station: d.station, design: d.design, ratio })
+                .collect(),
+            governing: best.as_ref().map(|b| b.1),
+        }),
     };
     let mut overstressed = false;
+    // Demand index (and its evaluated ratio) traced for the governing item.
+    let mut traced: Option<(usize, Option<CapacityRatio>)> = None;
+    let index_of = |g: &ConcreteGoverning| {
+        demands
+            .iter()
+            .position(|d| d.source == g.source && d.side == g.side && d.station == g.station)
+    };
     if let Some((ratio, k, cap)) = best {
         let d = &demands[k];
         col.ratio = ratio;
@@ -912,12 +1366,14 @@ fn design_column(
             forces: d.forces,
             design: d.design,
         });
+        traced = Some((k, Some(cap)));
     }
     if let Some(g) = unstable {
         out.notes.push(format!(
             "{}: the column is unstable under the factored load (6.6.4.5.2)",
             g.item
         ));
+        traced = index_of(&g).map(|k| (k, None));
         out.governing = Some(g);
         out.ratio = Some(f64::INFINITY);
         col.ratio = f64::INFINITY;
@@ -925,6 +1381,7 @@ fn design_column(
     } else if let Some((msg, g)) = shear_failure {
         out.notes.push(msg);
         if !overstressed {
+            traced = index_of(&g).map(|k| (k, None));
             out.governing = Some(g);
         }
         overstressed = true;
@@ -934,6 +1391,26 @@ fn design_column(
     } else {
         CheckStatus::Pass
     };
+    if let (Some((k, cap)), Some(g)) = (traced, &out.governing) {
+        let note = (params.column_mode == ColumnMode::Design).then(|| {
+            "bar area from the design: the smallest steel ratio between 1 % and 8 % that \
+             satisfies every demand of the designed result sources"
+                .to_string()
+        });
+        out.trace = Some(column_trace(
+            model,
+            results,
+            out.frame,
+            &setup,
+            params,
+            mat,
+            &final_section,
+            &demands[k],
+            cap,
+            Some(&g.item),
+            note,
+        ));
+    }
     out.column = Some(col);
     out
 }

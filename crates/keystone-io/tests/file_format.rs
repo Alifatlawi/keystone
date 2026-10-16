@@ -6,6 +6,10 @@
 //! option with a serde default) re-record it with
 //! `KEYSTONE_BLESS=1 cargo test -p keystone-io --test file_format` and review the diff.
 //!
+//! The fixture also carries a `design` section (design settings with
+//! per-member overwrites and chosen combinations); files without one load
+//! with default settings.
+//!
 //! `fixtures/format_v1_legacy.ksm` was written before analysis-time frame
 //! meshing (beams were split by area division, no `auto_mesh_frames` option).
 //! Files like it must keep loading, with new options taking their defaults.
@@ -48,26 +52,82 @@ fn fixture_model() -> Model {
         name: "PULSE".into(),
         kind: TimeFunctionKind::Table { dt: 0.01, values: vec![0.0, 0.5, 1.0, 0.25, 0.0] },
     });
+    let sections: Vec<SectionId> = m.sections.ids().collect();
+    let list = m.section_lists.insert(SectionList { name: "BEAMS".into(), sections });
+    m.frames[beam].auto_select = Some(list);
+    // A member set over two frames (beams and columns meeting at a joint are
+    // not checked for continuity when stored).
+    let set_frames: Vec<FrameId> = m.frames.ids().take(2).collect();
+    m.member_sets.insert(MemberSet { name: "MS1".into(), frames: set_frames });
     m
+}
+
+/// Design settings touching every part: codes, defaults, overwrites per code and combinations.
+fn fixture_design(m: &Model) -> keystone_design::DesignSettings {
+    use keystone_design::concrete::{ColumnLayout, ConcreteDesignParams};
+    use keystone_design::ec3::Ec3Params;
+    use keystone_design::{DesignSettings, SteelCodeChoice, SteelDesignParams};
+    let mut d = DesignSettings::default();
+    d.set_steel_choice(SteelCodeChoice::AiscAsd);
+    let frames: Vec<FrameId> = m.frames.ids().collect();
+    d.steel.overrides.insert(frames[0], SteelDesignParams { k33: 1.2, unbraced_length_ratio_ltb: 0.5, cb: Some(1.14), ..d.steel.defaults });
+    d.steel.ec3.defaults.gamma_m1 = 1.1;
+    d.steel.ec3.overrides.insert(frames[1], Ec3Params { c1: Some(1.35), ..Default::default() });
+    d.concrete.overrides.insert(
+        frames[0],
+        ConcreteDesignParams { column_layout: Some(ColumnLayout::Rectangular { bars_along_3: 3, bars_along_2: 4 }), ..Default::default() },
+    );
+    d.steel_combos = Some(m.combos.ids().take(1).map(ResultSource::Combo).collect());
+    d.service.deflection = Some(keystone_design::service_settings::DeflectionInputs {
+        live_divisor: 480.0,
+        sources: m
+            .combos
+            .ids()
+            .take(1)
+            .map(|c| {
+                (
+                    ResultSource::Combo(c),
+                    Some(keystone_design::serviceability::DeflectionKind::Total),
+                )
+            })
+            .collect(),
+        ..Default::default()
+    });
+    d.service.drift = Some(keystone_design::service_settings::DriftInputs {
+        seismic: true,
+        sources: m
+            .combos
+            .ids()
+            .take(1)
+            .map(|c| (ResultSource::Combo(c), true))
+            .collect(),
+        ..Default::default()
+    });
+    d
 }
 
 #[test]
 fn file_format_is_unchanged() {
-    let written = keystone_io::to_string(&fixture_model()).unwrap();
+    let model = fixture_model();
+    let written = keystone_io::document_to_string(&model, &fixture_design(&model)).unwrap();
     if std::env::var_os("KEYSTONE_BLESS").is_some() {
         std::fs::write(FIXTURE_PATH, &written).unwrap();
     }
     let fixture = std::fs::read_to_string(FIXTURE_PATH).unwrap();
     assert_eq!(written, fixture, "a freshly built model no longer serialises to the reference file");
-    let read = keystone_io::from_str(&fixture).unwrap();
-    assert_eq!(read, fixture_model());
-    assert_eq!(keystone_io::to_string(&read).unwrap(), fixture, "reading and writing changed the reference file");
+    let read = keystone_io::document_from_str(&fixture).unwrap();
+    assert_eq!(read.model, model);
+    assert_eq!(read.design, fixture_design(&model));
+    assert_eq!(keystone_io::document_to_string(&read.model, &read.design).unwrap(), fixture, "reading and writing changed the reference file");
 }
 
 #[test]
 fn legacy_files_still_load() {
-    let model = keystone_io::from_str(LEGACY).expect("a file from the previous format version must load");
+    let doc = keystone_io::document_from_str(LEGACY).expect("a file from the previous format version must load");
+    assert!(doc.design.is_default(), "files without a design section get default design settings");
+    let model = doc.model;
     assert!(model.options.auto_mesh_frames, "new options take their defaults");
+    assert!(model.member_sets.is_empty(), "no member sets in old files");
     assert!(!model.frames.is_empty() && !model.areas.is_empty());
     // Old files store beams already split at slab mesh lines; they still analyse.
     keystone_solver::analyze(&model).expect("legacy model analyses");
