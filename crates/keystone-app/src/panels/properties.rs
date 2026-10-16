@@ -393,6 +393,9 @@ pub(crate) fn properties(ui: &mut Ui, state: &mut State) {
             }
         });
     }
+    if !sel.load_areas.is_empty() {
+        crate::panels::floor_loads::group(ui, state, &sel.load_areas);
+    }
     // Design overwrites of the selected frames (design settings, not model edits).
     if !sel.frames.is_empty() {
         crate::design::props::design_group(ui, state, &sel.frames);

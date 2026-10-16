@@ -81,6 +81,7 @@ pub enum Cmd {
     ComboWizard,
     NotionalLoads,
     SeismicLoads,
+    FloorLoadAreas,
     Spectra,
     TimeFunctions,
     Groups,
@@ -91,6 +92,7 @@ pub enum Cmd {
     ToolJoint,
     ToolFrame,
     ToolArea,
+    ToolLoadArea,
     SnapJoints,
     SnapGrid,
     SnapEndsMid,
@@ -120,6 +122,7 @@ pub enum Cmd {
     AutoSelectList,
     PropertyModifiers,
     InsertionPoint,
+    FloorAreasFromSelection,
     // Analyze
     AnalysisOptions,
     Run,
@@ -140,6 +143,8 @@ pub enum Cmd {
     FrameLabels,
     SectionLabels,
     LocalAxes,
+    ShowLoadAreas,
+    TributaryMap,
     // Design
     SteelPreferences,
     SteelCombos,
@@ -528,6 +533,7 @@ pub static COMMANDS: &[Command] = &[
     c(ComboWizard, "Combination wizard…", "Generate EN 1990 or ASCE 7 load combinations from action categories").run(|a, _| a.dialogs.combo_wizard.open()),
     c(NotionalLoads, "Notional loads…", "Generate AISC 360-16 notional load patterns (0.002·Yi) from the gravity patterns").run(|a, _| a.dialogs.notional.open()),
     c(SeismicLoads, "Seismic loads…", "Generate equivalent lateral force patterns by ASCE 7-22 (12.8) or EN 1998-1 (4.3.3.2) from the mass source").run(|a, _| a.dialogs.seismic.open()),
+    c(FloorLoadAreas, "Floor load areas…", "Floor loads carried to the beams around each area (one-way, two-way or tributary), for floors modelled without shells").run(|a, _| a.dialogs.floor_loads.open()),
     c(Spectra, "Response spectrum functions…", "Define response spectrum functions").short("Response spectra").icon(Icon::Spectrum).run(|a, _| a.dialogs.spectra.open = true),
     c(TimeFunctions, "Time functions…", "Define time functions and ground motion records").run(|a, _| a.dialogs.time_functions.open()),
     planned(Groups, "Groups…"),
@@ -538,6 +544,12 @@ pub static COMMANDS: &[Command] = &[
     c(ToolJoint, "Add joint", "Add joints at snap points").short("Joint").tool_key(Key::J).icon(Icon::DrawJoint).check(|a| a.state.tool == Tool::DrawJoint).run(|a, _| a.set_tool(Tool::DrawJoint)),
     c(ToolFrame, "Draw frame", "Draw frames between snap points; right-click ends a chain").short("Frame").tool_key(Key::F).icon(Icon::DrawFrame).check(|a| a.state.tool == Tool::DrawFrame).run(|a, _| a.set_tool(Tool::DrawFrame)),
     c(ToolArea, "Draw area", "Draw shell areas by picking 3 or 4 corners; right-click or Enter finishes a triangle").short("Area").tool_key(Key::A).icon(Icon::DrawArea).check(|a| a.state.tool == Tool::DrawArea).run(|a, _| a.set_tool(Tool::DrawArea)),
+    c(ToolLoadArea, "Draw floor load area", "Floor load areas: click inside a cell of beams (or pick the corner joints); its load goes to the beams around it").short("Floor load area").tool_key(Key::L).icon(Icon::DrawLoadArea).check(|a| a.state.tool == Tool::DrawLoadArea).run(|a, _| {
+        a.set_tool(Tool::DrawLoadArea);
+        if a.state.floor.loads.is_empty() {
+            a.dialogs.floor_loads.open();
+        }
+    }),
     c(SnapJoints, "Snap to joints", "Drawing tools snap to existing joints").short("Snap to joints").icon(Icon::SnapJoints).check(|a| a.state.snap.joints).run(|a, _| a.state.snap.joints = !a.state.snap.joints),
     c(SnapGrid, "Snap to grid points", "Drawing tools snap to grid line intersections").short("Snap to grid").icon(Icon::SnapGrid).check(|a| a.state.snap.grid).run(|a, _| a.state.snap.grid = !a.state.snap.grid),
     c(SnapEndsMid, "Snap to frame ends and midpoints", "Drawing tools snap to frame end points and midpoints").short("Snap to ends and midpoints").icon(Icon::SnapEndsMid).check(|a| a.state.snap.ends_mid).run(|a, _| a.state.snap.ends_mid = !a.state.snap.ends_mid),
@@ -606,6 +618,19 @@ pub static COMMANDS: &[Command] = &[
     c(AutoSelectList, "Auto-select list…", "Give the selected frames an auto-select section list for steel optimisation").when(has_frames_selected).run(|a, _| a.section_lists.open_assign(&a.state)),
     planned(PropertyModifiers, "Property modifiers…"),
     planned(InsertionPoint, "Insertion point…"),
+    c(FloorAreasFromSelection, "Floor load areas in cells of selected frames", "Create a floor load area in every closed cell the selected frames bound (with the floor load tool's distribution and loads)").when(has_frames_selected).run(|a, _| {
+        let frames = a.state.selection.frames.clone();
+        let (cells, msgs) = keystone_loads::area_to_frame::cells_of_frames(&a.state.model, &frames);
+        if cells.is_empty() {
+            a.state.status = msgs.first().map_or("The selected frames bound no closed cell".into(), |m| format!("No floor load area: {m}"));
+            return;
+        }
+        a.state.add_floor_areas(&cells);
+        if !msgs.is_empty() {
+            a.state.messages.extend(msgs.into_iter().map(|m| format!("Cell skipped: {m}")));
+            a.state.show_messages = true;
+        }
+    }),
     // ---- Analyze ----
     c(AnalysisOptions, "Analysis options…", "Degrees of freedom, P-Delta and solver settings").run(|a, _| a.dialogs.options.open()),
     c(Run, "Run analysis", "Run the analysis").short("Run").key(Modifiers::NONE, Key::F5).icon(Icon::Run).when(idle).run(|a, ctx| {
@@ -635,6 +660,13 @@ pub static COMMANDS: &[Command] = &[
     c(FrameLabels, "Frame and area labels", "Show frame and area names").check(|a| a.state.display.frame_labels).run(|a, _| a.state.display.frame_labels = !a.state.display.frame_labels),
     c(SectionLabels, "Section names", "Show the section of each frame and area").check(|a| a.state.display.section_labels).run(|a, _| a.state.display.section_labels = !a.state.display.section_labels),
     c(LocalAxes, "Frame local axes", "Show local axis arrows on frames").check(|a| a.state.display.local_axes).run(|a, _| a.state.display.local_axes = !a.state.display.local_axes),
+    c(ShowLoadAreas, "Floor load areas", "Draw floor load areas (outline and light fill)").check(|a| a.state.display.show_load_areas).run(|a, _| a.state.display.show_load_areas = !a.state.display.show_load_areas),
+    c(TributaryMap, "Floor load tributary map", "Colour each floor load area by the beam that carries each part").check(|a| a.state.display.tributary_map).run(|a, _| {
+        a.state.display.tributary_map = !a.state.display.tributary_map;
+        if a.state.display.tributary_map {
+            a.state.display.show_load_areas = true;
+        }
+    }),
     // ---- Design ----
     c(SteelPreferences, "Steel design preferences…", "Steel design code (AISC 360-16 LRFD/ASD, EN 1993-1-1 with NDPs) and default member parameters").run(|a, _| design::windows::open_preferences(&mut a.state, DesignKind::Steel)),
     c(SteelCombos, "Select steel design combinations…", "Load combinations the steel design checks").run(|a, _| design::windows::open_combinations(&mut a.state, DesignKind::Steel)),

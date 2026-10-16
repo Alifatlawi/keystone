@@ -53,6 +53,7 @@ pub enum Icon {
     DrawJoint,
     DrawFrame,
     DrawArea,
+    DrawLoadArea,
     SelectAll,
     PreviousSelection,
     ClearSelection,
@@ -91,7 +92,7 @@ pub enum Icon {
 
 impl Icon {
     /// All icons, in toolbar order.
-    pub const ALL: [Icon; 73] = [
+    pub const ALL: [Icon; 74] = [
         Icon::New,
         Icon::Open,
         Icon::Save,
@@ -131,6 +132,7 @@ impl Icon {
         Icon::DrawJoint,
         Icon::DrawFrame,
         Icon::DrawArea,
+        Icon::DrawLoadArea,
         Icon::SelectAll,
         Icon::PreviousSelection,
         Icon::ClearSelection,
@@ -209,6 +211,7 @@ impl Icon {
             Icon::DrawJoint => "Draw joint",
             Icon::DrawFrame => "Draw frame",
             Icon::DrawArea => "Draw area",
+            Icon::DrawLoadArea => "Draw floor load area",
             Icon::SelectAll => "Select all",
             Icon::PreviousSelection => "Previous selection",
             Icon::ClearSelection => "Clear selection",
@@ -737,6 +740,17 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, style: &IconStyle) 
                 }
             }
             pen.plus((15.0, 5.0), 3.2, accent);
+        }
+        Icon::DrawLoadArea => {
+            // A floor cell with its 45° load lines, the beams around it and
+            // a load arrow.
+            let q = [(2.5, 9.0), (14.5, 9.0), (14.5, 17.5), (2.5, 17.5)];
+            pen.fill_closed(&q, tint, fg);
+            pen.line_w(&[(2.5, 9.0), (6.75, 13.25), (10.25, 13.25), (14.5, 9.0)], muted, 0.9);
+            pen.line_w(&[(2.5, 17.5), (6.75, 13.25)], muted, 0.9);
+            pen.line_w(&[(14.5, 17.5), (10.25, 13.25)], muted, 0.9);
+            pen.arrow((8.5, 1.5), (8.5, 7.5), accent);
+            pen.plus((16.5, 4.0), 2.6, accent);
         }
         Icon::SelectAll | Icon::PreviousSelection | Icon::ClearSelection => {
             pen.dashed_rect((2.0, 2.0), (18.0, 18.0), fg);

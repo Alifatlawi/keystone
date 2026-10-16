@@ -286,6 +286,7 @@ impl KeystoneApp {
         self.state.tool = tool;
         self.state.draw_from = None;
         self.state.area_draft.clear();
+        self.state.floor.draft.clear();
         if tool != Tool::Select && self.state.results.is_some() {
             self.state.result_view = ResultView::None;
         }
@@ -371,6 +372,9 @@ impl KeystoneApp {
         if self.state.tool == Tool::DrawArea && self.state.area_draft.len() >= 3 && pressed(Modifiers::NONE, Key::Enter) {
             self.state.finish_area();
         }
+        if self.state.tool == Tool::DrawLoadArea && self.state.floor.draft.len() >= 3 && pressed(Modifiers::NONE, Key::Enter) {
+            self.state.finish_floor_polygon();
+        }
         // Escape closes open menus and popups first (egui handles those).
         if !egui::Popup::is_any_open(ctx) && pressed(Modifiers::NONE, Key::Escape) {
             if self.info.menu.is_some() {
@@ -379,6 +383,8 @@ impl KeystoneApp {
                 self.state.draw_from = None;
             } else if !self.state.area_draft.is_empty() {
                 self.state.area_draft.clear();
+            } else if !self.state.floor.draft.is_empty() {
+                self.state.floor.draft.clear();
             } else if self.state.tool != Tool::Select {
                 self.state.tool = Tool::Select;
             } else {
