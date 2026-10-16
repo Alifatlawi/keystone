@@ -4,9 +4,10 @@
 //! These are indicators, not code checks: they read the displacements of the
 //! generated lateral cases and report
 //! * the torsional ratio δmax/δavg of the storey drifts at the two ends of
-//!   each floor (perpendicular to the forces), the quantity behind the
-//!   torsional irregularity types 1a/1b of ASCE 7-22 Table 12.3-1 and the
-//!   amplification Ax (12.8-14);
+//!   each floor (perpendicular to the forces), the torsional irregularity
+//!   ratio TIR of ASCE 7-22 12.3.2.1.1 (Eq. 12.3-2) behind the Type 1
+//!   horizontal irregularity of Table 12.3-1 (the amplification Ax of
+//!   12.8.4.3 uses displacements instead, see [`amplification`]);
 //! * the storey stiffness Vx/Δx and its ratio to the storey above and to the
 //!   mean of the three storeys above, the quantity behind the soft-storey
 //!   types 1a/1b of Table 12.3-2 (EN 1998-1 4.2.3.3 asks in words for
@@ -14,10 +15,12 @@
 //!
 //! Each floor's displacements are fitted by a plane u = a + b·x + c·y (exact
 //! for a rigid diaphragm), and drifts are differences of the fitted planes of
-//! consecutive storeys (the base does not move). The thresholds quoted in the
-//! notes are those of ASCE 7-22 as reported in FEMA P-2192-V1 (1.2 and 1.6
-//! for torsion) and the soft-storey limits of Table 12.3-2 (70 %/80 %,
-//! extreme 60 %/70 %).
+//! consecutive storeys (the base does not move). The torsion thresholds
+//! quoted are those of ASCE 7-22 (read from the standard on ASCE Amplify):
+//! 7-22 replaced types 1a/1b by one Type 1 (TIR > 1.2, or more than 75 % of
+//! a storey's lateral strength on one side of the centre of mass) with
+//! requirements graded at TIR > 1.2, 1.4 and 1.6 (Table 12.3-1a). The
+//! soft-storey limits are those of Table 12.3-2 (70 %/80 %, extreme 60 %/70 %).
 
 use super::storeys::{Direction, Storey};
 use crate::seismic::SeismicOutcome;
@@ -99,6 +102,68 @@ fn cases_of(model: &Model, def: &SeismicLoads, d: Direction) -> Vec<(CaseId, i8)
         .into_iter()
         .filter_map(|slot| def.cases.iter().copied().find(|&c| model.cases.get(c).is_some_and(|x| x.name == slot.name)).map(|c| (c, slot.sign)))
         .collect()
+}
+
+/// The amplification of accidental torsion of ASCE 7-22 12.8.4.3,
+/// Ax = (δmax/(1.2·δavg))² within 1…3 (12.8-15), per storey (bottom-up)
+/// and direction [X, Y], from the displacements of the generated cases of
+/// `def` (which must have been generated with Ax = 1): at each level the
+/// displacements of the plane fitted to the floor are taken at the two ends
+/// of the floor perpendicular to the forces, through the centre of mass,
+/// and the larger ratio of the ±e cases governs. Directions without cases
+/// get 1. `Err` explains what is missing.
+pub fn amplification(model: &Model, def: &SeismicLoads, storeys: &[Storey], results: &AnalysisResults) -> Result<Vec<[f64; 2]>, String> {
+    let mut out = vec![[1.0, 1.0]; storeys.len()];
+    let mut any = false;
+    for d in Direction::ALL {
+        let i = d.index();
+        let cases: Vec<(CaseId, i8)> = cases_of(model, def, d).into_iter().filter(|c| c.1 != 0).collect();
+        if cases.is_empty() {
+            continue;
+        }
+        let mut disps = Vec::new();
+        for &(c, _) in &cases {
+            match results.cases.get(&c) {
+                Some(CaseResult::Static(s)) => disps.push(&s.displacements),
+                _ => return Err("Run the analysis of the generated cases (with Ax = 1) to find Ax.".into()),
+            }
+        }
+        any = true;
+        for (k, st) in storeys.iter().enumerate() {
+            let cm = st.centre_of_mass[i];
+            let pc = d.perpendicular();
+            let lo = st.joints.iter().map(|j| j.position[pc]).fold(f64::INFINITY, f64::min);
+            let hi = st.joints.iter().map(|j| j.position[pc]).fold(f64::NEG_INFINITY, f64::max);
+            if hi - lo <= 1e-9 {
+                continue;
+            }
+            let at = |c: f64| if pc == 1 { (cm[0], c) } else { (c, cm[1]) };
+            let mut worst: f64 = 0.0;
+            for u in &disps {
+                let p = plane_of(st, u, i);
+                if !p.3 {
+                    continue;
+                }
+                let (x1, y1) = at(lo);
+                let (x2, y2) = at(hi);
+                let (d1, d2) = (eval(p, x1, y1).abs(), eval(p, x2, y2).abs());
+                let avg = 0.5 * (d1 + d2);
+                if avg > 0.0 {
+                    worst = worst.max(d1.max(d2) / avg);
+                }
+            }
+            out[k][i] = ax_of_ratio(worst);
+        }
+    }
+    if !any {
+        return Err("Generate the seismic loads with accidental torsion and load cases, then run the analysis, to find Ax.".into());
+    }
+    Ok(out)
+}
+
+/// Ax = (ratio/1.2)² bounded to 1…3 (12.8-15), ratio = δmax/δavg.
+pub fn ax_of_ratio(ratio: f64) -> f64 {
+    (ratio / 1.2).powi(2).clamp(1.0, 3.0)
 }
 
 /// Indicators of the generated cases. `Err` explains what is missing
@@ -195,10 +260,18 @@ pub fn indicators(model: &Model, outcome: &SeismicOutcome, results: &AnalysisRes
         for row in &out.rows[first..] {
             let dl = d.label();
             if let Some(t) = row.torsion_ratio {
-                if asce && t > 1.6 {
-                    out.notes.push(format!("Indicator: storey {} in {dl}: δmax/δavg = {t:.2} > 1.6 suggests extreme torsional irregularity (ASCE 7-22 Table 12.3-1, type 1b).", row.storey));
-                } else if asce && t > 1.2 {
-                    out.notes.push(format!("Indicator: storey {} in {dl}: δmax/δavg = {t:.2} > 1.2 suggests torsional irregularity (ASCE 7-22 Table 12.3-1, type 1a); accidental torsion applies and Ax = (δmax/1.2δavg)² = {:.2} (12.8-14).", row.storey, ((t / 1.2).powi(2)).clamp(1.0, 3.0)));
+                if asce && t > 1.2 {
+                    let graded = if t > 1.6 {
+                        "; TIR > 1.6 also restricts accidental torsion by mass offset in modal analysis (12.9.1.5)"
+                    } else if t > 1.4 {
+                        "; TIR > 1.4 also brings accidental torsion into design in SDC B (12.8.4.2.1) and the redundancy and height-limit rules of SDC D–F (12.3.4.2, 12.2.5.4)"
+                    } else {
+                        ""
+                    };
+                    out.notes.push(format!(
+                        "Indicator: storey {} in {dl}: TIR = Δmax/Δavg = {t:.2} > 1.2 suggests a Type 1 torsional irregularity (ASCE 7-22 Table 12.3-1, Eq. 12.3-2): in SDC C–F accidental torsion is included in design and amplified by Ax (12.8.4.2.1, 12.8.4.3), and in SDC D–F 100 % + 30 % is required (12.5.4){graded}.",
+                        row.storey
+                    ));
                 }
             }
             let soft = |r: Option<f64>, lim: f64| r.is_some_and(|r| r < lim);

@@ -205,7 +205,7 @@ pub fn compute(p: &En1991Wind, storeys: &WindStoreys, directions: &[Direction]) 
         if p.torsion {
             tr.note("Torsion (7.1.2(2) note a), Figure 7.1): zone D varies linearly from 0 at one edge to we,D at the other, zone E is uniform; the lack-of-correlation factor is not applied to this distribution. Generated with the full edge on either side.");
         }
-        out.push(WindDirectionResult { direction: d, crosswind: b, alongwind: dd, forces, base_shear: total, overturning, below, trace: tr });
+        out.push(WindDirectionResult { direction: d, crosswind: b, alongwind: dd, forces, base_shear: total, overturning, below, factor: cscd, trace: tr });
     }
     (g, out)
 }

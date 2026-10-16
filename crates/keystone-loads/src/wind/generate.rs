@@ -15,7 +15,7 @@
 use super::WindOutcome;
 use super::common::{ForceSet, WindPattern, WindStorey};
 use keystone_core::wind::WindLoads;
-use keystone_core::{CaseId, JointId, JointLoad, LoadCase, LoadCaseKind, LoadPattern, Model, PatternFactor, PatternId, PatternType};
+use keystone_core::{AreaLoad, CaseId, FrameLoad, JointId, JointLoad, LoadAreaLoad, LoadCase, LoadCaseKind, LoadDirection, LoadPattern, Model, PatternFactor, PatternId, PatternType};
 use std::collections::BTreeMap;
 
 /// What [`apply`] did.
@@ -28,6 +28,8 @@ pub struct Applied {
     pub removed_patterns: usize,
     pub removed_cases: usize,
     pub joint_loads: usize,
+    /// Roof pressure loads written on areas, floor load areas and frames.
+    pub roof_loads: usize,
     pub notes: Vec<String>,
 }
 
@@ -141,7 +143,7 @@ pub fn apply(model: &mut Model, def: &WindLoads, outcome: &WindOutcome) -> Appli
     // With the same layout as before, generated items are matched by
     // position too, so renamed ones are reused.
     let same_layout = previous.as_ref().is_some_and(|p| {
-        std::mem::discriminant(&p.code) == std::mem::discriminant(&def.code) && p.prefix == def.prefix && p.directions == def.directions && p.create_cases == def.create_cases
+        std::mem::discriminant(&p.code) == std::mem::discriminant(&def.code) && p.prefix == def.prefix && p.directions == def.directions && p.create_cases == def.create_cases && p.roofs.is_empty() == def.roofs.is_empty()
     }) && old_patterns.len() == names.len();
 
     let mut ids = Vec::new();
@@ -175,11 +177,36 @@ pub fn apply(model: &mut Model, def: &WindLoads, outcome: &WindOutcome) -> Appli
     model.frame_loads.retain(|l| !ids.contains(&l.pattern));
     model.area_loads.retain(|l| !ids.contains(&l.pattern));
     model.joint_displacements.retain(|l| !ids.contains(&l.pattern));
+    let had_load_areas = model.load_areas.values().any(|a| a.loads.iter().any(|l| ids.contains(&l.pattern)));
+    for (_, la) in model.load_areas.iter_mut() {
+        la.loads.retain(|l| !ids.contains(&l.pattern));
+    }
     for (pattern, acc) in loads {
         for (joint, values) in acc {
             model.joint_loads.push(JointLoad::new(pattern, joint, values));
             out.joint_loads += 1;
         }
+    }
+    // Roof pressures: normal to the surfaces, per true area or length.
+    for (&pattern, roof) in ids.iter().zip(&outcome.roof_loads) {
+        for (area, kind) in &roof.areas {
+            model.area_loads.push(AreaLoad::new(pattern, *area, kind.clone()));
+            out.roof_loads += 1;
+        }
+        for &(la, value) in &roof.load_areas {
+            if let Some(a) = model.load_areas.get_mut(la) {
+                a.loads.push(LoadAreaLoad { pattern, value, direction: LoadDirection::Local3, projected: false });
+                out.roof_loads += 1;
+            }
+        }
+        for (frame, kind) in &roof.frames {
+            model.frame_loads.push(FrameLoad::new(pattern, *frame, kind.clone()));
+            out.roof_loads += 1;
+        }
+    }
+    if had_load_areas || outcome.roof_loads.iter().any(|r| !r.load_areas.is_empty()) {
+        let (generation, _) = crate::area_to_frame::update(model);
+        out.notes.extend(generation.messages().into_iter().filter(|m| m.severity == keystone_core::message::Severity::Error).map(|m| m.to_string()));
     }
     out.patterns = ids;
 
@@ -200,6 +227,9 @@ pub fn apply(model: &mut Model, def: &WindLoads, outcome: &WindOutcome) -> Appli
                     model.cases.insert(LoadCase::new(unique, kind))
                 }
             };
+            if outcome.patterns[k].roof.is_some() {
+                model.cases[id].description = outcome.patterns[k].case.clone();
+            }
             out.cases.push(id);
         }
     }
@@ -225,11 +255,21 @@ pub fn remove(model: &mut Model) -> (usize, usize) {
             n.1 += 1;
         }
     }
-    for p in def.patterns {
+    let had_load_areas = model.load_areas.values().any(|a| a.loads.iter().any(|l| def.patterns.contains(&l.pattern)));
+    for &p in &def.patterns {
         if model.patterns.contains(p) {
             model.delete_pattern(p);
             n.0 += 1;
         }
+    }
+    model.joint_loads.retain(|l| !def.patterns.contains(&l.pattern));
+    model.frame_loads.retain(|l| !def.patterns.contains(&l.pattern));
+    model.area_loads.retain(|l| !def.patterns.contains(&l.pattern));
+    if had_load_areas {
+        for (_, la) in model.load_areas.iter_mut() {
+            la.loads.retain(|l| !def.patterns.contains(&l.pattern));
+        }
+        crate::area_to_frame::update(model);
     }
     n
 }

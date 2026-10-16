@@ -38,6 +38,9 @@ pub struct SeismicOutcome {
     pub parameters: TraceSection,
     /// Forces per direction (only directions that are generated).
     pub directions: Vec<DirectionResult>,
+    /// Ax per storey and direction applied to the accidental torsion
+    /// (ASCE 7-22 12.8.4.3); empty when not amplified.
+    pub ax: Vec<[f64; 2]>,
 }
 
 impl SeismicOutcome {
@@ -78,18 +81,39 @@ pub fn compute(model: &Model, def: &SeismicLoads, results: Option<&AnalysisResul
         return Err("The accidental eccentricity ratio must be between 0 and 1.".into());
     }
     let ratio = if def.torsion == TorsionMode::None { 0.0 } else { def.eccentricity };
+    if def.orthogonal && !(dirs.len() == 2 && def.create_cases) {
+        return Err("The orthogonal combination cases (100 % + 30 %) need both directions and the load cases.".into());
+    }
+    let mut ax_notes = Vec::new();
+    let mut ax = Vec::new();
     let (parameters, directions) = match &def.code {
         SeismicCode::Asce7_22(p) => {
             if !(p.r > 0.0 && p.sds >= 0.0 && p.sd1 >= 0.0 && p.tl > 0.0) {
                 return Err("R and TL must be positive and SDS, SD1 not negative.".into());
             }
-            asce7::elf::compute(p, &storeys, &dirs, ratio, results)
+            let sdc = asce7::tables::design_category(p.sds, p.sd1, p.s1, p.risk);
+            ax = if p.amplify_torsion && ratio > 0.0 && sdc >= 'C' {
+                torsion_amplification(model, def, &storeys, results, &mut ax_notes)
+            } else {
+                if p.amplify_torsion && ratio > 0.0 {
+                    ax_notes.push(format!("12.8.4.3: the amplification Ax applies to seismic design categories C to F; SDC {sdc}: Ax = 1."));
+                }
+                Vec::new()
+            };
+            let (mut g, r) = asce7::elf::compute(p, &storeys, &dirs, ratio, &ax, results)?;
+            for n in ax_notes.drain(..) {
+                g.note(n);
+            }
+            (g, r)
         }
         SeismicCode::En1998_1(p) => {
             if !(p.q >= 1.0 && p.agr >= 0.0 && p.gamma_i > 0.0 && matches!(p.spectrum_type, 1 | 2)) {
                 return Err("q must be at least 1, agR not negative, γI positive and the spectrum type 1 or 2.".into());
             }
-            en1998::lateral_force::compute(p, &storeys, &dirs, ratio, results)
+            if p.delta.is_some() && def.torsion != TorsionMode::None {
+                return Err("The δ factor (4.3.3.2.4) replaces the accidental torsional moments: set accidental torsion to None.".into());
+            }
+            en1998::lateral_force::compute(p, &storeys, &dirs, ratio, results)?
         }
     };
     let mut st = TraceSection::new("Storeys and seismic mass (mass source)");
@@ -115,7 +139,37 @@ pub fn compute(model: &Model, def: &SeismicLoads, results: Option<&AnalysisResul
             st.note(format!("Storey {n} is one rigid diaphragm: torsion is applied as a moment at the joint nearest the centre of mass."));
         }
     }
-    Ok(SeismicOutcome { code: def.code.label(), storeys, storey_trace: st, parameters, directions })
+    Ok(SeismicOutcome { code: def.code.label(), storeys, storey_trace: st, parameters, directions, ax })
+}
+
+/// Ax per storey and direction for an ASCE 7 definition that amplifies
+/// accidental torsion (12.8.4.3): from the analysis of the generated cases
+/// when they were generated with Ax = 1, else the factors the definition
+/// stored at its last generation, else 1 (with a note saying what to do).
+fn torsion_amplification(model: &Model, def: &SeismicLoads, storeys: &Storeys, results: Option<&AnalysisResults>, notes: &mut Vec<String>) -> Vec<[f64; 2]> {
+    let n = storeys.storeys.len();
+    let stored = |d: &SeismicLoads| match &d.code {
+        SeismicCode::Asce7_22(p) => p.ax.clone(),
+        SeismicCode::En1998_1(_) => Vec::new(),
+    };
+    // The loads in the model were generated with Ax = 1 when their definition stored none.
+    let generated = model.seismic.as_ref().filter(|s| s.torsion != TorsionMode::None && stored(s).is_empty() && !s.cases.is_empty());
+    if let (Some(gen_def), Some(r)) = (generated, results) {
+        match common::irregularity::amplification(model, gen_def, &storeys.storeys, r) {
+            Ok(ax) => {
+                notes.push("12.8.4.3: Ax = (δmax/1.2·δavg)², 1 ≤ Ax ≤ 3 (12.8-15), from the displacements of the generated cases analysed with Ax = 1 (the larger of the ±e cases at each level; the diaphragm taken as rigid, as 12.8.4.3 permits). Ax applies where a Type 1 torsional irregularity exists; where δmax/δavg ≤ 1.2, Ax = 1 anyway. Ax is kept with the definition; to update it, generate once without amplification, analyse, then amplify again.".into());
+                return ax;
+            }
+            Err(e) => notes.push(format!("12.8.4.3: {e}")),
+        }
+    }
+    let own = stored(def);
+    if own.len() == n {
+        notes.push("12.8.4.3: Ax as stored at the last generation (from an analysis with Ax = 1).".into());
+        return own;
+    }
+    notes.push("12.8.4.3: Ax is not known yet (Ax = 1 used): generate the loads without amplification, run the analysis, then turn the amplification on and generate again.".into());
+    Vec::new()
 }
 
 /// Computes the definition and writes it into the model.
