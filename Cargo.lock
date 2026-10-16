@@ -2105,6 +2105,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "keystone-bench"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "keystone-core",
+ "keystone-design",
+ "keystone-io",
+ "keystone-solver",
+ "libc",
+ "serde_json",
+]
+
+[[package]]
 name = "keystone-cli"
 version = "0.1.0"
 dependencies = [

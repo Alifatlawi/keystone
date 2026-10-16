@@ -1,0 +1,25 @@
+[package]
+name = "keystone-bench"
+description = "Keystone benchmark suite: generated models, time per stage and peak memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "keystone-bench"
+path = "src/main.rs"
+
+[dependencies]
+keystone-core.workspace = true
+keystone-solver.workspace = true
+keystone-design.workspace = true
+keystone-io.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true
