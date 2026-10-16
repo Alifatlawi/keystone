@@ -1,0 +1,9 @@
+# 0006 Sparse direct solver from the faer crate; the skyline stays as the reference
+
+**Context.** The skyline LDLᵀ was over 99 % of static analysis time at 100k equations (88 s for a 3D frame, 222 s for a meshed slab building), single-threaded, with 1.2–1.8 GB of profile. Phase 8's slab meshing will make such models common (roadmap P2). Options: write our own supernodal or multifrontal LDLᵀ with a fill-reducing ordering, bind a C/Fortran library (CHOLMOD, MUMPS, PARDISO), or use a pure-Rust crate.
+
+**Decision.** Use [`faer`](https://codeberg.org/sarah-quinones/faer) (MIT), pinned to an exact version (`=0.24.4`), for the sparse factorisation: approximate minimum degree ordering, supernodal LDLᵀ with multithreaded dense kernels, in pure Rust (builds for Mac, Windows, Linux and iPad without a C toolchain; no licence questions). Keystone keeps around it what it needs: the pattern built from the element connectivity, one symbolic factorisation per model, and its own pivot checks on D (faer only stops on exactly zero pivots), mapped back to joints and DOFs. The skyline stays as the reference solver, for small systems (`Auto` below 1,000 equations) and to name the joints of a mechanism or ill-conditioning on systems where it is affordable. An analysis option forces either.
+
+**Consequences.** 100k-equation static analyses take seconds instead of minutes, and the factor is far smaller (94 MB instead of 1.8 GB for the slab building). faer releases are checked before the pin is moved, with the parity tests (both solvers on every solver test model) and the benchmark. faer offers AMD but not nested dissection, which would cut fill further for large 3D frames; a nested dissection ordering of our own can be passed to faer later (`SymmetricOrdering::Custom`). Results move in the last digits when a model crosses the 1,000-equation threshold or the option changes; mode shape signs may flip (they are arbitrary).
+
+*2026-10-16*
