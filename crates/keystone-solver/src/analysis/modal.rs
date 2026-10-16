@@ -164,11 +164,11 @@ impl<'a> Prepared<'a> {
                 self.owners
                     .iter()
                     .map(|owner| {
-                        let (d, [x, y, z]) = match *owner {
-                            Owner::Joint(j, d) => (d, self.positions[j]),
-                            Owner::Master(m, d) => (d, self.masters[m].position),
+                        let (d, [x, y, z], rot) = match *owner {
+                            Owner::Joint(j, d) => (d, self.positions[j], self.joint_rot[j].as_ref()),
+                            Owner::Master(m, d) => (d, self.masters[m].position, None),
                         };
-                        match (dir, d) {
+                        let rigid = |d: usize| match (dir, d) {
                             (0..=2, _) if d == dir => 1.0,
                             (3, 1) => -z,
                             (3, 2) => y,
@@ -180,6 +180,14 @@ impl<'a> Prepared<'a> {
                             (5, 1) => x,
                             (5, 5) => 1.0,
                             _ => 0.0,
+                        };
+                        match rot {
+                            // A local DOF: the rigid-body motion along its axis.
+                            Some(r) => {
+                                let (base, l) = (d - d % 3, d % 3);
+                                (0..3).map(|g| r[(l, g)] * rigid(base + g)).sum()
+                            }
+                            None => rigid(d),
                         }
                     })
                     .collect()

@@ -280,6 +280,9 @@ fn fast_frame(m: &mut Model, i: JointId, j: JointId, section: SectionId) {
         releases: Default::default(),
         offsets: Default::default(),
         auto_select: None,
+        insertion: Default::default(),
+        modifiers: None,
+        axes_reference: None,
     });
 }
 

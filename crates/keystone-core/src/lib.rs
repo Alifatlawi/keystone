@@ -36,7 +36,7 @@ pub use loads::*;
 pub use model::*;
 pub use properties::{
     FrameSection, GRAVITY, Material, MaterialKind, PropertyModifiers, SectionProfile,
-    SectionProperties, SectionShape, ShellKind, ShellSection,
+    SectionProperties, SectionShape, ShellKind, ShellModifiers, ShellSection,
 };
 pub use pvec::PVec;
 pub use units::{Quantity, UnitSystem};

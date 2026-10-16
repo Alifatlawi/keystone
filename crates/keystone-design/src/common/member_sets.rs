@@ -111,10 +111,13 @@ impl SetMember {
                 rigid_factor: first.offsets.rigid_factor,
             },
             auto_select: first.auto_select,
+            insertion: first.insertion,
+            modifiers: first.modifiers,
+            axes_reference: first.axes_reference,
         });
         let axes = |m: &Model, f: FrameId| {
             let (a, b) = m.frame_endpoints(f);
-            keystone_solver::elements::frame::local_axes(a, b, m.frames[f].angle)
+            keystone_solver::elements::frame::local_axes(a, b, m.frames[f].local_angle(a, b))
         };
         let set_axes = axes(&virt, frame).ok_or("the set has zero length")?;
         let mut signs = Vec::with_capacity(layout.pieces.len());

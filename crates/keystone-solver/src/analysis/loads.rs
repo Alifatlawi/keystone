@@ -95,6 +95,8 @@ impl<'a> Prepared<'a> {
                     if l.values[d] == 0.0 {
                         continue;
                     }
+                    // At a joint with local axes, restraints and imposed
+                    // displacements are local (rotated to global below).
                     if joint.restraint[d] {
                         out.prescribed[j][d] += l.values[d] * f;
                     } else {
@@ -158,6 +160,13 @@ impl<'a> Prepared<'a> {
                         }
                     }
                     AreaLoadKind::Temperature { delta } => out.shells[s].delta_t += delta * f,
+                }
+            }
+        }
+        for (j, r) in self.joint_rot.iter().enumerate() {
+            if let Some(r) = r {
+                if out.prescribed[j].iter().any(|&v| v != 0.0) {
+                    out.prescribed[j] = super::prepared::rotate_6(r, &out.prescribed[j], false);
                 }
             }
         }

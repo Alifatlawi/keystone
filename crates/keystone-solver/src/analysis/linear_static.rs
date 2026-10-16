@@ -151,9 +151,13 @@ impl<'a> Prepared<'a> {
         let displacements: Vec<[f64; 6]> = (0..self.joint_ids.len())
             .map(|j| {
                 let mut u = loads.prescribed[j];
+                // At a joint with local axes a global DOF may combine free and
+                // imposed local displacements.
+                let rotated = self.joint_rot[j].is_some();
                 for d in 0..6 {
                     if self.dof[j][d].n > 0 {
-                        u[d] = self.dof[j][d].value(&rhs);
+                        let v = self.dof[j][d].value(&rhs);
+                        u[d] = if rotated && u[d] != 0.0 { u[d] + v } else { v };
                     }
                 }
                 u
@@ -220,6 +224,18 @@ impl<'a> Prepared<'a> {
                 if self.reaction_dof[j][d] {
                     r[d] = nodal[j][d] - loads.joint[j][d];
                 }
+            }
+            if let Some(rot) = &self.joint_rot[j] {
+                // Keep the components along the supported local axes (the
+                // others are round-off of zero); reported in global axes.
+                let joint = &self.model.joints[self.joint_ids[j]];
+                let mut local = super::prepared::rotate_6(rot, &r, true);
+                for (d, v) in local.iter_mut().enumerate() {
+                    if !(joint.restraint[d] || joint.spring[d] > 0.0) {
+                        *v = 0.0;
+                    }
+                }
+                r = super::prepared::rotate_6(rot, &local, false);
             }
             let p = Vector3::from(self.positions[j]);
             let force = Vector3::new(r[0], r[1], r[2]);

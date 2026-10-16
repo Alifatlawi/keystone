@@ -59,6 +59,8 @@ pub fn join_collinear_frames(model: &mut Model, frames: &BTreeSet<FrameId>) -> u
             && fa.offsets.j == 0.0
             && fb.offsets.i == 0.0
             && fa.offsets.rigid_factor == fb.offsets.rigid_factor
+            && fa.same_assignments(fb)
+            && fa.insertion.offset_j == fb.insertion.offset_i
             && temperatures(model, a) == temperatures(model, b);
         if !compatible {
             continue;
@@ -124,6 +126,7 @@ pub fn join_collinear_frames(model: &mut Model, frames: &BTreeSet<FrameId>) -> u
         f.joint_j = last.joint_j;
         f.releases.j = last.releases.j;
         f.offsets.j = last.offsets.j;
+        f.insertion.offset_j = last.insertion.offset_j;
         model.frame_loads.extend(loads);
         removed += rest.len();
     }
