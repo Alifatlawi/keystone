@@ -358,3 +358,13 @@ fn design_basis_records_criteria_and_assumptions() {
     let text = b.to_text();
     assert!(text.contains("Mass source") && text.contains("Element self mass: not included"), "{text}");
 }
+
+#[test]
+fn a_new_model_keeps_its_own_display_units() {
+    let mut s = keystone_session::Session::new(keystone_core::templates::space_frame(1, 6.0, 1, 5.0, 1, 3.0));
+    let mut m = keystone_core::templates::blank(2, 6.0, 2, 5.0, 2, 3.0);
+    let other = keystone_core::UnitSystem::PRESETS.into_iter().find(|u| *u != s.model.display_units).unwrap();
+    m.display_units = other;
+    s.replace_model(m, None);
+    assert_eq!(s.model.display_units, other);
+}
