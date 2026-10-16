@@ -594,7 +594,8 @@ fn concrete_preferences(ui: &mut Ui, s: &mut DesignSettings, n_overwrites: usize
     edition_selector(ui, s, s.concrete_code.family());
     ui.add_space(4.0);
     let code = s.concrete_code;
-    egui::ScrollArea::vertical().id_salt("concrete_prefs_scroll").max_height(600.0).show(ui, |ui| {
+    // The edition and NDP-set rows above take about 120 px; the window keeps its former height.
+    egui::ScrollArea::vertical().id_salt("concrete_prefs_scroll").max_height(480.0).show(ui, |ui| {
         if code == ConcreteCode::En1992_1_1 {
             ui.label(RichText::new("Nationally determined parameters").strong());
             ndp_set_selector(ui, s, CodeFamily::En1992_1_1);
