@@ -430,7 +430,9 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
         if let Some(st) = &status {
             rows.push(("Status".into(), format!("{} (at this station)", st.label())));
         }
-        draw_sheet(ui, state, &name_of(state, frame), &rows, status, trace.map(|t| (t, true)), kind);
+        if draw_sheet(ui, state, frame, &rows, status, trace.map(|t| (t, true)), kind) {
+            super::interaction::open(state, frame);
+        }
         return;
     }
     let (rows, status, trace) = match source {
@@ -454,7 +456,9 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
             (hdr.rows, hdr.status, trace)
         }
     };
-    draw_sheet(ui, state, &name_of(state, frame), &rows, status, trace, kind);
+    if draw_sheet(ui, state, frame, &rows, status, trace, kind) {
+        super::interaction::open(state, frame);
+    }
 }
 
 /// True when the design code's engine can trace any station on demand.
@@ -507,8 +511,11 @@ fn name_of(state: &State, frame: FrameId) -> String {
     state.model.frames.get(frame).map(|f| f.name.clone()).unwrap_or_default()
 }
 
-fn draw_sheet(ui: &mut Ui, state: &State, name: &str, rows: &[(String, String)], status: Option<CheckStatus>, trace: Option<(CheckTrace, bool)>, kind: DesignKind) {
+/// Draws the header, buttons and record; true when the interaction diagram was asked for.
+fn draw_sheet(ui: &mut Ui, state: &State, frame: FrameId, rows: &[(String, String)], status: Option<CheckStatus>, trace: Option<(CheckTrace, bool)>, kind: DesignKind) -> bool {
+    let name = &name_of(state, frame);
     let units = state.units();
+    let mut diagram = false;
     egui::Grid::new("sheet_header").num_columns(2).striped(true).spacing([16.0, 3.0]).show(ui, |ui| {
         for (k, v) in rows {
             ui.label(RichText::new(k).weak());
@@ -526,6 +533,12 @@ fn draw_sheet(ui: &mut Ui, state: &State, name: &str, rows: &[(String, String)],
         let title = trace.as_ref().map(|(t, _)| t.title.clone()).unwrap_or_else(|| format!("{} - frame {name}", kind.title()));
         if ui.button("Copy as text").on_hover_text("Copy the check sheet to the clipboard as plain text").clicked() {
             ui.ctx().copy_text(plain_text(&title, rows, &body));
+        }
+        if kind == DesignKind::Concrete && super::interaction::available(state, frame) {
+            diagram = ui
+                .button("Interaction diagram…")
+                .on_hover_text("Plot the column's P–M design strength curve with the demands of every design combination")
+                .clicked();
         }
         match &trace {
             Some((_, true)) => ui.label(RichText::new("Detailed calculation record").weak()),
@@ -548,6 +561,7 @@ fn draw_sheet(ui: &mut Ui, state: &State, name: &str, rows: &[(String, String)],
             ui.label(RichText::new(why).italics().weak());
         }
     }
+    diagram
 }
 
 #[cfg(test)]

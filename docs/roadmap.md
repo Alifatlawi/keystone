@@ -66,14 +66,14 @@ Done:
 - [x] **Navigator design nodes:** a Design branch in the Data tab (steel design, concrete design, member sets, frames with overwrites, frames not supported by the code) that selects its frames, with preferences, overwrites and check sheet in the context menu.
 - [x] **Serviceability inputs** saved in the model file; columns coloured by storey drift ratio.
 - [x] **CLI:** `keystone design` (analysis, steel and concrete design, deflection and drift, CSV/JSON tables) and `keystone check` running the full model check.
-- [x] **Remembered constants checked:** ASCE 7 ASD seismic factors match the derivation from E = ρQE + 0.2·SDS·D (one source prints the rounded 0.10·SDS). EC3 C1 by the quarter-point formula is within about 1–2 % of published SN003 values for common cases, but reads 2–3 % high (unconservative) for linear moments with ψ ≈ −0.25 to −0.75.
+- [x] **Remembered constants checked:** ASCE 7 ASD seismic factors match the derivation from E = ρQE + 0.2·SDS·D (one source prints the rounded 0.10·SDS). EC3 C1 by the quarter-point formula is within about 1–2 % of published SN003 values for common cases, but read 2–3 % high (unconservative) for linear moments with ψ ≈ −0.25 to −0.75 (fixed, see below).
+- [x] **EC3 C1:** linear moment diagrams use NCCI SN003b-EN-EU Table 3.1 (k = 1), interpolated in ψ; other diagrams keep the quarter-point expression, scaled down so it never exceeds the published value of the linear diagram between the same end moments; the check sheet states the method.
+- [x] **Concrete column interaction diagram:** "Interaction diagram…" in the column check sheet (ACI 318-19 and EN 1992-1-1) plots the P–M design strength curve at the governing moment direction (through the pure axial capacities, with the capacity point of the governing demand) or the M2–M3 contour at the governing axial force, with the demands of every design combination and the governing one highlighted.
+- [x] **Display polish:** stresses and moduli shown in MPa (SI with metre lengths), ksi/psi (US) or kgf/cm², tonf/cm² by a stress display rule in the unit system (surface loads stay in force/length²); result tables, properties, tooltips and diagram labels show round-off as 0 (never −0); 3D ratio labels keep a gap, skip members seen end-on and never overlap (highest ratios placed first).
 
 Still to do:
-- [ ] **EC3 C1:** use published values for linear moment diagrams instead of the quarter-point approximation (removes the unconservative range).
 - [ ] **Steel:** AISC torsion; H2 for other shapes; E6 connector checks of double angles; storey-wise Δ2nd/Δ1st ratio for C2.2b(4); angles, tees and double angles in EN 1993-1-1.
 - [ ] **Concrete:** T and L beams; member sets for concrete; ACI sway magnification; EN 1992-1-1 nominal-stiffness method and torsion reinforcement of columns.
-- [ ] **Concrete column interaction surface** display.
-- [ ] **Display polish:** stresses in MPa / N/mm² rather than kN/m², round values near zero, fewer overlapping ratio labels in 3D.
 - [ ] **Review with a practising engineer:** check sheets, assumptions marked in code comments (circular-column shear in EC2, default φef, torsion wall thickness limit, F10/F9 equation numbers).
 
 ### Phase 8: Loads and modelling depth

@@ -275,7 +275,7 @@ pub fn draw_overlay(painter: &egui::Painter, state: &State, frames: &[(FrameId, 
 /// Padding between a label's text and its frame.
 const LABEL_PAD: f32 = 2.0;
 /// Extra clearance between labels in 3D views, where members cross at all angles.
-const GAP_3D: f32 = 3.0;
+const GAP_3D: f32 = 4.0;
 
 /// A member label to place: the member's projected end points and the text size.
 #[derive(Debug, Clone, Copy)]
@@ -292,7 +292,7 @@ pub(crate) struct LabelCandidate {
 /// obstacle such as the legend), or leave the view, is skipped. Vertical
 /// members get the label beside the line, others above it. In 3D views the
 /// labels also keep a small gap from each other, and members seen nearly
-/// end-on (projected shorter than half the label) get none, since their label
+/// end-on (projected shorter than 0.8 of the label width) get none, since their label
 /// cannot be told apart from their neighbours'.
 pub(crate) fn place_labels(candidates: &[LabelCandidate], view: Rect, obstacles: &[Rect], three_d: bool) -> Vec<(usize, Rect)> {
     let mut order: Vec<usize> = (0..candidates.len()).collect();
@@ -306,7 +306,7 @@ pub(crate) fn place_labels(candidates: &[LabelCandidate], view: Rect, obstacles:
             continue;
         }
         let d = c.b - c.a;
-        if three_d && d.length() < 0.5 * c.size.x {
+        if three_d && d.length() < 0.8 * c.size.x {
             continue;
         }
         let at = if d.x.abs() < d.y.abs() * 0.35 { mid + vec2(5.0, -c.size.y / 2.0) } else { mid + vec2(-c.size.x / 2.0, -c.size.y - 4.0) };

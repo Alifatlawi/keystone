@@ -706,7 +706,7 @@ fn classification(p: &PointInput) -> TraceSection {
             SectionClass::Class3 => format!("{l2:.2} < {ct_sym} = {r:.2} ≤ {l3:.2}"),
             SectionClass::Class4 => format!("{ct_sym} = {r:.2} > {l3:.2}"),
         };
-        s.note(format!("{el}: {why} → {}.", part.class.label()));
+        s.note(format!("{el}: {why}, so {}.", part.class.label()));
     }
     s.note(format!(
         "Section class at this point: {} (the least favourable compression part, 5.5.2(6)).",
@@ -1738,7 +1738,7 @@ fn flexural_curve_reason(sec: &SteelSection, process: HollowSectionProcess) -> S
         }
     };
     format!(
-        "Table 6.2: {what} → curve {} about y-y and {} about z-z.",
+        "Table 6.2: {what}: curve {} about y-y and {} about z-z.",
         cy.label(),
         cz.label()
     )
@@ -2174,12 +2174,12 @@ fn ltb_curve_reason(sec: &SteelSection, method: LtbMethod, curve: BucklingCurve)
     };
     match sec.shape {
         SteelShape::I { d, bf, .. } => format!(
-            "{table}: rolled I/H section with h/b = {:.2} ({} 2) → curve {}.",
+            "{table}: rolled I/H section with h/b = {:.2} ({} 2): curve {}.",
             d / bf,
             if d / bf <= 2.0 { "≤" } else { ">" },
             curve.label()
         ),
-        _ => format!("{table}: other cross-sections → curve {}.", curve.label()),
+        _ => format!("{table}: other cross-sections: curve {}.", curve.label()),
     }
 }
 

@@ -102,9 +102,12 @@ pub fn fmt_result(v: f64, peak: f64, q: Quantity) -> String {
 
 /// Rows of a result table, formatted once all values are known so that
 /// round-off can be judged against the largest value of each quantity.
+/// Leading text cells and (display value, quantity) cells of one row.
+type NumRow = (Vec<String>, Vec<(f64, Quantity)>);
+
 #[derive(Default)]
 struct NumRows {
-    rows: Vec<(Vec<String>, Vec<(f64, Quantity)>)>,
+    rows: Vec<NumRow>,
     peaks: Vec<(Quantity, f64)>,
 }
 

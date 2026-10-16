@@ -11,6 +11,7 @@
 //!   properties panel and [`table`] the design results table.
 
 pub mod display;
+pub mod interaction;
 pub mod props;
 pub mod service;
 pub mod sheet;
@@ -100,6 +101,15 @@ impl DesignRun {
             RunOutput::Steel(SteelCheckResults::Aisc360_16(v)) => v.get(k)?.trace.as_ref(),
             RunOutput::Steel(SteelCheckResults::En1993_1_1(v)) => v.get(k)?.trace.as_ref(),
             RunOutput::Concrete(v) => v.trace(k),
+        }
+    }
+
+    /// Section and design actions of a concrete column (interaction diagram).
+    pub fn column_interaction(&self, frame: FrameId) -> Option<&keystone_design::concrete::ColumnInteraction> {
+        let k = *self.index.get(&frame)?;
+        match &self.output {
+            RunOutput::Concrete(v) => v.column_interaction(k),
+            RunOutput::Steel(_) => None,
         }
     }
 
@@ -204,6 +214,8 @@ pub struct DesignState {
     pub combos: Option<DesignKind>,
     pub(crate) combo_draft: Option<(DesignKind, Vec<ResultSource>, bool)>,
     pub sheet: SheetWindow,
+    /// Interaction diagram of a concrete column.
+    pub interaction: interaction::InteractionWindow,
     /// Deflection and storey drift checks.
     pub service: service::ServiceState,
 }
@@ -389,6 +401,7 @@ pub fn update(state: &mut State, ctx: &egui::Context) {
 pub fn show_windows(ctx: &egui::Context, state: &mut State) {
     windows::show(ctx, state);
     sheet::show(ctx, state);
+    interaction::show(ctx, state);
     service::show(ctx, state);
 }
 

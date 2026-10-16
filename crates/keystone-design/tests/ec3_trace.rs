@@ -356,7 +356,7 @@ fn beam_trace_matches_the_hand_calculation() {
     assert!(has_note(t, "Section class at this point: Class 1"));
     assert!(has_note(
         t,
-        "Table 6.4: rolled I/H section with h/b = 2.25 (> 2) → curve b"
+        "Table 6.4: rolled I/H section with h/b = 2.25 (> 2): curve b"
     ));
     assert!(has_note(t, "6.3.3 is not required"));
     assert!(has_note(
