@@ -13,15 +13,16 @@
 //!   them (one-way, two-way, tributary), with automatic cells;
 //! * [`wind`]: automatic wind storey forces on buildings by ASCE 7-22
 //!   (Chapters 26–27, directional procedure) and EN 1991-1-4 (7.2.2);
+//! * [`snow`]: snow loads on roofs by EN 1991-1-3 (5.2, 5.3) and ASCE 7-22
+//!   (Chapter 7), one pattern per load arrangement, on areas, floor load
+//!   areas and frames;
 //! * [`trace`]: calculation traces shared by the generators.
-//!
-//! Snow loads by code will follow the same layout (`<kind>/<code>/`, see
-//! `docs/architecture.md` section 5).
 
 pub mod area_to_frame;
 pub mod combinations;
 pub mod imperfection;
 pub mod notional;
 pub mod seismic;
+pub mod snow;
 pub mod trace;
 pub mod wind;

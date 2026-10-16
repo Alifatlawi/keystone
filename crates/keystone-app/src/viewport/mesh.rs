@@ -94,10 +94,22 @@ pub(crate) fn draw_quality(
     }
 }
 
-/// Smoothed contour values at the corners of every mesh element: the value
+/// Contour values at the corners of every mesh element: smoothed, the value
 /// at a node is the mean over the elements meeting there that face the same
-/// way (as for unmeshed areas).
-pub(crate) fn contour_values(mesh: &AnalysisMesh, r: &StaticResult, comp: usize) -> HashMap<AreaId, Vec<[f64; 4]>> {
+/// way (as for unmeshed areas); otherwise each element's own values.
+pub(crate) fn contour_values(mesh: &AnalysisMesh, r: &StaticResult, comp: usize, smooth: bool) -> HashMap<AreaId, Vec<[f64; 4]>> {
+    if !smooth {
+        // Each element's own corner values.
+        return mesh
+            .areas
+            .keys()
+            .filter_map(|id| {
+                let res = r.areas.get(id)?.mesh.as_ref()?;
+                let n = mesh.areas[id].elements.len().min(res.forces.len() / 4);
+                Some((*id, (0..n).map(|e| std::array::from_fn(|c| res.forces[4 * e + c][comp])).collect()))
+            })
+            .collect();
+    }
     let normal = |pts: &[[f64; 3]]| shell_axes(pts).map(|m| [m[(2, 0)], m[(2, 1)], m[(2, 2)]]);
     let mut at: HashMap<MeshNodeId, Vec<([f64; 3], f64)>> = HashMap::new();
     let mut normals: HashMap<AreaId, Vec<Option<[f64; 3]>>> = HashMap::new();

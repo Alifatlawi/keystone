@@ -41,9 +41,9 @@ impl Category {
 
     pub fn classes(self) -> &'static [Class] {
         match self {
-            Category::Structure => &[Class::Joints, Class::Frames, Class::Areas],
+            Category::Structure => &[Class::Joints, Class::Frames, Class::Areas, Class::Supports, Class::Releases],
             Category::Properties => &[Class::Materials, Class::Sections, Class::ShellSections, Class::Diaphragms],
-            Category::Loading => &[Class::Patterns, Class::Cases, Class::Combos, Class::LoadAreas, Class::SeismicLoads, Class::WindLoads],
+            Category::Loading => &[Class::Patterns, Class::Loads, Class::Cases, Class::Combos, Class::LoadAreas, Class::SeismicLoads, Class::WindLoads],
             Category::Building => &[Class::Storeys, Class::SectionCuts],
             Category::Functions => &[Class::Spectra, Class::TimeFunctions],
             Category::Design => &[Class::SteelDesign, Class::ConcreteDesign, Class::MemberSets, Class::DesignOverwrites, Class::DesignUnsupported],
@@ -97,6 +97,12 @@ pub enum Class {
     WindLoads,
     Storeys,
     SectionCuts,
+    /// Supported joints by support type (restraints, springs).
+    Supports,
+    /// Frames with end releases, by release type.
+    Releases,
+    /// Loaded objects per load pattern.
+    Loads,
 }
 
 impl Class {
@@ -126,6 +132,9 @@ impl Class {
             Class::WindLoads => "Wind loads",
             Class::Storeys => "Storeys",
             Class::SectionCuts => "Section cuts",
+            Class::Supports => "Supports",
+            Class::Releases => "Member releases",
+            Class::Loads => "Loads by pattern",
         }
     }
 
@@ -160,13 +169,19 @@ impl Class {
             Class::WindLoads => Icon::LoadPatterns,
             Class::Storeys => Icon::GridUp,
             Class::SectionCuts => Icon::Divide,
+            Class::Supports => Icon::SupportFixed,
+            Class::Releases => Icon::SupportFree,
+            Class::Loads => Icon::ForceDiagram,
         }
     }
 
-    /// Shown in the tree: floor load areas, seismic and wind loads only when
-    /// the model has them.
+    /// Shown in the tree: floor load areas, seismic and wind loads, supports,
+    /// releases and loads only when the model has them.
     pub fn is_shown(self, m: &Model) -> bool {
         match self {
+            Class::Supports => m.joints.values().any(|j| support_key(j).is_some()),
+            Class::Releases => m.frames.values().any(|f| release_key(f) != 0),
+            Class::Loads => !m.joint_loads.is_empty() || !m.joint_displacements.is_empty() || !m.frame_loads.is_empty() || !m.area_loads.is_empty(),
             Class::LoadAreas => !m.load_areas.is_empty(),
             Class::SeismicLoads => m.seismic.is_some(),
             Class::WindLoads => m.wind.is_some(),
@@ -213,6 +228,9 @@ impl Class {
             Class::WindLoads => usize::from(m.wind.is_some()),
             Class::Storeys => m.storeys.len(),
             Class::SectionCuts => m.section_cuts.len(),
+            Class::Supports => m.joints.values().filter(|j| support_key(j).is_some()).count(),
+            Class::Releases => m.frames.values().filter(|f| release_key(f) != 0).count(),
+            Class::Loads => m.joint_loads.len() + m.joint_displacements.len() + m.frame_loads.len() + m.area_loads.len(),
             // Counted from the design state when drawn (see `row_text`).
             Class::DesignOverwrites | Class::DesignUnsupported => 0,
         }
@@ -230,6 +248,12 @@ pub enum Node {
     FramesOf(SectionId),
     /// Areas with one shell section.
     AreasOf(ShellSectionId),
+    /// Joints with one support type (see [`support_key`]).
+    SupportsOf(u8),
+    /// Frames with one release type (see [`release_key`]).
+    ReleasesOf(u16),
+    /// Objects loaded in one pattern.
+    LoadsOf(PatternId),
 }
 
 /// One object of the data tree.
@@ -379,6 +403,9 @@ impl Entry {
             Entry::Node(Node::Level(_)) => Some(Class::Joints),
             Entry::Node(Node::FramesOf(_)) => Some(Class::Frames),
             Entry::Node(Node::AreasOf(_)) => Some(Class::Areas),
+            Entry::Node(Node::SupportsOf(_)) => Some(Class::Supports),
+            Entry::Node(Node::ReleasesOf(_)) => Some(Class::Releases),
+            Entry::Node(Node::LoadsOf(_)) => Some(Class::Loads),
             Entry::Item(i) => Some(i.class()),
         }
     }
@@ -487,8 +514,116 @@ pub(crate) fn class_groups(m: &Model, class: Class, needle: &str) -> Groups {
         // Storeys from the bottom up.
         Class::Storeys => flat(m.storeys_bottom_up().into_iter().filter(|(_, s)| hit(&s.name)).map(|(id, _)| (Item::Storey(id), 0)).collect()),
         Class::SectionCuts => flat(m.section_cuts.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::SectionCut(id), 0)).collect()),
+        Class::Supports => {
+            let mut by_kind: BTreeMap<u8, Vec<(Item, u32)>> = BTreeMap::new();
+            for (id, j) in m.joints.iter() {
+                if let Some(k) = support_key(j) {
+                    if hit(&j.name) || hit(&support_label(k)) {
+                        by_kind.entry(k).or_default().push((Item::Joint(id), 0));
+                    }
+                }
+            }
+            by_kind.into_iter().map(|(k, v)| (Some(Node::SupportsOf(k)), v)).collect()
+        }
+        Class::Releases => {
+            let naming = crate::state::axis_naming(m);
+            let mut by_kind: BTreeMap<u16, Vec<(Item, u32)>> = BTreeMap::new();
+            for (id, f) in m.frames.iter() {
+                let k = release_key(f);
+                if k != 0 && (hit(&f.name) || hit(&release_label(k, naming))) {
+                    by_kind.entry(k).or_default().push((Item::Frame(id), 0));
+                }
+            }
+            by_kind.into_iter().map(|(k, v)| (Some(Node::ReleasesOf(k)), v)).collect()
+        }
+        Class::Loads => {
+            let mut out = Vec::new();
+            for (pid, p) in m.patterns.iter() {
+                let items = pattern_objects(m, pid);
+                if items.is_empty() {
+                    continue;
+                }
+                let group = hit(&p.name);
+                let items: Vec<(Item, u32)> = items.into_iter().filter(|(i, _)| group || i.name(m).is_some_and(hit)).collect();
+                if !items.is_empty() {
+                    out.push((Some(Node::LoadsOf(pid)), items));
+                }
+            }
+            out
+        }
         Class::SteelDesign | Class::ConcreteDesign | Class::DesignOverwrites | Class::DesignUnsupported => Vec::new(),
     }
+}
+
+/// Support type of a joint: the restraint bits (UX … RZ), or 64 for a joint
+/// held by springs only; `None` for a free joint.
+pub(crate) fn support_key(j: &Joint) -> Option<u8> {
+    let bits = j.restraint.iter().enumerate().fold(0u8, |b, (k, &r)| if r { b | 1 << k } else { b });
+    if bits != 0 {
+        Some(bits)
+    } else if j.spring.iter().any(|&k| k > 0.0) {
+        Some(64)
+    } else {
+        None
+    }
+}
+
+/// Name of a support type.
+pub(crate) fn support_label(key: u8) -> String {
+    const DOF: [&str; 6] = ["UX", "UY", "UZ", "RX", "RY", "RZ"];
+    match key {
+        64 => "Springs".into(),
+        0b11_1111 => "Fixed".into(),
+        0b00_0111 => "Pinned".into(),
+        0b00_0100 => "Roller (UZ)".into(),
+        k => {
+            let dofs: Vec<&str> = (0..6).filter(|d| k & (1 << d) != 0).map(|d| DOF[d]).collect();
+            format!("Restrained {}", dofs.join(" "))
+        }
+    }
+}
+
+/// Release type of a frame: the released components at end i (bits 0..6)
+/// and end j (bits 6..12); 0 without releases.
+pub(crate) fn release_key(f: &Frame) -> u16 {
+    let bits = |r: &[bool; 6]| r.iter().enumerate().fold(0u16, |b, (k, &x)| if x { b | 1 << k } else { b });
+    bits(&f.releases.i) | bits(&f.releases.j) << 6
+}
+
+/// Name of a release type in the project's axis naming ("Pinned both ends (My, Mz)").
+pub(crate) fn release_label(key: u16, naming: AxisNaming) -> String {
+    let names = |b: u16| -> Vec<&'static str> { (0..6).filter(|k| b & (1 << k) != 0).map(|k| naming.name(keystone_solver::FORCE_LABELS[k])).collect() };
+    let (i, j) = (key & 0x3f, key >> 6);
+    if i == j {
+        let what = if i == 0b11_0000 { "Pinned both ends" } else { "Both ends" };
+        format!("{what} ({})", names(i).join(", "))
+    } else if j == 0 {
+        format!("End i ({})", names(i).join(", "))
+    } else if i == 0 {
+        format!("End j ({})", names(j).join(", "))
+    } else {
+        format!("i ({}), j ({})", names(i).join(", "), names(j).join(", "))
+    }
+}
+
+/// Joints, frames and areas loaded in pattern `p`, each with its number of loads.
+pub(crate) fn pattern_objects(m: &Model, p: PatternId) -> Vec<(Item, u32)> {
+    let mut joints: BTreeMap<JointId, u32> = BTreeMap::new();
+    for j in m.joint_loads.iter().filter(|l| l.pattern == p).map(|l| l.joint).chain(m.joint_displacements.iter().filter(|l| l.pattern == p).map(|l| l.joint)) {
+        *joints.entry(j).or_default() += 1;
+    }
+    let mut frames: BTreeMap<FrameId, u32> = BTreeMap::new();
+    for l in m.frame_loads.iter().filter(|l| l.pattern == p) {
+        *frames.entry(l.frame).or_default() += 1;
+    }
+    let mut areas: BTreeMap<AreaId, u32> = BTreeMap::new();
+    for l in m.area_loads.iter().filter(|l| l.pattern == p) {
+        *areas.entry(l.area).or_default() += 1;
+    }
+    let j = joints.into_iter().filter(|(id, _)| m.joints.contains(*id)).map(|(id, n)| (Item::Joint(id), n));
+    let f = frames.into_iter().filter(|(id, _)| m.frames.contains(*id)).map(|(id, n)| (Item::Frame(id), n));
+    let a = areas.into_iter().filter(|(id, _)| m.areas.contains(*id)).map(|(id, n)| (Item::Area(id), n));
+    j.chain(f).chain(a).collect()
 }
 
 /// Flattens the tree: folders in `expanded` show their children. While

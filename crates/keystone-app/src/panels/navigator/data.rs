@@ -98,9 +98,23 @@ fn row_text(state: &State, row: &Row) -> (String, String, String) {
             let name = m.shell_sections.get(s).map_or("(missing section)", |x| x.name.as_str());
             (name.into(), row.count.to_string(), format!("Areas with {name} ({})", row.count))
         }
+        Entry::Node(Node::SupportsOf(k)) => {
+            let name = support_label(k);
+            (name.clone(), row.count.to_string(), format!("Supports {name} ({})", row.count))
+        }
+        Entry::Node(Node::ReleasesOf(k)) => {
+            let name = release_label(k, crate::state::axis_naming(m));
+            (name.clone(), row.count.to_string(), format!("Frames released {name} ({})", row.count))
+        }
+        Entry::Node(Node::LoadsOf(p)) => {
+            let name = m.patterns.get(p).map_or("(missing pattern)", |x| x.name.as_str()).to_string();
+            (name.clone(), row.count.to_string(), format!("Objects loaded in {name} ({})", row.count))
+        }
         Entry::Item(item) => {
             let name = item.name(m).unwrap_or("?").to_string();
             let detail = match item {
+                // Under "Loads by pattern": the number of loads on the object.
+                Item::Joint(_) | Item::Frame(_) | Item::Area(_) if row.count > 0 => Some(plural(row.count, "load")),
                 Item::Joint(id) => m.joints.get(id).map(|j| {
                     let p = j.position;
                     let f = |v: f64| u.format(Quantity::Length, v);
@@ -317,6 +331,9 @@ fn context_menu(ui: &mut Ui, state: &State, entry: Entry, actions: &mut Vec<Acti
     item(ui, !category, "Edit…", edit_tip, MenuCommand::Edit);
     let (del_text, del_ok, del_tip) = match entry {
         Entry::Node(Node::Class(c)) if c.is_protected() => ("Delete unused", true, "Delete the items that nothing uses"),
+        Entry::Node(Node::Class(Class::Supports | Class::Releases | Class::Loads) | Node::SupportsOf(_) | Node::ReleasesOf(_) | Node::LoadsOf(_)) => {
+            ("Delete", false, "Change supports, releases and loads through the Assign menu")
+        }
         Entry::Node(Node::Class(c)) if !c.is_geometry() => ("Delete", false, "Delete single items from their own menu"),
         _ if category => ("Delete", false, "Delete objects from their class or group"),
         Entry::Item(i) if i.class().is_generated() => ("Remove generated loads", true, "Remove the definition with the patterns and cases it generated (can be undone)"),

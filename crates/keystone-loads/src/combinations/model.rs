@@ -106,9 +106,23 @@ pub fn default_case_action(model: &Model, code: CombinationCode, id: CaseId) -> 
         // Spectral results are unsigned envelopes: one sign is enough.
         both_signs: category.default_both_signs() && !spectral,
         include: true,
-        group: None,
+        group: snow_group(model, id),
         direction: (category == ActionCategory::Seismic).then(|| seismic_direction(model, id)).flatten(),
     })
+}
+
+/// The action group of a generated snow case: the load arrangements
+/// (undrifted, drifted, balanced, unbalanced, minimum) are alternatives,
+/// so they form one group of alternatives when there are several.
+pub fn snow_group(model: &Model, id: CaseId) -> Option<String> {
+    let s = model.snow.as_ref()?;
+    (s.cases.len() > 1 && s.cases.contains(&id)).then(|| crate::snow::SNOW_GROUP.to_string())
+}
+
+/// How the cases of a group act when the settings do not say: the
+/// generated snow arrangements are alternatives, other groups act together.
+pub fn default_relation(name: &str) -> ActionRelation {
+    if name == crate::snow::SNOW_GROUP { ActionRelation::Alternatives } else { ActionRelation::Together }
 }
 
 /// One entry per combinable case, in case order: the saved entry where there
@@ -146,7 +160,7 @@ pub fn actions_of(model: &Model, settings: &CombinationSettings, entries: &[Case
             source: ResultSource::Case(a.case),
             category: a.category,
             both_signs: a.both_signs,
-            group: a.group.as_ref().map(|g| (g.clone(), settings.group(g).map_or(ActionRelation::Together, |d| d.relation))),
+            group: a.group.as_ref().map(|g| (g.clone(), settings.group(g).map_or_else(|| default_relation(g), |d| d.relation))),
             direction: a.direction,
         })
         .collect()

@@ -332,3 +332,25 @@ The live hbrc.edu.eg site was unreachable, so I used Wayback copies.
 - German MVV TB adoption.
 - Current ECP 201 edition.
 - Any CSI support for SBC or ECP.
+
+## Snow loads (read 2026-10-16 for `keystone_loads::snow`)
+
+**EN 1991-1-3:2003 + AC:2009 + A1:2015 (VERIFIED: the official EN text, the SIS preview of the English A1 text, the German A1 text in Nds. MBl. 23a/2021).**
+- s = μi·Ce·Ct·sk (5.2(3)a, Eq. 5.1), per horizontal projection (5.2(4)). Table 5.1 Ce: windswept 0.8, normal 1.0, sheltered 1.2 (recommended). Ct = 1.0 except roofs with high thermal transmittance (5.2(8)).
+- A1:2015 renames the shape coefficients in Table 5.2 (moved to 5.3.1(3)): μ1(α) for monopitch roofs with μ1(0°) an NDP (recommended 0.8, ≥ 0.8), μ2(α) = 0.8 / 0.8(60 − α)/30 / 0 for pitched roofs, μ3 for valleys, μ4 for cylindrical roofs; figures renumbered (monopitch 5.1, pitched 5.2, abutting 5.6). With recommended values the numbers are unchanged. A1 also makes Annex B informative.
+- Snow fences, obstructions or a parapet at the lower edge: the coefficient is not reduced below 0.8 (5.3.2(2), 5.3.3(2)). Monopitch: one arrangement for undrifted and drifted (5.3.2(3)). Pitched: cases (i) μ2(α1), μ2(α2); (ii) 0.5μ2(α1), μ2(α2); (iii) μ2(α1), 0.5μ2(α2).
+- 5.3.6 abutting roofs: μ1 = 0.8, μ2 = μs + μw, μs = 0 for α ≤ 15° else from 50 % of the upper slope's total load; μw = (b1 + b2)/2h ≤ γh/sk, γ = 2 kN/m³, recommended 0.8 ≤ μw ≤ 4; ls = 2h, recommended 5 ≤ ls ≤ 15 m; b2 < ls: interpolated and truncated (NOTE 3). How μs is spread is not stated in the text (Dlubal KB 001611 spreads it as a triangle over ls: UNVERIFIED as an EN reading).
+- ψ (Table 4.1 = EN 1990 Table A1.1): Nordic or H > 1000 m 0.70/0.50/0.20, otherwise 0.50/0.20/0.
+- Worked example: JRC workshop slides (Formichi 2008), Sweden zone 2, A = 300 m: sk = 2.85 kN/m², μ(40°) = 0.53 → 1.51 kN/m², μ(30°) = 0.80 → 2.28 kN/m².
+
+**ASCE 7-22 Chapter 7 (VERIFIED: ASCE AMPLIFY version-history pages, the ASCE 7-22 errata, O'Rourke STRUCTURE Jan 2022, ICC "Demystifying Loads" 2024).** Changes from 7-16:
+- pg is reliability-targeted (strength level) per risk category from the ASCE Hazard Tool; Is removed everywhere: pf = 0.7·Ce·Ct·pg (Eq. 7.3-1); LRFD uses 1.0S (was 1.6S), ASD 0.7S; seismic weight includes 15 % of snow above 45 psf (was 20 % above 30 psf).
+- Ce (Table 7.3-1) unchanged. Ct: cold ventilated roofs 1.2 (was 1.1), freezer 1.3, greenhouse 0.85 (value from the ICC slide; the AMPLIFY cell is blank), new Table 7.3-3 for heated unventilated roofs by R and pg (interpolation permitted, 1.2 above R = 50).
+- pm (now 7.3.3) = pg ≤ pm,max of Table 7.3-4 (25/30/35/40 psf for risk categories I–IV), on monoslope, hip and gable roofs below 15°, a separate uniform case.
+- Cs (Figure 7.4-1): curve (a) for Ct ≤ 1.1 (1 to 30°, 0 at 70°, no slippery line), (b) for 1.1 < Ct < 1.2 (slippery 10°, other 37.5°), (c) for Ct ≥ 1.2 (slippery 15°, other 45°); the 7-16 warm-roof slippery line is gone.
+- hd = 1.5·√(pg^0.74·lu^0.70·W2^1.7/γ) (Eq. 7.6-1, ft/psf/pcf) with the winter wind parameter W2; γ = 0.13pg + 14 ≤ 30 pcf. Unbalanced gable loads (7.6.1): not for slopes > 7 on 12 or < 1/2 on 12; W ≤ 20 ft with simple prismatic rafters: pg leeward, nothing windward; otherwise 0.3ps windward, ps + hd·γ/√S over 8hd√S/3 leeward with lu = W (the 20 ft minimum fetch removed).
+- Drifts (7.7.1): windward drift width 8·(0.75hd) = 6hd (new), windward and leeward checked independently; whether hc caps the windward drift is not stated (open question on ASCE Standards Exchange).
+- Rain-on-snow (7.10): 8 psf (was 5) where 0 < pg ≤ pm,max and the slope in degrees < W/50.
+- Worked example: ICC slides quoting Fanella, *Structural Load Determination: 2024 IBC & ASCE/SEI 7-22*, Ex. 4.7 (pg = 39 psf, Ce = 1.2, Ct = 1.19, W2 = 0.45): pf = ps = 39.0 psf, pm = 30 psf, unbalanced 11.7 / 58.5 psf over 20.5 ft (hd rounded to 2.8 ft), leeward step drift 107.8 psf over 14.4 ft.
+
+**RFEM 6 snow wizard (Dlubal manual):** flat/monopitch or duopitch rectangular roofs by corner nodes, parameters (zone/altitude or user sk, Ce, Ct, overhang and snow guards for EN), load cases per arrangement, a results table of μ and s per case and side, generated loads linked to the wizard (edited through it, "Disconnect Loads" to make them ordinary).

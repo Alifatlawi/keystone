@@ -237,7 +237,8 @@ fn ui_navigator_tree_and_selection_sync() {
     assert!(h.state().state().results.is_some(), "analysis failed: {:?}", h.state().state().messages);
     h.state_mut().state_mut().show_messages = false;
     h.run_steps(2);
-    h.get_by_label("Frame forces").click();
+    // The results tree: member forces by name (SAP names without project standards).
+    h.get_all_by_label("M3").next().unwrap().click();
     h.run_steps(2);
     assert!(matches!(h.state().state().result_view, ResultView::Forces(_, 5)));
     // (The inspector shows the same components; the navigator comes first.)
@@ -245,7 +246,13 @@ fn ui_navigator_tree_and_selection_sync() {
     h.run_steps(2);
     assert!(matches!(h.state().state().result_view, ResultView::Forces(_, 4)));
     shot(&mut h, "nav_11_results_frame_forces");
-    h.get_by_label("Mode shapes").click();
+    // Mode shapes: one row per modal case.
+    let modal = {
+        let st = h.state().state();
+        let res = st.results.as_ref().unwrap();
+        st.model.cases.iter().find(|(id, _)| res.modal(*id).is_some()).map(|(_, c)| c.name.clone()).expect("a modal case")
+    };
+    h.get_all_by_label(&modal).next().unwrap().click();
     h.state_mut().state_mut().display.animate = false;
     h.run_steps(2);
     assert!(matches!(h.state().state().result_view, ResultView::Mode(_, 0)));

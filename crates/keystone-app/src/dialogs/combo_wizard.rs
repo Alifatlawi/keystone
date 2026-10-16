@@ -220,7 +220,8 @@ impl ComboWizard {
         for name in &used {
             if self.settings.group(name).is_none() {
                 // Wind or seismic directions are alternatives; parts of a load act together.
-                let alternative = self.rows.iter().find(|r| r.group.as_ref() == Some(name)).is_some_and(|r| r.category.is_alternative_kind());
+                let alternative = self.rows.iter().find(|r| r.group.as_ref() == Some(name)).is_some_and(|r| r.category.is_alternative_kind())
+                    || keystone_loads::combinations::default_relation(name) == ActionRelation::Alternatives;
                 let relation = if alternative { ActionRelation::Alternatives } else { ActionRelation::Together };
                 self.settings.groups.push(ActionGroup { name: name.clone(), relation });
             }

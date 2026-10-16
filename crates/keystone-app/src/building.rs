@@ -1,10 +1,12 @@
 //! Building tools in the desktop app: the section cut and storey results of
 //! the current analysis, computed on demand and kept until the model or the
 //! results change (storey results need one more factorisation for the
-//! centres of rigidity, so they are not recomputed every frame).
+//! centres of rigidity, so they are not recomputed every frame), and the
+//! Σ loads = Σ reactions check of each case and combination.
 
 use keystone_core::{Model, SectionCutId};
 use keystone_session::Session;
+use keystone_session::review::balance::LoadBalance;
 use keystone_solver::post::section_cuts::{self, CutGeometry};
 use keystone_solver::post::{CutResult, StoreyResults};
 use std::cell::RefCell;
@@ -20,6 +22,7 @@ pub struct PostCache {
     cuts: Keyed<Vec<CutResult>>,
     storeys: Keyed<Option<StoreyResults>>,
     geometry: Keyed<CutGeometries>,
+    balance: Keyed<Vec<LoadBalance>>,
 }
 
 impl PostCache {
@@ -42,6 +45,14 @@ impl PostCache {
     /// Storey results (`None` without results or storeys).
     pub fn storeys(&self, s: &Session) -> Arc<Option<StoreyResults>> {
         Self::get(&self.storeys, (s.model_rev, s.results_rev), || s.storey_results())
+    }
+
+    /// Σ loads = Σ reactions of every static case and combination (empty without results).
+    pub fn balance(&self, s: &Session) -> Arc<Vec<LoadBalance>> {
+        Self::get(&self.balance, (s.model_rev, s.results_rev), || match &s.results {
+            Some(r) => keystone_session::review::balance::load_balance(&s.model, r),
+            None => Vec::new(),
+        })
     }
 
     /// Every cut resolved against the model (for drawing; no results needed).

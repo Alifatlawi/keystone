@@ -18,6 +18,16 @@ pub fn objects(m: &Model, entry: Entry) -> Selection {
             Class::Frames => s.frames = m.frames.ids().collect(),
             Class::Areas => s.areas = m.areas.ids().collect(),
             Class::MemberSets => s.frames = m.member_set_index().into_keys().collect(),
+            Class::Supports => s.joints = m.joints.iter().filter(|(_, j)| support_key(j).is_some()).map(|(id, _)| id).collect(),
+            Class::Releases => s.frames = m.frames.iter().filter(|(_, f)| release_key(f) != 0).map(|(id, _)| id).collect(),
+            Class::Loads => {
+                for p in m.patterns.ids() {
+                    let o = objects(m, Entry::Item(Item::Pattern(p)));
+                    s.joints.extend(o.joints);
+                    s.frames.extend(o.frames);
+                    s.areas.extend(o.areas);
+                }
+            }
             Class::SteelDesign | Class::ConcreteDesign => {
                 let kind = if c == Class::SteelDesign { MaterialKind::Steel } else { MaterialKind::Concrete };
                 s.frames = m
@@ -29,6 +39,9 @@ pub fn objects(m: &Model, entry: Entry) -> Selection {
             }
             _ => {}
         },
+        Entry::Node(Node::SupportsOf(k)) => s.joints = m.joints.iter().filter(|(_, j)| support_key(j) == Some(k)).map(|(id, _)| id).collect(),
+        Entry::Node(Node::ReleasesOf(k)) => s.frames = m.frames.iter().filter(|(_, f)| release_key(f) == k).map(|(id, _)| id).collect(),
+        Entry::Node(Node::LoadsOf(p)) => return objects(m, Entry::Item(Item::Pattern(p))),
         Entry::Node(Node::Level(k)) => s.joints = m.joints.iter().filter(|(_, j)| level_key(j.position[2]) == k).map(|(id, _)| id).collect(),
         Entry::Node(Node::FramesOf(sec)) | Entry::Item(Item::Section(sec)) => {
             s.frames = m.frames.iter().filter(|(_, f)| f.section == sec).map(|(id, _)| id).collect()
@@ -218,6 +231,10 @@ pub(crate) fn delete(state: &mut State, entry: Entry) {
     let class = entry.class();
     match entry {
         Entry::Node(Node::Category(_)) => {}
+        // Views of joints, frames and loads by type: nothing to delete there.
+        Entry::Node(Node::Class(Class::Supports | Class::Releases | Class::Loads) | Node::SupportsOf(_) | Node::ReleasesOf(_) | Node::LoadsOf(_)) => {
+            state.status = "Supports, releases and loads are removed from the objects: select them and use the Assign menu".into();
+        }
         _ if class.is_some_and(Class::is_geometry) => {
             let sel = objects(m, entry);
             let n = count(&sel);

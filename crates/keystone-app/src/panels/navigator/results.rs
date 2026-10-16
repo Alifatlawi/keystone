@@ -31,58 +31,94 @@ pub(crate) fn results_tab(ui: &mut Ui, app: &mut KeystoneApp) {
     let design_on = crate::design::display_active(s);
     let has_design = crate::design::valid_runs(s).next().is_some();
     let mut design_pick = None;
+    let mut open_table = None;
 
-    heading(ui, "Show");
-    let radio = |ui: &mut Ui, on: bool, enabled: bool, text: &str| ui.add_enabled(enabled, egui::RadioButton::new(on, text)).clicked();
-    if radio(ui, view == ResultView::None && !design_on, true, "Undeformed model") {
-        view = ResultView::None;
-        design_pick = Some(false);
-    }
-    if let Some(src) = src {
-        if radio(ui, matches!(view, ResultView::Deformed(_)), true, "Deformed shape") {
-            view = ResultView::Deformed(src);
+    // RFEM-style results tree: pick the result type here, the case below.
+    heading(ui, "Results");
+    let current = current_target(&view, design_on, s.display.deform_component);
+    for row in results_tree(model, &res, has_design) {
+        let indent = 10.0 * row.depth as f32;
+        let Some(target) = row.target else {
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.add_space(indent);
+                ui.label(RichText::new(&row.text).strong().size(12.0));
+            });
+            continue;
+        };
+        let enabled = src.is_some() || !target.needs_source();
+        let selected = current.as_ref() == Some(&target);
+        let resp = ui.add_enabled_ui(enabled, |ui| list_row(ui, selected, &row.text, &row.detail, indent)).inner;
+        if !resp.clicked() {
+            continue;
         }
-        if radio(ui, matches!(view, ResultView::Forces(..)), !model.frames.is_empty(), "Frame forces") {
-            view = ResultView::Forces(src, 5);
+        match target {
+            ResultTarget::Undeformed => {
+                view = ResultView::None;
+                design_pick = Some(false);
+            }
+            ResultTarget::Deform(c) => {
+                if let Some(src) = src {
+                    view = ResultView::Deformed(src);
+                    s.display.deform_component = c;
+                    design_pick = Some(false);
+                }
+            }
+            ResultTarget::Force(k) => {
+                if let Some(src) = src {
+                    view = ResultView::Forces(src, k);
+                    design_pick = Some(false);
+                }
+            }
+            ResultTarget::Reactions => {
+                if let Some(src) = src {
+                    view = ResultView::Reactions(src);
+                    design_pick = Some(false);
+                }
+            }
+            ResultTarget::Shell(k) => {
+                if let Some(src) = src {
+                    view = ResultView::AreaForces(src, k);
+                    design_pick = Some(false);
+                }
+            }
+            ResultTarget::Mode(case) => {
+                if !matches!(view, ResultView::Mode(c, _) if c == case) {
+                    view = ResultView::Mode(case, 0);
+                }
+                design_pick = Some(false);
+            }
+            ResultTarget::Design => {
+                view = ResultView::None;
+                design_pick = Some(true);
+            }
+            ResultTarget::StoreyPlot => app.dialogs.storey_plot.open = true,
+            ResultTarget::Table(t) => open_table = Some(t),
         }
-        if radio(ui, matches!(view, ResultView::AreaForces(..)), !model.areas.is_empty(), "Shell forces") {
-            view = ResultView::AreaForces(src, 3);
-        }
-        if radio(ui, matches!(view, ResultView::Reactions(_)), true, "Support reactions") {
-            view = ResultView::Reactions(src);
-        }
-    }
-    if let Some((case, _)) = modal.first() {
-        if radio(ui, matches!(view, ResultView::Mode(..)), true, "Mode shapes") {
-            view = ResultView::Mode(*case, 0);
-        }
-    }
-    if has_design && radio(ui, design_on && view == ResultView::None, true, "Design ratios") {
-        view = ResultView::None;
-        design_pick = Some(true);
     }
 
-    match &mut view {
-        ResultView::Forces(_, comp) => {
-            heading(ui, "Component");
-            ui.horizontal_wrapped(|ui| {
-                for (k, n) in FORCE_LABELS.iter().enumerate() {
-                    ui.selectable_value(comp, k, *n);
+    // What is written on the result.
+    if matches!(view, ResultView::Deformed(_) | ResultView::Forces(..) | ResultView::Reactions(_) | ResultView::AreaForces(..)) {
+        heading(ui, "Values");
+        ui.checkbox(&mut s.display.show_values, "Show values").on_hover_text("Write result values on the model (with their units)");
+        ui.add_enabled_ui(s.display.show_values, |ui| {
+            egui::ComboBox::from_id_salt("value_labels").selected_text(s.display.value_labels.label()).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
+                for v in ValueLabels::ALL {
+                    ui.selectable_value(&mut s.display.value_labels, v, v.label());
                 }
             });
-            ui.checkbox(&mut s.display.fill_diagrams, "Fill diagrams");
-            ui.checkbox(&mut s.display.show_values, "Show values");
+        });
+        ui.label(RichText::new("Overlapping values are left out; zoom in to see more. The panel at the top right lists the largest and smallest value: click one to select its object.").weak().size(11.0));
+        match view {
+            ResultView::Forces(..) => {
+                ui.checkbox(&mut s.display.fill_diagrams, "Fill diagrams");
+            }
+            ResultView::AreaForces(..) => {
+                ui.checkbox(&mut s.display.smooth_contours, "Smooth contours").on_hover_text("Average the values of the elements meeting at a joint (off: each element's own values, so jumps show)");
+                ui.label(RichText::new("Per unit length in area local axes (F membrane, M bending, V shear).").weak().size(11.0));
+            }
+            _ => {}
         }
-        ResultView::AreaForces(_, comp) => {
-            heading(ui, "Component");
-            ui.horizontal_wrapped(|ui| {
-                for (k, n) in RESULTANT_LABELS.iter().enumerate() {
-                    ui.selectable_value(comp, k, *n);
-                }
-            });
-            ui.label(RichText::new("Per unit length in area local axes (F membrane, M bending, V shear).").weak().size(11.0));
-        }
-        _ => {}
     }
 
     match &mut view {
@@ -147,11 +183,37 @@ pub(crate) fn results_tab(ui: &mut Ui, app: &mut KeystoneApp) {
         }
     }
 
+    if let ResultView::Reactions(src) = view {
+        heading(ui, "Σ loads = Σ reactions");
+        if let Some(b) = s.post.balance(&s.session).iter().find(|b| b.source == src) {
+            let (lines, status) = crate::viewport::balance_lines(&s.units(), b);
+            let color = (status == keystone_session::review::balance::BalanceStatus::Unbalanced).then_some(Color32::from_rgb(215, 40, 40));
+            for (k, line) in lines.iter().enumerate() {
+                let mut t = RichText::new(line).size(11.0);
+                if k < 2 {
+                    t = t.monospace();
+                }
+                if let (Some(c), true) = (color, k >= 2) {
+                    t = t.color(c);
+                }
+                ui.label(t);
+            }
+        }
+        if ui.button("Base reactions table…").on_hover_text("Base reactions of every case and combination with the Σ loads check").clicked() {
+            open_table = Some(crate::tables::schema::ResultTable::BaseReactions);
+        }
+    }
+
     if !matches!(view, ResultView::None | ResultView::AreaForces(..)) {
         heading(ui, "Scale");
         ui.add(egui::Slider::new(&mut s.display.scale, 0.05..=20.0).logarithmic(true));
     }
     s.result_view = view;
+    if let Some(t) = open_table {
+        app.table_editor.open = true;
+        app.table_editor.set_table(crate::tables::schema::TableId::Result(t));
+    }
+    let s = &mut app.state;
     if let Some(on) = design_pick {
         crate::design::set_display(s, on);
     }
@@ -159,4 +221,118 @@ pub(crate) fn results_tab(ui: &mut Ui, app: &mut KeystoneApp) {
         app.table_editor.open = true;
         app.table_editor.set_table(crate::tables::schema::TableId::Result(crate::tables::schema::ResultTable::Design));
     }
+}
+
+/// What a row of the results tree shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResultTarget {
+    Undeformed,
+    /// Deformed shape, labelled with this component.
+    Deform(DeformComponent),
+    /// Member internal force (index into `FORCE_LABELS`).
+    Force(usize),
+    Reactions,
+    /// Shell resultant (index into `RESULTANT_LABELS`).
+    Shell(usize),
+    Mode(CaseId),
+    Design,
+    /// Display › Building › Storey response plot.
+    StoreyPlot,
+    /// A result table in the table editor.
+    Table(crate::tables::schema::ResultTable),
+}
+
+impl ResultTarget {
+    /// Needs a static case or combination to show.
+    fn needs_source(self) -> bool {
+        matches!(self, Self::Deform(_) | Self::Force(_) | Self::Reactions | Self::Shell(_))
+    }
+}
+
+/// One row of the results tree: a folder (no target) or a result.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ResultRow {
+    pub depth: u8,
+    pub text: String,
+    pub detail: String,
+    pub target: Option<ResultTarget>,
+}
+
+/// The results tree for these results (RFEM's results navigator):
+/// deformations, member internal forces (named per the project's axis
+/// naming), support reactions with the base reactions table, surface
+/// internal forces, mode shapes, storey and section cut results, design.
+pub(crate) fn results_tree(model: &Model, res: &keystone_solver::AnalysisResults, has_design: bool) -> Vec<ResultRow> {
+    use crate::tables::schema::ResultTable;
+    let naming = axis_naming(model);
+    let has_static = !keystone_io::tables::results::static_sources(model, res).is_empty();
+    let mut rows = Vec::new();
+    let folder = |rows: &mut Vec<ResultRow>, text: &str| rows.push(ResultRow { depth: 0, text: text.into(), detail: String::new(), target: None });
+    let item = |rows: &mut Vec<ResultRow>, text: String, detail: &str, target: ResultTarget| rows.push(ResultRow { depth: 1, text, detail: detail.into(), target: Some(target) });
+    rows.push(ResultRow { depth: 0, text: "Undeformed model".into(), detail: String::new(), target: Some(ResultTarget::Undeformed) });
+    if has_static {
+        folder(&mut rows, "Global deformations");
+        for c in DeformComponent::ALL {
+            let detail = if c == DeformComponent::Total { "deformed shape" } else { "" };
+            item(&mut rows, c.label(naming).to_string(), detail, ResultTarget::Deform(c));
+        }
+        if !model.frames.is_empty() {
+            folder(&mut rows, "Members: internal forces");
+            // RFEM order N, Vy, Vz, MT, My, Mz; SAP order P, V2, V3, T, M2, M3.
+            let order: [usize; 6] = if naming == AxisNaming::Sap { [0, 1, 2, 3, 4, 5] } else { [0, 2, 1, 3, 5, 4] };
+            for k in order {
+                let detail = if k < 3 { "force" } else { "moment" };
+                item(&mut rows, force_name(model, k).to_string(), detail, ResultTarget::Force(k));
+            }
+        }
+        folder(&mut rows, "Supports");
+        item(&mut rows, "Support reactions".into(), "", ResultTarget::Reactions);
+        item(&mut rows, "Base reactions and Σ loads".into(), "table", ResultTarget::Table(ResultTable::BaseReactions));
+        if !model.areas.is_empty() {
+            folder(&mut rows, "Surfaces: internal forces");
+            for (k, name) in RESULTANT_LABELS.iter().enumerate() {
+                let detail = match k {
+                    0..=2 => "membrane",
+                    3..=5 => "bending",
+                    _ => "shear",
+                };
+                item(&mut rows, name.to_string(), detail, ResultTarget::Shell(k));
+            }
+        }
+    }
+    let modal: Vec<(CaseId, &str, usize)> = model.cases.iter().filter_map(|(id, c)| res.modal(id).map(|m| (id, c.name.as_str(), m.modes.len()))).collect();
+    if !modal.is_empty() {
+        folder(&mut rows, "Mode shapes");
+        for (id, name, n) in modal {
+            item(&mut rows, name.to_string(), &plural(n as u32, "mode"), ResultTarget::Mode(id));
+        }
+    }
+    if has_static && (!model.storeys.is_empty() || !model.section_cuts.is_empty()) {
+        folder(&mut rows, "Building");
+        if !model.storeys.is_empty() {
+            item(&mut rows, "Storey response plot".into(), "window", ResultTarget::StoreyPlot);
+            item(&mut rows, "Storey results".into(), "table", ResultTarget::Table(ResultTable::StoreyResults));
+        }
+        if !model.section_cuts.is_empty() {
+            item(&mut rows, "Section cut forces".into(), "table", ResultTarget::Table(ResultTable::SectionCuts));
+        }
+    }
+    if has_design {
+        folder(&mut rows, "Design");
+        item(&mut rows, "Design ratios".into(), "", ResultTarget::Design);
+    }
+    rows
+}
+
+/// The tree row of the result shown.
+fn current_target(view: &ResultView, design_on: bool, deform: DeformComponent) -> Option<ResultTarget> {
+    Some(match *view {
+        ResultView::None if design_on => ResultTarget::Design,
+        ResultView::None => ResultTarget::Undeformed,
+        ResultView::Deformed(_) => ResultTarget::Deform(deform),
+        ResultView::Forces(_, k) => ResultTarget::Force(k),
+        ResultView::Reactions(_) => ResultTarget::Reactions,
+        ResultView::AreaForces(_, k) => ResultTarget::Shell(k),
+        ResultView::Mode(case, _) => ResultTarget::Mode(case),
+    })
 }

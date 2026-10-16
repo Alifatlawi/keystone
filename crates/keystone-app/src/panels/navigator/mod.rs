@@ -28,7 +28,6 @@ use eframe::egui::{
 };
 use keystone_core::*;
 use crate::util::fmt_num;
-use keystone_solver::FORCE_LABELS;
 use keystone_solver::elements::shell::RESULTANT_LABELS;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -486,6 +485,103 @@ mod tests {
         nav.reveal = None;
         nav.track_selection(&s);
         assert_eq!(nav.reveal, None);
+    }
+
+    /// The results tree (RFEM's results navigator): deformations, member
+    /// forces named per the project's axis naming, supports with the base
+    /// reactions table, surface forces, mode shapes, building results.
+    #[test]
+    fn results_tree_lists_the_result_types() {
+        let mut m = slab();
+        let r = keystone_solver::analyze(&m).unwrap();
+        let texts = |rows: &[ResultRow]| rows.iter().map(|r| r.text.clone()).collect::<Vec<_>>();
+        let rows = results_tree(&m, &r, false);
+        let t = texts(&rows);
+        for folder in ["Global deformations", "Members: internal forces", "Supports", "Surfaces: internal forces"] {
+            assert!(rows.iter().any(|r| r.text == folder && r.target.is_none()), "missing folder {folder}: {t:?}");
+        }
+        assert!(!t.contains(&"Design".to_string()), "no design: no design folder");
+        assert!(!t.contains(&"Building".to_string()), "no storeys or cuts: no building folder");
+        // SAP names without project standards, in SAP order.
+        let forces: Vec<(String, ResultTarget)> = rows.iter().filter_map(|r| match r.target {
+            Some(t @ ResultTarget::Force(_)) => Some((r.text.clone(), t)),
+            _ => None,
+        }).collect();
+        assert_eq!(forces.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["P", "V2", "V3", "T", "M2", "M3"]);
+        assert_eq!(rows.iter().filter(|r| matches!(r.target, Some(ResultTarget::Shell(_)))).count(), RESULTANT_LABELS.len());
+        assert_eq!(rows.iter().filter(|r| matches!(r.target, Some(ResultTarget::Deform(_)))).count(), 4);
+        assert!(rows.iter().any(|r| r.target == Some(ResultTarget::Reactions)));
+        assert!(rows.iter().any(|r| r.target == Some(ResultTarget::Table(crate::tables::schema::ResultTable::BaseReactions))));
+        let modal = m.cases.iter().any(|(id, _)| r.modal(id).is_some());
+        assert_eq!(t.contains(&"Mode shapes".to_string()), modal);
+        // EN naming: N, Vy, Vz, MT, My, Mz (RFEM order) on the same components.
+        m.standards = Some(keystone_core::ProjectStandards::for_region(keystone_core::Region::Eurocode));
+        let rows = results_tree(&m, &r, true);
+        let forces: Vec<(String, ResultTarget)> = rows.iter().filter_map(|r| match r.target {
+            Some(t @ ResultTarget::Force(_)) => Some((r.text.clone(), t)),
+            _ => None,
+        }).collect();
+        assert_eq!(forces.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["N", "Vy", "Vz", "MT", "My", "Mz"]);
+        assert_eq!(forces[4].1, ResultTarget::Force(5), "My is SAP M3");
+        assert_eq!(forces[1].1, ResultTarget::Force(2), "Vy is SAP V3");
+        assert!(rows.iter().any(|r| r.text == "uz" && r.target == Some(ResultTarget::Deform(DeformComponent::Z))));
+        assert!(rows.iter().any(|r| r.target == Some(ResultTarget::Design)));
+        // Storeys bring the building results.
+        let mut s = State::new(m);
+        s.session.generate_storeys(&keystone_core::StoreySource::GridZ, None).unwrap();
+        let rows = results_tree(&s.model, &r, false);
+        assert!(rows.iter().any(|r| r.target == Some(ResultTarget::StoreyPlot)));
+    }
+
+    /// Supports by type, member releases by type and loads by pattern, each
+    /// standing for its objects.
+    #[test]
+    fn supports_releases_and_loads_by_type() {
+        let mut m = templates::portal_frame_2d(2, 6.0, 1, 3.5);
+        let base: Vec<JointId> = m.joints.iter().filter(|(_, j)| j.position[2] == 0.0).map(|(id, _)| id).collect();
+        assert!(base.len() == 3);
+        for &j in &base {
+            m.joints[j].restraint = keystone_core::restraint::FIXED;
+        }
+        m.joints[base[0]].restraint = keystone_core::restraint::PINNED;
+        let beam = m.frames.iter().find(|(_, f)| m.joints[f.joint_i].position[2] > 0.0 && m.joints[f.joint_j].position[2] > 0.0).map(|(id, _)| id).unwrap();
+        m.frames[beam].releases = keystone_core::Releases::PINNED;
+        let rows = build_tree(&m, &open_all_with_types(&m), "");
+        let has = |e: Entry| rows.iter().any(|r| r.entry == e);
+        assert!(has(Entry::Node(Node::Class(Class::Supports))));
+        let fixed = support_key(&m.joints[base[1]]).unwrap();
+        let pinned = support_key(&m.joints[base[0]]).unwrap();
+        assert_eq!(support_label(fixed), "Fixed");
+        assert_eq!(support_label(pinned), "Pinned");
+        assert_eq!(objects(&m, Entry::Node(Node::SupportsOf(fixed))).joints.len(), 2);
+        assert_eq!(objects(&m, Entry::Node(Node::SupportsOf(pinned))).joints.len(), 1);
+        let rel = release_key(&m.frames[beam]);
+        assert_eq!(release_label(rel, keystone_core::AxisNaming::Sap), "Pinned both ends (M2, M3)");
+        assert_eq!(release_label(rel, keystone_core::AxisNaming::Eurocode), "Pinned both ends (Mz, My)");
+        assert_eq!(objects(&m, Entry::Node(Node::ReleasesOf(rel))).frames, [beam].into());
+        assert!(has(Entry::Node(Node::ReleasesOf(rel))));
+        // Loads by pattern: the loaded objects with their number of loads.
+        let p = m.frame_loads.first().map(|l| l.pattern).expect("the template has frame loads");
+        assert!(has(Entry::Node(Node::LoadsOf(p))));
+        let loaded = pattern_objects(&m, p);
+        let n: u32 = loaded.iter().map(|x| x.1).sum();
+        let expected = m.frame_loads.iter().filter(|l| l.pattern == p).count() + m.joint_loads.iter().filter(|l| l.pattern == p).count() + m.area_loads.iter().filter(|l| l.pattern == p).count();
+        assert_eq!(n as usize, expected);
+        assert_eq!(count(&objects(&m, Entry::Node(Node::LoadsOf(p)))), count(&objects(&m, Entry::Item(Item::Pattern(p)))));
+        // Deleting from these views does nothing.
+        let mut s = State::new(m);
+        let joints = s.model.joints.len();
+        delete(&mut s, Entry::Node(Node::SupportsOf(fixed)));
+        delete(&mut s, Entry::Node(Node::Class(Class::Supports)));
+        assert_eq!(s.model.joints.len(), joints);
+    }
+
+    fn open_all_with_types(m: &Model) -> HashSet<Node> {
+        let mut e = open_all(m);
+        for class in [Class::Supports, Class::Releases, Class::Loads] {
+            e.extend(class_groups(m, class, "").into_iter().filter_map(|g| g.0));
+        }
+        e
     }
 
     #[test]

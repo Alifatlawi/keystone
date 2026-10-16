@@ -28,8 +28,8 @@
 //! Every change to the model goes through the session: [`Session::edit`]
 //! applies a closure as one undoable step with a description, and the named
 //! commands in [`commands`] (delete, assign, join, member sets, …) and the
-//! seismic and wind load commands ([`Session::generate_seismic_loads`],
-//! [`Session::generate_wind_loads`]) and the floor load area commands
+//! seismic, wind and snow load commands ([`Session::generate_seismic_loads`],
+//! [`Session::generate_wind_loads`], [`Session::generate_snow_loads`]) and the floor load area commands
 //! ([`Session::add_load_areas`], updated automatically before an analysis
 //! when stale) are built on it, as are the group and saved-selection
 //! commands ([`Session::create_group`], [`Session::save_selection_rule`], …;
@@ -57,6 +57,7 @@ pub mod recovery;
 pub mod review;
 mod seismic;
 mod selection;
+mod snow;
 mod storeys;
 mod wind;
 
@@ -73,6 +74,7 @@ pub use recovery::{Autosave, AutosaveEvent, Recovery, RecoveryCheck};
 pub use review::{DesignBasis, ModelReview, ReviewItem, ReviewOptions};
 pub use seismic::SeismicGenerated;
 pub use selection::Selection;
+pub use snow::SnowGenerated;
 pub use storeys::ObjectMark;
 pub use wind::WindGenerated;
 /// New models from templates get their code combinations here (see

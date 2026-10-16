@@ -333,6 +333,13 @@ fn new_object(app: &mut KeystoneApp, entry: Entry) {
             Some(Class::WindLoads) => app.dialogs.wind.open(),
             Some(Class::Storeys) => app.dialogs.storeys.open(),
             Some(Class::SectionCuts) => app.dialogs.section_cuts.open_at(&app.state, None),
+            Some(Class::Supports) => app.state.status = "Select joints, then Assign › Joint › Restraints (or the support buttons)".into(),
+            Some(Class::Releases) => app.state.status = "Select frames, then Assign › Frame › Releases".into(),
+            Some(Class::Loads) => match entry {
+                // Shows that pattern's loads in the model windows.
+                Entry::Node(Node::LoadsOf(p)) => app.state.display.loads = Some(p),
+                _ => app.state.status = "Select objects, then Assign › Joint / Frame / Area loads…".into(),
+            },
             Some(Class::MemberSets | Class::DesignOverwrites | Class::DesignUnsupported) | None => {}
         },
     }

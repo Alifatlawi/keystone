@@ -87,8 +87,9 @@ src/
                 cases), combos.rs, mass_source.rs (MassPreset: EN 1998-1 ψE = φ·ψ2 and ASCE 7-22
                 12.7.2 pattern factors, resolved at analysis time),
                 spectrum.rs (Asce7Spectrum with optional R/Ie/Cd; Ec8Spectrum with γI, β, horizontal
-                or vertical, elastic or design; values table), time_function.rs (RecordUnit), seismic.rs and wind.rs (seismic and wind load
-                definitions saved with the model: inputs and the generated pattern/case ids),
+                or vertical, elastic or design; values table), time_function.rs (RecordUnit), seismic.rs, wind.rs and snow.rs (seismic, wind and
+                snow load definitions saved with the model: inputs, snow roofs, and the generated
+                pattern/case ids),
                 load_area.rs (floor load areas: polygon of joints, distribution, loads per
                 pattern; GeneratedBy, the mark on frame and joint loads a generator wrote)
   groups/       mod.rs, member_set.rs, group.rs (Group, ObjectSet, ObjectRef; membership kept
@@ -171,8 +172,12 @@ src/
                 en1991_1_4/ (tables.rs: Table 4.1, Table 7.1, 7.2.2(3); profile.rs: vb, cr, Iv,
                 qp, Fig. 7.4 reference heights; structural.rs: cs·cd by Annex B; walls.rs:
                 zones D/E, Fig. 7.1 torsion)   later sbc301/, ecp201/
-  later:
-  snow/         asce7/, en1991_1_3/, …
+  snow/         mod.rs (compute: roofs → arrangements → loads on areas, load areas and frames;
+                generate; SNOW_GROUP), roof.rs (ridge axis, flat / monopitch / duopitch, pitches
+                from the objects), profile.rs (load across a roof: piecewise linear in the plan
+                coordinate across the ridge), en1991_1_3.rs (Table 5.2 with A1, 5.3.2, 5.3.3,
+                5.3.6), asce7.rs (7.3, 7.4, 7.3.3, 7.6.1, 7.7.1, 7.10, Tables 7.3-1/7.3-3),
+                generate.rs (patterns, cases, projected loads, load area update)
   area_to_frame/ floor loads to beams: mod.rs (algorithms and decisions), geometry.rs (plane
                 frame, clipping), layout.rs (sides and the stretches frames carry), methods.rs
                 (one-way strips, two-way bisector regions, tributary sampling), distribute.rs
@@ -184,6 +189,8 @@ src/
 **Combinations (T-E).** The generators take `Action`s (case, category, signs, optional action group with its relation, optional seismic direction). `build_groups` turns them into variable actions whose options are sets of cases: a group acting together is one option (and its negative), a group of alternatives or the ungrouped cases of an alternative category (wind, temperature, accidental, seismic per direction) offer one case per option. `seismic_options` combines X and Y seismic cases by the selected rule: alternatives, 100 % + 30 % both ways (EN 1998-1 4.3.3.5.1(3), ASCE 7-22 12.5.1.2; static cases in both signs give 8 options per pair) or SRSS (EN 1998-1 4.3.3.5.1(2)), which is an auxiliary `Srss` combination (`Generated::aux`, placeholder ids from `AUX_BASE` that `add_to_model` replaces with the real ones) used as the seismic action. ASCE 7-22 uses strength-level snow (1.0S, 0.3S, 0.15S in LRFD; 0.7S, 0.525S, 0.1S in ASD) and the 7-22 numbering (LRFD 1–7, ASD 1–10). `apply` writes single-pattern categories back to the patterns, saves the settings and records the generated ids; `regenerate` reproduces the combinations from the saved settings (Load combinations › Regenerate, wizard › Replace generated).
 
 Floor load areas overlapping openings in their plane distribute only the remaining area (`area_to_frame/openings.rs`): the part under the openings is cut into triangles (`keystone_solver::polygons`), and each method takes exactly that part's share away from the sides it would have loaded: two-way the chord of each triangle across a side's bisector region (piecewise linear, exact), one-way the chord along each strip shared between the strip's ends by the lever rule (sampled four times between breakpoints; the two ends together exact), tributary the triangles' pieces in each sampling cell deposited with a negative sign. A side's pieces are then summed into one piecewise linear load, and a warning names the openings and the area left out.
+
+**Snow loads.** `Model::snow` (`SnowLoads`, left out of files when unset) holds the code inputs, the roofs (area, load area and frame ids, ridge axis, sliding and surface options, an optional step to a taller part) and the generated pattern and case ids; deleted objects, patterns and cases are forgotten. `keystone_loads::snow` finds each roof's geometry from its objects, builds one load profile across each roof per arrangement and places it on the objects (areas: uniform or linear projected area loads; load areas: uniform projected loads; frames: projected trapezoids along rafters, the integral over the tributary width on purlins). Where a profile changes inside an area the definition is refused with the position. Generated patterns own all their loads (replaced as a whole, also on load areas, which are then distributed again). The generated cases default to the action group `SNOW_GROUP` whose relation defaults to alternatives (`combinations::default_relation`).
 
 Floor load areas (`Model::load_areas`) have no stiffness: `area_to_frame` writes ordinary frame distributed loads (and joint loads for sides without a frame) marked `GeneratedBy::LoadArea(id)`, which the solver, tables and load display treat like any other load. Updating replaces exactly the marked loads (ids of load areas and patterns kept); the session updates them in every load area command and, when `is_stale` finds them out of date, before an analysis.
 
@@ -381,6 +388,7 @@ src/
                 similar or all floors, amended into the drawing's undo step); add / change /
                 delete section cuts; section_cut_results, storey_results (with centres of rigidity)
   wind.rs       preview_wind_loads, generate_wind_loads, remove_wind_loads
+  snow.rs       preview_snow_loads, generate_snow_loads, remove_snow_loads
   floor_loads.rs preview_floor_loads, floor_loads_stale, add_load_areas, change_load_areas,
                 delete_load_areas, update_floor_loads, update_floor_loads_if_stale (called by
                 analyze / start_analysis)
@@ -392,7 +400,8 @@ src/
   review/       model review (W1): mod.rs (Status, Category, ReviewItem, ReviewOptions, ModelReview,
                 review(), Session::model_review / model_review_with / analyze_and_review /
                 design_basis), loads.rs (applied-load resultants summed from the load definitions,
-                floor areas, load sanity), equilibrium.rs, modal.rs, stability.rs, hand_check.rs
+                floor areas, load sanity), balance.rs (public: load_balance, the Σ loads = Σ reactions
+                row of every static case and linear combination, BALANCE_LIMIT 0.1 %), equilibrium.rs, modal.rs, stability.rs, hand_check.rs
                 (seismic V = Cs·W, wind patterns, gravity per column), hygiene.rs, service.rs,
                 basis.rs (design criteria and assumptions, W2 start), format.rs (text, Markdown,
                 JSON), tests.rs
@@ -446,7 +455,7 @@ Depends on `wgpu` (the exact version eframe uses), `glam`, `bytemuck` and keysto
 ```
 src/
   app.rs, lib.rs, main.rs, render_glue.rs, widgets.rs, util.rs,
-  building.rs   PostCache: section cut and storey results per model/results revision
+  building.rs   PostCache: section cut and storey results and the Σ loads check per model/results revision
   state.rs      State = Session + UI state (tool, camera, view, display, status, aids, design windows)
   layout/       mod.rs, commands.rs, menus.rs, toolbars.rs, icons.rs, status_bar.rs, windows.rs,
                 info_popup.rs
@@ -458,17 +467,22 @@ src/
                 with their forces; Draw › Section cut),
                 mesh.rs (Display › Analysis mesh by quality, contours and deformed shape on the mesh),
                 openings.rs (openings hatched, hover and box selection; fill triangles of polygon
-                areas and areas with openings per model revision)
+                areas and areas with openings per model revision),
+                value_labels.rs (which result values get a label: extremes of each object, of the
+                model, or all; placing without overlap), result_labels.rs (labels on deformed shapes
+                and contours, the extremes panel whose rows select their object, the Σ loads box)
   panels/       mod.rs, navigator/ (mod.rs, tree.rs (incl. the "Groups and selections" and "Building" (storeys, section
                 cuts) folders and floor load areas, seismic and wind loads under Load definitions,
                 each shown when the model has any), data.rs, display.rs, objects.rs, views.rs (groups
-                and saved selections as visibilities), results.rs, commands.rs), properties.rs, inspector.rs, floor_loads.rs (load area rows)
+                and saved selections as visibilities), results.rs (Results tab: results tree per
+                axis naming, value label options, Σ check), commands.rs; tree.rs also has Supports,
+                Member releases and Loads by pattern), properties.rs, inspector.rs, floor_loads.rs (load area rows)
   dialogs/      mod.rs, one file per dialog: about.rs, grid.rs, materials.rs (+ material_library.rs), frame_sections.rs
                 (Name type-ahead, drawing, properties in mm/cm units, used by), section_drawing.rs (section
                 drawn to scale with dimensions and callouts; dimension and property units), section_lists.rs,
                 section_library.rs (Add from library…, Get section tables panel), shell_sections.rs, diaphragms.rs,
                 load_patterns.rs, load_cases.rs, combinations.rs, combo_wizard.rs, notional_loads.rs,
-                seismic_loads.rs, wind_loads.rs, floor_loads.rs (Define › Floor load areas…),
+                seismic_loads.rs, wind_loads.rs, snow_loads.rs (Define › Snow loads…), floor_loads.rs (Define › Floor load areas…),
                 loads.rs (Assign › Joint / Frame / Area loads…: load sketch, pattern, add / replace /
                 delete, Apply & Next; also opened from the assign tools' loads sections),
                 spectra.rs,
