@@ -158,7 +158,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             Note("Releases, springs, masses and loads: inspector panel."),
         ],
     ),
-    ("Analyze", &[C(AnalysisOptions), C(Run), Sep, C(CheckModel), C(Messages), Sep, C(Buckling)]),
+    ("Analyze", &[C(AnalysisOptions), C(Run), Sep, C(CheckModel), C(ModelReview), C(Messages), Sep, C(Buckling)]),
     (
         "Display",
         &[

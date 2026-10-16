@@ -128,6 +128,7 @@ pub enum Cmd {
     AnalysisOptions,
     Run,
     CheckModel,
+    ModelReview,
     Messages,
     Buckling,
     // Display
@@ -642,6 +643,7 @@ pub static COMMANDS: &[Command] = &[
         }
     }),
     c(CheckModel, "Check model…", "List problems in the model (duplicates, unconnected objects, supports, mesh quality) and select them").run(|_, ctx| crate::dialogs::model_check::open(ctx)),
+    c(ModelReview, "Model review…", "Review the model as a checking engineer would: applied loads against reactions, load intensities, mass and modes, stability, hand checks, hygiene; with the design criteria and assumptions").run(|_, ctx| crate::dialogs::model_review::open(ctx)),
     c(Messages, "Show messages", "Show the messages of the last analysis or check").when(|s| !s.messages.is_empty()).run(|a, _| a.state.show_messages = true),
     planned(Buckling, "Buckling analysis"),
     // ---- Display ----

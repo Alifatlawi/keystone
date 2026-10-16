@@ -22,6 +22,7 @@ mod load_patterns;
 mod materials;
 mod messages;
 pub(crate) mod model_check;
+pub(crate) mod model_review;
 mod new_model;
 mod notional_loads;
 pub(crate) mod performance;

@@ -395,9 +395,9 @@ pub(super) fn build(session: &Session) -> DesignBasis {
             "Equation solver: {} ({})",
             o.equation_solver.label(),
             match o.equation_solver {
-                EquationSolver::Auto => "skyline LDLᵀ below 1,000 equations, sparse supernodal LDLᵀ above",
-                EquationSolver::Skyline => "skyline LDLᵀ with reverse Cuthill-McKee ordering",
-                EquationSolver::Sparse => "sparse supernodal LDLᵀ with approximate minimum degree ordering",
+                EquationSolver::Auto => "skyline LDL^T below 1,000 equations, sparse supernodal LDL^T above",
+                EquationSolver::Skyline => "skyline LDL^T with reverse Cuthill-McKee ordering",
+                EquationSolver::Sparse => "sparse supernodal LDL^T with approximate minimum degree ordering",
             }
         ),
     ];

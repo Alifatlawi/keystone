@@ -62,7 +62,7 @@ fn color(sev: Severity, ui: &Ui) -> Color32 {
 }
 
 /// Selects the objects of an issue and frames them in the active view.
-fn select(state: &mut State, objects: &[ObjectRef]) {
+pub(crate) fn select(state: &mut State, objects: &[ObjectRef]) {
     state.selection.clear();
     let mut points: Vec<[f64; 3]> = Vec::new();
     for o in objects {
