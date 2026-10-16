@@ -198,7 +198,8 @@ pub struct SectionEntry {
     /// thickness, and minor-axis properties computed with it are high.
     pub sloped_flanges: bool,
     /// Root (fillet) radius when the table gives it, m. Not used in the
-    /// computed properties.
+    /// computed properties. Always `None` for tubes: their `r` is the outside
+    /// corner radius, kept in the shape and used in the properties.
     pub root_radius: Option<f64>,
     /// Tabulated mass per length, kg/m.
     pub mass: Option<f64>,

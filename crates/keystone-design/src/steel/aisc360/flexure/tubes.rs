@@ -16,7 +16,7 @@ pub(super) fn tube(
     cb: f64,
     tr: &mut Tr,
 ) -> Result<FlexureStrength, String> {
-    let SteelShape::Tube { d, b, tf, tw } = sec.shape else {
+    let SteelShape::Tube { d, b, tf, tw, .. } = sec.shape else {
         unreachable!()
     };
     let p = &sec.props;

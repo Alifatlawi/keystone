@@ -870,6 +870,7 @@ fn traces_are_consistent_for_every_shape_and_branch() {
                 width: 0.15,
                 flange_thickness: 0.008,
                 web_thickness: 0.008,
+                corner_radius: 0.0,
             },
             355.0,
             Ec3Params::default(),
@@ -884,6 +885,7 @@ fn traces_are_consistent_for_every_shape_and_branch() {
                 width: 0.15,
                 flange_thickness: 0.010,
                 web_thickness: 0.008,
+                corner_radius: 0.0,
             },
             355.0,
             hot,
@@ -929,6 +931,38 @@ fn traces_are_consistent_for_every_shape_and_branch() {
             0.5e3,
             100.0e3,
         ),
+        // Rounded corners (cold-formed, ro = 2t): same flat widths, smaller
+        // gross properties, outside radius shown with the dimensions.
+        (
+            "RHS rounded",
+            SectionShape::Tube {
+                depth: 0.25,
+                width: 0.15,
+                flange_thickness: 0.008,
+                web_thickness: 0.008,
+                corner_radius: 0.016,
+            },
+            355.0,
+            Ec3Params::default(),
+            10.0e3,
+            3.0e3,
+            300.0e3,
+        ),
+        (
+            "RHS class 4 rounded",
+            SectionShape::Tube {
+                depth: 0.25,
+                width: 0.2,
+                flange_thickness: 0.005,
+                web_thickness: 0.005,
+                corner_radius: 0.01,
+            },
+            355.0,
+            Ec3Params::default(),
+            2.0e3,
+            0.5e3,
+            200.0e3,
+        ),
         (
             "rod",
             SectionShape::Circle { diameter: 0.08 },
@@ -968,6 +1002,11 @@ fn traces_are_consistent_for_every_shape_and_branch() {
                 value_of(&t0, "Nt,Rd");
             }
             "RHS" | "RHS hot unequal" => assert!(has_note(t, "Table B.1 applies"), "{name}"),
+            "RHS rounded" => assert_close(value_of(t, "ro"), 0.016, 1e-12, name),
+            "RHS class 4 rounded" => {
+                assert_close(value_of(t, "ro"), 0.01, 1e-12, name);
+                value_of(t, "Aeff");
+            }
             "channel" => {
                 value_of(t, "Ncr,TF");
             }

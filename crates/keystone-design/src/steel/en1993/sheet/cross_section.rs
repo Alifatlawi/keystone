@@ -63,7 +63,7 @@ pub(super) fn shear_area(s: &mut Sheet, p: &PointInput) {
                 U::Area,
             );
         }
-        SteelShape::Tube { d, b, tf, tw } => {
+        SteelShape::Tube { d, b, tf, tw, .. } => {
             let (h_, b_) = (("h", d, U::Length), ("b", b, U::Length));
             if (tf - tw).abs() <= 1e-9 * tf.max(tw) {
                 s.note("RHS of uniform thickness: 6.2.6(3)(f).");
@@ -160,7 +160,7 @@ pub(super) fn shear_area(s: &mut Sheet, p: &PointInput) {
         SteelShape::I { d, tf, tw, .. } | SteelShape::Channel { d, tf, tw, .. } => {
             vec![("web", d - 2.0 * tf, tw)]
         }
-        SteelShape::Tube { d, b, tf, tw } => {
+        SteelShape::Tube { d, b, tf, tw, .. } => {
             vec![("webs", d - 2.0 * tf, tw), ("flanges", b - 2.0 * tw, tf)]
         }
         _ => Vec::new(),
@@ -723,7 +723,7 @@ pub(super) fn cross_section(p: &PointInput) -> TraceSection {
                 );
                 biaxial_steps(&mut s, my_in, mz_in, chk, al, be, n, false);
             }
-            SteelShape::Tube { d, b, tf, tw } => {
+            SteelShape::Tube { d, b, tf, tw, .. } => {
                 let aw = s.val(
                     "6.2.9.1(5)",
                     "Web area ratio",

@@ -288,7 +288,7 @@ fn properties(p: &PointInput) -> TraceSection {
                 U::Length,
             );
         }
-        SteelShape::Tube { d, b, tf, tw } => {
+        SteelShape::Tube { d, b, tf, tw, r } => {
             s.given("", "Depth (along local 2)", "h", d, U::Length);
             s.given("", "Width (along local 3)", "b", b, U::Length);
             s.given(
@@ -305,6 +305,9 @@ fn properties(p: &PointInput) -> TraceSection {
                 tw,
                 U::Length,
             );
+            if r > 0.0 {
+                s.given("", "Outside corner radius", "ro", r, U::Length);
+            }
         }
         SteelShape::Pipe { od, t } => {
             s.given("", "Outside diameter", "d", od, U::Length);

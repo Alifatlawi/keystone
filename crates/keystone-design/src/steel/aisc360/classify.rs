@@ -274,12 +274,19 @@ impl SteelSection {
                 c.flexure_22
                     .push(ElementSlenderness::flexure("flange", lf, lpf, lrf));
             }
-            SteelShape::Tube { d, b, tf, tw } => {
+            SteelShape::Tube { d, b, tf, tw, r } => {
                 let (b_flat, h_flat) = self.tube_flats();
                 tr.note(|| {
-                    "No corner radius is modelled: each flat width is the outside dimension \
-                     less three wall thicknesses."
-                        .into()
+                    if r > 0.0 {
+                        "Each flat width is the outside dimension less three wall thicknesses \
+                         (B4.1(b), as the AISC Manual tabulates b/t and h/t); the corner radius \
+                         enters through the section properties only."
+                            .into()
+                    } else {
+                        "No corner radius is modelled: each flat width is the outside dimension \
+                         less three wall thicknesses."
+                            .into()
+                    }
                 });
                 let b_flat = tr.value(
                     "B4.1",

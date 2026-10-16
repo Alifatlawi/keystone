@@ -192,12 +192,17 @@ fn row_entry(
                     },
                     "HSS round".into(),
                 ),
+                // AISC computes the tabulated properties of rectangular HSS
+                // with the design wall thickness and an outside corner radius
+                // of 2·tdes (Steel Tube Institute, HSS FAQ; reproduces A, I,
+                // S, Z and J of all 525 v16.0 shapes within 1 %).
                 None => (
                     SectionShape::Tube {
                         depth: need("Ht")?,
                         width: need("B")?,
                         flange_thickness: t,
                         web_thickness: t,
+                        corner_radius: 2.0 * t,
                     },
                     "HSS".into(),
                 ),
