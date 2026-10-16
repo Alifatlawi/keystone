@@ -68,6 +68,11 @@ enum Command {
         #[arg(value_enum)]
         template: Template,
         output: PathBuf,
+        /// Mixed building only: also generate the seismic and wind loads and the LRFD
+        /// combinations, optimise the steel sections, design the members and run the drift
+        /// and deflection checks (the finished demo model; takes a few seconds).
+        #[arg(long)]
+        complete: bool,
     },
 }
 
@@ -78,6 +83,8 @@ enum Template {
     Truss,
     Building,
     Slab,
+    /// Concrete podium under a braced steel frame (the demo building).
+    Mixed,
 }
 
 fn main() -> ExitCode {
@@ -92,13 +99,27 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), String> {
     match cli.command {
-        Command::New { template, output } => {
+        Command::New { template, output, complete } => {
+            if complete {
+                if !matches!(template, Template::Mixed) {
+                    return Err("--complete is available for the mixed template only".into());
+                }
+                let opts = keystone_session::demo::MixedBuildOptions::default();
+                let (mut session, report) = keystone_session::demo::build_mixed_building(&opts).map_err(|e| e.to_string())?;
+                for line in report.lines() {
+                    println!("{line}");
+                }
+                session.save_as(&output).map_err(|e| e.to_string())?;
+                println!("wrote {}", output.display());
+                return Ok(());
+            }
             let model = match template {
                 Template::Beam => templates::continuous_beam(&[6.0, 8.0, 6.0]),
                 Template::Portal => templates::portal_frame_2d(3, 6.0, 4, 3.5),
                 Template::Truss => templates::pratt_truss_2d(8, 3.0, 3.0),
                 Template::Slab => templates::slab_building(3, 6.0, 2, 5.0, 3, 3.5, 4),
                 Template::Building => templates::space_frame(3, 6.0, 3, 6.0, 5, 3.5),
+                Template::Mixed => templates::mixed_building(&templates::MixedBuilding::default()),
             };
             keystone_io::save_model(&output, &model).map_err(|e| e.to_string())?;
             println!("wrote {}", output.display());
