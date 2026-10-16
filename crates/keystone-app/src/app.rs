@@ -236,6 +236,8 @@ impl KeystoneApp {
             Ok(doc) => {
                 self.state.replace_model(doc.model, Some(path.clone()));
                 self.state.design.settings = doc.design;
+                self.state.session.workspace = doc.workspace;
+                self.state.load_workspace();
                 self.state.status = format!("Opened {}", path.display());
                 self.offer_recovery(recovery::check_recovery(&path));
             }
@@ -506,6 +508,7 @@ impl eframe::App for KeystoneApp {
         }
         self.state.gpu = self.gfx.is_some();
         self.state.poll_analysis();
+        self.state.sync_workspace();
         crate::design::update(&mut self.state, &ctx);
         crate::widgets::set_parameters(&ctx, &self.state.model.parameters);
         self.table_editor.take_escape(&ctx);

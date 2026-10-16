@@ -341,6 +341,9 @@ pub struct State {
     pub draw_cut: bool,
     /// Section cut and storey results of the current results (on demand).
     pub post: crate::building::PostCache,
+    /// Signature of the saved views, guides and work plane last written into
+    /// the session (see `views::file`).
+    pub(crate) workspace_signature: Option<crate::views::file::WorkspaceSignature>,
 }
 
 impl std::ops::Deref for State {
@@ -366,7 +369,7 @@ impl State {
     pub fn with_session(session: Session) -> Self {
         let active_section = session.model.sections.first_id();
         let active_shell_section = session.model.shell_sections.first_id();
-        Self {
+        let mut s = Self {
             session,
             tool: Tool::Select,
             camera: Camera::default(),
@@ -400,7 +403,10 @@ impl State {
             select_line: false,
             draw_cut: false,
             post: Default::default(),
-        }
+            workspace_signature: None,
+        };
+        s.load_workspace();
+        s
     }
 
     /// Replaces the whole model (new / open), resetting history, results and
