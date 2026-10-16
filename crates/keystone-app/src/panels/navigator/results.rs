@@ -20,8 +20,8 @@ pub(crate) fn results_tab(ui: &mut Ui, app: &mut KeystoneApp) {
         return;
     };
     let s = &mut app.state;
-    let model = &s.model;
-    let sources = keystone_io::tables::static_sources(model, &res);
+    let model = &s.session.model;
+    let sources = keystone_io::tables::results::static_sources(model, &res);
     let modal: Vec<(CaseId, String)> = model.cases.iter().filter(|(id, _)| res.modal(*id).is_some()).map(|(id, c)| (id, c.name.clone())).collect();
     let src = match s.result_view {
         ResultView::Deformed(x) | ResultView::Forces(x, _) | ResultView::Reactions(x) | ResultView::AreaForces(x, _) => Some(x),

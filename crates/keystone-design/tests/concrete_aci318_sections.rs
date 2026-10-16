@@ -3,7 +3,8 @@
 //! Common data (made-up): f'c = 28 MPa (β1 = 0.85), fy = fyt = 420 MPa,
 //! Es = 200 GPa → εty = 0.0021, εcu = 0.003, λ = 1.
 
-use keystone_design::concrete::*;
+use keystone_design::concrete::ColumnSection;
+use keystone_design::concrete::aci318::*;
 use std::f64::consts::PI;
 
 fn assert_close(actual: f64, expected: f64, rel: f64, what: &str) {

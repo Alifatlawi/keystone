@@ -11,7 +11,3 @@
 
 pub mod combinations;
 pub mod notional;
-
-// restructure compat: `keystone_core::combo_gen` became
-// `keystone_loads::combinations`; remove after the app imports are updated.
-pub use combinations as combo_gen;

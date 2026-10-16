@@ -40,12 +40,3 @@ pub use properties::{
 };
 pub use pvec::PVec;
 pub use units::{Quantity, UnitSystem};
-
-// restructure compat: the module paths before the restructure; remove after
-// the app and other crates import from the new paths.
-pub use check as model_check;
-pub use edit as edit_ops;
-pub use edit::mesh;
-pub use groups::member_set;
-pub use loads::{spectrum, time_function};
-pub use properties::{material, section, shell};

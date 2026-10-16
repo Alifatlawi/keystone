@@ -3,7 +3,7 @@
 use crate::state::State;
 use eframe::egui::{self, Context};
 use egui_extras::{Column, TableBuilder};
-use keystone_io::tables::{self, Table};
+use keystone_io::tables::results::{Table, all_tables, export_csv};
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -26,7 +26,7 @@ impl TablesView {
         let key = Arc::as_ptr(&results) as usize;
         let units = state.units();
         if self.cache.as_ref().is_none_or(|(k, u, _)| *k != key || *u != units) {
-            self.cache = Some((key, units, tables::all_tables(&state.model, &results, &units)));
+            self.cache = Some((key, units, all_tables(&state.model, &results, &units)));
         }
         let all = &self.cache.as_ref().unwrap().2;
         let mut open = true;
@@ -41,7 +41,7 @@ impl TablesView {
                 ui.add(egui::TextEdit::singleline(&mut self.filter).desired_width(160.0).hint_text("text in any column"));
                 if ui.button("Export all tables to CSV…").clicked() {
                     if let Some(dir) = rfd::FileDialog::new().set_title("Choose a folder for CSV tables").pick_folder() {
-                        match tables::export_csv(&dir, &state.model, &results, &units) {
+                        match export_csv(&dir, &state.model, &results, &units) {
                             Ok(files) => state.status = format!("Wrote {} CSV files to {}", files.len(), dir.display()),
                             Err(e) => state.status = format!("Export failed: {e}"),
                         }

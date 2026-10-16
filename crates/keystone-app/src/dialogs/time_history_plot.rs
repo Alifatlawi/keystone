@@ -38,7 +38,7 @@ impl TimeHistoryPlot {
                     .iter()
                     .copied()
                     .find(|j| th.joint_histories.contains_key(j))
-                    .or_else(|| keystone_io::tables::default_history_joints(model, &res, case).first().copied());
+                    .or_else(|| keystone_io::tables::results::default_history_joints(model, &res, case).first().copied());
             }
             ui.horizontal(|ui| {
                 ui.label("Case");

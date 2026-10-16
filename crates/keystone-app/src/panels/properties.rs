@@ -8,7 +8,7 @@ use crate::panels::{self, Inspector};
 use crate::state::{ResultView, Selection, State};
 use eframe::egui::{self, Checkbox, Id, RichText, TextEdit, Ui};
 use keystone_core::*;
-use keystone_io::tables::fmt_num;
+use keystone_io::tables::results::fmt_num;
 use keystone_solver::{AnalysisResults, FORCE_LABELS, StaticResult};
 
 // ---------------------------------------------------------------------------
@@ -403,7 +403,7 @@ fn result_source(state: &State) -> Option<ResultSource> {
     let res = state.results.as_deref()?;
     match state.result_view {
         ResultView::Deformed(s) | ResultView::Forces(s, _) | ResultView::Reactions(s) | ResultView::AreaForces(s, _) => Some(s),
-        _ => keystone_io::tables::static_sources(&state.model, res).first().map(|s| s.0),
+        _ => keystone_io::tables::results::static_sources(&state.model, res).first().map(|s| s.0),
     }
 }
 
@@ -525,7 +525,7 @@ fn result_grid(ui: &mut Ui, id: &str, labels: &[&str], qs: &[Quantity], ranges: 
             match r {
                 Some((lo, hi)) => {
                     let p = peak(*q);
-                    let f = |v: f64| RichText::new(keystone_io::tables::fmt_result(units.to_display(*q, v), p, *q)).monospace();
+                    let f = |v: f64| RichText::new(keystone_io::tables::results::fmt_result(units.to_display(*q, v), p, *q)).monospace();
                     if single {
                         ui.label(f(*hi));
                     } else {
@@ -671,7 +671,7 @@ fn member_set_row(ui: &mut Ui, model: &Model, frames: &[(FrameId, &Frame)], unit
                 Ok(l) => format!(
                     "{} frames, L = {} {}",
                     set.frames.len(),
-                    keystone_io::tables::fmt_num(units.to_display(Quantity::Length, l.length)),
+                    keystone_io::tables::results::fmt_num(units.to_display(Quantity::Length, l.length)),
                     units.length.label()
                 ),
                 Err(e) => format!("not one member: {e}"),

@@ -170,8 +170,8 @@ fn click_item(app: &mut KeystoneApp, nav: &mut Navigator, index: usize, item: It
             if !modifiers.command && !modifiers.ctrl {
                 s.selection.clear();
             }
-            if let Some(set) = s.model.member_sets.get(id) {
-                s.selection.frames.extend(set.frames.iter().copied());
+            if let Some(set) = s.session.model.member_sets.get(id) {
+                s.session.selection.frames.extend(set.frames.iter().copied());
             }
             if nav.follow {
                 let sel = s.selection.clone();
@@ -234,11 +234,11 @@ fn new_object(app: &mut KeystoneApp, entry: Entry) {
         _ if entry.class() == Some(Class::MemberSets) => {
             let frames = app.state.selection.frames.clone();
             let mut probe = app.state.model.clone();
-            match keystone_core::member_set::create_member_set(&mut probe, &frames, None) {
+            match keystone_core::groups::member_set::create_member_set(&mut probe, &frames, None) {
                 Ok(id) => {
                     let name = probe.member_sets[id].name.clone();
                     app.state.edit(&format!("Created member set {name} from {} frame(s)", frames.len()), |m| {
-                        let _ = keystone_core::member_set::create_member_set(m, &frames, Some(&name));
+                        let _ = keystone_core::groups::member_set::create_member_set(m, &frames, Some(&name));
                     });
                 }
                 Err(e) => app.state.status = format!("New member set: select the frames of one continuous member first ({e})"),

@@ -51,14 +51,3 @@ pub use steel::aisc360::{
     shear, shear_traced, tension, tension_traced, tension_with_shear_lag,
 };
 pub use steel::section::{SteelSection, SteelShape};
-
-// restructure compat: the module paths before the restructure
-// (`keystone_design::ec3::…`, `keystone_design::trace::…`, …); remove after
-// the app and other crates import from the new paths.
-pub use common::serviceability::settings as service_settings;
-pub use common::settings as design_settings;
-pub use common::{dispatch, member_rows, member_sets, optimize, serviceability, trace};
-pub use concrete::en1992 as ec2;
-pub use steel::aisc360::{angles, check, interaction, params};
-pub use steel::en1993 as ec3;
-pub use steel::section;

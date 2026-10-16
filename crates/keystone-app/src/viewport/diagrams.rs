@@ -270,7 +270,7 @@ pub(crate) fn draw_diagrams(painter: &egui::Painter, state: &State, frames: &[Fr
             if label_values {
                 if let Some((k, v)) = vals.iter().copied().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())) {
                     if v.abs() > 1e-6 * peak {
-                        text_no_overlap(painter, &mut placed, tip[k], Align2::CENTER_BOTTOM, keystone_io::tables::fmt_result(units.to_display(q, v), units.to_display(q, peak), q), FontId::proportional(10.5), pal.text);
+                        text_no_overlap(painter, &mut placed, tip[k], Align2::CENTER_BOTTOM, keystone_io::tables::results::fmt_result(units.to_display(q, v), units.to_display(q, peak), q), FontId::proportional(10.5), pal.text);
                     }
                 }
             }
@@ -314,12 +314,12 @@ pub(crate) fn draw_reactions(painter: &egui::Painter, state: &State, r: &StaticR
                 dir[k] = v[k].signum();
                 let d = screen_dir(cam, rect, j.position, dir);
                 painter.arrow(at - d * 36.0, d * 30.0, Stroke::new(2.0, pal.support));
-                lines.push(format!("{name}={}", keystone_io::tables::fmt_result(units.to_display(Quantity::Force, v[k]), 0.0, Quantity::Force)));
+                lines.push(format!("{name}={}", keystone_io::tables::results::fmt_result(units.to_display(Quantity::Force, v[k]), 0.0, Quantity::Force)));
             }
         }
         for (k, name) in ["Mx", "My", "Mz"].iter().enumerate() {
             if v[3 + k].abs() > 1e-9 {
-                lines.push(format!("{name}={}", keystone_io::tables::fmt_result(units.to_display(Quantity::Moment, v[3 + k]), 0.0, Quantity::Moment)));
+                lines.push(format!("{name}={}", keystone_io::tables::results::fmt_result(units.to_display(Quantity::Moment, v[3 + k]), 0.0, Quantity::Moment)));
             }
         }
         if !lines.is_empty() {

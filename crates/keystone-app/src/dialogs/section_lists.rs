@@ -18,7 +18,7 @@ use keystone_design::{
     IterationSummary, OptimizeOptions, OptimizeReport, SectionComparison, SteelDesignSettings, compare_sections,
     optimize_steel_with_progress, section_weight_per_length,
 };
-use keystone_io::tables::fmt_num;
+use keystone_io::tables::results::fmt_num;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};

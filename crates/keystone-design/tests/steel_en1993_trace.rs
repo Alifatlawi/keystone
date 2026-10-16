@@ -5,8 +5,8 @@ use keystone_core::{
     ComboType, FrameLoadKind, FrameSection, LoadDirection, Material, Model, PatternType,
     ResultSource, SectionShape, templates,
 };
-use keystone_design::ec3::{self, Ec3MemberCheck, Ec3Params, LtbMethod};
-use keystone_design::trace::{CheckTrace, TraceStep, substitute, symbolic};
+use keystone_design::steel::en1993::{self, Ec3MemberCheck, Ec3Params, LtbMethod};
+use keystone_design::common::trace::{CheckTrace, TraceStep, substitute, symbolic};
 use keystone_design::*;
 use serde::Deserialize;
 
@@ -319,7 +319,7 @@ fn beam_trace_matches_the_hand_calculation() {
     let (m, source) = simple_beam();
     let results = keystone_solver::analyze(&m).unwrap();
     let frame = m.frames.first_id().unwrap();
-    let c = ec3::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
+    let c = en1993::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
     let t = assert_governing(&c);
     let member = c.member.as_ref().unwrap();
     // Same numbers as the result structures (and the hand calculation of
@@ -374,7 +374,7 @@ fn beam_trace_matches_the_hand_calculation() {
     );
 
     // On-demand trace at the support: largest shear.
-    let t0 = ec3::trace_frame_at(
+    let t0 = en1993::trace_frame_at(
         &m,
         frame,
         &results,
@@ -400,7 +400,7 @@ fn beam_trace_matches_the_hand_calculation() {
     // Same member check (one LT segment) wherever the trace is taken.
     assert_eq!(check_of(&t0, "u6.3"), member.ratio);
     assert!(
-        ec3::trace_frame_at(
+        en1993::trace_frame_at(
             &m,
             frame,
             &results,
@@ -417,7 +417,7 @@ fn beam_trace_matches_the_hand_calculation() {
         ltb_method: LtbMethod::RolledSections,
         ..Default::default()
     };
-    let c = ec3::check_frame(&m, frame, &results, &[source], &rolled);
+    let c = en1993::check_frame(&m, frame, &results, &[source], &rolled);
     let t = assert_governing(&c);
     assert_close(value_of(t, "kc"), 0.943_269, 1e-5, "kc");
     assert_eq!(value_of(t, "f"), 1.0);
@@ -527,7 +527,7 @@ fn trace_round_trips_through_json() {
     let (m, source) = simple_beam();
     let results = keystone_solver::analyze(&m).unwrap();
     let frame = m.frames.first_id().unwrap();
-    let c = ec3::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
+    let c = en1993::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
     let t = c.trace.as_ref().unwrap();
     let json = serde_json::to_string(t).unwrap();
     let back: T = serde_json::from_str(&json).unwrap();
@@ -636,7 +636,7 @@ fn column_and_beam_column_traces() {
     m.add_joint_load(pattern, top, [0.0, 0.0, -500.0e3, 0.0, 0.0, 0.0]);
     let results = keystone_solver::analyze(&m).unwrap();
     let source = ResultSource::Case(case);
-    let c = ec3::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
+    let c = en1993::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
     let t = assert_governing(&c);
     let b = &c.member.as_ref().unwrap().buckling;
     assert_eq!(value_of(t, "χz"), b.chi_z);
@@ -660,7 +660,7 @@ fn column_and_beam_column_traces() {
     m.joint_loads.clear();
     m.add_joint_load(pattern, top, [0.0, 0.0, -550.0e3, 0.0, 0.0, 0.0]);
     let results = keystone_solver::analyze(&m).unwrap();
-    let c = ec3::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
+    let c = en1993::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
     assert_eq!(c.status, CheckStatus::Overstressed);
     let t = assert_governing(&c);
     assert!(!t.all_passed());
@@ -691,7 +691,7 @@ fn column_and_beam_column_traces() {
     m.options.output_stations = 17;
     let source = ResultSource::Case(m.cases.find("DEAD").unwrap());
     let results = keystone_solver::analyze(&m).unwrap();
-    let c = ec3::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
+    let c = en1993::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
     let t = assert_governing(&c);
     let bc = c.member.as_ref().unwrap().interaction.as_ref().unwrap();
     for (sym, v) in [
@@ -769,7 +769,7 @@ fn general_member(
 fn sweep(m: &Model, sources: &[ResultSource], params: &Ec3Params) -> Ec3MemberCheck {
     let results = keystone_solver::analyze(m).unwrap();
     let frame = m.frames.first_id().unwrap();
-    let c = ec3::check_frame(m, frame, &results, sources, params);
+    let c = en1993::check_frame(m, frame, &results, sources, params);
     assert!(
         matches!(c.status, CheckStatus::Pass | CheckStatus::Overstressed),
         "{:?}",
@@ -780,7 +780,7 @@ fn sweep(m: &Model, sources: &[ResultSource], params: &Ec3Params) -> Ec3MemberCh
     for &src in sources {
         for side in [EnvelopeSide::Max, EnvelopeSide::Min] {
             for k in 0..m.options.output_stations {
-                let t = ec3::trace_frame_at(m, frame, &results, src, side, k, params)
+                let t = en1993::trace_frame_at(m, frame, &results, src, side, k, params)
                     .unwrap_or_else(|| panic!("trace at station {k}"));
                 validate(&t);
                 assert!(check_of(&t, "u") <= c.ratio * (1.0 + 1e-12));
@@ -811,7 +811,7 @@ fn traces_are_consistent_for_every_shape_and_branch() {
         ..Default::default()
     };
     let hot = Ec3Params {
-        hollow_process: ec3::HollowSectionProcess::HotFinished,
+        hollow_process: en1993::HollowSectionProcess::HotFinished,
         ..Default::default()
     };
     let cases: Vec<(&str, SectionShape, f64, Ec3Params, f64, f64, f64)> = vec![
@@ -953,7 +953,7 @@ fn traces_are_consistent_for_every_shape_and_branch() {
             "I high shear" => {
                 let results = keystone_solver::analyze(&m).unwrap();
                 let frame = m.frames.first_id().unwrap();
-                let t0 = ec3::trace_frame_at(
+                let t0 = en1993::trace_frame_at(
                     &m,
                     frame,
                     &results,
@@ -997,11 +997,11 @@ fn unsupported_members_have_no_trace() {
     let frame = m.frames.first_id().unwrap();
     m.frames[frame].section = angle;
     let results = keystone_solver::analyze(&simple_beam().0).unwrap();
-    let c = ec3::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
+    let c = en1993::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
     assert!(matches!(c.status, CheckStatus::NotSupported(_)));
     assert!(c.trace.is_none());
     assert!(
-        ec3::trace_frame_at(
+        en1993::trace_frame_at(
             &m,
             frame,
             &results,

@@ -147,7 +147,7 @@ pub fn run_model(
             }
             if concrete {
                 let sources = settings.concrete_sources(&statics);
-                members += keystone_design::concrete::design_concrete_model(
+                members += keystone_design::design_concrete_model(
                     &statics,
                     &results,
                     &sources,

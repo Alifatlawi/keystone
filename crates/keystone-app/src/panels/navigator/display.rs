@@ -35,10 +35,10 @@ pub(crate) fn display_tab(ui: &mut Ui, s: &mut State) {
     ui.checkbox(&mut d.section_labels, "Section names");
 
     heading(ui, "Load display");
-    let current = d.loads.and_then(|p| s.model.patterns.get(p)).map_or("None".to_string(), |p| p.name.clone());
+    let current = d.loads.and_then(|p| s.session.model.patterns.get(p)).map_or("None".to_string(), |p| p.name.clone());
     egui::ComboBox::from_id_salt("nav_loads").selected_text(current).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
         ui.selectable_value(&mut d.loads, None, "None");
-        for (id, p) in s.model.patterns.iter() {
+        for (id, p) in s.session.model.patterns.iter() {
             ui.selectable_value(&mut d.loads, Some(id), &p.name);
         }
     });
@@ -48,7 +48,7 @@ pub(crate) fn display_tab(ui: &mut Ui, s: &mut State) {
     ui.radio_value(&mut d.color_mode, ColorMode::Material, "By material");
     ui.radio_value(&mut d.color_mode, ColorMode::ObjectType, "By object type");
     ui.add_space(2.0);
-    let m = &s.model;
+    let m = &s.session.model;
     match d.color_mode {
         ColorMode::Section => {
             let solid = s.gpu && s.display_mode == DisplayMode::Extruded;

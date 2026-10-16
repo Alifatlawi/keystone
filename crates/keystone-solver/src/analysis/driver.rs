@@ -81,7 +81,7 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
             let Some(CaseResult::Modal(modal)) = cases.get(modal_case) else {
                 return Err(AnalysisError::Spectrum(format!("case '{}': its modal case has no results", case.name)));
             };
-            let r = crate::spectrum::response_spectrum(
+            let r = crate::analysis::spectrum::response_spectrum(
                 model,
                 &case.name,
                 modal,

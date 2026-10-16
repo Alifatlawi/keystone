@@ -5,9 +5,9 @@
 
 use keystone_core::{FrameSection, Material, Model, PatternType, ResultSource, SectionShape, restraint};
 use keystone_design::ConcreteCode;
-use keystone_design::concrete::{
-    ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteDesignSettings, design_concrete_frame, project, ratio_on_curve,
-};
+use keystone_design::concrete::{project, ratio_on_curve};
+use keystone_design::concrete::aci318::{ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteDesignSettings};
+use keystone_design::design_concrete_frame;
 
 /// Cantilever column 3 m, 500 × 400 mm, loaded at the top in two cases with
 /// biaxial shear (so biaxial moments at the base).
@@ -50,8 +50,8 @@ fn curve_through_axial_capacity_and_governing_ratio_matches_the_check() {
         let out = design_concrete_frame(&m, frame, &results, &sources, code, &settings());
         let inter = out.column_interaction(0).unwrap_or_else(|| panic!("{code:?}: no interaction data"));
         let check_ratio = match &out {
-            keystone_design::concrete::ConcreteResults::Aci318_19(v) => v[0].column.as_ref().unwrap().ratio,
-            keystone_design::concrete::ConcreteResults::En1992_1_1(v) => v[0].column.as_ref().unwrap().ratio,
+            keystone_design::ConcreteResults::Aci318_19(v) => v[0].column.as_ref().unwrap().ratio,
+            keystone_design::ConcreteResults::En1992_1_1(v) => v[0].column.as_ref().unwrap().ratio,
         };
         // Every station of every case is a demand point; the governing one has the check's ratio.
         assert!(inter.demands.len() >= 3 * 2, "{code:?}");

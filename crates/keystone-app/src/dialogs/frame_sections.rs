@@ -49,16 +49,16 @@ pub struct SectionsDialog {
 struct SectionImport {
     file_name: String,
     text: String,
-    options: section_import::ImportOptions,
+    options: sections_csv::ImportOptions,
     filter_text: String,
-    report: Result<section_import::ImportReport, String>,
+    report: Result<sections_csv::ImportReport, String>,
 }
 
 impl SectionImport {
     fn refresh(&mut self) {
         let f = self.filter_text.trim();
         self.options.name_filter = if f.is_empty() { None } else { Some(f.to_string()) };
-        self.report = section_import::import_csv(&self.text, &self.options);
+        self.report = sections_csv::import_csv(&self.text, &self.options);
     }
 }
 
@@ -280,8 +280,8 @@ impl SectionsDialog {
         match std::fs::read(&path) {
             Ok(bytes) => {
                 let text = String::from_utf8(bytes.clone()).unwrap_or_else(|_| bytes.iter().map(|&b| b as char).collect());
-                let options = section_import::ImportOptions {
-                    preset: section_import::ColumnPreset::AiscShapes,
+                let options = sections_csv::ImportOptions {
+                    preset: sections_csv::ColumnPreset::AiscShapes,
                     length_unit: keystone_core::units::LengthUnit::In,
                     name_filter: None,
                     material,
@@ -314,13 +314,13 @@ impl SectionsDialog {
                 let cur = imp.options.preset;
                 egui::ComboBox::from_id_salt("imp_preset")
                     .selected_text(match cur {
-                        section_import::ColumnPreset::AiscShapes => "AISC Shapes Database",
-                        section_import::ColumnPreset::Generic => "Generic (name,shape,d,bf,tf,tw,t,od)",
+                        sections_csv::ColumnPreset::AiscShapes => "AISC Shapes Database",
+                        sections_csv::ColumnPreset::Generic => "Generic (name,shape,d,bf,tf,tw,t,od)",
                     })
                     .show_ui(ui, |ui| {
                         for (p, l) in [
-                            (section_import::ColumnPreset::AiscShapes, "AISC Shapes Database"),
-                            (section_import::ColumnPreset::Generic, "Generic (name,shape,d,bf,tf,tw,t,od)"),
+                            (sections_csv::ColumnPreset::AiscShapes, "AISC Shapes Database"),
+                            (sections_csv::ColumnPreset::Generic, "Generic (name,shape,d,bf,tf,tw,t,od)"),
                         ] {
                             if ui.selectable_label(cur == p, l).clicked() && cur != p {
                                 imp.options.preset = p;

@@ -7,12 +7,10 @@
 
 use keystone_core::{AnalysisOptions, FrameLoadKind, FrameSection, LoadDirection, Model, PatternType, ResultSource, SectionShape, restraint, templates};
 use keystone_design::CheckStatus;
-use keystone_design::concrete::{
-    BeamBars, BeamMode, ColumnLayout, ColumnMode, ColumnSection, ConcreteDesignParams, ConcreteDesignSettings, ConcreteMaterial,
-    ConcreteMemberKind, Confinement, SectionLaw,
-};
-use keystone_design::ec2::*;
-use keystone_design::trace::{CheckTrace, TraceStep};
+use keystone_design::concrete::{ColumnSection, SectionLaw};
+use keystone_design::concrete::aci318::{BeamBars, BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteDesignSettings, ConcreteMaterial, ConcreteMemberKind, Confinement};
+use keystone_design::concrete::en1992::*;
+use keystone_design::common::trace::{CheckTrace, TraceStep};
 use std::f64::consts::PI;
 
 fn close(actual: f64, expected: f64, rel: f64, what: &str) {
@@ -28,7 +26,7 @@ fn c30() -> (Ec2Material, Ec2Ndp) {
 fn assert_resolved(t: &CheckTrace) {
     for step in t.steps() {
         if let TraceStep::Value { expression, inputs, .. } = step {
-            let filled = keystone_design::trace::substitute(expression, inputs, |_| "#".into());
+            let filled = keystone_design::common::trace::substitute(expression, inputs, |_| "#".into());
             assert!(!filled.contains('{') && !filled.contains('}'), "{expression}");
             for i in inputs {
                 assert!(expression.contains(&format!("{{{}}}", i.symbol)), "{} in {expression}", i.symbol);

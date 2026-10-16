@@ -68,7 +68,7 @@ fn slab_model() -> Model {
     let area = m.add_area(top, slab);
     let (dead, _) = m.add_pattern_with_case("DEAD", PatternType::Dead, 1.0);
     m.add_area_load(dead, area, AreaLoadKind::Uniform { direction: LoadDirection::Gravity, value: 3.0e3 });
-    keystone_core::mesh::divide_area(&mut m, area, 4, 4);
+    keystone_core::edit::mesh::divide_area(&mut m, area, 4, 4);
     m
 }
 

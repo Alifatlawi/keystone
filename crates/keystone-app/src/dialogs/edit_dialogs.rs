@@ -6,7 +6,7 @@ use crate::layout::commands::COMMANDS;
 use crate::state::{DEFAULT_BACKGROUND, State};
 use crate::widgets;
 use eframe::egui::{self, Color32, Context, RichText, Ui};
-use keystone_core::edit_ops::{self, Axis, MirrorPlane, ReplicateOptions};
+use keystone_core::edit::{self, Axis, MirrorPlane, ReplicateOptions};
 use keystone_core::*;
 
 pub struct EditDialogs {
@@ -147,7 +147,7 @@ impl EditDialogs {
             let delta = self.move_delta;
             let n = sel.all_joints(&s.model).len();
             let mut merged = 0;
-            s.edit(&format!("Moved {n} joint(s)"), |m| merged = edit_ops::move_objects(m, &sel, delta));
+            s.edit(&format!("Moved {n} joint(s)"), |m| merged = edit::move_objects(m, &sel, delta));
             if merged > 0 {
                 s.status.push_str(&format!(", {merged} merged"));
             }
@@ -229,7 +229,7 @@ impl EditDialogs {
         if apply {
             let sel = s.edit_selection();
             let opts = self.options;
-            let mut created = edit_ops::Selection::default();
+            let mut created = edit::Selection::default();
             let (tab, delta, count) = (self.replicate_tab, self.linear_delta, self.linear_count);
             let (point, axis, angle, rcount) = (self.axis_point, self.axis, self.angle, self.radial_count);
             let mut normal = [0.0; 3];
@@ -240,9 +240,9 @@ impl EditDialogs {
             let joints_before = s.model.joints.len();
             s.edit(what, |m| {
                 created = match tab {
-                    0 => edit_ops::replicate_linear(m, &sel, delta, count, &opts),
-                    1 => edit_ops::replicate_radial(m, &sel, point, axis, angle, rcount, &opts),
-                    _ => edit_ops::replicate_mirror(m, &sel, MirrorPlane { point: plane_point, normal }, &opts),
+                    0 => edit::replicate_linear(m, &sel, delta, count, &opts),
+                    1 => edit::replicate_radial(m, &sel, point, axis, angle, rcount, &opts),
+                    _ => edit::replicate_mirror(m, &sel, MirrorPlane { point: plane_point, normal }, &opts),
                 };
             });
             s.status = format!(
@@ -275,11 +275,11 @@ impl EditDialogs {
             let mut pieces = Vec::new();
             s.edit("Divided frames", |m| {
                 if crossings {
-                    pieces = edit_ops::divide_frames_at_intersections(m, &frames);
+                    pieces = edit::divide_frames_at_intersections(m, &frames);
                     pieces.extend(frames.iter().copied());
                 } else {
                     for &f in &frames {
-                        pieces.extend(edit_ops::divide_frame(m, f, parts));
+                        pieces.extend(edit::divide_frame(m, f, parts));
                     }
                 }
             });
@@ -307,7 +307,7 @@ impl EditDialogs {
         if apply {
             let tol = self.tolerance.max(0.0);
             let mut n = 0;
-            s.edit("Merged joints", |m| n = edit_ops::merge_joints(m, tol));
+            s.edit("Merged joints", |m| n = edit::merge_joints(m, tol));
             s.status = format!("Merged joints: {n} joint(s) removed");
             open = false;
         }
@@ -361,12 +361,12 @@ impl EditDialogs {
             if self.extrude_tab == 0 {
                 let (joints, sec) = (s.selection.joints.clone(), self.extrude_section.expect("section"));
                 let mut made = Vec::new();
-                s.edit("Extruded joints to frames", |m| made = edit_ops::extrude_joints_to_frames(m, &joints, delta, count, sec));
+                s.edit("Extruded joints to frames", |m| made = edit::extrude_joints_to_frames(m, &joints, delta, count, sec));
                 s.status = format!("Extruded joints: {} frame(s) created", made.len());
             } else {
                 let (frames, sec) = (s.selection.frames.clone(), self.extrude_shell.expect("shell section"));
                 let mut made = Vec::new();
-                s.edit("Extruded frames to areas", |m| made = edit_ops::extrude_frames_to_areas(m, &frames, delta, count, sec));
+                s.edit("Extruded frames to areas", |m| made = edit::extrude_frames_to_areas(m, &frames, delta, count, sec));
                 s.status = format!("Extruded frames: {} area(s) created", made.len());
             }
             open = false;

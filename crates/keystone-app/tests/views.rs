@@ -122,10 +122,10 @@ fn ui_views_section_box() {
     // Select everything of the first bay (x 0..6, y 0..5) on every level.
     {
         let s = h.state_mut().state_mut();
-        let m = &s.model;
+        let m = &s.session.model;
         let inside = |p: [f64; 3]| p[0] <= 6.0 + 1e-6 && p[1] <= 5.0 + 1e-6;
-        s.selection.frames = frames_where(m, |a, b| inside(a) && inside(b)).into_iter().collect();
-        s.selection.areas = m.areas.ids().filter(|&a| m.area_points(a).iter().all(|p| inside(*p))).collect();
+        s.session.selection.frames = frames_where(m, |a, b| inside(a) && inside(b)).into_iter().collect();
+        s.session.selection.areas = m.areas.ids().filter(|&a| m.area_points(a).iter().all(|p| inside(*p))).collect();
     }
     menu(&mut h, "View", "Clipping…");
     h.get_by_label("Section box from selection").click();

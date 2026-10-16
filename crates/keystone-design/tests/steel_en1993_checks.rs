@@ -7,7 +7,7 @@
 
 use keystone_core::{Material, SectionShape};
 use keystone_design::SteelSection;
-use keystone_design::ec3::*;
+use keystone_design::steel::en1993::*;
 
 fn steel(fy_mpa: f64, fu_mpa: f64) -> Material {
     let mut m = Material::steel("S", fy_mpa * 1e6, fu_mpa * 1e6);

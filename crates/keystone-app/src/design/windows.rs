@@ -5,9 +5,9 @@ use super::DesignKind;
 use crate::state::State;
 use eframe::egui::{self, Context, DragValue, RichText, Ui};
 use keystone_core::*;
-use keystone_design::concrete::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType, Confinement};
-use keystone_design::ec2::Ec2Ndp;
-use keystone_design::ec3::{Ec3Params, HollowSectionProcess, LtbMethod};
+use keystone_design::concrete::aci318::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType, Confinement};
+use keystone_design::concrete::en1992::Ec2Ndp;
+use keystone_design::steel::en1993::{Ec3Params, HollowSectionProcess, LtbMethod};
 use keystone_design::{AngleCompression, AngleLeg, ConcreteCode, DesignCode, DesignSettings, SteelCodeChoice, SteelDesignParams};
 
 pub fn show(ctx: &Context, state: &mut State) {
@@ -17,7 +17,7 @@ pub fn show(ctx: &Context, state: &mut State) {
 
 /// Opens the preferences window of a design.
 pub fn open_preferences(state: &mut State, kind: DesignKind) {
-    state.design.prefs = Some(kind);
+    state.design_ui.prefs = Some(kind);
 }
 
 /// Opens the design-combination window of a design.
@@ -29,8 +29,8 @@ pub fn open_combinations(state: &mut State, kind: DesignKind) {
     };
     let auto = chosen.is_none();
     let list = DesignSettings::sources(&state.model, chosen);
-    state.design.combos = Some(kind);
-    state.design.combo_draft = Some((kind, list, auto));
+    state.design_ui.combos = Some(kind);
+    state.design_ui.combo_draft = Some((kind, list, auto));
 }
 
 // ---- small field helpers ----------------------------------------------------------------
@@ -497,7 +497,7 @@ fn concrete_preferences(ui: &mut Ui, s: &mut DesignSettings, n_overwrites: usize
 }
 
 fn preferences(ctx: &Context, state: &mut State) {
-    let Some(kind) = state.design.prefs else { return };
+    let Some(kind) = state.design_ui.prefs else { return };
     let units = state.units();
     let mut settings = state.design.settings.clone();
     let mut open = true;
@@ -531,20 +531,20 @@ fn preferences(ctx: &Context, state: &mut State) {
         state.dirty = true;
     }
     if !open || close {
-        state.design.prefs = None;
+        state.design_ui.prefs = None;
     }
 }
 
 // ---- design combinations ---------------------------------------------------------------------
 
 fn combinations(ctx: &Context, state: &mut State) {
-    let Some(kind) = state.design.combos else { return };
-    let Some((draft_kind, mut list, mut auto)) = state.design.combo_draft.take() else {
-        state.design.combos = None;
+    let Some(kind) = state.design_ui.combos else { return };
+    let Some((draft_kind, mut list, mut auto)) = state.design_ui.combo_draft.take() else {
+        state.design_ui.combos = None;
         return;
     };
     if draft_kind != kind {
-        state.design.combos = None;
+        state.design_ui.combos = None;
         return;
     }
     let model = &state.model;
@@ -619,10 +619,10 @@ fn combinations(ctx: &Context, state: &mut State) {
                 *slot = value;
                 state.dirty = true;
             }
-            state.design.combos = None;
+            state.design_ui.combos = None;
         }
-        Some(false) => state.design.combos = None,
-        None if !open => state.design.combos = None,
-        None => state.design.combo_draft = Some((kind, list, auto)),
+        Some(false) => state.design_ui.combos = None,
+        None if !open => state.design_ui.combos = None,
+        None => state.design_ui.combo_draft = Some((kind, list, auto)),
     }
 }

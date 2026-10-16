@@ -8,7 +8,8 @@ use keystone_core::{
     SectionShape, restraint, templates,
 };
 use keystone_design::CheckStatus;
-use keystone_design::concrete::*;
+use keystone_design::concrete::ColumnSection;
+use keystone_design::concrete::aci318::*;
 use std::f64::consts::PI;
 
 fn assert_close(actual: f64, expected: f64, rel: f64, what: &str) {

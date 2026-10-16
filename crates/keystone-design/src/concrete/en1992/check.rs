@@ -538,7 +538,7 @@ pub(crate) fn ec2_column_setup(shape: &SectionShape, params: &ConcreteDesignPara
     let aci = ConcreteMaterial::new(mat.fck, mat.ecm, params.fy, params.fyt, 1.0);
     let base = column_setup(shape, params, &aci, length)?;
     let section = base.section.clone().with_law(SectionLaw::Ec2(*mat));
-    let axis = |a: &crate::concrete::AxisInput, k: usize| Ec2AxisInput {
+    let axis = |a: &crate::concrete::aci318::AxisInput, k: usize| Ec2AxisInput {
         axis: a.axis,
         l0: a.klu,
         length,

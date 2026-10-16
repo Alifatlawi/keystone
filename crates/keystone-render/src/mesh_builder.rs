@@ -16,7 +16,7 @@ use glam::{DVec3, Vec3};
 use crate::ColorMode;
 use keystone_core::{AreaId, FrameId, JointId, MaterialId, Model, SectionId, SectionProfile, ShellSectionId};
 use keystone_solver::FrameResult;
-use keystone_solver::element::local_axes;
+use keystone_solver::elements::frame::local_axes;
 use std::collections::BTreeMap;
 use std::ops::Range;
 

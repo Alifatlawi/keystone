@@ -4,7 +4,7 @@
 //! Every NDP is an explicit field whose default is the value recommended in
 //! the Eurocode NOTEs; a National Annex may set different values. The NDPs
 //! are model-wide; per-member data (covers, bars, effective lengths, creep
-//! ratio, …) comes from [`ConcreteDesignParams`](crate::concrete::ConcreteDesignParams),
+//! ratio, …) comes from [`ConcreteDesignParams`](crate::concrete::aci318::ConcreteDesignParams),
 //! shared with the ACI 318-19 design.
 
 use serde::{Deserialize, Serialize};

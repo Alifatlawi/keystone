@@ -9,7 +9,7 @@ use eframe::egui::{self, Color32, FontId, Mesh, Pos2, Rect, Shape, Stroke, Strok
 use keystone_core::units::LengthUnit;
 use keystone_core::{FrameId, UnitSystem};
 use keystone_design::CheckStatus;
-use keystone_design::serviceability::{DriftCheck, MemberDeflection};
+use keystone_design::common::serviceability::{DriftCheck, MemberDeflection};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -61,10 +61,10 @@ pub fn rgb(c: [u8; 3]) -> Color32 {
 }
 
 fn colors_key(state: &State) -> (u64, u64, bool, bool, bool) {
-    let d = &state.design;
+    let d = &state.design_ui;
     let defl = &d.service.deflection;
     let drift = &d.service.drift;
-    let rev = d.rev
+    let rev = state.design.rev
         ^ defl.rev.rotate_left(17)
         ^ (super::service::deflection_shown(state) as u64).rotate_left(63)
         ^ drift.rev.rotate_left(29)
@@ -124,7 +124,7 @@ fn build_colors(state: &State) -> ColorOverride {
         }
     }
     for kind in DesignKind::ALL {
-        if !state.design.shown(kind) {
+        if !state.design_ui.shown(kind) {
             continue;
         }
         if let Some(run) = valid_run(state, kind) {
@@ -147,11 +147,11 @@ fn build_colors(state: &State) -> ColorOverride {
 /// Keeps the cached frame colours in step with the runs and the display.
 pub(crate) fn update_colors(state: &mut State) {
     let key = colors_key(state);
-    if state.design.colors_key == Some(key) {
+    if state.design_ui.colors_key == Some(key) {
         return;
     }
-    state.design.colors_key = Some(key);
-    state.design.colors = key.4.then(|| Arc::new(build_colors(state)));
+    state.design_ui.colors_key = Some(key);
+    state.design_ui.colors = key.4.then(|| Arc::new(build_colors(state)));
 }
 
 /// Frame colours while design ratios are shown (`None` otherwise).
@@ -159,7 +159,7 @@ pub fn current_colors(state: &State) -> Option<Arc<ColorOverride>> {
     if !display_active(state) {
         return None;
     }
-    match (&state.design.colors, state.design.colors_key) {
+    match (&state.design_ui.colors, state.design_ui.colors_key) {
         (Some(c), Some(k)) if k == colors_key(state) => Some(c.clone()),
         // Changed earlier in this frame: build once without caching.
         _ => Some(Arc::new(build_colors(state))),
@@ -239,17 +239,17 @@ pub fn draw_overlay(painter: &egui::Painter, state: &State, frames: &[(FrameId, 
         placed.push(l);
     }
     if super::service::deflection_shown(state) {
-        if state.design.display.labels {
+        if state.design_ui.display.labels {
             deflection_labels(painter, state, frames, rect, colors, &mut placed);
         }
         return;
     }
-    if state.design.display.labels {
+    if state.design_ui.display.labels {
         let font = FontId::proportional(10.5);
         let shown: Vec<(&MemberRow, Pos2, Pos2)> = frames
             .iter()
             .filter_map(|(id, a, b)| {
-                let row = DesignKind::ALL.into_iter().filter(|k| state.design.shown(*k)).find_map(|k| valid_run(state, k)?.row(*id))?;
+                let row = DesignKind::ALL.into_iter().filter(|k| state.design_ui.shown(*k)).find_map(|k| valid_run(state, k)?.row(*id))?;
                 Some((row, *a, *b))
             })
             .collect();
@@ -370,7 +370,7 @@ fn swatch(painter: &egui::Painter, r: Rect, s: &Swatch) {
 }
 
 fn drift_criterion_text(check: &DriftCheck) -> String {
-    use keystone_design::serviceability::DriftCriterion;
+    use keystone_design::common::serviceability::DriftCriterion;
     match check.criterion {
         DriftCriterion::Wind { limit_divisor } => format!("Wind: drift / H <= 1/{limit_divisor}"),
         DriftCriterion::Seismic { allowable_ratio, .. } => format!("Seismic: Cd drift / Ie / H <= {allowable_ratio}"),
@@ -379,7 +379,7 @@ fn drift_criterion_text(check: &DriftCheck) -> String {
 
 /// The legend panel at the top right of the window; returns its rectangle.
 pub fn draw_legend(painter: &egui::Painter, state: &State, rect: Rect, colors: &OverlayColors) -> Option<Rect> {
-    let runs: Vec<_> = DesignKind::ALL.into_iter().filter(|k| state.design.shown(*k)).filter_map(|k| valid_run(state, k)).collect();
+    let runs: Vec<_> = DesignKind::ALL.into_iter().filter(|k| state.design_ui.shown(*k)).filter_map(|k| valid_run(state, k)).collect();
     let deflection = super::service::deflections(state).filter(|_| super::service::deflection_shown(state));
     let drift = super::service::drift_check(state).filter(|_| super::service::drift_shown(state));
     if runs.is_empty() && deflection.is_none() && drift.is_none() {
@@ -399,7 +399,7 @@ pub fn draw_legend(painter: &egui::Painter, state: &State, rect: Rect, colors: &
         return Some(legend_panel(painter, rect, colors, lines));
     }
     if let Some(checks) = deflection {
-        let p = &state.design.service.deflection.params;
+        let p = &state.design_ui.service.deflection.params;
         lines.push((None, "Deflection / limit".into(), true));
         lines.push((None, format!("Live L/{}, total L/{}", p.live_divisor, p.total_divisor), false));
         lines.push((Some(Swatch::Solid(RED)), "> 1.00  over the limit".into(), false));
@@ -431,7 +431,7 @@ pub fn draw_legend(painter: &egui::Painter, state: &State, rect: Rect, colors: &
     if any(&|r| r.kind == RowKind::ConcreteBeam && r.is_checked() && r.ratio.is_none()) {
         let (_, unit) = rebar_area(&state.units(), 0.0);
         lines.push((None, "Designed beams: As,req / As,max".into(), false));
-        if state.design.display.labels {
+        if state.design_ui.display.labels {
             lines.push((None, format!("Labels: top / bottom As ({unit})"), false));
         }
     }
@@ -490,7 +490,7 @@ pub fn caption(state: &State) -> Option<String> {
     }
     let parts: Vec<String> = DesignKind::ALL
         .into_iter()
-        .filter(|k| state.design.shown(*k))
+        .filter(|k| state.design_ui.shown(*k))
         .filter_map(|k| valid_run(state, k))
         .map(|r| match r.kind {
             DesignKind::Steel => format!("Steel design ratios ({})", r.code),

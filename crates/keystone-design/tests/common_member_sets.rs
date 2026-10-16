@@ -4,11 +4,11 @@
 //! set of pieces must give exactly its ratio, governing check and Cb / C1,
 //! whichever way the pieces are drawn.
 
-use keystone_core::member_set::create_member_set;
+use keystone_core::groups::member_set::create_member_set;
 use keystone_core::*;
-use keystone_design::check::EnvelopeSide;
-use keystone_design::member_sets::{steel_frame_result, trace_steel_at};
-use keystone_design::trace::TraceStep;
+use keystone_design::EnvelopeSide;
+use keystone_design::common::member_sets::{steel_frame_result, trace_steel_at};
+use keystone_design::common::trace::TraceStep;
 use keystone_design::*;
 use std::collections::BTreeSet;
 
@@ -56,7 +56,7 @@ fn beam(pieces: usize, reversed: bool) -> (Model, Vec<FrameId>, Vec<ResultSource
     m.options.output_stations = 60 / pieces + 1;
     let f = m.frames.first_id().unwrap();
     let frames = if pieces > 1 {
-        edit_ops::divide_frame(&mut m, f, pieces)
+        edit::divide_frame(&mut m, f, pieces)
     } else {
         vec![f]
     };
@@ -84,7 +84,7 @@ fn ec3_checks(
     m: &Model,
     combos: &[ResultSource],
     s: &SteelDesignSettings,
-) -> Vec<ec3::Ec3MemberCheck> {
+) -> Vec<steel::en1993::Ec3MemberCheck> {
     let r = keystone_solver::analyze(m).unwrap();
     match check_steel_model(m, &r, combos, s) {
         SteelCheckResults::En1993_1_1(v) => v,
@@ -92,7 +92,7 @@ fn ec3_checks(
     }
 }
 
-fn traced(t: &trace::CheckTrace, symbol: &str) -> Vec<f64> {
+fn traced(t: &common::trace::CheckTrace, symbol: &str) -> Vec<f64> {
     t.steps()
         .filter_map(|s| match s {
             TraceStep::Value {
@@ -202,7 +202,7 @@ fn diagrams_of_reversed_pieces_line_up() {
     let (mut m, pieces, _) = beam(3, true);
     set_of(&mut m, &pieces);
     let r = keystone_solver::analyze(&m).unwrap();
-    let interp = |xs: &[f64], ys: &[f64], x: f64| interaction::interpolate(xs, ys, x);
+    let interp = |xs: &[f64], ys: &[f64], x: f64| steel::aisc360::interaction::interpolate(xs, ys, x);
     for &src in &combos {
         for side in [EnvelopeSide::Max, EnvelopeSide::Min] {
             let (set, _) = steel_frame_result(&m, pieces[1], &r, src, side).unwrap();
@@ -256,7 +256,7 @@ fn column(pieces: usize) -> (Model, Vec<FrameId>, Vec<ResultSource>) {
     let f = m.add_frame(base, top, sec);
     m.add_joint_load(p, top, [0.0, 0.0, -900.0e3, 0.0, 0.0, 0.0]);
     let frames = if pieces > 1 {
-        edit_ops::divide_frame(&mut m, f, pieces)
+        edit::divide_frame(&mut m, f, pieces)
     } else {
         vec![f]
     };

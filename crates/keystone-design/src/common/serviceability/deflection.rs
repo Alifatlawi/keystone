@@ -3,7 +3,7 @@
 use crate::common::status::{CheckStatus, EnvelopeSide};
 use crate::common::trace::{CheckTrace, Comparison, TraceUnit};
 use keystone_core::{FrameId, JointId, Model, ResultSource};
-use keystone_solver::element::local_axes;
+use keystone_solver::elements::frame::local_axes;
 use keystone_solver::AnalysisResults;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};

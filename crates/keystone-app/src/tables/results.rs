@@ -1,8 +1,8 @@
-//! Read-only result tables, built with the shared `keystone_io::tables` builders.
+//! Read-only result tables, built with the shared `keystone_io::tables::results` builders.
 
 use super::schema::{ObjRef, ResultTable, Row, RowKey};
 use keystone_core::*;
-use keystone_io::tables;
+use keystone_io::tables::results as tables;
 use keystone_solver::AnalysisResults;
 use std::collections::HashMap;
 

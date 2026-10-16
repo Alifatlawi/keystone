@@ -3,16 +3,17 @@
 //! each with an input window, a results table and, for deflections, ratio
 //! colours in the model windows.
 //!
-//! The inputs are saved with the model (`DesignSettings::service`); results
-//! last for the session.
+//! The inputs are saved with the model (`DesignSettings::service`); the
+//! results are kept by the session (`Session::check_deflections`,
+//! `Session::check_drift`).
 
 use crate::state::{ResultView, State};
 use eframe::egui::{self, Context, DragValue, RichText, Ui};
 use keystone_core::*;
 use keystone_design::CheckStatus;
-use keystone_design::service_settings::{DeflectionInputs, DriftInputs, run_deflection_check, run_drift_check};
-use keystone_design::serviceability::{DeflectionKind, DeflectionParams, DriftCheck, MemberDeflection};
-use keystone_io::tables::Table;
+use keystone_design::common::serviceability::settings::{DeflectionInputs, DriftInputs};
+use keystone_design::common::serviceability::{DeflectionKind, DeflectionParams, DriftCheck, MemberDeflection};
+use keystone_io::tables::results::Table;
 
 /// Deflection check inputs and results.
 #[derive(Default)]
@@ -23,8 +24,6 @@ pub struct DeflectionWindow {
     pub sources: Vec<(ResultSource, Option<DeflectionKind>)>,
     /// Horizontal frames only (beams).
     pub beams_only: bool,
-    /// Results with the analysis revision they belong to.
-    pub results: Option<(u64, Vec<MemberDeflection>)>,
     /// Colour frames by deflection ratio.
     pub show: bool,
     pub rev: u64,
@@ -40,7 +39,6 @@ pub struct DriftWindow {
     pub ie: f64,
     pub allowable: f64,
     pub sources: Vec<(ResultSource, bool)>,
-    pub results: Option<(u64, DriftCheck)>,
     /// Colour the columns of each storey by its drift utilisation.
     pub show: bool,
     pub rev: u64,
@@ -86,15 +84,15 @@ impl DriftWindow {
 
 /// Stores the window inputs in the design settings; marks the model changed when they differ.
 fn save_inputs(state: &mut State) {
-    let d = state.design.service.deflection.inputs();
-    let r = state.design.service.drift.inputs();
-    let svc = &mut state.design.settings.service;
+    let d = state.design_ui.service.deflection.inputs();
+    let r = state.design_ui.service.drift.inputs();
+    let svc = &mut state.session.design.settings.service;
     let mut changed = false;
-    if !state.design.service.deflection.sources.is_empty() && svc.deflection.as_ref() != Some(&d) {
+    if !state.design_ui.service.deflection.sources.is_empty() && svc.deflection.as_ref() != Some(&d) {
         svc.deflection = Some(d);
         changed = true;
     }
-    if !state.design.service.drift.sources.is_empty() && svc.drift.as_ref() != Some(&r) {
+    if !state.design_ui.service.drift.sources.is_empty() && svc.drift.as_ref() != Some(&r) {
         svc.drift = Some(r);
         changed = true;
     }
@@ -105,51 +103,47 @@ fn save_inputs(state: &mut State) {
 
 pub fn open_deflection(state: &mut State) {
     let inputs = state.design.settings.service.deflection_or_default(&state.model);
-    let w = &mut state.design.service.deflection;
+    let w = &mut state.design_ui.service.deflection;
     w.apply(&inputs);
     w.open = true;
 }
 
 pub fn open_drift(state: &mut State) {
     let inputs = state.design.settings.service.drift_or_default(&state.model);
-    let w = &mut state.design.service.drift;
+    let w = &mut state.design_ui.service.drift;
     w.apply(&inputs);
     w.open = true;
 }
 
 /// Valid deflection results (of the current analysis).
 pub fn deflections(state: &State) -> Option<&[MemberDeflection]> {
-    state.results.as_ref()?;
-    let (rev, r) = state.design.service.deflection.results.as_ref()?;
-    (*rev == state.results_rev).then_some(r.as_slice())
+    state.session.deflections()
 }
 
 /// Valid storey drift results (of the current analysis).
 pub fn drift_check(state: &State) -> Option<&DriftCheck> {
-    state.results.as_ref()?;
-    let (rev, c) = state.design.service.drift.results.as_ref()?;
-    (*rev == state.results_rev).then_some(c)
+    state.session.drift_check()
 }
 
 /// True when the model windows colour columns by storey drift utilisation.
 pub fn drift_shown(state: &State) -> bool {
-    state.result_view == ResultView::None && state.design.service.drift.show && drift_check(state).is_some()
+    state.result_view == ResultView::None && state.design_ui.service.drift.show && drift_check(state).is_some()
 }
 
 /// True when the model windows colour frames by deflection ratio.
 pub fn deflection_shown(state: &State) -> bool {
-    state.result_view == ResultView::None && state.design.service.deflection.show && deflections(state).is_some()
+    state.result_view == ResultView::None && state.design_ui.service.deflection.show && deflections(state).is_some()
 }
 
 /// Runs the deflection check with the window's inputs.
 pub fn run_deflection(state: &mut State) {
-    let Some(res) = state.results.clone() else {
+    if state.results.is_none() {
         state.status = "Deflection check: run the analysis first".into();
         return;
-    };
+    }
     save_inputs(state);
-    let inputs = state.design.service.deflection.inputs();
-    let checks = match run_deflection_check(&state.model, &res, &inputs) {
+    let inputs = state.design_ui.service.deflection.inputs();
+    let checks = match state.session.check_deflections(&inputs) {
         Ok(c) => c,
         Err(e) => {
             state.status = format!("Deflection check: {e}");
@@ -159,25 +153,24 @@ pub fn run_deflection(state: &mut State) {
     let over = checks.iter().filter(|c| c.status == CheckStatus::Overstressed).count();
     let worst = checks.iter().map(|c| c.ratio).fold(0.0, f64::max);
     state.status = format!("Deflection check: {} member(s), {over} over the limit, largest ratio {worst:.2}", checks.len());
-    let w = &mut state.design.service.deflection;
-    w.results = Some((state.results_rev, checks));
+    let w = &mut state.design_ui.service.deflection;
     w.show = true;
     w.rev = crate::state::next_revision();
-    state.design.service.drift.show = false;
+    state.design_ui.service.drift.show = false;
     state.result_view = ResultView::None;
     // Deflection colours replace the design ratios.
-    state.design.display.steel = false;
-    state.design.display.concrete = false;
+    state.design_ui.display.steel = false;
+    state.design_ui.display.concrete = false;
 }
 
 pub fn run_drift(state: &mut State) {
-    let Some(res) = state.results.clone() else {
+    if state.results.is_none() {
         state.status = "Storey drift check: run the analysis first".into();
         return;
-    };
+    }
     save_inputs(state);
-    let inputs = state.design.service.drift.inputs();
-    let check = match run_drift_check(&state.model, &res, &inputs) {
+    let inputs = state.design_ui.service.drift.inputs();
+    let check = match state.session.check_drift(&inputs) {
         Ok(c) => c,
         Err(e) => {
             state.status = format!("Storey drift check: {e}");
@@ -186,15 +179,14 @@ pub fn run_drift(state: &mut State) {
     };
     let worst = check.governing.and_then(|k| check.storeys.get(k)).map(|s| s.ratio).unwrap_or(0.0);
     state.status = format!("Storey drift check: {} storey result(s), largest utilisation {worst:.2}", check.storeys.len());
-    let d = &mut state.design.service.drift;
-    d.results = Some((state.results_rev, check));
+    let d = &mut state.design_ui.service.drift;
     d.show = true;
     d.rev = crate::state::next_revision();
-    state.design.service.deflection.show = false;
+    state.design_ui.service.deflection.show = false;
     state.result_view = ResultView::None;
     // Drift colours replace the design ratios.
-    state.design.display.steel = false;
-    state.design.display.concrete = false;
+    state.design_ui.display.steel = false;
+    state.design_ui.display.concrete = false;
 }
 
 fn table_ui(ui: &mut Ui, id: &str, t: &Table, height: f32) {
@@ -230,16 +222,16 @@ pub fn show(ctx: &Context, state: &mut State) {
 }
 
 fn deflection_window(ctx: &Context, state: &mut State) {
-    if !state.design.service.deflection.open {
+    if !state.design_ui.service.deflection.open {
         return;
     }
     let units = state.units();
     let mut open = true;
     let mut run = false;
     let valid = deflections(state).is_some();
-    let table = deflections(state).map(|d| keystone_io::design_tables::member_deflections(d, &units));
+    let table = deflections(state).map(|d| keystone_io::tables::design::member_deflections(d, &units));
     let model = state.model.clone();
-    let w = &mut state.design.service.deflection;
+    let w = &mut state.design_ui.service.deflection;
     crate::util::dialog(ctx, "Deflection check").id(egui::Id::unique("design_deflection")).open(&mut open).default_width(640.0).show(ctx, |ui| {
         ui.label(RichText::new("Deflection relative to the member chord (cantilevers: to the tangent at the support), compared with L/n.").weak());
         egui::Grid::new("defl_limits").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
@@ -285,7 +277,7 @@ fn deflection_window(ctx: &Context, state: &mut State) {
         }
     });
     if !open {
-        state.design.service.deflection.open = false;
+        state.design_ui.service.deflection.open = false;
     }
     save_inputs(state);
     if run {
@@ -294,18 +286,15 @@ fn deflection_window(ctx: &Context, state: &mut State) {
 }
 
 fn drift_window(ctx: &Context, state: &mut State) {
-    if !state.design.service.drift.open {
+    if !state.design_ui.service.drift.open {
         return;
     }
     let units = state.units();
     let mut open = true;
     let mut run = false;
-    let table = match (&state.results, &state.design.service.drift.results) {
-        (Some(_), Some((rev, c))) if *rev == state.results_rev => Some(keystone_io::design_tables::storey_drifts(c, &units)),
-        _ => None,
-    };
+    let table = drift_check(state).map(|c| keystone_io::tables::design::storey_drifts(c, &units));
     let model = state.model.clone();
-    let w = &mut state.design.service.drift;
+    let w = &mut state.design_ui.service.drift;
     crate::util::dialog(ctx, "Storey drift check").id(egui::Id::unique("design_drift")).open(&mut open).default_width(700.0).show(ctx, |ui| {
         ui.horizontal(|ui| {
             ui.radio_value(&mut w.seismic, false, "Wind (drift / H <= 1/n)");
@@ -346,7 +335,7 @@ fn drift_window(ctx: &Context, state: &mut State) {
         }
     });
     if !open {
-        state.design.service.drift.open = false;
+        state.design_ui.service.drift.open = false;
     }
     save_inputs(state);
     if run {

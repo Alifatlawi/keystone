@@ -14,7 +14,7 @@ use keystone_app::state::{DisplayMode, ResultView, State};
 use keystone_app::tables::schema::{ResultTable, TableId};
 use keystone_core::*;
 use keystone_loads::notional;
-use keystone_design::concrete::{BeamBars, BeamMode};
+use keystone_design::concrete::aci318::{BeamBars, BeamMode};
 use keystone_design::{CheckStatus, ConcreteCode, SteelCodeChoice};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -409,7 +409,7 @@ fn design_ec3_preferences_and_check() {
     h.run_steps(3);
     h.get_by_label("γM1");
     shot(&mut h, "design_04_ec3_preferences");
-    h.state_mut().state_mut().design.prefs = None;
+    h.state_mut().state_mut().design_ui.prefs = None;
     analyse(h.state_mut().state_mut());
     design(&mut h, DesignKind::Steel);
     let s = h.state().state();
@@ -482,13 +482,13 @@ fn design_check_sheets() {
     {
         let s = h.state_mut().state_mut();
         let first = s.model.combos.first_id().unwrap();
-        s.design.sheet.source = Some(ResultSource::Combo(first));
+        s.design_ui.sheet.source = Some(ResultSource::Combo(first));
     }
     shot(&mut h, "design_10_check_sheet_other_combo");
     // The information window's design tab.
     {
         let s = h.state_mut().state_mut();
-        s.design.sheet.frame = None;
+        s.design_ui.sheet.frame = None;
     }
     h.run_steps(2);
 }
@@ -527,7 +527,7 @@ fn design_angle_tee_sheets_and_direct_analysis() {
     }
     {
         let s = h.state_mut().state_mut();
-        s.design.sheet.frame = None;
+        s.design_ui.sheet.frame = None;
     }
     h.run_steps(2);
     h.get_all_by_label("Analyze").next().expect("Analyze menu").click();
@@ -588,7 +588,7 @@ fn design_ec2_concrete_preferences_colours_and_sheets() {
     h.run_steps(3);
     h.get_by_label("γc");
     shot(&mut h, "design_18_ec2_preferences");
-    h.state_mut().state_mut().design.prefs = None;
+    h.state_mut().state_mut().design_ui.prefs = None;
     analyse(h.state_mut().state_mut());
     design(&mut h, DesignKind::Concrete);
     assert_eq!(design_ui::valid_run(h.state().state(), DesignKind::Concrete).unwrap().code, "EN 1992-1-1");
@@ -609,7 +609,7 @@ fn design_ec2_concrete_preferences_colours_and_sheets() {
     // Beam check mode: beams coloured and labelled by the utilisation of the given bars.
     {
         let s = h.state_mut().state_mut();
-        s.design.sheet.frame = None;
+        s.design_ui.sheet.frame = None;
         s.selection.frames.clear();
         check_beams(s);
     }
@@ -625,7 +625,7 @@ fn design_ec2_concrete_preferences_colours_and_sheets() {
     // The same bars checked to ACI 318-19.
     {
         let s = h.state_mut().state_mut();
-        s.design.sheet.frame = None;
+        s.design_ui.sheet.frame = None;
         s.selection.frames.clear();
         s.design.settings.concrete_code = ConcreteCode::Aci318_19;
     }
@@ -661,7 +661,7 @@ fn serviceability_checks_run_from_the_design_state() {
     analyse(&mut s);
     design_ui::service::open_deflection(&mut s);
     // The live-only case is checked against L/360 by default.
-    assert!(s.design.service.deflection.sources.iter().any(|(_, k)| k.is_some()));
+    assert!(s.design_ui.service.deflection.sources.iter().any(|(_, k)| k.is_some()));
     design_ui::service::run_deflection(&mut s);
     let checks = design_ui::service::deflections(&s).expect("deflection results");
     assert!(checks.iter().filter(|c| c.source.is_some()).count() > 10);
@@ -669,7 +669,7 @@ fn serviceability_checks_run_from_the_design_state() {
     assert!(design_ui::display::current_colors(&s).is_some_and(|c| !c.frames.is_empty()));
     design_ui::service::open_drift(&mut s);
     design_ui::service::run_drift(&mut s);
-    let drift = &s.design.service.drift.results.as_ref().expect("drift results").1;
+    let drift = &s.design.drift.as_ref().expect("drift results").1;
     assert!(!drift.storeys.is_empty());
     // Drift colours replace the deflection colours and cover the columns.
     assert!(design_ui::service::drift_shown(&s) && !design_ui::service::deflection_shown(&s));
@@ -708,7 +708,7 @@ fn design_serviceability_windows() {
     shot(&mut h, "design_16_deflection_check");
     {
         let s = h.state_mut().state_mut();
-        s.design.service.deflection.open = false;
+        s.design_ui.service.deflection.open = false;
         design_ui::service::open_drift(s);
         design_ui::service::run_drift(s);
     }
@@ -727,7 +727,7 @@ fn design_drift_colouring() {
         analyse(s);
         design_ui::service::open_drift(s);
         design_ui::service::run_drift(s);
-        s.design.service.drift.open = false;
+        s.design_ui.service.drift.open = false;
     }
     h.run_steps(3);
     shot(&mut h, "design_18_drift_colouring");
@@ -779,20 +779,20 @@ fn design_interaction_diagrams() {
     h.run_steps(4);
     h.get_by_label("Interaction diagram…").click();
     h.run_steps(4);
-    assert_eq!(h.state().state().design.interaction.frame, Some(column));
+    assert_eq!(h.state().state().design_ui.interaction.frame, Some(column));
     {
         // The sheet out of the way so the diagram is fully visible.
         let s = h.state_mut().state_mut();
-        s.design.sheet.frame = None;
+        s.design_ui.sheet.frame = None;
     }
     shot(&mut h, "design_30_interaction_diagram");
-    h.state_mut().state_mut().design.interaction.view = design_ui::interaction::DiagramView::MM;
+    h.state_mut().state_mut().design_ui.interaction.view = design_ui::interaction::DiagramView::MM;
     shot(&mut h, "design_31_interaction_contour");
     // EN 1992-1-1 column.
     {
         let s = h.state_mut().state_mut();
-        s.design.interaction.view = design_ui::interaction::DiagramView::PM;
-        s.design.interaction.frame = None;
+        s.design_ui.interaction.view = design_ui::interaction::DiagramView::PM;
+        s.design_ui.interaction.frame = None;
         use_ec2(s);
     }
     design(&mut h, DesignKind::Concrete);
@@ -823,7 +823,7 @@ fn design_mpa_check_sheet() {
     // Material table: E, Fy, Fu and f'c in MPa as well.
     {
         let s = h.state_mut().state_mut();
-        s.design.sheet.frame = None;
+        s.design_ui.sheet.frame = None;
         s.selection.frames.clear();
     }
     h.run_steps(2);
@@ -859,7 +859,7 @@ fn design_ratio_labels_dense_3d() {
     }
     analyse(h.state_mut().state_mut());
     design(&mut h, DesignKind::Steel);
-    assert!(h.state().state().design.display.labels);
+    assert!(h.state().state().design_ui.display.labels);
     shot(&mut h, "design_35_ratio_labels_dense_3d");
     h.state_mut().state_mut().display_mode = DisplayMode::Extruded;
     shot(&mut h, "design_36_ratio_labels_dense_solid");

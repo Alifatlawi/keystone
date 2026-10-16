@@ -9,7 +9,7 @@ use crate::state::State;
 use crate::viewport::Picked;
 use eframe::egui::{self, Context, Pos2, RichText, Ui};
 use keystone_core::*;
-use keystone_io::tables::fmt_num;
+use keystone_io::tables::results::fmt_num;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InfoTab {
@@ -290,7 +290,7 @@ fn results_table(ui: &mut Ui, s: &State, target: Picked, max: &keystone_solver::
             let rows: Vec<Vec<String>> = (0..8)
                 .map(|c| {
                     let (q, unit) = crate::viewport::resultant_unit(&u, c);
-                    let mut row = vec![format!("{} ({unit})", keystone_solver::shell::RESULTANT_LABELS[c]), num(q, mean(r, c))];
+                    let mut row = vec![format!("{} ({unit})", keystone_solver::elements::shell::RESULTANT_LABELS[c]), num(q, mean(r, c))];
                     if envelope {
                         row.push(num(q, min.areas.get(&a).map_or(0.0, |m| mean(m, c))));
                     }

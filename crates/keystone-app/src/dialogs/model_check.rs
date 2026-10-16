@@ -4,7 +4,7 @@
 
 use crate::state::State;
 use eframe::egui::{self, Color32, Context, Id, RichText, Ui};
-use keystone_core::model_check::{self, CheckOptions, ModelIssue, ObjectRef, Severity};
+use keystone_core::check::{self, CheckOptions, ModelIssue, ObjectRef, Severity};
 
 /// Models with more frames than this skip the crossing search in the quick
 /// summary shown when an analysis starts.
@@ -40,8 +40,8 @@ pub fn open(ctx: &Context) {
 /// blocks or prevents the analysis.
 pub fn status_summary(state: &mut State) {
     let opts = CheckOptions { crossings: state.model.frames.len() <= QUICK_CROSSING_LIMIT, ..Default::default() };
-    let issues = model_check::check(&state.model, &opts);
-    let (e, w, _) = model_check::summary(&issues);
+    let issues = check::check(&state.model, &opts);
+    let (e, w, _) = check::summary(&issues);
     if e + w > 0 {
         let plural = |n: usize, s: &str| format!("{n} {s}{}", if n == 1 { "" } else { "s" });
         state.status = format!(
@@ -68,8 +68,8 @@ fn select(state: &mut State, objects: &[ObjectRef]) {
     for o in objects {
         match *o {
             ObjectRef::Joint(j) => {
-                if let Some(joint) = state.model.joints.get(j) {
-                    state.selection.joints.insert(j);
+                if let Some(joint) = state.session.model.joints.get(j) {
+                    state.session.selection.joints.insert(j);
                     points.push(joint.position);
                 }
             }
@@ -115,7 +115,7 @@ pub fn show(ctx: &Context, state: &mut State) {
         return;
     }
     if win.needs_check {
-        win.issues = model_check::check(&state.model, &CheckOptions::default());
+        win.issues = check::check(&state.model, &CheckOptions::default());
         win.checked_rev = state.model_rev;
         win.needs_check = false;
         win.selected = None;
@@ -124,7 +124,7 @@ pub fn show(ctx: &Context, state: &mut State) {
     let mut clicked: Option<usize> = None;
     let mut fix: Option<usize> = None;
     crate::util::dialog(ctx, "Check model").open(&mut open).default_width(560.0).default_height(420.0).show(ctx, |ui| {
-        let (e, w, i) = model_check::summary(&win.issues);
+        let (e, w, i) = check::summary(&win.issues);
         ui.horizontal(|ui| {
             if ui.button("Re-check").on_hover_text("Run the model check again").clicked() {
                 win.needs_check = true;

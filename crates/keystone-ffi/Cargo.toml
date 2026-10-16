@@ -26,6 +26,7 @@ keystone-core.workspace = true
 keystone-solver.workspace = true
 keystone-io.workspace = true
 keystone-design.workspace = true
+keystone-session.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 uniffi = { version = "=0.32.2", default-features = false }

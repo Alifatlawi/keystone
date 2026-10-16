@@ -5,7 +5,7 @@
 use crate::state::State;
 use eframe::egui::{self, Context, RichText, Ui};
 use egui_extras::{Column, TableBuilder};
-use keystone_loads::combo_gen::{self as cg, Action, ActionCategory, Asce7Options, En1990Options, Generated, ImposedCategory, SnowSite, UlsMethod};
+use keystone_loads::combinations::{self as cg, Action, ActionCategory, Asce7Options, En1990Options, Generated, ImposedCategory, SnowSite, UlsMethod};
 use keystone_core::*;
 use keystone_loads::notional;
 

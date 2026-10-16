@@ -9,7 +9,7 @@ use crate::state::State;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
 use keystone_core::{FrameId, Quantity};
 use keystone_design::concrete::{ColumnInteraction, project};
-use keystone_io::tables::fmt_num;
+use keystone_io::tables::results::fmt_num;
 
 /// Rays per side of the P–M curve and directions of the moment contour.
 const CURVE_RAYS: usize = 90;
@@ -58,7 +58,7 @@ pub struct InteractionWindow {
 
 /// Opens the window for a column.
 pub fn open(state: &mut State, frame: FrameId) {
-    state.design.interaction.frame = Some(frame);
+    state.design_ui.interaction.frame = Some(frame);
 }
 
 /// True when the frame has interaction data in the current concrete run.
@@ -69,17 +69,17 @@ pub fn available(state: &State, frame: FrameId) -> bool {
 /// The curves of a column (cached until the results or the design change).
 pub fn data(state: &mut State, frame: FrameId) -> Option<DiagramData> {
     let key = (frame, state.results_rev, state.design.rev);
-    if state.design.interaction.cache.as_ref().is_none_or(|c| c.0 != key) {
+    if state.design_ui.interaction.cache.as_ref().is_none_or(|c| c.0 != key) {
         let d = valid_run(state, DesignKind::Concrete).and_then(|r| r.column_interaction(frame)).cloned().map(DiagramData::new);
-        state.design.interaction.cache = Some((key, d));
+        state.design_ui.interaction.cache = Some((key, d));
     }
-    state.design.interaction.cache.as_ref().and_then(|c| c.1.clone())
+    state.design_ui.interaction.cache.as_ref().and_then(|c| c.1.clone())
 }
 
 pub fn show(ctx: &egui::Context, state: &mut State) {
-    let Some(frame) = state.design.interaction.frame else { return };
+    let Some(frame) = state.design_ui.interaction.frame else { return };
     if !state.model.frames.contains(frame) {
-        state.design.interaction.frame = None;
+        state.design_ui.interaction.frame = None;
         return;
     }
     let name = state.model.frames[frame].name.clone();
@@ -91,7 +91,7 @@ pub fn show(ctx: &egui::Context, state: &mut State) {
         .resizable(true)
         .show(ctx, |ui| window_ui(ui, state, frame));
     if !open {
-        state.design.interaction.frame = None;
+        state.design_ui.interaction.frame = None;
     }
 }
 
@@ -102,14 +102,14 @@ fn window_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
     };
     let units = state.units();
     let inter = &d.interaction;
-    let mut view = state.design.interaction.view;
+    let mut view = state.design_ui.interaction.view;
     ui.horizontal(|ui| {
         ui.selectable_value(&mut view, DiagramView::PM, "P–M curve");
         ui.selectable_value(&mut view, DiagramView::MM, "M2–M3 contour");
         ui.separator();
         ui.label(RichText::new(inter.code_label()).weak());
     });
-    state.design.interaction.view = view;
+    state.design_ui.interaction.view = view;
     let f = |v: f64| format!("{} {}", fmt_num(round4(units.to_display(Quantity::Force, v))), units.label(Quantity::Force));
     let m = |v: f64| format!("{} {}", fmt_num(round4(units.to_display(Quantity::Moment, v))), units.label(Quantity::Moment));
     let (cap_name, ten_name) = match inter.section.law {

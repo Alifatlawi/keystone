@@ -1,7 +1,7 @@
 //! Reinforced-concrete frame design to EN 1992-1-1 (Eurocode 2), SI units
 //! (N, m, Pa), mirroring the ACI 318-19 design of [`crate::concrete`] so the
 //! app can switch codes: the same member parameters
-//! ([`ConcreteDesignParams`](crate::concrete::ConcreteDesignParams)), the
+//! ([`ConcreteDesignParams`](crate::concrete::aci318::ConcreteDesignParams)), the
 //! same governing-point and trace structure, and the model-wide Nationally
 //! Determined Parameters in [`Ec2Ndp`] (recommended values by default).
 //!
@@ -15,7 +15,7 @@
 //!   the spacing limit 9.2.2(6) and ΔFtd of 6.2.3(7)); torsion of the solid
 //!   section as a thin-walled one (6.3.2: the 6.31 threshold, TRd,max and the
 //!   6.29 interaction, which may lower cot θ for shear too, Ast/s and ΣAsl).
-//!   Check mode ([`BeamMode::Check`](crate::concrete::BeamMode)) gives MEd/MRd
+//!   Check mode ([`BeamMode::Check`](crate::concrete::aci318::BeamMode)) gives MEd/MRd
 //!   by strain compatibility, VEd/VRd with the provided links and, with
 //!   torsion, the link demand on the outer leg.
 //! * Columns (rectangular, circular): biaxial N–M2–M3 resistance by strain

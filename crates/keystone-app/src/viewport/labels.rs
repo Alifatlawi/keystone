@@ -56,10 +56,10 @@ pub(crate) fn tooltip_text(state: &State, joint: Option<JointId>, frame: Option<
             if let Some((max, _)) = res.envelope(src) {
                 if let Some(d) = max.displacements.get(&j) {
                     let peak = d[..3].iter().fold(0.0f64, |a, x| a.max(u.to_display(Quantity::Length, *x).abs()));
-                    let len = |v: f64| keystone_io::tables::fmt_result(u.to_display(Quantity::Length, v), peak, Quantity::Length);
+                    let len = |v: f64| keystone_io::tables::results::fmt_result(u.to_display(Quantity::Length, v), peak, Quantity::Length);
                     let rpeak = d[3..].iter().fold(0.0f64, |a, x| a.max(x.abs()));
                     let rot = |v: f64| {
-                        let v = keystone_io::tables::denoise(v, rpeak, Quantity::Dimensionless);
+                        let v = keystone_io::tables::results::denoise(v, rpeak, Quantity::Dimensionless);
                         if v == 0.0 { "0".to_string() } else { format!("{v:.3e}") }
                     };
                     s.push_str(&format!("\nU1={} U2={} U3={} {}", len(d[0]), len(d[1]), len(d[2]), u.length.label()));
@@ -67,7 +67,7 @@ pub(crate) fn tooltip_text(state: &State, joint: Option<JointId>, frame: Option<
                 }
                 if let Some(r) = max.reactions.get(&j) {
                     let peak = r[..3].iter().fold(0.0f64, |a, x| a.max(u.to_display(Quantity::Force, *x).abs()));
-                    let f = |v: f64| keystone_io::tables::fmt_result(u.to_display(Quantity::Force, v), peak, Quantity::Force);
+                    let f = |v: f64| keystone_io::tables::results::fmt_result(u.to_display(Quantity::Force, v), peak, Quantity::Force);
                     s.push_str(&format!("\nReaction F=({}, {}, {}) {}", f(r[0]), f(r[1]), f(r[2]), u.force.label()));
                 }
             }
@@ -100,7 +100,7 @@ pub(crate) fn tooltip_text(state: &State, joint: Option<JointId>, frame: Option<
                     let hi = a.forces.iter().map(|v| v[c]).fold(f64::NEG_INFINITY, f64::max);
                     let lo = b.forces.iter().map(|v| v[c]).fold(f64::INFINITY, f64::min);
                     let ends = (a.forces[0][c], a.forces.last().unwrap()[c]);
-                    let fv = |v: f64| keystone_io::tables::fmt_result(u.to_display(q, v), peaks[c / 3], q);
+                    let fv = |v: f64| keystone_io::tables::results::fmt_result(u.to_display(q, v), peaks[c / 3], q);
                     s.push_str(&format!(
                         "\n{:<2}  i={:>10}  j={:>10}  max={:>10}  min={:>10}",
                         FORCE_LABELS[c],

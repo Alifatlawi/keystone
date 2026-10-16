@@ -201,12 +201,9 @@ impl KeystoneApp {
                 .save_file(),
         };
         let Some(path) = path else { return false };
-        self.state.design.settings.prune(&self.state.model);
-        match keystone_io::save_document(&path, &self.state.model, &self.state.design.settings) {
+        match self.state.session.save_as(&path) {
             Ok(()) => {
                 self.state.status = format!("Saved {}", path.display());
-                self.state.path = Some(path);
-                self.state.dirty = false;
                 true
             }
             Err(e) => {

@@ -101,7 +101,7 @@ pub(super) fn beam_trace(
         r.given(ec2!("4.4.1"), "Side face to the centre of the bars", "c,side", params.cover_side, U::Length);
         r.value(ec2!("6.1"), "Effective depth of the bottom steel (+M3)", "d,bot", "{h} − {c,bot}", &[("h", h, U::Length), ("c,bot", cb, U::Length)], geo.d_bottom, U::Length);
         r.value(ec2!("6.1"), "Effective depth of the top steel (−M3)", "d,top", "{h} − {c,top}", &[("h", h, U::Length), ("c,top", ct, U::Length)], geo.d_top, U::Length);
-        if params.beam_mode == crate::concrete::BeamMode::Check {
+        if params.beam_mode == crate::concrete::aci318::BeamMode::Check {
             let bars = &params.beam_bars;
             r.note(|| {
                 format!(
