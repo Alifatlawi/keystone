@@ -62,11 +62,28 @@ pub fn objects(m: &Model, entry: Entry) -> Selection {
                     s.frames = set.frames.iter().copied().collect();
                 }
             }
+            Item::Group(id) => from_objects(&mut s, m, &m.group_objects(id)),
+            Item::SavedSelection(id) => {
+                // Without design results (the tree does not see them); a click
+                // on the row uses them.
+                if let Some(r) = m.selection_rules.get(id) {
+                    from_objects(&mut s, m, &r.evaluate(m, &Default::default()));
+                }
+            }
             Item::Section(_) | Item::ShellSection(_) | Item::Case(_) | Item::Combo(_) | Item::Spectrum(_) | Item::TimeFunction(_) => {}
         },
     }
     s.prune(m);
     s
+}
+
+/// Fills `s` with the joints, frames (member sets as their frames), areas and
+/// floor load areas of a group or rule result.
+fn from_objects(s: &mut Selection, m: &Model, o: &keystone_core::groups::ObjectSet) {
+    s.joints = o.joints.clone();
+    s.frames = o.frames_with_sets(m);
+    s.areas = o.areas.clone();
+    s.load_areas = o.load_areas.clone();
 }
 
 /// The frames a design node stands for: steel or concrete frames, frames in
@@ -250,6 +267,12 @@ fn remove(m: &mut Model, item: Item) {
         }
         Item::Diaphragm(id) => m.delete_diaphragm(id),
         Item::MemberSet(id) => m.delete_member_set(id),
+        Item::Group(id) => {
+            m.groups.remove(id);
+        }
+        Item::SavedSelection(id) => {
+            m.selection_rules.remove(id);
+        }
         Item::Pattern(id) => m.delete_pattern(id),
         Item::Case(id) => m.delete_case(id),
         Item::Combo(id) => m.delete_combo(id),

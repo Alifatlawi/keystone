@@ -352,6 +352,7 @@ pub fn dissolve_member_sets(model: &mut Model, frames: &BTreeSet<FrameId>) -> us
     let ids: Vec<MemberSetId> =
         model.member_sets.iter().filter(|(_, s)| s.frames.iter().any(|f| frames.contains(f))).map(|(id, _)| id).collect();
     for &id in &ids {
+        model.groups_dissolve_set(id);
         model.member_sets.remove(id);
     }
     ids.len()
@@ -380,7 +381,9 @@ impl Model {
         layout(self, &s.frames)
     }
 
+    /// Deletes a member set; groups that held it get its frames instead.
     pub fn delete_member_set(&mut self, id: MemberSetId) {
+        self.groups_dissolve_set(id);
         self.member_sets.remove(id);
     }
 
@@ -393,6 +396,7 @@ impl Model {
             let s = &mut self.member_sets[id];
             s.frames.retain(|f| !deleted.contains(f));
             if s.frames.len() < 2 {
+                self.groups_dissolve_set(id);
                 self.member_sets.remove(id);
             }
         }

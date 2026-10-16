@@ -5,7 +5,7 @@
 //! * [`properties`]: materials, frame sections and shell sections;
 //! * [`loads`]: load patterns, applied loads, load cases, combinations,
 //!   response spectrum and time functions;
-//! * [`groups`]: member sets;
+//! * [`groups`]: member sets, groups and rule-based selections;
 //! * [`edit`]: editing operations (move, replicate, divide, join, merge,
 //!   extrude, delete, mesh);
 //! * [`check`]: the model check (issues with severity and quick fixes);
@@ -28,7 +28,7 @@ pub mod pvec;
 pub mod templates;
 pub mod units;
 
-pub use groups::{MemberSet, SetLayout, SetPiece};
+pub use groups::{Group, MemberSet, SelectionRule, SetLayout, SetPiece};
 pub use ids::*;
 pub use loads::spectrum::{SoilClass, SpectrumFunction, SpectrumKind};
 pub use loads::time_function::{SeriesLayout, TimeFunction, TimeFunctionKind, parse_time_series};

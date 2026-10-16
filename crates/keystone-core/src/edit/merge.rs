@@ -62,6 +62,7 @@ pub fn merge_joints(model: &mut Model, tolerance: f64) -> usize {
     for l in &mut model.joint_displacements {
         l.joint = re(l.joint);
     }
+    model.groups_after_merge(&remap);
     let dead_frames: BTreeSet<FrameId> =
         model.frames.iter().filter(|(_, f)| f.joint_i == f.joint_j).map(|(id, _)| id).collect();
     model.delete_frames(&dead_frames);

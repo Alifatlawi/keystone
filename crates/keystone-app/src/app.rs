@@ -184,6 +184,14 @@ impl KeystoneApp {
     }
 
     /// The docked table editor.
+    /// The Groups, Select by and Rule-based selection windows, with the state.
+    pub fn selection_windows(
+        &mut self,
+    ) -> (&mut crate::GroupsDialog, &mut crate::SelectByDialog, &mut crate::RulesDialog, &mut State) {
+        let d = &mut self.dialogs;
+        (&mut d.groups, &mut d.select_by, &mut d.rules, &mut self.state)
+    }
+
     pub fn table_editor(&self) -> &TableEditor {
         &self.table_editor
     }
@@ -290,6 +298,7 @@ impl KeystoneApp {
 
     pub(crate) fn set_tool(&mut self, tool: Tool) {
         self.state.tool = tool;
+        self.state.select_line = false;
         self.state.draw_from = None;
         self.state.area_draft.clear();
         self.state.floor.draft.clear();

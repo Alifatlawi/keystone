@@ -64,7 +64,9 @@ src/
                 definitions saved with the model: inputs and the generated pattern/case ids),
                 load_area.rs (floor load areas: polygon of joints, distribution, loads per
                 pattern; GeneratedBy, the mark on frame and joint loads a generator wrote)
-  groups/       mod.rs, member_set.rs              later groups.rs, selections.rs
+  groups/       mod.rs, member_set.rs, group.rs (Group, ObjectSet, ObjectRef; membership kept
+                through deletes, merges, splits), rules.rs (SelectionRule, Condition, RuleContext;
+                and/or/not evaluation, label wildcards) + rules/tests.rs
   edit/         mod.rs, move_objects.rs, replicate.rs, divide.rs, merge.rs, extrude.rs,
                 join.rs, delete.rs, mesh.rs, tests.rs
   check/        mod.rs (Issue, Severity, QuickFix), geometry.rs, connectivity.rs,
@@ -72,7 +74,7 @@ src/
   templates/    mod.rs, one file per template (blank, continuous_beam, portal_frame_2d,
                 pratt_truss_2d, slab_building, space_frame)
 ```
-Paths: `keystone_core::check::check`, `keystone_core::edit::{divide_frame, mesh::divide_area, …}`, `keystone_core::groups::member_set::create_member_set`, `keystone_core::properties::shell::ShellSection` (the common types are also re-exported at the crate root). The combination generators and notional loads live in `keystone-loads` (they apply codes, not model structure).
+Paths: `keystone_core::check::check`, `keystone_core::edit::{divide_frame, mesh::divide_area, …}`, `keystone_core::groups::member_set::create_member_set`, `keystone_core::groups::{Group, ObjectSet, SelectionRule, Condition}`, `keystone_core::properties::shell::ShellSection` (the common types are also re-exported at the crate root). The combination generators and notional loads live in `keystone-loads` (they apply codes, not model structure).
 
 **Automatic names (P3).** `Arena::next_numeric_name` ("1", "2", … for joints, frames and areas: one more than the largest purely numeric name) is constant time: the arena keeps the largest numeric value and how many items carry it, updated by `insert`, `remove` and `get_mut` (the item handed out is remembered with its old value and settled at the next operation, since it may be renamed through the reference), and rebuilt by one scan after `iter_mut`, `retain`, or when the last item with the largest value is removed or renamed down. It is not serialised (files are unchanged) and is rebuilt on first use after loading. The changing operations of `Arena` therefore require `T: Named`. Names are exactly those of the former full scan (randomised edit sequences compared in `ids.rs` tests); building a 500k-equation model went from 117 s to 27 ms.
 
@@ -214,6 +216,11 @@ src/
   commands.rs   named commands: delete_selection, assign_restraint, assign_frame_section,
                 assign_shell_section, remove_unused_joints, add_area, join_frames,
                 create_member_set, dissolve_member_sets, generate_member_sets
+  groups.rs     group commands (create_group, rename_group, set_group_color, delete_groups,
+                add_to_group, remove_from_group, add/remove_selection…), saved selections
+                (save_selection_rule, delete_selection_rules), evaluate_rule (design conditions
+                from the valid runs), select_objects / select_group / select_by_rule with
+                SelectMode (Replace, Add, Remove; not undo steps)
   seismic.rs    preview_seismic_loads, generate_seismic_loads, remove_seismic_loads
   wind.rs       preview_wind_loads, generate_wind_loads, remove_wind_loads
   floor_loads.rs preview_floor_loads, floor_loads_stale, add_load_areas, change_load_areas,
@@ -232,7 +239,8 @@ src/
                 basis.rs (design criteria and assumptions, W2 start), format.rs (text, Markdown,
                 JSON), tests.rs
 tests/          session.rs, recovery.rs, profile.rs, verification.rs (runs verification/*.ksm),
-                seismic.rs, wind.rs, floor_loads.rs, review.rs
+                seismic.rs, wind.rs, floor_loads.rs, review.rs, groups.rs (rule counts on the
+                verification models)
 ```
 What the desktop app's `State` held that is not UI, so the desktop, iPad, CLI and Python all share it:
 - the model and its path / dirty flag;
@@ -280,9 +288,11 @@ src/
   layout/       mod.rs, commands.rs, menus.rs, toolbars.rs, icons.rs, status_bar.rs, windows.rs,
                 info_popup.rs
   viewport/     mod.rs, camera.rs, input.rs, overlays.rs, labels.rs, colors.rs, diagrams.rs,
-                grid.rs, results.rs, load_areas.rs (floor load areas, tributary map, cell picking)
-  panels/       mod.rs, navigator/ (mod.rs, tree.rs, data.rs, display.rs, objects.rs, views.rs,
-                results.rs, commands.rs), properties.rs, inspector.rs, floor_loads.rs (load area rows)
+                grid.rs, results.rs, load_areas.rs (floor load areas, tributary map, cell picking),
+                line_select.rs (Select › Intersecting line)
+  panels/       mod.rs, navigator/ (mod.rs, tree.rs (incl. the "Groups and selections" folder,
+                shown when the model has any), data.rs, display.rs, objects.rs, views.rs (groups
+                and saved selections as visibilities), results.rs, commands.rs), properties.rs, inspector.rs, floor_loads.rs (load area rows)
   dialogs/      mod.rs, one file per dialog: about.rs, grid.rs, materials.rs, frame_sections.rs,
                 section_lists.rs, section_library.rs (Add from library…), shell_sections.rs, diaphragms.rs,
                 load_patterns.rs, load_cases.rs, combinations.rs, combo_wizard.rs, notional_loads.rs,
@@ -291,7 +301,10 @@ src/
                 time_functions.rs, time_history_plot.rs, plots.rs, analysis_options.rs,
                 edit_dialogs.rs, model_check.rs, model_review.rs (Analyze > Model review…),
                 new_model.rs, history.rs, messages.rs,
-                performance.rs (Tools > Performance report…), recovery.rs (restore prompt)
+                performance.rs (Tools > Performance report…), recovery.rs (restore prompt),
+                groups.rs (Define › Groups…; select / show / hide helpers), select_by.rs (Select ›
+                By group, property, label, box, plane), selection_rules.rs (Select › Rule-based
+                selection…)
   tables/       mod.rs, editor.rs, editor_ui.rs, parse.rs, paste.rs, results.rs, results_window.rs,
                 schema/ (mod.rs, table_id.rs, columns.rs, rows.rs, cells.rs, objects.rs, edit.rs)
   drawing/      mod.rs, snaps.rs, work_plane.rs, guides.rs, expr.rs, ui.rs, geometry.rs,

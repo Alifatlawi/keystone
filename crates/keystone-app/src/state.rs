@@ -278,6 +278,9 @@ pub struct State {
     pub design_ui: crate::design::DesignUi,
     /// The floor load area tool and the defaults of new load areas.
     pub floor: FloorTool,
+    /// Select › Intersecting line: the next drag in a model window draws a
+    /// line and selects the frames and areas it crosses.
+    pub select_line: bool,
 }
 
 impl std::ops::Deref for State {
@@ -333,6 +336,7 @@ impl State {
             aids: Default::default(),
             design_ui: Default::default(),
             floor: FloorTool::default(),
+            select_line: false,
         }
     }
 
