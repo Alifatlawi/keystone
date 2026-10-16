@@ -79,7 +79,7 @@ pub fn distribute(model: &Model, area: &LoadArea) -> Result<AreaDistribution, St
     let any_supported = layout.sides.iter().any(|s| s.stretches.iter().any(|t| t.frame.is_some()));
     let mut method = area.distribution;
     if method == Distribution::TwoWay && !layout.convex {
-        warnings.push("the area is concave; two-way needs a convex cell, so it is distributed by tributary areas".into());
+        warnings.push("the area is concave and two-way distribution needs a convex panel, so it is distributed by tributary areas; split it into convex panels or choose one-way to control the distribution".into());
         method = Distribution::Tributary;
     }
     let side_loads: SideLoads = match method {
@@ -102,7 +102,7 @@ pub fn distribute(model: &Model, area: &LoadArea) -> Result<AreaDistribution, St
         }
     };
     if !any_supported {
-        warnings.push("no frame lies along its sides: all of its load goes to the corner joints".into());
+        warnings.push("no frame lies along its sides, so all of its load goes to the corner joints; draw beams along its sides or check that it lies on the beams".into());
     }
     let mut frames: BTreeMap<FrameId, Vec<RelPiece>> = BTreeMap::new();
     let mut joints: BTreeMap<JointId, f64> = BTreeMap::new();
@@ -128,7 +128,7 @@ pub fn distribute(model: &Model, area: &LoadArea) -> Result<AreaDistribution, St
                     let len = st.s1 - st.s0;
                     let (a, b) = (joint_name(model, st.j0), joint_name(model, st.j1));
                     warnings.push(format!(
-                        "{len:.3} m of the side between joints {a} and {b} has no frame: its load ({:.1} % of the total) goes to joints {a} and {b} as point loads",
+                        "{len:.3} m of the side between joint '{a}' and joint '{b}' has no frame, so its load ({:.1} % of the total) goes to these joints as point loads; add a beam along that side if there is one",
                         100.0 * total / layout.area
                     ));
                 }

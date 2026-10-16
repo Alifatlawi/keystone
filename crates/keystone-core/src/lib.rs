@@ -9,6 +9,8 @@
 //! * [`edit`]: editing operations (move, replicate, divide, join, merge,
 //!   extrude, delete, mesh);
 //! * [`check`]: the model check (issues with severity and quick fixes);
+//! * [`message`]: messages to the user (what, which objects, likely cause,
+//!   what to do), shared by the analysis, the model check and the CLI;
 //! * [`templates`]: starter models.
 //!
 //! Load generators that apply a code (combinations, notional loads) are in
@@ -22,6 +24,7 @@ pub mod edit;
 pub mod groups;
 pub mod ids;
 pub mod loads;
+pub mod message;
 pub mod model;
 pub mod properties;
 pub mod pvec;
@@ -33,6 +36,7 @@ pub use ids::*;
 pub use loads::spectrum::{SoilClass, SpectrumFunction, SpectrumKind};
 pub use loads::time_function::{SeriesLayout, TimeFunction, TimeFunctionKind, parse_time_series};
 pub use loads::*;
+pub use message::{Message, Topic};
 pub use model::*;
 pub use properties::{
     FrameSection, GRAVITY, Material, MaterialKind, PropertyModifiers, SectionProfile,

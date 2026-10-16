@@ -11,11 +11,11 @@ use thiserror::Error;
 pub enum IoError {
     #[error("{0}")]
     Io(#[from] std::io::Error),
-    #[error("invalid model file: {0}")]
+    #[error("the file is not a valid Keystone model ({0}); it may be incomplete or edited by hand: open its recovery file (.<name>.ksm.recovery) or a backup")]
     Parse(#[from] serde_json::Error),
-    #[error("not a Keystone model file (format '{0}')")]
+    #[error("not a Keystone model file (its format is '{0}', expected 'keystone-model')")]
     WrongFormat(String),
-    #[error("model file version {0} is newer than this program supports ({VERSION})")]
+    #[error("the model file was written by a newer Keystone (file format version {0}, this program reads up to {VERSION}): update Keystone to open it")]
     TooNew(u32),
 }
 

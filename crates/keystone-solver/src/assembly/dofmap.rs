@@ -4,6 +4,7 @@ use crate::elements::frame::Mat12;
 use crate::linalg::ordering::reverse_cuthill_mckee;
 use crate::analysis::Prepared;
 use keystone_core::*;
+use keystone_core::message::ObjectRef;
 use nalgebra::DMatrix;
 use rayon::prelude::*;
 use std::collections::BTreeMap;
@@ -119,11 +120,16 @@ impl<'a> Prepared<'a> {
                         && (0..3).any(|l| (restraint[base + l] || spring[base + l] > 0.0) && r[(l, g)].abs() > 1.0e-12);
                 }
                 if !leaning.is_empty() {
-                    self.warnings.push(format!(
-                        "joint '{}': local {} lean out of the active degrees of freedom and are held fixed",
-                        self.node_name(j),
-                        leaning.join(", ")
-                    ));
+                    self.warnings.push(
+                        Message::warning(format!(
+                            "Joint '{}': its local {} lean out of the active degrees of freedom and are held fixed",
+                            self.node_name(j),
+                            leaning.join(", ")
+                        ))
+                        .objects(self.node_object(j))
+                        .cause("the joint's local axes are turned out of the plane of a planar model")
+                        .help("Turn the local axes within the model's plane (Assign › Joint local axes…) or make all degrees of freedom active (Analyze › Analysis options…)."),
+                    );
                 }
                 continue;
             }
@@ -141,11 +147,16 @@ impl<'a> Prepared<'a> {
         for j in 0..nj {
             if let Some(d) = self.diaphragm(j) {
                 if rot[j].is_some() {
-                    self.warnings.push(format!(
-                        "joint '{}' has local axes and is left out of diaphragm '{}'",
-                        self.node_name(j),
-                        model.diaphragms.name_of(d)
-                    ));
+                    self.warnings.push(
+                        Message::warning(format!(
+                            "Joint '{}' has local axes and is left out of diaphragm '{}'",
+                            self.node_name(j),
+                            model.diaphragms.name_of(d)
+                        ))
+                        .objects(self.node_object(j))
+                        .cause("joints with local axes cannot be tied to a rigid diaphragm")
+                        .help("Remove the local axes of the joint (Assign › Joint local axes…) if it belongs to the floor, or remove it from the diaphragm."),
+                    );
                     continue;
                 }
                 members.entry(d).or_default().push(j);
@@ -154,7 +165,12 @@ impl<'a> Prepared<'a> {
         let mut master_of: Vec<Option<usize>> = vec![None; nj];
         if !members.is_empty() {
             if !(active[0] && active[1] && active[5]) {
-                self.warnings.push("diaphragms are ignored: UX, UY and RZ must all be active".into());
+                self.warnings.push(
+                    Message::warning("Diaphragms are ignored because UX, UY and RZ are not all active")
+                        .cause("the active degrees of freedom are set for a planar model")
+                        .help("Make UX, UY and RZ active, or remove the diaphragm assignments.")
+                        .open(Topic::AnalysisOptions),
+                );
             } else {
                 let joint_mass = self.joint_masses(&mut Vec::new());
                 for (did, joints) in &members {
@@ -176,12 +192,17 @@ impl<'a> Prepared<'a> {
                         master_of[j] = Some(index);
                         for d in [0, 1, 5] {
                             if self.restraint(j)[d] {
-                                self.warnings.push(format!(
-                                    "joint '{}' is restrained in {} and also in diaphragm '{}'; the restraint governs",
-                                    self.node_name(j),
-                                    DOF_LABELS[d],
-                                    self.masters[index].name
-                                ));
+                                self.warnings.push(
+                                    Message::warning(format!(
+                                        "Joint '{}' is restrained in {} and also belongs to diaphragm '{}'; the restraint governs",
+                                        self.node_name(j),
+                                        DOF_LABELS[d],
+                                        self.masters[index].name
+                                    ))
+                                    .objects(self.node_object(j))
+                                    .cause("a support inside a rigid floor holds the whole floor in that direction")
+                                    .help("Usually intended at a base; otherwise remove the restraint or the joint's diaphragm."),
+                                );
                             } else {
                                 slaved[j][d] = true;
                             }
@@ -289,11 +310,16 @@ impl<'a> Prepared<'a> {
                 }
                 terms.retain(|x| x.1 != 0.0);
                 if terms.len() > 3 {
-                    self.warnings.push(format!(
-                        "joint '{}' {} could not be tied to its edge (too many constraints meet there)",
-                        self.node_name(c.node),
-                        DOF_LABELS[d]
-                    ));
+                    self.warnings.push(
+                        Message::warning(format!(
+                            "Joint '{}' {} could not be tied to the edge of the neighbouring area",
+                            self.node_name(c.node),
+                            DOF_LABELS[d]
+                        ))
+                        .objects(self.node_object(c.node))
+                        .cause("too many constraints (a diaphragm and edge ties) meet at this point")
+                        .help("Mesh the neighbouring area too (Assign › Area mesh…), so the edge is shared instead of tied."),
+                    );
                     continue;
                 }
                 let mut map = DofMap::default();
@@ -335,10 +361,15 @@ impl<'a> Prepared<'a> {
             }
             for d in 0..6 {
                 if l.values[d] != 0.0 && active[d] && !jt.restraint[d] && !slaved[j][d] && !has_stiffness[j][d] {
-                    self.warnings.push(format!(
-                        "load on joint '{}' {} is ignored: no element provides stiffness there",
-                        jt.name, DOF_LABELS[d]
-                    ));
+                    self.warnings.push(
+                        Message::warning(format!(
+                            "The load on joint '{}' in {} is ignored: no frame, area or spring gives the joint stiffness in that direction",
+                            jt.name, DOF_LABELS[d]
+                        ))
+                        .object(ObjectRef::Joint(l.joint))
+                        .cause("the joint is not connected, or every frame at it is released in that direction (for example a moment on a pinned joint)")
+                        .help("Apply the load where a member carries it, or connect the joint."),
+                    );
                 }
             }
         }

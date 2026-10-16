@@ -295,11 +295,11 @@ impl KeystoneApp {
         let m = &self.state.model;
         let loads = m.joint_loads.len() + m.frame_loads.len() + m.area_loads.len();
         self.state.messages = vec![
-            format!("Model: {}", m.title),
-            format!("{} joints, {} frames, {} areas", m.joints.len(), m.frames.len(), m.areas.len()),
-            format!("{} materials, {} frame sections, {} shell sections", m.materials.len(), m.sections.len(), m.shell_sections.len()),
-            format!("{} load patterns with {loads} loads, {} load cases, {} combinations", m.patterns.len(), m.cases.len(), m.combos.len()),
-            format!("Grid: {} x {} x {} lines", m.grid.x.len(), m.grid.y.len(), m.grid.z.len()),
+            keystone_core::Message::info(format!("Model: {}", m.title)),
+            keystone_core::Message::info(format!("{} joints, {} frames, {} areas", m.joints.len(), m.frames.len(), m.areas.len())),
+            keystone_core::Message::info(format!("{} materials, {} frame sections, {} shell sections", m.materials.len(), m.sections.len(), m.shell_sections.len())),
+            keystone_core::Message::info(format!("{} load patterns with {loads} loads, {} load cases, {} combinations", m.patterns.len(), m.cases.len(), m.combos.len())),
+            keystone_core::Message::info(format!("Grid: {} x {} x {} lines", m.grid.x.len(), m.grid.y.len(), m.grid.z.len())),
         ];
         self.state.show_messages = true;
     }
@@ -549,6 +549,13 @@ impl eframe::App for KeystoneApp {
 
         if let Some(m) = self.dialogs.show(&ctx, &mut self.state) {
             self.request(Pending::Replace(Box::new(m), None));
+        }
+        // A command asked for by a window (a message's "Open …" button).
+        if let Some(id) = self.state.run_command.take() {
+            let c = crate::layout::commands::command(id);
+            if let (Some(f), true) = (c.execute, c.is_enabled(&self.state)) {
+                f(self, &ctx);
+            }
         }
         self.edit.show(&ctx, &mut self.state);
         self.aids.show(&ctx, &mut self.state);

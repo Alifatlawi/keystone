@@ -11,6 +11,7 @@ use super::area_mesh::{self, EdgeConstraint, GeneratedJoint};
 use super::frame_mesh::{self, ObjectStations, Piece};
 use crate::results::AnalysisMesh;
 use keystone_core::*;
+use keystone_core::message::ObjectRef;
 use nalgebra::{DMatrix, Matrix3};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -74,7 +75,7 @@ pub(crate) struct Prepared<'a> {
     /// of the direct analysis method.
     pub(crate) element_frame: Vec<usize>,
     pub(crate) element_steel: Vec<Option<f64>>,
-    pub(crate) warnings: Vec<String>,
+    pub(crate) warnings: Vec<Message>,
 }
 
 impl<'a> Prepared<'a> {
@@ -190,13 +191,19 @@ impl<'a> Prepared<'a> {
                 }
                 if count > 1 && rigid_i + rigid_j > 0.9 * length {
                     let scale = 0.9 * length / (rigid_i + rigid_j);
-                    let at = &model.joints[joint_ids[if k == 0 { b } else { a }]].name;
-                    warnings.push(format!(
-                        "frame '{}': its end offset reaches past joint '{at}', where the frame is connected; \
-                         the rigid zone is shortened to {:.3} m for the analysis",
-                        frame.name,
-                        (rigid_i + rigid_j) * scale
-                    ));
+                    let at_id = joint_ids[if k == 0 { b } else { a }];
+                    let at = &model.joints[at_id].name;
+                    warnings.push(
+                        Message::warning(format!(
+                            "Frame '{}': its end offset reaches past joint '{at}', where another object connects to it; \
+                             the rigid zone is shortened to {:.3} m for the analysis",
+                            frame.name,
+                            (rigid_i + rigid_j) * scale
+                        ))
+                        .objects([ObjectRef::Frame(fid), ObjectRef::Joint(at_id)])
+                        .cause("the end offsets (rigid zones) are longer than the part of the frame between its end and that joint")
+                        .help("Shorten the end offsets of the frame (Assign › Frame end offsets) or check the joint on the frame."),
+                    );
                     rigid_i *= scale;
                     rigid_j *= scale;
                 }
@@ -253,11 +260,16 @@ impl<'a> Prepared<'a> {
                     shell_joints.push(joints);
                 }
                 if warped > 0.01 {
-                    warnings.push(format!(
-                        "area '{}': mesh elements are warped (up to {:.1}% of their size); results use their mean planes",
-                        area.name,
-                        100.0 * warped
-                    ));
+                    warnings.push(
+                        Message::warning(format!(
+                            "Area '{}': mesh elements are warped (up to {:.1} % of their size); results use their mean planes",
+                            area.name,
+                            100.0 * warped
+                        ))
+                        .object(ObjectRef::Area(aid))
+                        .cause("the area is not plane")
+                        .help("Usually acceptable below a few per cent; otherwise move the corners into one plane or divide the area."),
+                    );
                 }
                 let pm = &built.public.areas[&aid];
                 area_nodes.push(Some(
@@ -276,11 +288,16 @@ impl<'a> Prepared<'a> {
                     .ok_or_else(|| AnalysisError::InvalidModel(format!("area '{}' is degenerate", area.name)))?;
                 modify(&mut shell);
                 if shell.warping > 0.01 {
-                    warnings.push(format!(
-                        "area '{}' is warped ({:.1}% of its size); results use its mean plane",
-                        area.name,
-                        100.0 * shell.warping
-                    ));
+                    warnings.push(
+                        Message::warning(format!(
+                            "Area '{}' is warped ({:.1} % of its size); results use its mean plane",
+                            area.name,
+                            100.0 * shell.warping
+                        ))
+                        .object(ObjectRef::Area(aid))
+                        .cause("its four corners do not lie in one plane")
+                        .help("Move a corner into the plane of the others, or divide the area (Edit › Divide areas) or mesh it (Assign › Area mesh…)."),
+                    );
                 }
                 shells.push(shell);
                 shell_joints.push(joints);
@@ -374,7 +391,7 @@ impl<'a> Prepared<'a> {
     }
 
     /// The generated joint of node `j`, if it is one.
-    fn generated_joint(&self, j: usize) -> Option<&GeneratedJoint> {
+    pub(crate) fn generated_joint(&self, j: usize) -> Option<&GeneratedJoint> {
         j.checked_sub(self.joint_ids.len()).map(|k| &self.generated[k])
     }
 

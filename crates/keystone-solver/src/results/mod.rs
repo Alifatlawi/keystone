@@ -10,7 +10,7 @@ pub use mesh::*;
 pub use modal::*;
 pub use static_result::*;
 
-use keystone_core::{CaseId, ComboId, ResultSource};
+use keystone_core::{CaseId, ComboId, Message, ResultSource};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -63,7 +63,7 @@ fn is_zero(v: &usize) -> bool {
 pub struct AnalysisResults {
     pub cases: BTreeMap<CaseId, CaseResult>,
     pub combos: BTreeMap<ComboId, ComboResult>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Message>,
     pub stats: AnalysisStats,
     /// The analysis mesh of meshed areas (empty when no area is meshed; then not written).
     #[serde(skip_serializing_if = "AnalysisMesh::is_empty")]

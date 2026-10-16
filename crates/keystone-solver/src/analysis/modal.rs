@@ -12,7 +12,7 @@ use nalgebra::DVector;
 
 impl<'a> Prepared<'a> {
     /// Lumped mass per joint DOF (global axes).
-    pub(crate) fn joint_masses(&self, warnings: &mut Vec<String>) -> Vec<[f64; 6]> {
+    pub(crate) fn joint_masses(&self, warnings: &mut Vec<Message>) -> Vec<[f64; 6]> {
         let src = &self.model.options.mass_source;
         let nj = self.node_count();
         let mut joint_mass = vec![[0.0; 6]; nj];
@@ -90,7 +90,7 @@ impl<'a> Prepared<'a> {
 
     /// Lumped mass per equation. Diaphragm masters sit at the centre of mass, so
     /// the transformed mass matrix is diagonal.
-    pub(crate) fn mass_vector(&self, warnings: &mut Vec<String>) -> Vec<f64> {
+    pub(crate) fn mass_vector(&self, warnings: &mut Vec<Message>) -> Vec<f64> {
         let joint_mass = self.joint_masses(warnings);
         let mut m = vec![0.0; self.neq];
         for (j, masses) in joint_mass.iter().enumerate() {
@@ -103,18 +103,28 @@ impl<'a> Prepared<'a> {
         m
     }
 
-    pub(crate) fn modal(&self, state: &StiffnessState, modes: usize, warnings: &mut Vec<String>, case: &str) -> Result<ModalResult, AnalysisError> {
+    pub(crate) fn modal(&self, state: &StiffnessState, modes: usize, warnings: &mut Vec<Message>, case: &str) -> Result<ModalResult, AnalysisError> {
         let mass = self.mass_vector(warnings);
         if mass.iter().all(|&m| m == 0.0) {
-            warnings.push(format!("modal case '{case}': the model has no mass; no modes computed"));
+            warnings.push(
+                Message::warning(format!("Modal case '{case}': the model has no mass, so no modes were computed"))
+                    .cause("the mass source takes no element self mass and no load patterns, or the materials have zero mass density")
+                    .help("Set the mass source (Analyze › Analysis options…) or give the materials a mass per volume.")
+                    .open(Topic::AnalysisOptions),
+            );
         }
         let sol = subspace_iteration(&*state.matrix, &state.diag, &mass, modes)
             .map_err(|e| AnalysisError::Modal(format!("case '{case}': {e}")))?;
         if sol.eigenvalues.len() < modes {
-            warnings.push(format!(
-                "modal case '{case}': only {} modes exist (number of mass DOFs)",
-                sol.eigenvalues.len()
-            ));
+            warnings.push(
+                Message::warning(format!(
+                    "Modal case '{case}': only {} of the {modes} requested modes exist",
+                    sol.eigenvalues.len()
+                ))
+                .cause("the model has fewer degrees of freedom with mass than modes requested (a small model, or rigid diaphragms and restraints remove them)")
+                .help("Request fewer modes; the results of the modes found are complete.")
+                .open(Topic::LoadCases),
+            );
         }
 
         let influence = self.influence();

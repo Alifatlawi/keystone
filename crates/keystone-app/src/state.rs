@@ -294,8 +294,11 @@ pub struct State {
     pub display: DisplayOptions,
     pub result_view: ResultView,
     pub status: String,
-    pub messages: Vec<String>,
+    /// Messages of the last analysis or command (see `dialogs::messages`).
+    pub messages: Vec<keystone_core::Message>,
     pub show_messages: bool,
+    /// A command a window asked for, run by the app after the windows.
+    pub run_command: Option<crate::layout::commands::Cmd>,
     pub draw_from: Option<[f64; 3]>,
     pub active_section: Option<SectionId>,
     pub active_shell_section: Option<ShellSectionId>,
@@ -379,6 +382,7 @@ impl State {
             status: "Ready".into(),
             messages: Vec::new(),
             show_messages: false,
+            run_command: None,
             draw_from: None,
             active_section,
             active_shell_section,
@@ -561,7 +565,7 @@ impl State {
     /// Puts the warnings of a floor load distribution into the messages
     /// window (opened when there are any).
     pub fn report_floor_messages(&mut self, g: &keystone_loads::area_to_frame::Generation) {
-        let msgs = g.messages();
+        let msgs: Vec<keystone_core::Message> = g.messages().into_iter().map(|m| m.linked(&self.session.model)).collect();
         if !msgs.is_empty() {
             self.messages = msgs;
             self.show_messages = true;
@@ -597,19 +601,24 @@ impl State {
             Ok(results) => {
                 let s = &results.stats;
                 let areas = if s.areas > 0 { format!(", {} areas", s.areas) } else { String::new() };
-                self.messages.push(format!(
+                use keystone_core::Message;
+                self.messages.push(Message::info(format!(
                     "Analysis complete: {} joints, {} frames{areas}, {} equations, {:.1} ms",
                     s.joints, s.frames, s.equations, s.elapsed_ms
-                ));
+                )));
                 if let Some(n) = s.pdelta_iterations {
-                    self.messages.push(format!("P-Delta converged in {n} iterations"));
+                    self.messages.push(Message::info(format!("P-Delta converged in {n} iterations")));
                 }
                 if !results.mesh.is_empty() {
-                    self.messages.push(results.mesh.summary.message());
+                    self.messages.push(Message::info(results.mesh.summary.message()));
                 }
-                self.messages.extend(results.warnings.iter().map(|w| format!("Warning: {w}")));
-                self.status = self.messages[0].clone();
-                self.show_messages = !results.warnings.is_empty();
+                self.messages.extend(results.warnings.iter().cloned());
+                self.status = self.messages[0].text.clone();
+                let warned = results.warnings.iter().any(|w| w.severity != keystone_core::message::Severity::Info);
+                if warned {
+                    self.status.push_str(&format!(" ({} warning(s): see Analyze › Show messages)", results.warnings.len()));
+                }
+                self.show_messages = warned;
                 let model = &self.session.model;
                 self.result_view = model
                     .cases
@@ -620,8 +629,9 @@ impl State {
                     .unwrap_or(ResultView::None);
             }
             Err(e) => {
-                self.messages.push(format!("Analysis failed: {e}"));
-                self.status = self.messages[0].clone();
+                let m = e.message(&self.session.model);
+                self.status = format!("Analysis failed: {}", m.text);
+                self.messages.push(m);
                 self.show_messages = true;
             }
         }

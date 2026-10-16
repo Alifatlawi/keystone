@@ -119,6 +119,13 @@ fn run(cli: Cli) -> Result<(), String> {
                 println!("{} ({}):", sev.label(), group.len());
                 for i in group {
                     println!("  [{}] {}", i.kind.label(), i.message);
+                    let m = i.to_message();
+                    if let Some(c) = &m.cause {
+                        println!("      likely cause: {c}");
+                    }
+                    if let Some(h) = &m.help {
+                        println!("      what to do: {h}");
+                    }
                 }
             }
             let (errors, warnings, infos) = check::summary(&issues);
@@ -158,13 +165,15 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
                 None => session.model.display_units,
             };
-            let results = session.analyze().map_err(|e| e.to_string())?;
+            let results = session.analyze().map_err(|e| analysis_failed(&session.model, &e))?;
             let m = &session.model;
             if !results.mesh.is_empty() {
                 println!("{}", results.mesh.summary.message());
             }
             for w in &results.warnings {
-                println!("warning: {w}");
+                for line in w.lines() {
+                    println!("{line}");
+                }
             }
             let s = &results.stats;
             println!(
@@ -224,6 +233,15 @@ fn review(path: &PathBuf, json: bool, markdown: Option<PathBuf>) -> Result<(), S
         return Err(format!("the review found {fails} failing item(s)"));
     }
     Ok(())
+}
+
+/// An analysis error as text for `error: …`: what is wrong, then indented
+/// lines with the likely cause and what to do.
+fn analysis_failed(model: &Model, e: &keystone_solver::AnalysisError) -> String {
+    let m = e.message(model);
+    let mut lines = m.lines();
+    lines[0] = m.text.clone();
+    lines.join("\n")
 }
 
 /// A session on a model file (with its saved design settings).
@@ -313,9 +331,11 @@ fn design(
         Some(s) => UnitSystem::parse(&s).ok_or_else(|| format!("unrecognised units '{s}'"))?,
         None => session.model.display_units,
     };
-    let results = session.analyze().map_err(|e| e.to_string())?;
+    let results = session.analyze().map_err(|e| analysis_failed(&session.model, &e))?;
     for w in &results.warnings {
-        println!("warning: {w}");
+        for line in w.lines() {
+            println!("{line}");
+        }
     }
     let dir = out.unwrap_or_else(|| {
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
