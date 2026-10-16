@@ -100,7 +100,8 @@ impl MemberRow {
 /// Code label of the steel settings.
 pub fn steel_code_label(s: &DesignSettings) -> String {
     match s.steel.code {
-        DesignCode::Aisc360_16 => format!("AISC 360-16 {}", s.steel.defaults.method.label()),
+        // The selected AISC 360 edition ("AISC 360-16 LRFD", "AISC 360-22 ASD").
+        DesignCode::Aisc360_16 => format!("{} {}", s.steel_standard().edition, s.steel.defaults.method.label()),
         DesignCode::En1993_1_1 => "EN 1993-1-1".into(),
     }
 }

@@ -19,6 +19,12 @@
 //! ([`keystone_core::DirectAnalysis`]) the checks take K = 1 for flexural
 //! buckling (C3); otherwise the K factors of the parameters apply.
 //!
+//! The same implementation also computes AISC 360-22: the calculation
+//! context carries the edition ([`edition::Spec`]) and the clauses that
+//! changed branch on it; the 360-22 engine and its documentation are in
+//! [`crate::steel::aisc360_22`]. The public functions of this module
+//! (`compression`, `flexure`, `check_frame`, …) are AISC 360-16.
+//!
 //! Not covered: general sections (reported as not supported), torsion,
 //! H1.2 / H1.3, H2 for shapes other than single angles, web local yielding and
 //! crippling (chapter J), stiffened webs, built-up I-shapes (flange limits of
@@ -46,6 +52,7 @@
 use crate::common::dispatch::SteelCheckResults;
 use crate::common::edition::CodeEdition;
 use crate::common::registry::{Engine, Registration, SteelEngine};
+pub use edition::Spec;
 
 /// The edition this module implements.
 pub const EDITION: CodeEdition = CodeEdition::AISC_360_16;
@@ -55,11 +62,13 @@ pub const REGISTRATION: Registration = Registration {
     edition: EDITION,
     title: "ANSI/AISC 360-16 Specification for Structural Steel Buildings",
     engine: Engine::Steel(SteelEngine {
-        check_model: |m, r, c, s, t| SteelCheckResults::Aisc360_16(crate::common::member_sets::check_model_aisc_with(m, r, c, s, t)),
-        check_frame: |m, f, r, c, s, t| {
-            SteelCheckResults::Aisc360_16(vec![crate::common::member_sets::check_frame_aisc_with(m, f, r, c, s, t)])
+        check_model: |m, r, c, s, t| {
+            SteelCheckResults::Aisc360_16(crate::common::member_sets::check_model_aisc_with(m, r, c, s, t, Spec::V16))
         },
-        trace_at: crate::common::member_sets::trace_aisc_steel_at,
+        check_frame: |m, f, r, c, s, t| {
+            SteelCheckResults::Aisc360_16(vec![crate::common::member_sets::check_frame_aisc_with(m, f, r, c, s, t, Spec::V16)])
+        },
+        trace_at: |m, f, r, src, side, k, s| crate::common::member_sets::trace_aisc_steel_at(m, f, r, src, side, k, s, Spec::V16),
     }),
 };
 
@@ -67,6 +76,8 @@ pub mod angles;
 pub mod check;
 pub mod classify;
 pub mod compression;
+pub mod edition;
+pub mod shear_lag;
 pub mod flexure;
 pub mod interaction;
 pub mod params;
