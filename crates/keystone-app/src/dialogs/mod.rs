@@ -25,6 +25,7 @@ mod new_model;
 mod notional_loads;
 mod plots;
 pub(crate) mod section_lists;
+mod seismic_loads;
 mod shell_sections;
 mod spectra;
 mod time_functions;
@@ -42,6 +43,7 @@ pub(crate) use messages::*;
 pub use new_model::*;
 pub use notional_loads::*;
 pub(crate) use plots::*;
+pub use seismic_loads::*;
 pub use shell_sections::*;
 pub use spectra::*;
 pub use time_functions::*;
@@ -60,6 +62,7 @@ pub struct Dialogs {
     pub combos: CombosDialog,
     pub combo_wizard: crate::dialogs::combo_wizard::ComboWizard,
     pub notional: NotionalDialog,
+    pub seismic: SeismicDialog,
     pub options: OptionsDialog,
     pub spectra: SpectraDialog,
     pub time_functions: TimeFunctionsDialog,
@@ -81,6 +84,7 @@ impl Dialogs {
         self.combos.show(ctx, state);
         self.combo_wizard.show(ctx, state);
         self.notional.show(ctx, state);
+        self.seismic.show(ctx, state);
         self.options.show(ctx, state);
         self.spectra.show(ctx, state);
         self.time_functions.show(ctx, state);

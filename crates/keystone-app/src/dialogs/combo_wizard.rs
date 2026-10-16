@@ -31,6 +31,10 @@ pub struct ComboWizard {
     asce: Asce7Options,
     envelope: bool,
     generated: Generated,
+    /// SDS, ρ and Ω0 of the model's ASCE 7 seismic loads, taken over when the
+    /// wizard opens (Define › Seismic loads…).
+    seismic: Option<(f64, f64, f64)>,
+    seismic_read: bool,
 }
 
 impl Default for ComboWizard {
@@ -43,6 +47,8 @@ impl Default for ComboWizard {
             asce: Asce7Options::default(),
             envelope: true,
             generated: Generated::default(),
+            seismic: None,
+            seismic_read: false,
         }
     }
 }
@@ -123,6 +129,7 @@ fn fmt_num(v: f64) -> String {
 impl ComboWizard {
     pub fn open(&mut self) {
         self.open = true;
+        self.seismic_read = false;
     }
 
     /// Keeps one row per combinable case, preserving earlier assignments by case name.
@@ -166,6 +173,15 @@ impl ComboWizard {
             return;
         }
         self.sync_rows(&state.model);
+        if !self.seismic_read {
+            // E = ρ·QE ± 0.2·SDS·D: take SDS and ρ from the generated seismic loads.
+            self.seismic = keystone_loads::seismic::combination_hint(&state.model);
+            if let Some((sds, rho, _)) = self.seismic {
+                self.asce.sds = sds;
+                self.asce.rho = rho;
+            }
+            self.seismic_read = true;
+        }
         let mut open = true;
         crate::util::dialog(ctx, "Combination wizard").open(&mut open).default_size([1060.0, 560.0]).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
@@ -317,6 +333,12 @@ impl ComboWizard {
             ui.add(egui::DragValue::new(&mut o.max_combos).range(10..=5000));
             ui.end_row();
         });
+        if let Some((_, _, omega0)) = self.seismic {
+            let mut on = o.overstrength.is_some();
+            ui.checkbox(&mut on, format!("Seismic combinations with overstrength, Ω0 = {omega0} (12.4.3)"))
+                .on_hover_text("Adds the LRFD Ω0 and ASD Ω0 groups with Ω0·QE in place of ρ·QE, for the elements the code requires them for.");
+            o.overstrength = on.then_some(omega0);
+        }
         ui.checkbox(&mut o.notional_in_all, "Notional loads in every combination")
             .on_hover_text("AISC 360-16 C2.2b(4): needed when Δ2nd/Δ1st > 1.7, and with the τb = 1 option of C2.3(c). Otherwise they enter the gravity-only combinations.");
         ui.label("Wind and seismic actions are generated with both signs; \u{201c}Lr or S or R\u{201d} are alternatives. Notional cases take the factor of their gravity case, in ±X and ±Y.");
@@ -324,7 +346,7 @@ impl ComboWizard {
 
     fn preview_ui(&mut self, ui: &mut Ui, model: &Model) {
         let g = &self.generated;
-        let groups: Vec<String> = ["ULS", "SLS", "LRFD", "ASD"]
+        let groups: Vec<String> = ["ULS", "SLS", "LRFD", "ASD", "LRFD Ω0", "ASD Ω0"]
             .iter()
             .filter(|n| g.count_in(n) > 0)
             .map(|n| format!("{} {n}", g.count_in(n)))

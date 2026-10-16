@@ -96,19 +96,23 @@ pub fn compute(model: &Model, def: &SeismicLoads, results: Option<&AnalysisResul
     for n in &storeys.notes {
         st.note(n.clone());
     }
+    let (l, m_u) = (TraceUnit::Length, TraceUnit::Mass);
+    st.input("", "Base elevation", "zbase", storeys.base, l);
+    if storeys.mass_below > 0.0 {
+        st.input("", "Mass at or below the base (carries no seismic load)", "mbase", storeys.mass_below, m_u);
+    }
     for s in &storeys.storeys {
+        let n = &s.name;
+        st.input("", &format!("Storey {n} elevation"), &format!("z{n}"), s.elevation, l);
+        st.input("", &format!("Storey {n} height above the base"), &format!("h{n}"), s.height, l);
         let m = s.mass[0].max(s.mass[1]);
-        st.value(
-            "",
-            &format!("Storey {} at {:.3} m, CM ({:.3}, {:.3}) m, plan {:.2} × {:.2} m", s.name, s.elevation, s.centre_of_mass[0][0], s.centre_of_mass[0][1], s.extent[0], s.extent[1]),
-            &format!("w{}", s.name),
-            "{m}·g",
-            &[("m", m, TraceUnit::Mass)],
-            m * GRAVITY,
-            TraceUnit::Force,
-        );
+        st.value("", &format!("Storey {n} seismic weight"), &format!("w{n}"), "{m}·g", &[("m", m, m_u)], m * GRAVITY, TraceUnit::Force);
+        st.input("", &format!("Storey {n} centre of mass, x"), &format!("xCM{n}"), s.centre_of_mass[0][0], l);
+        st.input("", &format!("Storey {n} centre of mass, y"), &format!("yCM{n}"), s.centre_of_mass[0][1], l);
+        st.input("", &format!("Storey {n} plan dimension in x"), &format!("Lx{n}"), s.extent[0], l);
+        st.input("", &format!("Storey {n} plan dimension in y"), &format!("Ly{n}"), s.extent[1], l);
         if s.diaphragm.is_some() {
-            st.note(format!("Storey {} is one rigid diaphragm: torsion is applied as a moment.", s.name));
+            st.note(format!("Storey {n} is one rigid diaphragm: torsion is applied as a moment at the joint nearest the centre of mass."));
         }
     }
     Ok(SeismicOutcome { code: def.code.label(), storeys, storey_trace: st, parameters, directions })

@@ -98,6 +98,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(Combinations),
             C(ComboWizard),
             C(NotionalLoads),
+            C(SeismicLoads),
             Sep,
             C(Spectra),
             C(TimeFunctions),

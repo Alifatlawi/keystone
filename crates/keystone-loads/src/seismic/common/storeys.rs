@@ -83,6 +83,8 @@ pub struct Storeys {
     pub base: f64,
     /// Storeys from the bottom up.
     pub storeys: Vec<Storey>,
+    /// Seismic mass at or below the base, which carries no load (kg).
+    pub mass_below: f64,
     /// How the levels were found, joints that were lumped, ignored masses.
     pub notes: Vec<String>,
 }
@@ -132,12 +134,12 @@ pub fn storeys(model: &Model, levels: &LevelSource, base: Option<f64>, masses: &
     let mut notes = Vec::new();
     let base = match base {
         Some(b) => {
-            notes.push(format!("Base elevation {b} m (given)."));
+            notes.push("Base elevation given.".to_string());
             b
         }
         None => {
             let b = lowest_support(model).ok_or("No joint is supported: the base level cannot be found.")?;
-            notes.push(format!("Base elevation {b} m (lowest supported joint)."));
+            notes.push("Base elevation: the lowest supported joint.".to_string());
             b
         }
     };
@@ -157,9 +159,6 @@ pub fn storeys(model: &Model, levels: &LevelSource, base: Option<f64>, masses: &
         if mass[0] > 0.0 || mass[1] > 0.0 {
             mass_joints.push(StoreyJoint { joint: id, position: j.position, mass });
         }
-    }
-    if ignored_below > 0.0 {
-        notes.push(format!("Mass at or below the base ({:.3} t) carries no seismic load.", ignored_below / 1e3));
     }
     if mass_joints.is_empty() {
         return Err("No mass above the base: check the mass source (Analysis options).".into());
@@ -212,7 +211,7 @@ pub fn storeys(model: &Model, levels: &LevelSource, base: Option<f64>, masses: &
     let mut out = Vec::new();
     for (k, (elevation, joints)) in elevations.into_iter().zip(groups).enumerate() {
         if joints.is_empty() {
-            notes.push(format!("Level at {elevation:.3} m carries no mass and is left out."));
+            notes.push("A level without mass is left out.".to_string());
             continue;
         }
         let mass: [f64; 2] = std::array::from_fn(|d| joints.iter().map(|j| j.mass[d]).sum());
@@ -249,7 +248,7 @@ pub fn storeys(model: &Model, levels: &LevelSource, base: Option<f64>, masses: &
     for (k, s) in out.iter_mut().enumerate() {
         s.name = format!("L{}", k + 1);
     }
-    Ok(Storeys { base, storeys: out, notes })
+    Ok(Storeys { base, storeys: out, mass_below: ignored_below, notes })
 }
 
 #[cfg(test)]
