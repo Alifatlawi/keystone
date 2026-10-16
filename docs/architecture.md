@@ -36,6 +36,7 @@ Keystone/
     keystone-cli/            command line
     keystone-ffi/            Swift bindings (UniFFI) for the iPad app
     keystone-python/         (Phase 9) Python API (pyo3)
+    keystone-bench/          benchmark suite (generated models, timings in bench/history.jsonl)
   apps/
     ipad/                    Xcode project, SwiftUI app
   data/                      section tables, material tables, code tables (with SOURCES.md)
