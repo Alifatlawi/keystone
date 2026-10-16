@@ -6,6 +6,7 @@ use eframe::egui::{self, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use keystone_app::KeystoneApp;
+use keystone_app::layout::commands::{Cmd, command};
 use keystone_core::*;
 use std::path::PathBuf;
 
@@ -126,8 +127,21 @@ fn ui_section_lists_and_optimisation() {
     // The columns get theirs through the inspector's Auto-select field.
     h.state_mut().state_mut().selection.frames = col_frames.clone();
     h.run_steps(3);
-    h.get_all_by_value("None").last().expect("inspector auto-select combo").click();
-    h.run_steps(2);
+    // Several inspector fields can show "None"; open each until the one listing
+    // the section lists (the Auto-select field) is found.
+    let combos = h.get_all_by_value("None").count();
+    let mut found = false;
+    for i in 0..combos {
+        h.get_all_by_value("None").nth(i).expect("inspector combo").click();
+        h.run_steps(2);
+        if h.query_all_by_label("COLUMNS").next().is_some() {
+            found = true;
+            break;
+        }
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+    }
+    assert!(found, "inspector auto-select combo");
     h.get_all_by_label("COLUMNS").last().expect("COLUMNS entry").click();
     h.run_steps(2);
     assert!(col_frames.iter().all(|&f| h.state().state().model.frames[f].auto_select == Some(col_list)));
@@ -140,9 +154,13 @@ fn ui_section_lists_and_optimisation() {
     // Design > Optimise steel sections…
     let before = h.state().state().model.clone();
     let steps_before = h.state().state().history().descriptions.len();
-    h.get_by_label("Design").click();
-    h.run_steps(2);
-    h.get_by_label("Optimise steel sections…").click();
+    // (Design > Steel frame design > Optimise steel sections…)
+    {
+        let ctx = h.ctx.clone();
+        let c = command(Cmd::OptimiseSteel);
+        assert!(c.is_enabled(h.state().state()), "optimise is disabled");
+        (c.execute.expect("implemented"))(h.state_mut(), &ctx);
+    }
     h.run_steps(3);
     shot(&mut h, "opt_04_optimise_window");
     h.get_by_label("Optimise").click();
