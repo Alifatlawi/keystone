@@ -1,0 +1,472 @@
+//! Analysis-time meshing of area objects.
+//!
+//! Areas stay single objects in the model. At analysis time every area whose
+//! mesh setting ([`keystone_core::AreaMesh`]) is not "none" is divided into
+//! shell elements; results are reported per area object again. The steps:
+//!
+//! 1. **Features** (per meshed area, in its mean plane): joints used by other
+//!    objects (frame ends, other areas' corners, supports, loads) lying on
+//!    its edges or inside it; lines lying in it (frames, edges of other
+//!    areas and, for the "Auto" method, the grid lines crossing it).
+//! 2. **Regions:** lines that cross the area from edge to edge cut it into
+//!    regions (cells); lines that end inside it and joints inside it are
+//!    kept as constraints of the region containing them.
+//! 3. **Edges:** every region edge is split at every point of interest lying
+//!    on it (from any area), giving *sub-edges* between two points. A
+//!    sub-edge is divided into one number of segments shared by every region
+//!    using it, the largest any of them asks for (so neighbouring meshes are
+//!    conforming: the same nodes on shared edges).
+//! 4. **Balancing:** a convex four-sided region without constraints is
+//!    meshed by mapping when its opposite sides have equal numbers of
+//!    segments; the smaller side is raised until they do (a region that
+//!    cannot be balanced is meshed as a general region). General regions ask
+//!    for an even number of segments on each sub-edge (their quadrilateral
+//!    mesher needs it).
+//! 5. **Meshing:** [`mapped`] for balanced four-sided regions, otherwise
+//!    [`unstructured`] (constrained Delaunay triangulation, pairing into
+//!    quadrilaterals, splitting into an all-quadrilateral mesh).
+//! 6. **Joints:** points of interest that are model joints stay those
+//!    joints; all other nodes become generated joints. A generated joint
+//!    gets the diaphragm shared by all corners of its area and, with
+//!    "restrain edges", the restraints shared by the two corners of its edge.
+//! 7. **Edge constraints:** a generated joint lying on an edge of an area
+//!    that is not meshed (one element) is tied to that edge: its six
+//!    displacements are interpolated linearly between the edge's two
+//!    joints (a multi-point constraint in the DOF map), so the meshed
+//!    neighbour does not hang free along it.
+//!
+//! Frames along meshed edges are split at the new joints by the frame
+//! meshing ([`super::frame_mesh`]), so beams and slabs are connected.
+//! Openings are not modelled yet.
+
+pub(crate) mod cdt;
+mod divide;
+pub(crate) mod geometry;
+mod mapped;
+mod regions;
+mod unstructured;
+
+use divide::*;
+use regions::*;
+
+use crate::error::AnalysisError;
+use crate::results::{AnalysisMesh, MeshNodeId, MeshSummary, MeshedArea, element_quality};
+use geometry::*;
+use keystone_core::*;
+use rayon::prelude::*;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// A node of a region mesh: one of the fixed nodes handed to the mesher, or
+/// a node the mesher made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Node {
+    Fixed(u32),
+    New(u32),
+}
+
+/// A generated joint (not in the model).
+#[derive(Debug, Clone)]
+pub(crate) struct GeneratedJoint {
+    pub position: P3,
+    /// The area that made it.
+    pub area: AreaId,
+    pub restraint: [bool; 6],
+    pub diaphragm: Option<DiaphragmId>,
+}
+
+/// The displacements of `node` are (1 − t)·u(a) + t·u(b) (node indices).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EdgeConstraint {
+    pub node: usize,
+    pub a: usize,
+    pub b: usize,
+    pub t: f64,
+}
+
+/// A meshed area: elements as node indices of the analysis (model joints
+/// 0..n, then generated joints).
+#[derive(Debug, Clone)]
+pub(crate) struct AreaElements {
+    pub elements: Vec<[usize; 4]>,
+}
+
+/// The mesh as the analysis uses it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BuiltMesh {
+    pub generated: Vec<GeneratedJoint>,
+    pub areas: HashMap<AreaId, AreaElements>,
+    pub constraints: Vec<EdgeConstraint>,
+    pub warnings: Vec<String>,
+    /// The mesh for display and results.
+    pub public: AnalysisMesh,
+}
+
+// ---------------------------------------------------------------------------
+// Per-area data.
+
+struct AreaWork {
+    id: AreaId,
+    mesh: AreaMesh,
+    plane: Plane,
+    /// Corner pool ids and 2D positions (counter-clockwise).
+    corners: Vec<usize>,
+    poly: Vec<P2>,
+    /// 3D corner positions (for points on edges and warped areas).
+    corners3: Vec<P3>,
+    warped: bool,
+    /// Lines in the area as pool-id polylines.
+    lines: Vec<Vec<usize>>,
+    /// Required interior points (pool ids).
+    interior: Vec<usize>,
+}
+
+/// One region (cell) of a meshed area.
+#[derive(Debug, Clone)]
+struct Region {
+    area: usize,
+    /// Boundary pool ids, counter-clockwise.
+    boundary: Vec<usize>,
+    constraints: Vec<Vec<usize>>,
+    interior: Vec<usize>,
+    /// Indices into `boundary` of the four corners when mapped meshing applies.
+    mapped: Option<[usize; 4]>,
+}
+
+fn key(a: usize, b: usize) -> (usize, usize) {
+    (a.min(b), a.max(b))
+}
+
+/// The joints that analysis-time meshing must keep as nodes when they lie on
+/// or in a meshed area (like the frame meshing's rule).
+fn used_joints(model: &Model, index: &HashMap<JointId, usize>) -> Vec<bool> {
+    let mut used = vec![false; index.len()];
+    let mut mark = |j: JointId| {
+        if let Some(&k) = index.get(&j) {
+            used[k] = true;
+        }
+    };
+    for f in model.frames.values() {
+        mark(f.joint_i);
+        mark(f.joint_j);
+    }
+    for a in model.areas.values() {
+        a.joints.iter().for_each(|&j| mark(j));
+    }
+    for (id, j) in model.joints.iter() {
+        let any = |v: &[f64; 6]| v.iter().any(|&x| x != 0.0);
+        if j.restraint.iter().any(|&r| r) || any(&j.spring) || any(&j.mass) || j.diaphragm.is_some() {
+            mark(id);
+        }
+    }
+    model.joint_loads.iter().for_each(|l| mark(l.joint));
+    model.joint_displacements.iter().for_each(|l| mark(l.joint));
+    used
+}
+
+/// True when any area of the model is meshed at analysis time.
+pub(crate) fn any_meshed(model: &Model) -> bool {
+    model.areas.iter().any(|(id, _)| !model.area_mesh(id).method.is_none())
+}
+
+/// Builds the analysis mesh. `joint_ids[k]` is node k and `positions[k]` its
+/// position (model joints only).
+pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> Result<BuiltMesh, AnalysisError> {
+    let mut out = BuiltMesh::default();
+    let meshed: Vec<(AreaId, AreaMesh)> = model.areas.ids().map(|id| (id, model.area_mesh(id))).filter(|(_, m)| !m.method.is_none()).collect();
+    if meshed.is_empty() {
+        return Ok(out);
+    }
+    let tol = model.merge_tolerance();
+    let index: HashMap<JointId, usize> = joint_ids.iter().enumerate().map(|(k, &j)| (j, k)).collect();
+    let used = used_joints(model, &index);
+    let err = |name: &str, msg: String| AnalysisError::InvalidModel(format!("area '{name}': {msg}"));
+
+    // Spatial index of the used joints.
+    let (lo, hi) = model.bounds();
+    let extent = dist3(lo, hi).max(1e-9);
+    let n_used = used.iter().filter(|&&u| u).count().max(1);
+    let mut joints_grid = PointGrid::new((extent / (n_used as f64).cbrt()).max(100.0 * tol));
+    for (k, p) in positions.iter().enumerate() {
+        if used[k] {
+            joints_grid.insert(k, *p);
+        }
+    }
+    let mut pool = Pool { pos: Vec::new(), joint: Vec::new(), grid: PointGrid::new((extent / 64.0).max(10.0 * tol)), tol };
+
+    // 1. Features of every meshed area.
+    let mut works: Vec<AreaWork> = Vec::with_capacity(meshed.len());
+    for &(id, mesh) in &meshed {
+        let area = &model.areas[id];
+        let corners3: Vec<P3> = area.joints.iter().map(|j| positions[index[j]]).collect();
+        let plane = Plane::of_polygon(&corners3).ok_or_else(|| err(&area.name, "it is degenerate".into()))?;
+        let mut poly: Vec<P2> = corners3.iter().map(|&p| plane.to2(p)).collect();
+        if signed_area(&poly) < 0.0 {
+            // Newell's normal makes the polygon counter-clockwise; guard anyway.
+            poly.reverse();
+        }
+        if !is_simple(&poly, tol) {
+            return Err(err(&area.name, "its edges cross or touch (not a simple polygon)".into()));
+        }
+        let size = signed_area(&poly).abs().sqrt();
+        let off = corners3.iter().map(|&p| plane.height(p).abs()).fold(0.0, f64::max);
+        let warped = off > tol.max(1e-4 * size);
+        if warped && area.joints.len() > 4 {
+            return Err(err(&area.name, format!("a polygon area must be plane (a corner is {off:.3} m out of plane)")));
+        }
+        let corners: Vec<usize> = area.joints.iter().map(|j| {
+            let k = index[j];
+            pool.add(positions[k], Some(k), Some(positions[k]))
+        }).collect();
+        let mut work = AreaWork { id, mesh, plane, corners, poly, corners3, warped, lines: Vec::new(), interior: Vec::new() };
+        if !warped {
+            collect_features(model, &mut work, &index, positions, &joints_grid, &mut pool, tol);
+        } else {
+            out.warnings.push(format!(
+                "area '{}' is warped ({:.1}% of its size): meshed by mapping its corners; lines and joints inside it are not followed",
+                area.name,
+                100.0 * off / size
+            ));
+        }
+        works.push(work);
+    }
+    // Joints used by others lying on meshed area edges (incl. other areas' corners).
+    for w in &works {
+        let n = w.corners3.len();
+        for k in 0..n {
+            let (a, b) = (w.corners3[k], w.corners3[(k + 1) % n]);
+            let lo = [a[0].min(b[0]) - tol, a[1].min(b[1]) - tol, a[2].min(b[2]) - tol];
+            let hi = [a[0].max(b[0]) + tol, a[1].max(b[1]) + tol, a[2].max(b[2]) + tol];
+            let mut hits = Vec::new();
+            joints_grid.in_box(lo, hi, |j| {
+                if on_segment(positions[j], a, b, tol).is_some() {
+                    hits.push(j);
+                }
+            });
+            hits.sort_unstable();
+            for j in hits {
+                pool.add(positions[j], Some(j), Some(positions[j]));
+            }
+        }
+    }
+    let mut pool_grid = PointGrid::new((extent / (pool.pos.len() as f64).cbrt().max(1.0)).max(100.0 * tol));
+    for (k, p) in pool.pos.iter().enumerate() {
+        pool_grid.insert(k, *p);
+    }
+
+    // 2. Regions.
+    let mut regions: Vec<Region> = Vec::new();
+    for (wi, w) in works.iter().enumerate() {
+        let boundary = boundary_loop(w, &pool, &pool_grid, tol);
+        let mut cells = cut_regions(wi, w, boundary, &pool, tol);
+        regions.append(&mut cells);
+    }
+
+    // 3. Sub-edges and the number of segments each asks for.
+    let mut count: BTreeMap<(usize, usize), u32> = BTreeMap::new();
+    let mut initial: BTreeMap<(usize, usize), u32> = BTreeMap::new();
+    for r in &regions {
+        let w = &works[r.area];
+        for (a, b) in region_edges(r) {
+            let wish = wish(w, pool.pos[a], pool.pos[b]);
+            let c = count.entry(key(a, b)).or_insert(0);
+            *c = (*c).max(wish);
+        }
+    }
+    for (k, v) in &count {
+        initial.insert(*k, *v);
+    }
+    let mut general: Vec<bool> = regions.iter().map(|r| r.mapped.is_none()).collect();
+
+    // 4. Balancing.
+    balance(&mut regions, &mut general, &mut count, &initial, &pool);
+
+    // 5. Mesh every region (in parallel); edge nodes are shared by key.
+    let meshes: Vec<Result<RegionOut, String>> = regions
+        .par_iter()
+        .enumerate()
+        .map(|(k, r)| mesh_region(r, general[k], &works[r.area], &pool, &count))
+        .collect();
+
+    // 6. Joints and elements.
+    let nm = joint_ids.len();
+    let mut node_of_pool: HashMap<usize, usize> = HashMap::new();
+    let mut node_of_edge: HashMap<((usize, usize), u32), usize> = HashMap::new();
+    let mut generated: Vec<GeneratedJoint> = Vec::new();
+    let mut elements_of: Vec<Vec<[usize; 4]>> = vec![Vec::new(); works.len()];
+    let mut methods: Vec<Vec<&'static str>> = vec![Vec::new(); works.len()];
+    let mut triangle_regions: HashSet<usize> = HashSet::new();
+    for (k, (r, m)) in regions.iter().zip(meshes).enumerate() {
+        let w = &works[r.area];
+        let m = m.map_err(|e| err(&model.areas[w.id].name, format!("the mesh could not be made ({e})")))?;
+        methods[r.area].push(if general[k] { "free" } else { "mapped" });
+        let mut new_nodes = Vec::with_capacity(m.new_nodes.len());
+        for p in &m.new_nodes {
+            generated.push(GeneratedJoint { position: *p, area: w.id, restraint: [false; 6], diaphragm: None });
+            new_nodes.push(nm + generated.len() - 1);
+        }
+        let mut resolve = |f: &FixedRef, generated: &mut Vec<GeneratedJoint>| -> usize {
+            match *f {
+                FixedRef::Pool(p) => *node_of_pool.entry(p).or_insert_with(|| match pool.joint[p] {
+                    Some(j) => j,
+                    None => {
+                        generated.push(GeneratedJoint { position: pool.pos[p], area: w.id, restraint: [false; 6], diaphragm: None });
+                        nm + generated.len() - 1
+                    }
+                }),
+                FixedRef::Edge(key, i) => *node_of_edge.entry((key, i)).or_insert_with(|| {
+                    let n = count[&key];
+                    generated.push(GeneratedJoint {
+                        position: lerp3(pool.pos[key.0], pool.pos[key.1], i as f64 / n as f64),
+                        area: w.id,
+                        restraint: [false; 6],
+                        diaphragm: None,
+                    });
+                    nm + generated.len() - 1
+                }),
+            }
+        };
+        let fixed_nodes: Vec<usize> = m.fixed.iter().map(|f| resolve(f, &mut generated)).collect();
+        for e in &m.elements {
+            let el = e.map(|n| match n {
+                Node::Fixed(i) => fixed_nodes[i as usize],
+                Node::New(i) => new_nodes[i as usize],
+            });
+            if el[3] == el[2] {
+                triangle_regions.insert(r.area);
+            }
+            elements_of[r.area].push(el);
+        }
+    }
+
+    // Attributes of generated joints: diaphragm of the area, edge restraints.
+    let corner_restraint = |w: &AreaWork, k: usize| -> [bool; 6] {
+        pool.joint[w.corners[k]].map_or([false; 6], |j| model.joints[joint_ids[j]].restraint)
+    };
+    for (wi, w) in works.iter().enumerate() {
+        let corner_joints: Vec<&Joint> = w.corners.iter().filter_map(|&p| pool.joint[p]).map(|j| &model.joints[joint_ids[j]]).collect();
+        let diaphragm = corner_joints.first().and_then(|j| j.diaphragm).filter(|d| corner_joints.iter().all(|j| j.diaphragm == Some(*d)));
+        let nodes: HashSet<usize> = elements_of[wi].iter().flatten().copied().filter(|&n| n >= nm).collect();
+        for &n in &nodes {
+            let g = &mut generated[n - nm];
+            if g.diaphragm.is_none() {
+                g.diaphragm = diaphragm;
+            }
+            if w.mesh.restrain_edges {
+                let nc = w.corners3.len();
+                for k in 0..nc {
+                    if on_segment(g.position, w.corners3[k], w.corners3[(k + 1) % nc], tol).is_some() {
+                        let (ra, rb) = (corner_restraint(w, k), corner_restraint(w, (k + 1) % nc));
+                        for d in 0..6 {
+                            g.restraint[d] |= ra[d] && rb[d];
+                        }
+                    }
+                }
+            }
+        }
+        if triangle_regions.contains(&wi) {
+            out.warnings.push(format!(
+                "area '{}': an edge has an odd number of segments where the free mesher needs an even one; the mesh has some triangles",
+                model.areas[w.id].name
+            ));
+        }
+    }
+
+    // 7. Edge constraints: generated joints on edges of unmeshed areas.
+    let mut gen_grid = PointGrid::new((extent / (generated.len() as f64).cbrt().max(1.0)).max(100.0 * tol));
+    for (k, g) in generated.iter().enumerate() {
+        gen_grid.insert(k, g.position);
+    }
+    let mut constrained: HashSet<usize> = HashSet::new();
+    for (aid, area) in model.areas.iter() {
+        if !model.area_mesh(aid).method.is_none() || area.joints.iter().any(|j| !index.contains_key(j)) {
+            continue;
+        }
+        let n = area.joints.len();
+        for k in 0..n {
+            let (ja, jb) = (index[&area.joints[k]], index[&area.joints[(k + 1) % n]]);
+            let (a, b) = (positions[ja], positions[jb]);
+            let lo = [a[0].min(b[0]) - tol, a[1].min(b[1]) - tol, a[2].min(b[2]) - tol];
+            let hi = [a[0].max(b[0]) + tol, a[1].max(b[1]) + tol, a[2].max(b[2]) + tol];
+            let mut hits = Vec::new();
+            gen_grid.in_box(lo, hi, |g| {
+                if let Some(t) = on_segment(generated[g].position, a, b, tol) {
+                    hits.push((g, t));
+                }
+            });
+            hits.sort_unstable_by_key(|h| h.0);
+            for (g, t) in hits {
+                if constrained.insert(g) {
+                    out.constraints.push(EdgeConstraint { node: nm + g, a: ja, b: jb, t });
+                }
+            }
+        }
+    }
+
+    // Public mesh and quality.
+    let mut summary = MeshSummary { areas: works.len(), generated_joints: generated.len(), edge_constraints: out.constraints.len(), ..Default::default() };
+    let node_id = |n: usize| if n < nm { MeshNodeId::Joint(joint_ids[n]) } else { MeshNodeId::Generated((n - nm) as u32) };
+    let node_pos = |n: usize| if n < nm { positions[n] } else { generated[n - nm].position };
+    for (wi, w) in works.iter().enumerate() {
+        let els = &elements_of[wi];
+        let mut local: HashMap<usize, u32> = HashMap::new();
+        let mut order: Vec<usize> = Vec::new();
+        for &n in els.iter().flatten() {
+            local.entry(n).or_insert_with(|| {
+                order.push(n);
+                (order.len() - 1) as u32
+            });
+        }
+        let elements: Vec<[u32; 4]> = els.iter().map(|e| e.map(|n| local[&n])).collect();
+        let positions_l: Vec<P3> = order.iter().map(|&n| node_pos(n)).collect();
+        let quality: Vec<_> = els
+            .iter()
+            .map(|e| {
+                let k = if e[3] == e[2] { 3 } else { 4 };
+                element_quality(&e[..k].iter().map(|&n| node_pos(n)).collect::<Vec<_>>())
+            })
+            .collect();
+        for q in &quality {
+            summary.bands[q.band() as usize] += 1;
+        }
+        summary.elements += els.len();
+        summary.triangles += els.iter().filter(|e| e[3] == e[2]).count();
+        let poor = quality.iter().filter(|q| q.band() >= crate::results::QualityBand::Poor).count();
+        if poor > 0 {
+            let worst = quality.iter().map(|q| q.aspect).fold(0.0, f64::max);
+            out.warnings.push(format!(
+                "area '{}': {poor} of {} mesh elements are of poor quality (largest aspect ratio {worst:.1}); see Display > Mesh",
+                model.areas[w.id].name,
+                els.len()
+            ));
+        }
+        let mut ms = methods[wi].clone();
+        ms.sort();
+        ms.dedup();
+        out.public.areas.insert(
+            w.id,
+            MeshedArea { nodes: order.iter().map(|&n| node_id(n)).collect(), positions: positions_l, elements, quality, method: ms.join(" + ") },
+        );
+        out.areas.insert(w.id, AreaElements { elements: els.clone() });
+    }
+    out.public.generated = generated.iter().map(|g| g.position).collect();
+    out.public.summary = summary;
+    out.generated = generated;
+    Ok(out)
+}
+
+/// Weights that share a value at point `p` of area `id` between its corner
+/// joints (mean value coordinates in the area's plane).
+pub(crate) fn corner_weights(model: &Model, id: AreaId, p: P3) -> Vec<(JointId, f64)> {
+    let area = &model.areas[id];
+    let pts: Vec<P3> = area.joints.iter().map(|&j| model.joints[j].position).collect();
+    let Some(plane) = Plane::of_polygon(&pts) else {
+        let w = 1.0 / area.joints.len() as f64;
+        return area.joints.iter().map(|&j| (j, w)).collect();
+    };
+    let poly: Vec<P2> = pts.iter().map(|&q| plane.to2(q)).collect();
+    let w = mean_value_weights(plane.to2(p), &poly);
+    area.joints.iter().copied().zip(w).collect()
+}
+
+#[cfg(test)]
+mod tests;

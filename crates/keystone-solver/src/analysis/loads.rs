@@ -16,7 +16,7 @@ pub(crate) struct CaseLoads {
 
 impl<'a> Prepared<'a> {
     pub(crate) fn empty_loads(&self) -> CaseLoads {
-        let nj = self.joint_ids.len();
+        let nj = self.node_count();
         CaseLoads {
             elements: vec![ElemLoads::default(); self.elements.len()],
             shells: vec![ShellLoads::default(); self.shells.len()],
@@ -140,24 +140,26 @@ impl<'a> Prepared<'a> {
                 }
             }
             for l in self.model.area_loads.iter().filter(|l| l.pattern == pf.pattern) {
-                let s = self.area_index[&l.area];
-                match l.kind {
-                    AreaLoadKind::Uniform { direction, value } => {
-                        let rot = &self.shells[s].rot;
-                        let g = match direction {
-                            LoadDirection::Local1 => rot.row(0).transpose(),
-                            LoadDirection::Local2 => rot.row(1).transpose(),
-                            LoadDirection::Local3 => rot.row(2).transpose(),
-                            LoadDirection::GlobalX => Vector3::x(),
-                            LoadDirection::GlobalY => Vector3::y(),
-                            LoadDirection::GlobalZ => Vector3::z(),
-                            LoadDirection::Gravity => -Vector3::z(),
-                        };
-                        for k in 0..3 {
-                            out.shells[s].pressure[k] += g[k] * value * f;
+                // The load of an area object applies to each of its elements.
+                for s in self.area_shells[self.area_index[&l.area]].clone() {
+                    match l.kind {
+                        AreaLoadKind::Uniform { direction, value } => {
+                            let rot = &self.shells[s].rot;
+                            let g = match direction {
+                                LoadDirection::Local1 => rot.row(0).transpose(),
+                                LoadDirection::Local2 => rot.row(1).transpose(),
+                                LoadDirection::Local3 => rot.row(2).transpose(),
+                                LoadDirection::GlobalX => Vector3::x(),
+                                LoadDirection::GlobalY => Vector3::y(),
+                                LoadDirection::GlobalZ => Vector3::z(),
+                                LoadDirection::Gravity => -Vector3::z(),
+                            };
+                            for k in 0..3 {
+                                out.shells[s].pressure[k] += g[k] * value * f;
+                            }
                         }
+                        AreaLoadKind::Temperature { delta } => out.shells[s].delta_t += delta * f,
                     }
-                    AreaLoadKind::Temperature { delta } => out.shells[s].delta_t += delta * f,
                 }
             }
         }

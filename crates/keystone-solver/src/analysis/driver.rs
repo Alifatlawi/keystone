@@ -18,13 +18,15 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
         joints: prepared.joint_ids.len(),
         frames: prepared.frame_ids.len(),
         frame_elements: prepared.elements.len(),
-        areas: prepared.shells.len(),
+        areas: prepared.area_ids.len(),
         equations: prepared.neq,
         profile: prepared.skyline_profile(),
         solver: prepared.solver.name(),
         factor_entries: 0,
         pdelta_iterations: None,
         elapsed_ms: 0.0,
+        area_elements: if prepared.mesh.is_empty() { 0 } else { prepared.shells.len() },
+        mesh_joints: prepared.generated.len(),
     };
 
     let zero_axial = vec![0.0; prepared.elements.len()];
@@ -120,7 +122,7 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
     let combos = evaluate_combinations(model, &cases)?;
     stats.elapsed_ms = start.elapsed().as_secs_f64() * 1e3;
     warnings.dedup();
-    Ok(AnalysisResults { cases, combos, warnings, stats })
+    Ok(AnalysisResults { cases, combos, warnings, stats, mesh: prepared.mesh.clone() })
 }
 
 /// Gravity load (positive downward) that `pattern` puts on every joint: its
@@ -130,7 +132,8 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
 pub fn gravity_joint_loads(model: &Model, pattern: PatternId) -> Result<Vec<(JointId, f64)>, AnalysisError> {
     let prepared = Prepared::new(model)?;
     let mut scratch = Vec::new();
-    let y = prepared.gravity_joint_loads(pattern, &mut scratch, "gravity");
+    let y: Vec<[f64; 1]> = prepared.gravity_joint_loads(pattern, &mut scratch, "gravity").into_iter().map(|v| [v]).collect();
+    let y: Vec<f64> = prepared.lump_to_joints(y).into_iter().map(|v| v[0]).collect();
     Ok(prepared.joint_ids.iter().copied().zip(y).filter(|(_, v)| *v != 0.0).collect())
 }
 
@@ -145,7 +148,7 @@ pub fn pattern_joint_forces(model: &Model, pattern: PatternId) -> Result<Vec<(Jo
         .joint_ids
         .iter()
         .copied()
-        .zip(loads.joint)
+        .zip(prepared.lump_to_joints(loads.joint))
         .map(|(j, f)| (j, [f[0], f[1], f[2]]))
         .filter(|(_, f)| f.iter().any(|v| *v != 0.0))
         .collect())
@@ -159,6 +162,16 @@ pub fn pattern_joint_forces(model: &Model, pattern: PatternId) -> Result<Vec<(Jo
 pub fn joint_masses(model: &Model) -> Result<Vec<(JointId, [f64; 6])>, AnalysisError> {
     let prepared = Prepared::new(model)?;
     let mut scratch = Vec::new();
-    let masses = prepared.joint_masses(&mut scratch);
+    let masses = prepared.lump_to_joints(prepared.joint_masses(&mut scratch));
     Ok(prepared.joint_ids.iter().copied().zip(masses).filter(|(_, m)| m.iter().any(|v| *v != 0.0)).collect())
+}
+
+/// The analysis mesh of the model's meshed areas (empty when no area is
+/// meshed), as the analysis would make it: for the mesh display before an
+/// analysis has run.
+pub fn analysis_mesh(model: &Model) -> Result<crate::results::AnalysisMesh, AnalysisError> {
+    if !super::area_mesh::any_meshed(model) {
+        return Ok(Default::default());
+    }
+    Ok(Prepared::new(model)?.mesh)
 }

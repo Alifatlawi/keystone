@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 mod area;
+mod area_mesh;
 mod frame;
 mod grid;
 mod joint;
@@ -21,6 +22,7 @@ pub mod section_cuts;
 pub mod storeys;
 
 pub use area::*;
+pub use area_mesh::*;
 pub use frame::*;
 pub use grid::*;
 pub use joint::*;
@@ -426,7 +428,7 @@ impl Model {
 
     pub fn add_area(&mut self, joints: Vec<JointId>, section: ShellSectionId) -> AreaId {
         let name = self.areas.next_numeric_name();
-        self.areas.insert(Area { name, joints, section })
+        self.areas.insert(Area { name, joints, section, mesh: None })
     }
 
     /// Adds a floor load area (no loads are generated yet).
@@ -455,6 +457,11 @@ impl Model {
 
     pub fn add_area_load(&mut self, pattern: PatternId, area: AreaId, kind: crate::AreaLoadKind) {
         self.area_loads.push(AreaLoad { pattern, area, kind });
+    }
+
+    /// The meshing that applies to area `id`: its own setting, else the model default.
+    pub fn area_mesh(&self, id: AreaId) -> AreaMesh {
+        self.areas[id].mesh.unwrap_or(self.options.area_mesh)
     }
 
     pub fn area_points(&self, id: AreaId) -> Vec<[f64; 3]> {
@@ -553,10 +560,21 @@ impl Model {
                 err(format!("shell section '{}': thickness must be positive", s.name));
             }
         }
+        if let Some(p) = self.options.area_mesh.method.problem() {
+            err(format!("default area mesh: {p}"));
+        }
         for (_, a) in self.areas.iter() {
-            if !(3..=4).contains(&a.joints.len()) {
-                err(format!("area '{}' must have 3 or 4 joints", a.name));
+            let mesh = a.mesh.unwrap_or(self.options.area_mesh);
+            if a.joints.len() < 3 || (a.joints.len() > 4 && mesh.method.is_none()) {
+                err(if a.joints.len() < 3 {
+                    format!("area '{}' must have at least 3 joints", a.name)
+                } else {
+                    format!("area '{}' has {} joints: an area with more than 4 joints must be meshed (Assign > Area mesh)", a.name, a.joints.len())
+                });
                 continue;
+            }
+            if let Some(p) = a.mesh.and_then(|m| m.method.problem()) {
+                err(format!("area '{}': {p}", a.name));
             }
             if a.joints.iter().any(|&j| !self.joints.contains(j)) {
                 err(format!("area '{}' references a missing joint", a.name));

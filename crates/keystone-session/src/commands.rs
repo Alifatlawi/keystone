@@ -8,7 +8,7 @@
 
 use crate::{Changed, Session};
 use keystone_core::groups::member_set;
-use keystone_core::{AreaId, FrameId, JointId, SectionId, ShellSectionId, polygon_area};
+use keystone_core::{AreaId, AreaMesh, FrameId, JointId, SectionId, ShellSectionId, polygon_area};
 use std::collections::BTreeSet;
 
 /// A command that was refused, with the reason as the user should read it.
@@ -125,5 +125,54 @@ impl Session {
         Ok(self.edit(&format!("Generated {n} member set(s) from collinear frames"), |m| {
             member_set::generate_member_sets(m, frames);
         }))
+    }
+
+    /// Sets the analysis-time meshing of `areas`; `None` makes them use the
+    /// model default ([`Self::set_default_area_mesh`]).
+    pub fn assign_area_mesh(&mut self, areas: &BTreeSet<AreaId>, mesh: Option<AreaMesh>) -> CommandResult {
+        if let Some(p) = mesh.and_then(|m| m.method.problem()) {
+            return Err(CommandError(format!("Area mesh: {p}")));
+        }
+        if areas.is_empty() {
+            return Err(CommandError("Area mesh: select the areas first".into()));
+        }
+        let unmeshed_polygon = areas.iter().find(|&&a| {
+            self.model.areas.get(a).is_some_and(|x| x.joints.len() > 4)
+                && mesh.unwrap_or(self.model.options.area_mesh).method.is_none()
+        });
+        if let Some(&a) = unmeshed_polygon {
+            return Err(CommandError(format!(
+                "Area mesh: area '{}' has more than 4 joints and must be meshed",
+                self.model.areas[a].name
+            )));
+        }
+        let what = match mesh {
+            Some(m) => format!("Assigned area mesh ({})", m.describe()),
+            None => "Area mesh set to the model default".to_string(),
+        };
+        Ok(self.edit(&what, |m| {
+            for &a in areas {
+                if let Some(area) = m.areas.get_mut(a) {
+                    area.mesh = mesh;
+                }
+            }
+        }))
+    }
+
+    /// Sets the default meshing of areas without a setting of their own
+    /// (`AnalysisOptions::area_mesh`).
+    pub fn set_default_area_mesh(&mut self, mesh: AreaMesh) -> CommandResult {
+        if let Some(p) = mesh.method.problem() {
+            return Err(CommandError(format!("Default area mesh: {p}")));
+        }
+        if mesh.method.is_none() {
+            if let Some((_, a)) = self.model.areas.iter().find(|(_, a)| a.joints.len() > 4 && a.mesh.is_none()) {
+                return Err(CommandError(format!(
+                    "Default area mesh: area '{}' has more than 4 joints and needs meshing",
+                    a.name
+                )));
+            }
+        }
+        Ok(self.edit(&format!("Default area mesh: {}", mesh.describe()), |m| m.options.area_mesh = mesh))
     }
 }

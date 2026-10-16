@@ -37,7 +37,7 @@
 
 use crate::elements::frame::local_axes;
 use crate::elements::shell::shell_axes;
-use crate::results::{AnalysisResults, CaseResult, StaticResult};
+use crate::results::{AnalysisMesh, AnalysisResults, CaseResult, MeshNodeId, StaticResult};
 use keystone_core::model::storeys::levels::level_tolerance;
 use keystone_core::*;
 use serde::Serialize;
@@ -73,17 +73,19 @@ pub enum Contribution {
     /// A frame cut at distance `x` from its joint i; `toward_j` when the
     /// summed side lies towards joint j.
     Frame { frame: FrameId, x: f64, toward_j: bool, point: V3 },
-    /// An area cut at its joint number `corner` (exact: its nodal forces);
-    /// `reverse` reports the opposite sign.
-    AreaJoint { area: AreaId, corner: usize, reverse: bool, point: V3 },
-    /// An area crossed along the segment `a`–`b`; `normal` (unit, in the
-    /// area's plane) points into the summed side.
-    Area { area: AreaId, a: V3, b: V3, normal: V3 },
+    /// An area element cut at one of its corners (exact: its nodal force,
+    /// entry `slot` of [`crate::AreaResult::nodal`]); `reverse` reports the
+    /// opposite sign.
+    AreaJoint { area: AreaId, slot: usize, reverse: bool, point: V3 },
+    /// An area element crossed along the segment `a`–`b` (`element`: the
+    /// mesh element of a meshed area); `normal` (unit, in the element's
+    /// plane) points into the summed side; `corners` are the element's.
+    Area { area: AreaId, element: Option<usize>, corners: Vec<V3>, a: V3, b: V3, normal: V3 },
 }
 
 impl Contribution {
-    /// Where the contribution is drawn and labelled: the frame's cut point or
-    /// the middle of the area segment.
+    /// Where the contribution is drawn and labelled: the frame's cut point,
+    /// the joint, or the middle of the area segment.
     pub fn point(&self) -> V3 {
         match self {
             Self::Frame { point, .. } | Self::AreaJoint { point, .. } => *point,
@@ -100,16 +102,56 @@ pub struct CutGeometry {
     pub origin: V3,
     /// Rows: the cut's axes 1, 2, 3 in global components.
     pub axes: [[f64; 3]; 3],
-    /// Area segments that could not be placed, objects left out, …
+    /// How areas were summed, objects left out, …
     pub notes: Vec<String>,
 }
 
-/// Resolves `cut` against `model`.
-pub fn prepare(model: &Model, cut: &SectionCut) -> Result<CutGeometry, String> {
+/// The analysis elements of an area: the area itself, or the elements of its
+/// analysis mesh.
+struct Element {
+    /// Mesh element index (`None`: the area is one element).
+    index: Option<usize>,
+    points: Vec<V3>,
+    /// Model joint at each corner (`None` for a joint the mesher made).
+    joints: Vec<Option<JointId>>,
+    /// Index of each corner's nodal force in [`crate::AreaResult::nodal`].
+    slots: Vec<usize>,
+}
+
+fn elements(model: &Model, mesh: &AnalysisMesh, area: AreaId) -> Vec<Element> {
+    match mesh.areas.get(&area) {
+        None => {
+            let a = &model.areas[area];
+            vec![Element { index: None, points: model.area_points(area), joints: a.joints.iter().map(|&j| Some(j)).collect(), slots: (0..a.joints.len()).collect() }]
+        }
+        Some(m) => (0..m.elements.len())
+            .map(|e| {
+                let n = if m.is_triangle(e) { 3 } else { 4 };
+                let nodes = &m.elements[e][..n];
+                Element {
+                    index: Some(e),
+                    points: m.element_points(e),
+                    joints: nodes
+                        .iter()
+                        .map(|&k| match m.nodes[k as usize] {
+                            MeshNodeId::Joint(j) => Some(j),
+                            MeshNodeId::Generated(_) => None,
+                        })
+                        .collect(),
+                    slots: (0..n).map(|k| 4 * e + k).collect(),
+                }
+            })
+            .collect(),
+    }
+}
+
+/// Resolves `cut` against `model` and the analysis mesh of its meshed areas
+/// (see [`crate::analysis_mesh`]; empty when no area is meshed).
+pub fn prepare(model: &Model, mesh: &AnalysisMesh, cut: &SectionCut) -> Result<CutGeometry, String> {
     let mut notes = Vec::new();
     let contributions = match &cut.definition {
-        CutDefinition::Group { group, reverse } => by_group(model, *group, *reverse)?,
-        CutDefinition::Plane { point, normal, negative, limit } => by_plane(model, *point, *normal, *negative, limit.as_ref(), &mut notes)?,
+        CutDefinition::Group { group, reverse } => by_group(model, mesh, *group, *reverse)?,
+        CutDefinition::Plane { point, normal, negative, limit } => by_plane(model, mesh, *point, *normal, *negative, limit.as_ref(), &mut notes)?,
     };
     if contributions.is_empty() {
         return Err("The cut passes through no frame or area.".into());
@@ -124,13 +166,14 @@ pub fn prepare(model: &Model, cut: &SectionCut) -> Result<CutGeometry, String> {
     Ok(CutGeometry { contributions, origin, axes: cut.axes.rows(), notes })
 }
 
-fn by_group(model: &Model, group: GroupId, reverse: bool) -> Result<Vec<Contribution>, String> {
+fn by_group(model: &Model, mesh: &AnalysisMesh, group: GroupId, reverse: bool) -> Result<Vec<Contribution>, String> {
     let g = model.groups.get(group).ok_or("The cut's group was deleted.")?;
     let objects = model.group_objects(group);
     let joints = &objects.joints;
     if joints.is_empty() {
         return Err(format!("Group {} has no joints: add the joints at the cut to it.", g.name));
     }
+    let tol = model.merge_tolerance();
     let mut out = Vec::new();
     for f in model.group_frames(group) {
         let frame = &model.frames[f];
@@ -143,17 +186,37 @@ fn by_group(model: &Model, group: GroupId, reverse: bool) -> Result<Vec<Contribu
         }
     }
     for &a in &objects.areas {
+        // Edges of the area between two cut joints: mesh joints on them are cut too.
         let area = &model.areas[a];
-        for (corner, j) in area.joints.iter().enumerate() {
-            if joints.contains(j) {
-                out.push(Contribution::AreaJoint { area: a, corner, reverse, point: model.joints[*j].position });
+        let n = area.joints.len();
+        let edges: Vec<(V3, V3)> = (0..n)
+            .filter(|&k| joints.contains(&area.joints[k]) && joints.contains(&area.joints[(k + 1) % n]))
+            .map(|k| (model.joints[area.joints[k]].position, model.joints[area.joints[(k + 1) % n]].position))
+            .collect();
+        let on_cut_edge = |p: V3| {
+            edges.iter().any(|&(a, b)| {
+                let d = sub(b, a);
+                let l2 = dot(d, d);
+                let t = if l2 > 0.0 { dot(sub(p, a), d) / l2 } else { 0.0 };
+                (0.0..=1.0).contains(&t) && norm(sub(p, lerp(a, b, t))) <= tol
+            })
+        };
+        for el in elements(model, mesh, a) {
+            for k in 0..el.points.len() {
+                let cut = match el.joints[k] {
+                    Some(j) => joints.contains(&j),
+                    None => on_cut_edge(el.points[k]),
+                };
+                if cut {
+                    out.push(Contribution::AreaJoint { area: a, slot: el.slots[k], reverse, point: el.points[k] });
+                }
             }
         }
     }
     Ok(out)
 }
 
-fn by_plane(model: &Model, point: V3, normal: V3, negative: bool, limit: Option<&[V3; 2]>, notes: &mut Vec<String>) -> Result<Vec<Contribution>, String> {
+fn by_plane(model: &Model, mesh: &AnalysisMesh, point: V3, normal: V3, negative: bool, limit: Option<&[V3; 2]>, notes: &mut Vec<String>) -> Result<Vec<Contribution>, String> {
     let len = norm(normal);
     if !(len > 0.0) {
         return Err("The cut plane needs a normal direction.".into());
@@ -196,81 +259,85 @@ fn by_plane(model: &Model, point: V3, normal: V3, negative: bool, limit: Option<
             }
         }
     }
-    for (a, _) in model.areas.iter() {
-        let pts = model.area_points(a);
-        let d: Vec<f64> = pts.iter().map(|&p| dist(p)).collect();
-        if d.iter().all(|&v| v <= tol) || d.iter().all(|&v| v > tol) {
-            // In the plane, on the other side, or wholly on the summed side.
-            continue;
-        }
-        if d.iter().all(|&v| v >= -tol) {
-            // On the summed side, touching the plane at joints: its forces there.
-            for (corner, _) in d.iter().enumerate().filter(|(_, v)| v.abs() <= tol) {
-                if within(pts[corner]) {
-                    out.push(Contribution::AreaJoint { area: a, corner, reverse: false, point: pts[corner] });
+    let mut crossed = false;
+    for a in model.areas.ids() {
+        for el in elements(model, mesh, a) {
+            let pts = &el.points;
+            let d: Vec<f64> = pts.iter().map(|&p| dist(p)).collect();
+            if d.iter().all(|&v| v <= tol) || d.iter().all(|&v| v > tol) {
+                // In the plane, on the other side, or wholly on the summed side.
+                continue;
+            }
+            if d.iter().all(|&v| v >= -tol) {
+                // On the summed side, touching the plane at corners: its forces there.
+                for (k, _) in d.iter().enumerate().filter(|(_, v)| v.abs() <= tol) {
+                    if within(pts[k]) {
+                        out.push(Contribution::AreaJoint { area: a, slot: el.slots[k], reverse: false, point: pts[k] });
+                    }
+                }
+                continue;
+            }
+            let n = pts.len();
+            let mut cuts: Vec<V3> = Vec::new();
+            for k in 0..n {
+                if d[k].abs() <= tol {
+                    cuts.push(pts[k]);
+                }
+                let (d0, d1) = (d[k], d[(k + 1) % n]);
+                if d0.abs() > tol && d1.abs() > tol && (d0 < 0.0) != (d1 < 0.0) {
+                    cuts.push(lerp(pts[k], pts[(k + 1) % n], d0 / (d0 - d1)));
                 }
             }
-            continue;
-        }
-        let n = pts.len();
-        let mut cuts: Vec<V3> = Vec::new();
-        for k in 0..n {
-            if d[k].abs() <= tol {
-                cuts.push(pts[k]);
-            }
-            let (d0, d1) = (d[k], d[(k + 1) % n]);
-            if d0.abs() > tol && d1.abs() > tol && (d0 < 0.0) != (d1 < 0.0) {
-                cuts.push(lerp(pts[k], pts[(k + 1) % n], d0 / (d0 - d1)));
-            }
-        }
-        // The two cut points farthest apart (a convex area meets a plane in one segment).
-        let mut best: Option<(V3, V3, f64)> = None;
-        for (i, &p) in cuts.iter().enumerate() {
-            for &q in &cuts[i + 1..] {
-                let l = norm(sub(q, p));
-                if best.is_none_or(|b| l > b.2) {
-                    best = Some((p, q, l));
+            // The two cut points farthest apart (a convex element meets a plane in one segment).
+            let mut best: Option<(V3, V3, f64)> = None;
+            for (i, &p) in cuts.iter().enumerate() {
+                for &q in &cuts[i + 1..] {
+                    let l = norm(sub(q, p));
+                    if best.is_none_or(|b| l > b.2) {
+                        best = Some((p, q, l));
+                    }
                 }
             }
-        }
-        let Some((mut pa, mut pb, l)) = best.filter(|b| b.2 > tol) else { continue };
-        let Some(rot) = shell_axes(&pts) else { continue };
-        let e3 = [rot[(2, 0)], rot[(2, 1)], rot[(2, 2)]];
-        let t = scale(sub(pb, pa), 1.0 / l);
-        // The side direction within the area's plane, across the segment.
-        let mut nrm = sub(side, scale(e3, dot(side, e3)));
-        nrm = sub(nrm, scale(t, dot(nrm, t)));
-        let nl = norm(nrm);
-        if nl <= 1e-9 {
-            continue;
-        }
-        nrm = scale(nrm, 1.0 / nl);
-        if let Some([la, lb]) = limit {
-            let dir = sub(*lb, *la);
-            let ll = norm(dir);
-            if ll > 0.0 {
-                let s = |p: V3| dot(sub(p, *la), dir) / ll;
-                let (sa, sb) = (s(pa), s(pb));
-                let (lo, hi) = (-tol, ll + tol);
-                if sa.max(sb) < lo || sa.min(sb) > hi {
-                    continue;
-                }
-                if (sb - sa).abs() > 0.0 {
-                    let clip = |v: f64| ((v - sa) / (sb - sa)).clamp(0.0, 1.0);
-                    let (t0, t1) = (clip(lo.max(sa.min(sb))), clip(hi.min(sa.max(sb))));
-                    let (q0, q1) = (lerp(pa, pb, t0), lerp(pa, pb, t1));
-                    if norm(sub(q1, q0)) <= tol {
+            let Some((mut pa, mut pb, l)) = best.filter(|b| b.2 > tol) else { continue };
+            let Some(rot) = shell_axes(pts) else { continue };
+            let e3 = [rot[(2, 0)], rot[(2, 1)], rot[(2, 2)]];
+            let t = scale(sub(pb, pa), 1.0 / l);
+            // The side direction within the element's plane, across the segment.
+            let mut nrm = sub(side, scale(e3, dot(side, e3)));
+            nrm = sub(nrm, scale(t, dot(nrm, t)));
+            let nl = norm(nrm);
+            if nl <= 1e-9 {
+                continue;
+            }
+            nrm = scale(nrm, 1.0 / nl);
+            if let Some([la, lb]) = limit {
+                let dir = sub(*lb, *la);
+                let ll = norm(dir);
+                if ll > 0.0 {
+                    let s = |p: V3| dot(sub(p, *la), dir) / ll;
+                    let (sa, sb) = (s(pa), s(pb));
+                    let (lo, hi) = (-tol, ll + tol);
+                    if sa.max(sb) < lo || sa.min(sb) > hi {
                         continue;
                     }
-                    pa = q0;
-                    pb = q1;
+                    if (sb - sa).abs() > 0.0 {
+                        let clip = |v: f64| ((v - sa) / (sb - sa)).clamp(0.0, 1.0);
+                        let (t0, t1) = (clip(lo.max(sa.min(sb))), clip(hi.min(sa.max(sb))));
+                        let (q0, q1) = (lerp(pa, pb, t0), lerp(pa, pb, t1));
+                        if norm(sub(q1, q0)) <= tol {
+                            continue;
+                        }
+                        pa = q0;
+                        pb = q1;
+                    }
                 }
             }
+            crossed = true;
+            out.push(Contribution::Area { area: a, element: el.index, corners: el.points.clone(), a: pa, b: pb, normal: nrm });
         }
-        out.push(Contribution::Area { area: a, a: pa, b: pb, normal: nrm });
     }
-    if out.iter().any(|c| matches!(c, Contribution::Area { .. })) {
-        notes.push("Areas crossed between their joints are summed from their stress resultants along the cut (recovered values: close to, not exactly in, equilibrium); cut along their edges they are exact.".into());
+    if crossed {
+        notes.push("Area elements crossed between their corners are summed from their stress resultants along the cut (recovered values: close to, not exactly in, equilibrium); elements cut at their corners are exact.".into());
     }
     Ok(out)
 }
@@ -375,17 +442,24 @@ impl CutGeometry {
                     };
                     push(*point, to_global(s[0], s[1], s[2]), to_global(s[3], s[4], s[5]));
                 }
-                Contribution::AreaJoint { area, corner, reverse, point } => {
-                    let Some(f) = r.areas.get(area).and_then(|ar| ar.nodal.get(*corner)) else { continue };
-                    // The force on the area at the joint; the area exerts the opposite.
+                Contribution::AreaJoint { area, slot, reverse, point } => {
+                    let Some(f) = r.areas.get(area).and_then(|ar| ar.nodal.get(*slot)) else { continue };
+                    // The force on the element at the joint; the element exerts the opposite.
                     let s = if *reverse { 1.0 } else { -1.0 };
                     push(*point, [s * f[0], s * f[1], s * f[2]], [s * f[3], s * f[4], s * f[5]]);
                 }
-                Contribution::Area { area, a, b, normal } => {
-                    let (Some(ar), Some(obj)) = (r.areas.get(area), model.areas.get(*area)) else { continue };
-                    let pts = model.area_points(*area);
-                    let Some(rot) = shell_axes(&pts) else { continue };
-                    if ar.forces.len() != pts.len() || obj.joints.len() != pts.len() {
+                Contribution::Area { area, element, corners, a, b, normal } => {
+                    let Some(ar) = r.areas.get(area) else { continue };
+                    let values: &[[f64; 8]] = match element {
+                        None => &ar.forces[..],
+                        Some(e) => {
+                            let Some(v) = ar.mesh.as_ref().and_then(|m| m.forces.get(4 * e..4 * e + 4)) else { continue };
+                            v
+                        }
+                    };
+                    let pts = corners;
+                    let Some(rot) = shell_axes(pts) else { continue };
+                    if values.len() < pts.len() {
                         continue;
                     }
                     let row = |k: usize| -> V3 { [rot[(k, 0)], rot[(k, 1)], rot[(k, 2)]] };
@@ -395,8 +469,8 @@ impl CutGeometry {
                     let gauss = [(0.5 - 0.5 * 0.6f64.sqrt(), 5.0 / 18.0), (0.5, 8.0 / 18.0), (0.5 + 0.5 * 0.6f64.sqrt(), 5.0 / 18.0)];
                     for (t, w) in gauss {
                         let p = lerp(*a, *b, t);
-                        let wts = area_weights(&pts, &rot, p);
-                        let v: [f64; 8] = std::array::from_fn(|q| wts.iter().zip(&ar.forces).map(|(w, f)| w * f[q]).sum());
+                        let wts = area_weights(pts, &rot, p);
+                        let v: [f64; 8] = std::array::from_fn(|q| wts.iter().zip(values).map(|(w, f)| w * f[q]).sum());
                         let [f11, f22, f12, m11, m22, m12, v13, v23] = v;
                         let f = add(add(scale(e1, f11 * n1 + f12 * n2), scale(e2, f12 * n1 + f22 * n2)), scale(e3, v13 * n1 + v23 * n2));
                         let m = add(scale(e1, -(m12 * n1 + m22 * n2)), scale(e2, m11 * n1 + m12 * n2));
@@ -542,11 +616,12 @@ pub struct CutResult {
 /// Forces of every section cut of the model for every static case and combination.
 pub fn section_cut_results(model: &Model, results: &AnalysisResults) -> Vec<CutResult> {
     let sources = result_sources(model, results);
+    let mesh = crate::analysis_mesh(model).unwrap_or_default();
     model
         .section_cuts
         .iter()
         .map(|(id, cut)| {
-            let geometry = prepare(model, cut);
+            let geometry = prepare(model, &mesh, cut);
             let forces = match &geometry {
                 Ok(g) => {
                     let mut memo = BTreeMap::new();

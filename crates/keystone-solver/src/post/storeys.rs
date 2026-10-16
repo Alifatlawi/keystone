@@ -176,6 +176,7 @@ pub fn storey_results(model: &Model, results: &AnalysisResults, rigidity: Option
         }
     }
     let sources = section_cuts::result_sources(model, results);
+    let mesh = crate::analysis_mesh(model).unwrap_or_default();
     let mut infos = Vec::new();
     let mut rows = Vec::new();
     for (k, (id, s)) in storeys.iter().enumerate() {
@@ -183,7 +184,7 @@ pub fn storey_results(model: &Model, results: &AnalysisResults, rigidity: Option
         let cr = diaphragm.and_then(|d| rigidity?.iter().find(|r| r.diaphragm == d)?.centre);
         let lines = column_lines(model, s.bottom(), s.elevation, drift_tol);
         let cut = SectionCut::horizontal(s.name.clone(), s.bottom());
-        let geometry: Result<CutGeometry, String> = section_cuts::prepare(model, &cut);
+        let geometry: Result<CutGeometry, String> = section_cuts::prepare(model, &mesh, &cut);
         let (mass, moment) = lumped[k];
         infos.push(StoreyInfo {
             storey: *id,

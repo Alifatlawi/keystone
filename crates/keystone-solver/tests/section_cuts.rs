@@ -31,7 +31,7 @@ fn close(a: f64, b: f64, tol: f64, what: &str) {
 }
 
 fn forces(m: &Model, r: &AnalysisResults, cut: &SectionCut, case: CaseId) -> CutForces {
-    let g = section_cuts::prepare(m, cut).unwrap();
+    let g = section_cuts::prepare(m, &analysis_mesh(m).unwrap(), cut).unwrap();
     section_cuts::cut_forces(m, r, &g, ResultSource::Case(case)).unwrap()
 }
 
@@ -119,7 +119,7 @@ fn cut_between_stations_of_a_loaded_beam() {
     let x = 1.234;
     let mut cut = SectionCut::horizontal("c", 0.0);
     cut.definition = CutDefinition::Plane { point: [x, 0.0, 0.0], normal: [1.0, 0.0, 0.0], negative: false, limit: None };
-    let g = section_cuts::prepare(&m, &cut).unwrap();
+    let g = section_cuts::prepare(&m, &analysis_mesh(&m).unwrap(), &cut).unwrap();
     assert_eq!(g.origin, [x, 0.0, 0.0]);
     let fr = forces(&m, &r, &cut, case);
     let rest = 5.0 - x;
@@ -178,7 +178,7 @@ fn building_storey_cuts_equal_the_loads_above() {
     // reaction, so their peaks agree.
     let rsx = m.cases.find("RSX").unwrap();
     let base = SectionCut::horizontal("base", 0.0);
-    let g = section_cuts::prepare(&m, &base).unwrap();
+    let g = section_cuts::prepare(&m, &analysis_mesh(&m).unwrap(), &base).unwrap();
     let f = section_cuts::cut_forces(&m, &r, &g, ResultSource::Case(rsx)).unwrap();
     let reaction = r.spectrum(rsx).unwrap().max.base_reaction;
     close(f.max[0], reaction[0], 1e-6 * reaction[0], "RS base shear");
@@ -303,4 +303,40 @@ fn shear_wall_cut_by_stress_resultants() {
     let f = forces(&m, &r, &cut, case);
     close(f.max[0], load, 1e-9 * load, "group shear");
     close(f.max[4], load * h, 1e-9 * load * h, "group moment");
+}
+
+/// The same wall as one area meshed at analysis time (4 × 6 elements): cuts
+/// through rows of mesh joints use the mesh elements' nodal forces (exact),
+/// and a group of the wall with its two base joints takes the generated base
+/// joints between them too.
+#[test]
+fn meshed_wall_cut() {
+    let (mut m, _) = setup();
+    let mat = m.materials.first_id().unwrap();
+    let sec = m.shell_sections.insert(ShellSection::new("W", mat, ShellKind::Shell, 0.2));
+    let c: Vec<JointId> = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 0.0, 3.0], [0.0, 0.0, 3.0]].iter().map(|&p| m.add_joint(p)).collect();
+    let a = m.add_area(c.clone(), sec);
+    m.areas[a].mesh = Some(AreaMesh::new(MeshMethod::Divisions { n12: 4, n23: 6 }));
+    // Supports along the base edge: the edge's generated joints take the restraint.
+    m.joints[c[0]].restraint = restraint::FIXED;
+    m.joints[c[1]].restraint = restraint::FIXED;
+    let (p, case) = m.add_pattern_with_case("H", PatternType::Other, 0.0);
+    let load = 100e3;
+    m.add_joint_load(p, c[2], [load / 2.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    m.add_joint_load(p, c[3], [load / 2.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    let r = analyze(&m).unwrap();
+    assert!(!analysis_mesh(&m).unwrap().is_empty(), "the area is meshed");
+    for z in [1.0, 2.5] {
+        let mut cut = SectionCut::horizontal("wall", z);
+        cut.origin = CutOrigin::Point([1.0, 0.0, z]);
+        let f = forces(&m, &r, &cut, case);
+        close(f.max[0], load, 1e-9 * load, "meshed wall shear");
+        close(f.max[4], load * (3.0 - z), 1e-9 * load, "meshed wall moment");
+    }
+    let g = m.add_group("Wall", &groups::ObjectSet { joints: [c[0], c[1]].into(), areas: [a].into(), ..Default::default() });
+    let mut cut = SectionCut::by_group("base", g);
+    cut.origin = CutOrigin::Point([1.0, 0.0, 0.0]);
+    let f = forces(&m, &r, &cut, case);
+    close(f.max[0], load, 1e-9 * load, "meshed group shear");
+    close(f.max[4], load * 3.0, 1e-9 * load, "meshed group moment");
 }
