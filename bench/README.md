@@ -128,8 +128,9 @@ What grows fastest (10k to 100k equations, ten times the size):
   factorisation with a fill-reducing ordering, run in parallel.
 - **Skyline memory:** profile 39 to 41 times larger (1.2 GB and 1.8 GB at 100k); the process
   peak after the static analysis is about 1.6 to 2.4 times the skyline itself (2.9 GB).
-- **Modal:** at 100k the eigen iteration adds about 17 s to a second full factorisation (the
-  modal case factorises again instead of reusing the static factorisation).
+- **Modal:** at 100k the modal-only analysis takes 105 s, about 17 s more than the static one,
+  so the 12-mode subspace iteration is small next to the factorisation (in a normal analysis
+  the modal and static cases share one factorisation; the suite runs them separately).
 - **Steel design memory:** the design stage raises the frame-100k peak from 2.9 GB to 5.4 GB
   (and frame-10k from 182 MB to 408 MB), more than the analysis; relevant to U4 and U5.
 - **Concrete design time:** about 5 ms per member (3.9 s for 780 members, 22 s for 3,150),
