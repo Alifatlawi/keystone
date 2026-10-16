@@ -62,7 +62,7 @@ fn asce(p: Asce7Elf, torsion: TorsionMode) -> SeismicLoads {
 /// 0.02, x = 0.75), hn = 234.25 ft, W = 43,099 kips. Published: Ta = 1.2 s,
 /// Cu = 1.4, CuTa = 1.68 s, Cs = SDS/(R/Ie) = 0.138, SD1/(T·R/Ie) = 0.0485,
 /// 0.5·S1/(R/Ie) = 0.041, governing Cs = 0.0485 (printed 0.048), V = 2,090
-/// kips. (The example prints the 12.8-5 floor as 0.044 × 0.65 = 0.029, using
+/// kips. (The example prints the 12.8-6 floor as 0.044 × 0.65 = 0.029, using
 /// SD1; with SDS it is 0.048, still below 0.0485, so Cs is unchanged.)
 #[test]
 fn fema_p2192_4_5_elf_base_shear() {
@@ -139,8 +139,8 @@ fn fema_p2192_5_5_vertical_distribution() {
     // the tabulated w·h^k values match 1.598).
     let k = x.exponent.unwrap();
     assert!((k - 1.6).abs() < 0.005);
-    // Cs: 12.8-3 gives 0.0478 and 12.8-5 gives 0.0484, printed as 0.048 (the
-    // example prints the 12.8-5 coefficient as 0.44 instead of 0.044).
+    // Cs: 12.8-4 gives 0.0478 and 12.8-6 gives 0.0484, printed as 0.048 (the
+    // example prints the 12.8-6 coefficient as 0.44 instead of 0.044).
     assert!((x.coefficient - 0.048).abs() < 5e-4, "Cs = {}", x.coefficient);
     // The tabulated weights add up to 25,858 kips (25,855 printed, 25,844 used for V).
     assert!(close(x.weight / KIP, 25_858.0, 1e-9));
@@ -170,7 +170,7 @@ fn fema_p2192_5_5_vertical_distribution() {
 /// SD1 = 0.60, R = 6.5, Ie = 1.25, hn = 25 ft, W = 86,288 lb. Published:
 /// Ta = 0.22 s, Cs = 1.00/(6.5/1.25) = 0.192, need not exceed 0.524,
 /// V = 0.192 × 86,288 = 16,567 lb. S1 is not given; any S1 below 0.6 g
-/// (0.4 g here) leaves 12.8-6 out, and the 12.8-5 floor (0.055) does not
+/// (0.4 g here) leaves 12.8-7 out, and the 12.8-6 floor (0.055) does not
 /// govern.
 #[test]
 fn fema_p2192_7_4_one_storey() {
@@ -183,8 +183,8 @@ fn fema_p2192_7_4_one_storey() {
     assert!((x.period - 0.22).abs() < 0.005);
     assert!((x.coefficient - 0.192).abs() < 5e-4);
     let upper = x.trace.find("Cs,max").unwrap();
-    assert!((upper - 0.524).abs() < 0.01, "12.8-3 limit {upper}");
-    assert!(x.trace.steps.iter().any(|s| matches!(s, seismic::TraceStep::Note(t) if t.contains("12.8-2 governs"))));
+    assert!((upper - 0.524).abs() < 0.01, "12.8-4 limit {upper}");
+    assert!(x.trace.steps.iter().any(|s| matches!(s, seismic::TraceStep::Note(t) if t.contains("12.8-3 governs"))));
     // V = Cs·W: 16,594 lb with the unrounded Cs = 0.1923 (16,567 lb printed with 0.192).
     let v = x.base_shear / lb;
     assert!(close(v, 16_567.0, 0.002), "V = {v} lb");

@@ -15,7 +15,7 @@
 use super::tables;
 use crate::seismic::common::period::{governing_mode, mode_shape};
 use crate::seismic::common::{Direction, DirectionResult, Storeys, TraceSection, TraceUnit, storey_forces};
-use keystone_core::seismic::{En1998Distribution, En1998Lf, PeriodSource};
+use keystone_core::seismic::{En1998Distribution, En1998Lf, En1998PeriodSystem, PeriodSource};
 use keystone_core::SpectrumKind;
 use keystone_solver::AnalysisResults;
 
@@ -39,7 +39,7 @@ pub fn rayleigh_period(masses: &[f64], forces: &[f64], displacements: &[f64]) ->
     2.0 * std::f64::consts::PI * (num / den).sqrt()
 }
 
-pub fn compute(p: &En1998Lf, storeys: &Storeys, directions: &[Direction], ratio: f64, results: Option<&AnalysisResults>) -> (TraceSection, Vec<DirectionResult>) {
+pub fn compute(p: &En1998Lf, storeys: &Storeys, directions: &[Direction], ratio: f64, results: Option<&AnalysisResults>) -> Result<(TraceSection, Vec<DirectionResult>), String> {
     let mut g = TraceSection::new("EN 1998-1 lateral force method: parameters");
     let a = TraceUnit::Acceleration;
     let n = TraceUnit::Dimensionless;
@@ -54,9 +54,15 @@ pub fn compute(p: &En1998Lf, storeys: &Storeys, directions: &[Direction], ratio:
     ));
     g.input("3.2.2.5", "Behaviour factor", "q", p.q, n);
     let h = g.input("4.3.3.2.2", "Height of the building above the base", "H", storeys.height(), TraceUnit::Length);
-    let ct = tables::period_coefficient(p.system);
-    g.note(format!("4.3.3.2.2(3), {}: Ct = {ct}.", tables::system_label(p.system)));
-    let t_approx = g.value("4.6", "Approximate fundamental period", "T1,approx", "{Ct}·{H}^(3/4)", &[("Ct", ct, n), ("H", h, TraceUnit::Length)], approximate_period(p.system, h), TraceUnit::Time);
+    let walls = p.system == En1998PeriodSystem::ShearWalls;
+    let t_common = if walls {
+        g.note("4.3.3.2.2(4): concrete or masonry shear walls, Ct = 0.075/√Ac (4.7) with Ac = Σ Ai·(0.2 + (lwi/H)²) (4.8, AC:2009), lwi/H ≤ 0.9, per direction from the walls of the first storey.");
+        None
+    } else {
+        let ct = tables::period_coefficient(p.system);
+        g.note(format!("4.3.3.2.2(3), {}: Ct = {ct}.", tables::system_label(p.system)));
+        Some(g.value("4.6", "Approximate fundamental period", "T1,approx", "{Ct}·{H}^(3/4)", &[("Ct", ct, n), ("H", h, TraceUnit::Length)], approximate_period(p.system, h), TraceUnit::Time))
+    };
     if h > 40.0 {
         g.note("Expression 4.6 is meant for buildings up to 40 m high: use a period from modal analysis.");
     }
@@ -64,10 +70,34 @@ pub fn compute(p: &En1998Lf, storeys: &Storeys, directions: &[Direction], ratio:
     g.note(format!("{n_storeys} storey(s) above the base."));
     let spectrum = design_spectrum(p);
 
+    if let Some(df) = &p.delta {
+        g.note(format!(
+            "Accidental torsion by the δ factor (4.3.3.2.4{}): the lateral forces of the element are multiplied by δ = 1 + {}·x/Le (4.12); no torsional moments are applied.",
+            if df.planar { "(2), planar model: 0.6 → 1.2 with the doubled eccentricity" } else { "(1)" },
+            if df.planar { "1.2" } else { "0.6" }
+        ));
+    }
     let mut out = Vec::new();
     for &d in directions {
         let dl = d.label();
         let mut tr = TraceSection::new(format!("EN 1998-1 lateral forces, direction {dl}"));
+        let t_approx = match t_common {
+            Some(t) => t,
+            None => {
+                let mine: Vec<(f64, f64)> = p.walls.iter().filter(|w| w.direction == d.index()).map(|w| (w.area, w.length)).collect();
+                if mine.is_empty() || mine.iter().any(|w| !(w.0 > 0.0 && w.1 > 0.0)) {
+                    return Err(format!("Direction {dl}: give the shear walls resisting it (area and length, both positive) for Ct = 0.075/√Ac (4.7, 4.8)."));
+                }
+                for (k, w) in mine.iter().enumerate() {
+                    tr.input("4.8", &format!("Wall {} area", k + 1), &format!("A{}", k + 1), w.0, TraceUnit::Area);
+                    tr.value("4.8", &format!("Wall {} length over height (≤ 0.9)", k + 1), &format!("lw{}/H", k + 1), "min({lw}/{H}, 0.9)", &[("lw", w.1, TraceUnit::Length), ("H", h, TraceUnit::Length)], (w.1 / h).min(0.9), n);
+                }
+                let (ac, ct) = tables::wall_coefficient(&mine, h);
+                tr.value("4.8", "Total effective area of the shear walls in the first storey", "Ac", "Σ Ai·(0.2 + (lwi/H)²)", &[], ac, TraceUnit::Area);
+                let ct = tr.value("4.7", "Period coefficient for shear walls", "Ct", "0.075/√{Ac}", &[("Ac", ac, TraceUnit::Area)], ct, n);
+                tr.value("4.6", "Approximate fundamental period", "T1,approx", "{Ct}·{H}^(3/4)", &[("Ct", ct, n), ("H", h, TraceUnit::Length)], ct * h.powf(0.75), TraceUnit::Time)
+            }
+        };
         let mut governing = None;
         let t1 = match p.period {
             PeriodSource::Approximate => tr.input("4.6", "Fundamental period (approximate)", "T1", t_approx, TraceUnit::Time),
@@ -136,13 +166,31 @@ pub fn compute(p: &En1998Lf, storeys: &Storeys, directions: &[Direction], ratio:
                 }
             }
         };
-        let (forces, overturning) = storey_forces(storeys, d, &shape, fb, ratio, (clause, "4.3.3.3.3"), &mut tr);
+        let fb = match &p.delta {
+            None => fb,
+            Some(df) => {
+                let (x, le) = (df.x[d.index()], df.le[d.index()]);
+                if !(le > 0.0 && x >= 0.0) {
+                    return Err(format!("δ factor, direction {dl}: Le must be positive and x not negative."));
+                }
+                let k = if df.planar { 1.2 } else { 0.6 };
+                tr.input("4.3.3.2.4", "Distance of the element from the centre of mass, perpendicular to the action", "x", x, TraceUnit::Length);
+                tr.input("4.3.3.2.4", "Distance between the two outermost lateral load resisting elements", "Le", le, TraceUnit::Length);
+                if x > 0.5 * le + 1e-9 {
+                    tr.note("x exceeds Le/2: the element lies outside the outermost elements; check x and Le.");
+                }
+                let clause = if df.planar { "4.3.3.2.4(2)" } else { "4.12" };
+                let delta = tr.value(clause, "Accidental torsion factor", "δ", &format!("1 + {k}·{{x}}/{{Le}}"), &[("x", x, TraceUnit::Length), ("Le", le, TraceUnit::Length)], 1.0 + k * x / le, n);
+                tr.value("4.3.3.2.4", "Lateral force of the element, including accidental torsion", "δ·Fb", "{δ}·{Fb}", &[("δ", delta, n), ("Fb", fb, TraceUnit::Force)], delta * fb, TraceUnit::Force)
+            }
+        };
+        let (forces, overturning) = storey_forces(storeys, d, &shape, fb, ratio, None, (clause, "4.3.3.3.3"), &mut tr);
         if ratio > 0.0 {
             tr.note(format!("Accidental eccentricity eai = ±{:.2}·Li (4.3); torsional moments Mai = eai·Fi about the vertical axis (4.3.3.3.3).", ratio));
         }
         out.push(DirectionResult { direction: d, period: t1, coefficient: sd * lambda, weight: w, base_shear: fb, exponent: None, forces, overturning, trace: tr });
     }
-    (g, out)
+    Ok((g, out))
 }
 
 #[cfg(test)]

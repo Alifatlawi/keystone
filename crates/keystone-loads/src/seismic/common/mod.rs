@@ -37,13 +37,17 @@ pub struct DirectionResult {
 
 /// Storey forces of a direction from the distribution shape `shape`
 /// (bottom-up), with the accidental eccentricity `ratio`·L, recorded in
-/// `trace` (one line per storey with the clause references given).
+/// `trace` (one line per storey with the clause references given). `ax`
+/// amplifies each storey's accidental torsional moment (ASCE 7-22 Ax of
+/// 12.8.4.3; `None` for 1).
+#[allow(clippy::too_many_arguments)]
 pub fn storey_forces(
     storeys: &Storeys,
     d: Direction,
     shape: &[f64],
     base_shear: f64,
     ratio: f64,
+    ax: Option<&[f64]>,
     clauses: (&str, &str),
     trace: &mut TraceSection,
 ) -> (Vec<StoreyForce>, f64) {
@@ -72,7 +76,18 @@ pub fn storey_forces(
             f,
             TraceUnit::Force,
         );
-        if ratio > 0.0 {
+        let a = ax.and_then(|a| a.get(i).copied()).unwrap_or(1.0);
+        if ratio > 0.0 && a != 1.0 {
+            trace.value(
+                "12.8.4.3",
+                &format!("Storey {} accidental torsion, amplified", st.name),
+                &format!("Mt{}", st.name),
+                "{Ax}·{F}·{r}·{L}",
+                &[("Ax", a, TraceUnit::Dimensionless), ("F", f, TraceUnit::Force), ("r", ratio, TraceUnit::Dimensionless), ("L", dimension, TraceUnit::Length)],
+                a * f * e,
+                TraceUnit::Moment,
+            );
+        } else if ratio > 0.0 {
             trace.value(
                 clauses.1,
                 &format!("Storey {} accidental torsion", st.name),
@@ -95,7 +110,8 @@ pub fn storey_forces(
             overturning: otm[i],
             dimension,
             eccentricity: e,
-            torsion: f * e,
+            torsion: a * f * e,
+            amplification: a,
         });
     }
     (out, distribution::base_overturning(&forces, &h))

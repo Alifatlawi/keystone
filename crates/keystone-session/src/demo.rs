@@ -83,6 +83,7 @@ pub fn mixed_seismic(modal: CaseId) -> SeismicLoads {
         ie: None,
         system: Asce7PeriodSystem::Other,
         period: PeriodSource::Modal { case: modal },
+        ..Default::default()
     }))
 }
 

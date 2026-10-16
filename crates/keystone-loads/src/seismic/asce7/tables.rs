@@ -29,6 +29,9 @@ pub fn period_coefficients(system: Asce7PeriodSystem) -> (f64, f64, f64) {
         Asce7PeriodSystem::SteelEbfBrbf => (0.03, 0.75, 0.0731),
         Asce7PeriodSystem::Other => (0.02, 0.75, 0.0488),
         Asce7PeriodSystem::User { ct, x } => (ct * FOOT.powf(x), x, ct),
+        // Ta of 12.8-9 and 12.8-10 is not of the form Ct·hn^x; Table 12.8-2
+        // "all other structural systems" is the fallback shown alongside.
+        Asce7PeriodSystem::StoreyCount | Asce7PeriodSystem::ShearWalls => (0.02, 0.75, 0.0488),
     };
     (ct_ft, x, ct_m)
 }
@@ -44,8 +47,26 @@ pub fn system_label(system: Asce7PeriodSystem) -> &'static str {
         Asce7PeriodSystem::SteelEbfBrbf => "Steel eccentrically braced / buckling-restrained braced frames",
         Asce7PeriodSystem::Other => "All other structural systems",
         Asce7PeriodSystem::User { .. } => "User coefficients",
+        Asce7PeriodSystem::StoreyCount => "Concrete or steel moment frames, ≤ 12 storeys: Ta = 0.1N",
+        Asce7PeriodSystem::ShearWalls => "Masonry or concrete shear walls: Ta = 0.0019·hn/√Cw",
     }
 }
+
+/// Cw of ASCE 7-22 12.8-11: (100/AB)·Σ Ai/[1 + 0.83·(hn/Di)²] for walls
+/// (Ai, Di) and the base area AB (consistent units; the ratios are
+/// dimensionless). ASCE 7-16 had (hn/hi)²·Ai/[1 + 0.83·(hi/Di)²]; 7-22
+/// drops the wall height hi.
+pub fn shear_wall_coefficient(hn: f64, base_area: f64, walls: &[(f64, f64)]) -> f64 {
+    100.0 / base_area * walls.iter().map(|&(a, d)| a / (1.0 + 0.83 * (hn / d).powi(2))).sum::<f64>()
+}
+
+/// Ta = Cq·hn/√Cw (12.8-10), Cq = 0.0019 for hn in ft; hn in metres here.
+pub fn shear_wall_period(hn: f64, cw: f64) -> f64 {
+    0.0019 * (hn / FOOT) / cw.sqrt()
+}
+
+/// Height limit of 12.8-10: 120 ft (36.6 m).
+pub const SHEAR_WALL_HEIGHT_LIMIT: f64 = 120.0 * FOOT;
 
 /// Coefficient for the upper limit on the calculated period Cu (Table
 /// 12.8-1), interpolated linearly in SD1 between the tabulated points.

@@ -88,6 +88,7 @@ pub(crate) fn fmt_trace(units: &UnitSystem, v: f64, unit: TraceUnit) -> String {
         TraceUnit::Moment => Some(Quantity::Moment),
         TraceUnit::Mass => Some(Quantity::Mass),
         TraceUnit::Pressure => Some(Quantity::Pressure),
+        TraceUnit::Area => Some(Quantity::Area),
         TraceUnit::Dimensionless | TraceUnit::Time | TraceUnit::Acceleration | TraceUnit::Velocity => None,
     };
     match (q, unit) {
@@ -362,7 +363,7 @@ impl SeismicDialog {
             };
             num(ui, "SDS (g)", &mut p.sds, 0.0..=5.0, "Design spectral acceleration, short periods (11.4)");
             num(ui, "SD1 (g)", &mut p.sd1, 0.0..=5.0, "Design spectral acceleration at 1 s (11.4)");
-            num(ui, "S1 (g)", &mut p.s1, 0.0..=5.0, "Mapped MCE spectral acceleration at 1 s: 12.8-6 applies when S1 ≥ 0.6 g");
+            num(ui, "S1 (g)", &mut p.s1, 0.0..=5.0, "Mapped MCE spectral acceleration at 1 s: 12.8-7 applies when S1 ≥ 0.6 g");
             num(ui, "TL (s)", &mut p.tl, 0.1..=20.0, "Long-period transition period");
             num(ui, "R", &mut p.r, 0.5..=10.0, "Response modification coefficient (Table 12.2-1)");
             num(ui, "Cd", &mut p.cd, 0.5..=10.0, "Deflection amplification factor (Table 12.2-1)");
