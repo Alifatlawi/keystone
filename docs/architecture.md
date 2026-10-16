@@ -87,10 +87,11 @@ src/
   trace.rs      calculation traces (formula, substituted values, clause), shared by seismic and wind
   wind/         mod.rs (compute, generate), generate.rs (patterns, cases, face-centre resultant
                 and torsion as joint moment or couple), common/ (storeys.rs: levels, tributary
-                walls, loaded widths; mod.rs: storey forces, Fig. 27.3-8 / ±e pattern layouts),
-                asce7/ (tables.rs: Kz, Ke, Cp, GCpi, Table 26.11-1; gust.rs: Gf; mwfrs.rs),
+                walls, loaded widths; mod.rs: storey forces, Fig. 27.3-8 / Fig. 7.1 patterns),
+                asce7/ (tables.rs: Kz, Ke, Cp, GCpi, Table 26.11-1; gust.rs: G, Gf; mwfrs.rs),
                 en1991_1_4/ (tables.rs: Table 4.1, Table 7.1, 7.2.2(3); profile.rs: vb, cr, Iv,
-                qp, Fig. 7.4 reference heights; walls.rs)   later sbc301/, ecp201/
+                qp, Fig. 7.4 reference heights; structural.rs: cs·cd by Annex B; walls.rs:
+                zones D/E, Fig. 7.1 torsion)   later sbc301/, ecp201/
   later:
   snow/         asce7/, en1991_1_3/, …
   area_to_frame.rs   one-way, two-way, tributary distribution
