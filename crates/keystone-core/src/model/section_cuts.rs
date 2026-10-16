@@ -118,8 +118,16 @@ impl SectionCut {
     /// plan view), limited to that segment; the side summed is to the left
     /// of a → b seen from above.
     pub fn vertical_through(name: impl Into<String>, a: [f64; 3], b: [f64; 3]) -> Self {
-        let d = [b[0] - a[0], b[1] - a[1]];
-        let n = [-d[1], d[0], 0.0];
+        Self::through_line(name, a, b, [0.0, 0.0, 1.0])
+    }
+
+    /// The cut through the line `a`–`b` drawn in a view looking along
+    /// −`view` (`view` points towards the viewer): the plane holds the line
+    /// and the view direction, the cut is limited to the line, and the side
+    /// summed is to the left of a → b as seen.
+    pub fn through_line(name: impl Into<String>, a: [f64; 3], b: [f64; 3], view: [f64; 3]) -> Self {
+        let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let n = [view[1] * d[2] - view[2] * d[1], view[2] * d[0] - view[0] * d[2], view[0] * d[1] - view[1] * d[0]];
         Self {
             name: name.into(),
             definition: CutDefinition::Plane { point: a, normal: n, negative: false, limit: Some([a, b]) },

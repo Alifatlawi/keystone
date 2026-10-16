@@ -30,12 +30,15 @@ mod notional_loads;
 pub(crate) mod performance;
 mod plots;
 pub(crate) mod recovery;
+pub(crate) mod section_cuts;
 pub(crate) mod section_library;
 pub(crate) mod section_lists;
 pub(crate) mod select_by;
 pub(crate) mod selection_rules;
 mod seismic_loads;
 mod shell_sections;
+pub(crate) mod storey_plot;
+pub(crate) mod storeys;
 mod spectra;
 mod time_functions;
 mod time_history_plot;
@@ -91,6 +94,12 @@ pub struct Dialogs {
     pub select_by: select_by::SelectByDialog,
     /// Select › Rule-based selection… window.
     pub rules: selection_rules::RulesDialog,
+    /// Define › Storeys… window.
+    pub storeys: storeys::StoreysDialog,
+    /// Define › Section cuts… window.
+    pub section_cuts: section_cuts::SectionCutsDialog,
+    /// Display › Storey response plot window.
+    pub storey_plot: storey_plot::StoreyPlot,
     pub about: bool,
 }
 
@@ -120,6 +129,9 @@ impl Dialogs {
         self.groups.show(ctx, state);
         self.select_by.show(ctx, state);
         self.rules.show(ctx, state);
+        self.storeys.show(ctx, state);
+        self.section_cuts.show(ctx, state);
+        self.storey_plot.show(ctx, state);
         messages_window(ctx, state);
         if self.about {
             about_window(ctx, &mut self.about);

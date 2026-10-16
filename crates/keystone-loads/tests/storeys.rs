@@ -62,7 +62,7 @@ fn seismic_with_storeys(m: &Model, def: &SeismicLoads, sources: &[StoreySource])
     let mut plain = m.clone();
     let (out, _) = seismic::generate(&mut plain, &def, None).unwrap();
     assert_eq!(out.storeys.storeys.len(), 5);
-    for source in sources.iter().cloned() {
+    for source in sources {
         let mut s = with_storeys(&m, source.clone());
         assert_eq!(s.storey_elevations(), out.storeys.storeys.iter().map(|st| st.elevation).collect::<Vec<_>>(), "{source:?}");
         let (with, _) = seismic::generate(&mut s, &def, None).unwrap();

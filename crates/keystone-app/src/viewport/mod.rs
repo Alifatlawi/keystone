@@ -24,6 +24,7 @@ mod load_areas;
 pub(crate) mod mesh;
 mod overlays;
 mod results;
+pub(crate) mod section_cuts;
 pub(crate) use colors::*;
 pub(crate) use diagrams::*;
 pub(crate) use grid::*;
@@ -631,6 +632,10 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     if clip.is_active() {
         draw_clip_outlines(&painter, state, rect);
     }
+    {
+        let project_checked = |p: [f64; 3]| in_front(p).then(|| project(p));
+        section_cuts::draw(&painter, state, &project_checked, &pal);
+    }
 
     // ---- interaction --------------------------------------------------------------------
     let drawing = is_drawing(state) && !flying;
@@ -721,8 +726,26 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             if response.drag_started_by(PointerButton::Primary) {
                 vp.box_start = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos());
             }
-            let line = state.select_line;
-            if let (true, Some(start), Some(now)) = (line, vp.box_start, response.interact_pointer_pos().or(hover)) {
+            let line = state.select_line || state.draw_cut;
+            if let (true, true, Some(start), Some(now)) = (state.draw_cut, line, vp.box_start, response.interact_pointer_pos().or(hover)) {
+                // Draw > Section cut: the line through which a planar cut is made.
+                painter.add(Shape::dashed_line(&[start, now], Stroke::new(2.0, Color32::from_rgb(196, 64, 170)), 8.0, 4.0));
+                if response.drag_stopped_by(PointerButton::Primary) {
+                    let points = (plane_point(state, rect, start), plane_point(state, rect, now));
+                    match points {
+                        (Some(a), Some(b)) => match section_cuts::cut_through_line(state, a, b) {
+                            Some(cut) => {
+                                let r = state.session.add_section_cut(cut);
+                                state.apply(r);
+                            }
+                            None => state.status = "The line is too short for a section cut".into(),
+                        },
+                        _ => state.status = "Draw section cuts in a plan or elevation window".into(),
+                    }
+                    state.draw_cut = false;
+                    vp.box_start = None;
+                }
+            } else if let (true, Some(start), Some(now)) = (line, vp.box_start, response.interact_pointer_pos().or(hover)) {
                 // Select > Intersecting line: a line instead of a box.
                 painter.line_segment([start, now], Stroke::new(1.5, pal.selected));
                 if response.drag_stopped_by(PointerButton::Primary) {

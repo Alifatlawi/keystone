@@ -92,6 +92,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(MemberSets),
             C(ShellSections),
             C(Diaphragms),
+            C(Storeys),
             Sep,
             C(LoadPatterns),
             C(LoadCases),
@@ -119,6 +120,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(ToolFrame),
             C(ToolArea),
             C(ToolLoadArea),
+            C(DrawSectionCut),
             C(QuickDraw),
             Sep,
             Sub("Snap to", &[C(SnapJoints), C(SnapGrid), C(SnapEndsMid), C(SnapIntersections), C(SnapPerpendicular), C(SnapOnLine), C(SnapAreaMid), C(SnapGuides)]),
@@ -181,6 +183,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             Sep,
             C(Tables),
             C(TimeHistoryPlot),
+            Sub("Building", &[C(StoreyTable), C(StoreyPlot), C(SectionCutTable)]),
             Sep,
             Sub("Loads", &[Custom(load_patterns)]),
             C(ShowJoints),
@@ -191,6 +194,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(ShowLoadAreas),
             C(TributaryMap),
             C(ShowMesh),
+            C(ShowSectionCuts),
         ],
     ),
     (
@@ -247,13 +251,15 @@ fn saved_views(ui: &mut Ui, app: &mut KeystoneApp) {
     }
 }
 
-/// One entry per grid level: show only that storey in the active window.
+/// One entry per storey (Define › Storeys…, else the grid levels): show only
+/// that storey in the active window.
 fn storeys(ui: &mut Ui, app: &mut KeystoneApp) {
-    if app.state.model.grid.z.is_empty() {
-        ui.label(RichText::new("The grid has no Z levels").weak());
+    let n = crate::views::storey_ranges(&app.state.model).len();
+    if n == 0 {
+        ui.label(RichText::new("No storeys and no Z grid levels").weak());
         return;
     }
-    for k in 0..app.state.model.grid.z.len() {
+    for k in 0..n {
         if ui.button(crate::views::storey_label(&app.state.model, k)).clicked() {
             super::commands::show_only_storey(app, k);
             ui.close();

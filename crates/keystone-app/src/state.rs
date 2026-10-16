@@ -206,6 +206,8 @@ pub struct DisplayOptions {
     pub tributary_map: bool,
     /// The analysis mesh of meshed areas is drawn, coloured by element quality.
     pub show_mesh: bool,
+    /// Section cuts are drawn, with their forces while results are shown.
+    pub show_section_cuts: bool,
 }
 
 /// How frames and areas are coloured in the model windows.
@@ -231,6 +233,7 @@ impl Default for DisplayOptions {
             show_load_areas: true,
             tributary_map: false,
             show_mesh: false,
+            show_section_cuts: true,
         }
     }
 }
@@ -284,6 +287,11 @@ pub struct State {
     /// Select › Intersecting line: the next drag in a model window draws a
     /// line and selects the frames and areas it crosses.
     pub select_line: bool,
+    /// Draw › Section cut: the next drag in a plan or elevation window draws
+    /// a line through which a planar section cut is made.
+    pub draw_cut: bool,
+    /// Section cut and storey results of the current results (on demand).
+    pub post: crate::building::PostCache,
 }
 
 impl std::ops::Deref for State {
@@ -340,6 +348,8 @@ impl State {
             design_ui: Default::default(),
             floor: FloorTool::default(),
             select_line: false,
+            draw_cut: false,
+            post: Default::default(),
         }
     }
 

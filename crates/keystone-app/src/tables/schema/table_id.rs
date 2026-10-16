@@ -12,12 +12,18 @@ pub enum ResultTable {
     ModalParticipation,
     SpectrumModes,
     JointTimeHistories,
+    /// Section cut forces (one row per cut, output case and step).
+    SectionCuts,
+    /// Storey shears, moments, drifts and stiffness.
+    StoreyResults,
+    /// Storey masses, centres of mass and rigidity.
+    StoreyProperties,
     /// Steel and concrete design results (one row per designed member).
     Design,
 }
 
 impl ResultTable {
-    pub const ALL: [ResultTable; 10] = [
+    pub const ALL: [ResultTable; 13] = [
         Self::JointDisplacements,
         Self::JointReactions,
         Self::BaseReactions,
@@ -27,6 +33,9 @@ impl ResultTable {
         Self::ModalParticipation,
         Self::SpectrumModes,
         Self::JointTimeHistories,
+        Self::SectionCuts,
+        Self::StoreyResults,
+        Self::StoreyProperties,
         Self::Design,
     ];
 
@@ -41,6 +50,9 @@ impl ResultTable {
             Self::ModalParticipation => "Mass participation",
             Self::SpectrumModes => "Spectrum accelerations",
             Self::JointTimeHistories => "Time histories",
+            Self::SectionCuts => "Section cuts",
+            Self::StoreyResults => "Storey results",
+            Self::StoreyProperties => "Storey mass and rigidity",
             Self::Design => "Design",
         }
     }

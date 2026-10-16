@@ -77,6 +77,7 @@ pub enum Cmd {
     MemberSets,
     ShellSections,
     Diaphragms,
+    Storeys,
     LoadPatterns,
     LoadCases,
     Combinations,
@@ -96,6 +97,7 @@ pub enum Cmd {
     ToolFrame,
     ToolArea,
     ToolLoadArea,
+    DrawSectionCut,
     SnapJoints,
     SnapGrid,
     SnapEndsMid,
@@ -153,6 +155,9 @@ pub enum Cmd {
     ShowShellForces,
     Tables,
     TimeHistoryPlot,
+    StoreyPlot,
+    SectionCutTable,
+    StoreyTable,
     ShowJoints,
     JointLabels,
     FrameLabels,
@@ -161,6 +166,7 @@ pub enum Cmd {
     ShowLoadAreas,
     TributaryMap,
     ShowMesh,
+    ShowSectionCuts,
     // Design
     SteelPreferences,
     SteelCombos,
@@ -331,6 +337,12 @@ fn has_design(s: &State, kind: DesignKind) -> bool {
 }
 fn one_designed_frame(s: &State) -> bool {
     s.selection.frames.len() == 1 && s.selection.frames.iter().all(|&f| design::row_of(s, f).is_some())
+}
+fn has_storey_results(s: &State) -> bool {
+    s.results.is_some() && !s.model.storeys.is_empty()
+}
+fn has_cut_results(s: &State) -> bool {
+    s.results.is_some() && !s.model.section_cuts.is_empty()
 }
 fn has_shell_results(s: &State) -> bool {
     has_static_results(s) && !s.model.areas.is_empty()
@@ -550,6 +562,7 @@ pub static COMMANDS: &[Command] = &[
     c(MemberSets, "Member sets…", "Frames designed together as one continuous member, in the table editor").run(|a, _| open_table(a, crate::tables::schema::TableId::MemberSets)),
     c(ShellSections, "Shell sections…", "Define shell sections").short("Shell sections").icon(Icon::ShellSections).run(|a, _| a.dialogs.shell_sections.open = true),
     c(Diaphragms, "Diaphragms…", "Define rigid floor diaphragms").short("Diaphragms").icon(Icon::Diaphragm).run(|a, _| a.dialogs.diaphragms.open()),
+    c(Storeys, "Storeys…", "Storeys of the building from the grid, the diaphragms or elevations: storey results, seismic and wind levels, the drift check and Show only storey").run(|a, _| a.dialogs.storeys.open()),
     c(LoadPatterns, "Load patterns…", "Define load patterns").short("Load patterns").icon(Icon::LoadPatterns).run(|a, _| a.dialogs.patterns.open()),
     c(LoadCases, "Load cases…", "Define load cases").short("Load cases").icon(Icon::LoadCases).run(|a, _| a.dialogs.cases.open = true),
     c(Combinations, "Load combinations…", "Define load combinations").short("Combinations").icon(Icon::Combinations).run(|a, _| a.dialogs.combos.open = true),
@@ -561,7 +574,7 @@ pub static COMMANDS: &[Command] = &[
     c(Spectra, "Response spectrum functions…", "Define response spectrum functions").short("Response spectra").icon(Icon::Spectrum).run(|a, _| a.dialogs.spectra.open = true),
     c(TimeFunctions, "Time functions…", "Define time functions and ground motion records").run(|a, _| a.dialogs.time_functions.open()),
     c(Groups, "Groups…", "Named groups of objects: create from the selection, rename, colour, select, show or hide").run(|a, _| a.dialogs.groups.open_at(None)),
-    planned(SectionCuts, "Section cuts…"),
+    c(SectionCuts, "Section cuts…", "Resultant forces through a cut by group or by plane, for every load case and combination").run(|a, _| a.dialogs.section_cuts.open_at(&a.state, None)),
     c(Parameters, "Parameters…", "Named numbers usable in numeric fields, e.g. span/2 + 0.3").run(|a, _| a.aids.parameters = true),
     // ---- Draw ----
     c(ToolSelect, "Select objects", "Select objects by clicking or dragging a window").short("Select").tool_key(Key::S).icon(Icon::Select).check(|a| a.state.tool == Tool::Select).run(|a, _| a.set_tool(Tool::Select)),
@@ -572,6 +585,14 @@ pub static COMMANDS: &[Command] = &[
         a.set_tool(Tool::DrawLoadArea);
         if a.state.floor.loads.is_empty() {
             a.dialogs.floor_loads.open();
+        }
+    }),
+    c(DrawSectionCut, "Draw section cut", "Drag a line in a plan or elevation window: a section cut through the objects it crosses (over the window's depth)").when(is_2d_view).check(|a| a.state.draw_cut).run(|a, _| {
+        let on = !a.state.draw_cut;
+        a.set_tool(Tool::Select);
+        a.state.draw_cut = on;
+        if on {
+            a.state.status = "Drag a line across the objects to cut; the side summed is to the left of the line's direction".into();
         }
     }),
     c(SnapJoints, "Snap to joints", "Drawing tools snap to existing joints").short("Snap to joints").icon(Icon::SnapJoints).check(|a| a.state.snap.joints).run(|a, _| a.state.snap.joints = !a.state.snap.joints),
@@ -698,6 +719,9 @@ pub static COMMANDS: &[Command] = &[
     c(ShowShellForces, "Shell force contours", "Contours of shell forces and moments").when(has_shell_results).check(|a| matches!(a.state.result_view, ResultView::AreaForces(..))).run(|a, _| show_result(a, |s| ResultView::AreaForces(s, 3))),
     c(Tables, "Results tables…", "Results tables with filtering and CSV export").short("Tables").icon(Icon::Tables).when(has_results).run(|a, _| a.tables.open = true),
     c(TimeHistoryPlot, "Time history plot…", "Plot responses of a time history case").when(has_time_history).run(|a, _| a.dialogs.time_history_plot.open = true),
+    c(StoreyPlot, "Storey response plot…", "Storey shear and drift ratio against height for a load case or combination").when(has_storey_results).run(|a, _| a.dialogs.storey_plot.open = true),
+    c(SectionCutTable, "Section cut forces", "Forces of every section cut for every load case and combination, in the table editor").when(has_cut_results).run(|a, _| open_table(a, crate::tables::schema::TableId::Result(crate::tables::schema::ResultTable::SectionCuts))),
+    c(StoreyTable, "Storey results", "Storey shears, overturning moments, drifts and stiffness, and storey masses with centres of mass and rigidity, in the table editor").when(has_storey_results).run(|a, _| open_table(a, crate::tables::schema::TableId::Result(crate::tables::schema::ResultTable::StoreyResults))),
     c(ShowJoints, "Joints", "Draw joints as dots").check(|a| a.state.display.show_joints).run(|a, _| a.state.display.show_joints = !a.state.display.show_joints),
     c(JointLabels, "Joint labels", "Show joint names").check(|a| a.state.display.joint_labels).run(|a, _| a.state.display.joint_labels = !a.state.display.joint_labels),
     c(FrameLabels, "Frame and area labels", "Show frame and area names").check(|a| a.state.display.frame_labels).run(|a, _| a.state.display.frame_labels = !a.state.display.frame_labels),
@@ -716,6 +740,7 @@ pub static COMMANDS: &[Command] = &[
             a.state.result_view = ResultView::None;
         }
     }),
+    c(ShowSectionCuts, "Section cuts", "Draw the section cuts, labelled with their forces while a result is shown").check(|a| a.state.display.show_section_cuts).run(|a, _| a.state.display.show_section_cuts = !a.state.display.show_section_cuts),
     // ---- Design ----
     c(SteelPreferences, "Steel design preferences…", "Steel design code (AISC 360-16 LRFD/ASD, EN 1993-1-1 with NDPs) and default member parameters").run(|a, _| design::windows::open_preferences(&mut a.state, DesignKind::Steel)),
     c(SteelCombos, "Select steel design combinations…", "Load combinations the steel design checks").run(|a, _| design::windows::open_combinations(&mut a.state, DesignKind::Steel)),
