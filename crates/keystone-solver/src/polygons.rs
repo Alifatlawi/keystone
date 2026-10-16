@@ -9,7 +9,7 @@
 //! holes are handled.
 
 use crate::analysis::area_mesh::{cdt::Cdt, planar};
-use keystone_core::geometry::{P2, inside, point_segment, segment_intersection, signed_area};
+use keystone_core::polygon::{P2, inside, point_segment, segment_intersection, signed_area};
 
 /// A plane region: an outline and holes (each a closed polygon).
 #[derive(Debug, Clone, PartialEq)]

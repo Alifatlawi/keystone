@@ -34,6 +34,10 @@ fn cross(a: V3, b: V3) -> V3 {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
+fn dot(a: V3, b: V3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
 fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
@@ -100,13 +104,20 @@ impl Resultant {
 }
 
 /// Area and centroid of a planar (or nearly planar) polygon, by triangles
-/// fanned from its first corner.
+/// fanned from its first corner (signed by the polygon's normal when the
+/// polygon is concave, so a fan triangle outside it counts negative).
 pub(super) fn polygon(points: &[V3]) -> (f64, V3) {
     let mut area = 0.0;
     let mut c = [0.0; 3];
+    let concave = keystone_core::polygon::PolygonPlane::of_polygon(points).filter(|plane| {
+        (1..points.len().saturating_sub(1)).any(|k| dot(cross(sub(points[k], points[0]), sub(points[k + 1], points[0])), plane.n) < 0.0)
+    });
     for k in 1..points.len().saturating_sub(1) {
         let (a, b, d) = (points[0], points[k], points[k + 1]);
-        let t = 0.5 * norm(cross(sub(b, a), sub(d, a)));
+        let t = match &concave {
+            Some(plane) => 0.5 * dot(cross(sub(b, a), sub(d, a)), plane.n),
+            None => 0.5 * norm(cross(sub(b, a), sub(d, a))),
+        };
         area += t;
         for i in 0..3 {
             c[i] += t * (a[i] + b[i] + d[i]) / 3.0;
@@ -143,6 +154,17 @@ pub(super) fn endpoints(model: &Model, frame: &keystone_core::Frame) -> Option<(
 /// Corner positions (`None` when a joint is missing).
 pub(super) fn corners(model: &Model, joints: &[JointId]) -> Option<Vec<V3>> {
     joints.iter().map(|&j| model.joints.get(j).map(|x| x.position)).collect()
+}
+
+/// Area and centroid of area `id` without its openings (the polygon's when
+/// no opening cuts it, so models without openings sum exactly as before).
+fn net_polygon(model: &Model, id: keystone_core::AreaId, points: &[V3]) -> (f64, V3) {
+    if !model.openings.is_empty() {
+        if let Some(net) = model.area_net(id).filter(|n| n.openings > 0.0) {
+            return (net.net(), net.centroid);
+        }
+    }
+    polygon(points)
 }
 
 /// The resultant of one pattern's loads.
@@ -192,7 +214,7 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
         let AreaLoadKind::Uniform { direction: dir, value } = l.kind else { continue };
         let Some(points) = model.areas.get(l.area).and_then(|a| corners(model, &a.joints)) else { continue };
         let Some(rot) = shell_axes(&points) else { continue };
-        let (area, c) = polygon(&points);
+        let (area, c) = net_polygon(model, l.area, &points);
         r.force_at(c, direction(dir, &rot).map(|v| v * value * area));
     }
     if pattern.self_weight != 0.0 {
@@ -204,11 +226,11 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
             let mid = [(pi[0] + pj[0]) / 2.0, (pi[1] + pj[1]) / 2.0, (pi[2] + pj[2]) / 2.0];
             r.force_at(mid, [0.0, 0.0, -w]);
         }
-        for area in model.areas.values() {
+        for (id, area) in model.areas.iter() {
             let Some(section) = model.shell_sections.get(area.section) else { continue };
             let Some(material) = model.materials.get(section.material) else { continue };
             let Some(points) = corners(model, &area.joints) else { continue };
-            let (a, c) = polygon(&points);
+            let (a, c) = net_polygon(model, id, &points);
             r.force_at(c, [0.0, 0.0, -material.unit_weight * section.thickness * a * sw]);
         }
     }

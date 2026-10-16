@@ -16,7 +16,7 @@
 //! Floor load areas overlapping an opening distribute only the remaining
 //! area (with a warning).
 
-use crate::geometry::{P2, PolygonPlane, is_simple, overlap_moments, signed_area};
+use crate::polygon::{P2, PolygonPlane, is_simple, overlap_moments, signed_area};
 use crate::ids::*;
 use crate::model::Model;
 use serde::{Deserialize, Serialize};
@@ -158,7 +158,7 @@ impl Model {
         let pts: Vec<[f64; 3]> = area.joints.iter().map(|&j| self.joints.get(j).map(|x| x.position)).collect::<Option<_>>()?;
         let plane = PolygonPlane::of_polygon(&pts)?;
         let poly: Vec<P2> = pts.iter().map(|&p| plane.to2(p)).collect();
-        let (g, c) = crate::geometry::area_centroid(&poly);
+        let (g, c) = crate::polygon::area_centroid(&poly);
         let gross = g.abs();
         let (mut sx, mut sy) = (c[0] * gross, c[1] * gross);
         let mut openings = 0.0;
