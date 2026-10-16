@@ -97,6 +97,9 @@ pub fn profile_summary(model: &Model, timings: &Timings) -> Value {
             "equations": timings.equations,
             "profile": timings.profile,
             "skyline_mb": skyline_mb,
+            "solver": timings.solver,
+            "factor_entries": timings.factor_entries,
+            "factor_mb": timings.factor_entries.map(|p| round(mb(p as u64 * 8), 1)),
             "mean_column_height": column_height,
             "frame_elements": timings.frame_elements,
             "modes": timings.modes,
@@ -160,12 +163,18 @@ type Column = (&'static str, fn(&Value) -> String);
 
 /// Renders benchmark records (as produced by [`bench_record`]) as a text table.
 pub fn table(records: &[Value]) -> String {
-    let columns: [Column; 16] = [
+    let columns: [Column; 18] = [
         ("model", |r| r["name"].as_str().unwrap_or("?").to_string()),
         ("eq", |r| fmt_count(r["analysis"]["equations"].as_f64())),
         ("profile", |r| fmt_count(r["analysis"]["profile"].as_f64())),
         ("sky MB", |r| {
             r["analysis"]["skyline_mb"]
+                .as_f64()
+                .map_or("-".into(), |v| format!("{v:.0}"))
+        }),
+        ("solver", |r| r["analysis"]["solver"].as_str().unwrap_or("-").to_string()),
+        ("fact MB", |r| {
+            r["analysis"]["factor_mb"]
                 .as_f64()
                 .map_or("-".into(), |v| format!("{v:.0}"))
         }),

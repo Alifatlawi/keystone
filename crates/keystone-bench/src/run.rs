@@ -24,7 +24,7 @@
 
 use crate::measure::Timings;
 use crate::models::{Spec, generate};
-use keystone_core::{LoadCaseKind, MaterialKind, Model, Severity};
+use keystone_core::{EquationSolver, LoadCaseKind, MaterialKind, Model, Severity};
 use keystone_design::DesignSettings;
 use std::path::PathBuf;
 
@@ -39,6 +39,8 @@ pub struct RunOptions {
     /// other solves. `None`: only for models up to [`SPLIT_LIMIT`] equations,
     /// since it costs one more factorisation.
     pub split: Option<bool>,
+    /// Equation solver option set on every model.
+    pub solver: EquationSolver,
 }
 
 /// Largest model (equations) that gets the `static_1` run by default.
@@ -76,10 +78,19 @@ pub fn frames_of(m: &Model, kind: MaterialKind) -> usize {
         .count()
 }
 
+/// Records the solver and the largest factor of an analysis.
+fn note_solver(t: &mut Timings, stats: &keystone_solver::AnalysisStats) {
+    if !stats.solver.is_empty() {
+        t.solver = Some(stats.solver.to_string());
+    }
+    t.factor_entries = t.factor_entries.max(Some(stats.factor_entries));
+}
+
 /// Builds, analyses, designs, saves and loads the model of `spec`, timing each stage.
 pub fn run_spec(spec: &Spec, options: &RunOptions) -> Result<(Model, Timings), String> {
     let mut t = Timings::default();
-    let model = t.time("build", || generate(spec));
+    let mut model = t.time("build", || generate(spec));
+    model.options.equation_solver = options.solver;
     run_model(&model, spec.name, options, &mut t)?;
     Ok((model, t))
 }
@@ -119,6 +130,7 @@ pub fn run_model(
             .time("static_1", || keystone_solver::analyze(&one))
             .map_err(|e| fail("static_1", e))?;
         t.profile = Some(r.stats.profile);
+        note_solver(t, &r.stats);
         drop(r);
         drop(one);
     }
@@ -128,6 +140,7 @@ pub fn run_model(
         .time("static_all", || keystone_solver::analyze(&statics))
         .map_err(|e| fail("static_all", e))?;
     t.profile = t.profile.max(Some(results.stats.profile));
+    note_solver(t, &results.stats);
 
     let settings = DesignSettings::default();
     let steel = frames_of(&statics, MaterialKind::Steel) > 0;
@@ -176,6 +189,7 @@ pub fn run_model(
         let r = t
             .time("modal", || keystone_solver::analyze(&modal_only))
             .map_err(|e| fail("modal", e))?;
+        note_solver(t, &r.stats);
         t.modes = r
             .cases
             .keys()

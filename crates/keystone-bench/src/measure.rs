@@ -19,8 +19,13 @@ pub struct Timings {
     pub stages: Vec<Stage>,
     /// Equations of the analysis.
     pub equations: Option<usize>,
-    /// Stored entries of the skyline matrix (its memory is 8 bytes each).
+    /// Stored entries a skyline of the equation numbering needs (8 bytes each),
+    /// whichever solver ran.
     pub profile: Option<usize>,
+    /// Equation solver the analysis used ("skyline" or "sparse").
+    pub solver: Option<String>,
+    /// Numbers stored by the largest factorisation (8 bytes each).
+    pub factor_entries: Option<usize>,
     /// Frame elements after the analysis split frame objects at interior joints.
     pub frame_elements: Option<usize>,
     /// Modes found by the modal case.
