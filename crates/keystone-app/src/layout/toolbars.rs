@@ -22,7 +22,7 @@ pub const TOP: &[&[Cmd]] = &[
 
 /// Left tool strip groups.
 pub const STRIP: &[&[Cmd]] = &[
-    &[ToolSelect, ToolJoint, ToolFrame, ToolArea, ToolLoadArea, QuickDraw],
+    &[ToolSelect, ToolJoint, ToolFrame, ToolArea, ToolLoadArea],
     &[SelectAll, PreviousSelection, ClearSelection],
     &[SnapJoints, SnapGrid, SnapEndsMid, SnapIntersections, SnapPerpendicular, SnapOnLine, SnapAreaMid, SnapGuides],
     &[SupportFixed, SupportPinned, SupportRoller, SupportFree],
