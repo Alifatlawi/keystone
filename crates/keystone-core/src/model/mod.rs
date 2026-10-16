@@ -68,6 +68,10 @@ pub struct Model {
     /// (see [`crate::groups::member_set`]). Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Arena::is_empty")]
     pub member_sets: Arena<MemberSetId, crate::groups::member_set::MemberSet>,
+    /// Automatic seismic loads: the definition and the patterns and cases it
+    /// generated (see [`crate::loads::seismic`]). Left out of the file when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seismic: Option<crate::loads::seismic::SeismicLoads>,
 }
 
 impl Default for Model {
@@ -114,6 +118,7 @@ impl Model {
             parameters: std::collections::BTreeMap::new(),
             section_lists: Arena::new(),
             member_sets: Arena::new(),
+            seismic: None,
         }
     }
 
@@ -276,6 +281,9 @@ impl Model {
             pd.loads.retain(|pf| pf.pattern != id);
         }
         self.options.mass_source.patterns.retain(|pf| pf.pattern != id);
+        if let Some(s) = &mut self.seismic {
+            s.patterns.retain(|&p| p != id);
+        }
     }
 
     pub fn delete_case(&mut self, id: CaseId) {
@@ -289,6 +297,9 @@ impl Model {
         }
         for (_, combo) in self.combos.iter_mut() {
             combo.items.retain(|it| it.source != ResultSource::Case(id));
+        }
+        if let Some(s) = &mut self.seismic {
+            s.cases.retain(|&c| c != id);
         }
     }
 

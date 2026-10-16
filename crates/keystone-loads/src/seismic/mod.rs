@@ -1,0 +1,131 @@
+//! Automatic seismic loads by the equivalent lateral force methods.
+//!
+//! * [`common`]: storeys and seismic masses from the mass source, periods
+//!   and mode shapes from modal results, vertical distribution, accidental
+//!   torsion, calculation traces and irregularity indicators;
+//! * [`asce7`]: ASCE 7-22 equivalent lateral force procedure (12.8);
+//! * [`en1998`]: EN 1998-1 lateral force method (4.3.3.2);
+//! * [`generate`]: writes the forces into the model as generated Quake
+//!   patterns and linear static cases.
+//!
+//! [`compute`] evaluates a [`SeismicLoads`] definition without changing the
+//! model (the dialog's preview); [`generate()`] computes and writes it (one
+//! undo step when called through the session command).
+
+pub mod asce7;
+pub mod common;
+pub mod en1998;
+pub mod generate;
+
+pub use common::irregularity::{Indicators, StoreyIndicator, indicators};
+pub use common::{Direction, DirectionResult, Storey, StoreyForce, Storeys, TraceSection, TraceStep, TraceUnit};
+pub use generate::{Applied, apply, remove};
+pub use keystone_core::seismic::*;
+
+use keystone_core::{GRAVITY, Model};
+use keystone_solver::AnalysisResults;
+use serde::Serialize;
+
+/// Storeys, parameters and forces of a definition.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SeismicOutcome {
+    /// "ASCE 7-22" or "EN 1998-1".
+    pub code: &'static str,
+    pub storeys: Storeys,
+    /// Storey table (levels, masses, centres of mass) as a trace section.
+    pub storey_trace: TraceSection,
+    /// Code parameters and period basis.
+    pub parameters: TraceSection,
+    /// Forces per direction (only directions that are generated).
+    pub directions: Vec<DirectionResult>,
+}
+
+impl SeismicOutcome {
+    /// Every trace section in reading order.
+    pub fn trace(&self) -> Vec<&TraceSection> {
+        let mut v = vec![&self.storey_trace, &self.parameters];
+        v.extend(self.directions.iter().map(|d| &d.trace));
+        v
+    }
+
+    /// The trace as text lines (SI units), for logs and the calculation package.
+    pub fn trace_lines(&self) -> Vec<String> {
+        let sections: Vec<TraceSection> = self.trace().into_iter().cloned().collect();
+        common::trace::render_lines(&sections, &common::trace::fmt_si)
+    }
+
+    pub fn direction(&self, d: Direction) -> Option<&DirectionResult> {
+        self.directions.iter().find(|r| r.direction == d)
+    }
+}
+
+/// The directions of a definition the model can carry (active UX / UY).
+pub fn directions(model: &Model, def: &SeismicLoads) -> Vec<Direction> {
+    Direction::ALL.into_iter().filter(|d| def.directions[d.index()] && model.options.active_dofs[d.index()]).collect()
+}
+
+/// Evaluates a definition on the model: storeys from the mass source, the
+/// code's base shear and storey forces with traces. `results` supplies modal
+/// periods and mode shapes when the definition asks for them.
+pub fn compute(model: &Model, def: &SeismicLoads, results: Option<&AnalysisResults>) -> Result<SeismicOutcome, String> {
+    let masses = keystone_solver::joint_masses(model).map_err(|e| e.to_string())?;
+    let storeys = common::storeys::storeys(model, &def.levels, def.base_elevation, &masses)?;
+    let dirs = directions(model, def);
+    if dirs.is_empty() {
+        return Err("No direction to generate: choose X or Y (the analysis must have the direction active).".into());
+    }
+    if !(def.eccentricity >= 0.0 && def.eccentricity < 1.0) {
+        return Err("The accidental eccentricity ratio must be between 0 and 1.".into());
+    }
+    let ratio = if def.torsion == TorsionMode::None { 0.0 } else { def.eccentricity };
+    let (parameters, directions) = match &def.code {
+        SeismicCode::Asce7_22(p) => {
+            if !(p.r > 0.0 && p.sds >= 0.0 && p.sd1 >= 0.0 && p.tl > 0.0) {
+                return Err("R and TL must be positive and SDS, SD1 not negative.".into());
+            }
+            asce7::elf::compute(p, &storeys, &dirs, ratio, results)
+        }
+        SeismicCode::En1998_1(p) => {
+            if !(p.q >= 1.0 && p.agr >= 0.0 && p.gamma_i > 0.0 && matches!(p.spectrum_type, 1 | 2)) {
+                return Err("q must be at least 1, agR not negative, γI positive and the spectrum type 1 or 2.".into());
+            }
+            en1998::lateral_force::compute(p, &storeys, &dirs, ratio, results)
+        }
+    };
+    let mut st = TraceSection::new("Storeys and seismic mass (mass source)");
+    for n in &storeys.notes {
+        st.note(n.clone());
+    }
+    for s in &storeys.storeys {
+        let m = s.mass[0].max(s.mass[1]);
+        st.value(
+            "",
+            &format!("Storey {} at {:.3} m, CM ({:.3}, {:.3}) m, plan {:.2} × {:.2} m", s.name, s.elevation, s.centre_of_mass[0][0], s.centre_of_mass[0][1], s.extent[0], s.extent[1]),
+            &format!("w{}", s.name),
+            "{m}·g",
+            &[("m", m, TraceUnit::Mass)],
+            m * GRAVITY,
+            TraceUnit::Force,
+        );
+        if s.diaphragm.is_some() {
+            st.note(format!("Storey {} is one rigid diaphragm: torsion is applied as a moment.", s.name));
+        }
+    }
+    Ok(SeismicOutcome { code: def.code.label(), storeys, storey_trace: st, parameters, directions })
+}
+
+/// Computes the definition and writes it into the model.
+pub fn generate(model: &mut Model, def: &SeismicLoads, results: Option<&AnalysisResults>) -> Result<(SeismicOutcome, Applied), String> {
+    let outcome = compute(model, def, results)?;
+    let applied = apply(model, def, &outcome);
+    Ok((outcome, applied))
+}
+
+/// Seismic parameters the ASCE 7 combination generator needs: (SDS, ρ, Ω0)
+/// from an ASCE 7 definition of the model.
+pub fn combination_hint(model: &Model) -> Option<(f64, f64, f64)> {
+    match &model.seismic.as_ref()?.code {
+        SeismicCode::Asce7_22(p) => Some((p.sds, p.rho, p.omega0)),
+        SeismicCode::En1998_1(_) => None,
+    }
+}

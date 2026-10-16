@@ -148,3 +148,15 @@ pub fn pattern_joint_forces(model: &Model, pattern: PatternId) -> Result<Vec<(Jo
         .filter(|(_, f)| f.iter().any(|v| *v != 0.0))
         .collect())
 }
+
+/// Lumped mass of every joint per global DOF [UX, UY, UZ, RX, RY, RZ] (kg,
+/// kg·m²) from the model's mass source, exactly as modal analysis assembles
+/// it: element self mass shared between the element's joints, joint masses,
+/// and gravity loads of the mass-source patterns divided by g. Joints without
+/// mass are left out. Used by the seismic load generators for storey weights.
+pub fn joint_masses(model: &Model) -> Result<Vec<(JointId, [f64; 6])>, AnalysisError> {
+    let prepared = Prepared::new(model)?;
+    let mut scratch = Vec::new();
+    let masses = prepared.joint_masses(&mut scratch);
+    Ok(prepared.joint_ids.iter().copied().zip(masses).filter(|(_, m)| m.iter().any(|v| *v != 0.0)).collect())
+}
