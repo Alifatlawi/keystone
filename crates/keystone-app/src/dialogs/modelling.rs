@@ -231,6 +231,12 @@ impl ModellingDialogs {
             ui.columns(2, |cols| {
                 cols[0].label(RichText::new(format!("Frames ({})", frames.len())).strong());
                 cols[0].add_enabled_ui(!frames.is_empty(), |ui| {
+                    modifier_presets(ui, "frame_modifier_preset", StiffnessPreset::for_frames(), |p| {
+                        // Stiffness factors only: mass and weight stay as entered.
+                        if let Some(m) = p.frame_modifiers() {
+                            form.frame[..6].copy_from_slice(&m.to_array()[..6]);
+                        }
+                    });
                     egui::Grid::new("frame_modifiers").num_columns(2).show(ui, |ui| {
                         for (k, l) in PropertyModifiers::LABELS.iter().enumerate() {
                             ui.label(*l);
@@ -241,6 +247,11 @@ impl ModellingDialogs {
                 });
                 cols[1].label(RichText::new(format!("Areas ({})", areas.len())).strong());
                 cols[1].add_enabled_ui(!areas.is_empty(), |ui| {
+                    modifier_presets(ui, "area_modifier_preset", StiffnessPreset::for_areas(), |p| {
+                        if let Some(m) = p.area_modifiers() {
+                            form.area[..8].copy_from_slice(&m.to_array()[..8]);
+                        }
+                    });
                     egui::Grid::new("area_modifiers").num_columns(2).show(ui, |ui| {
                         for (k, l) in ShellModifiers::LABELS.iter().enumerate() {
                             ui.label(*l);
@@ -491,4 +502,20 @@ impl ModellingDialogs {
             self.labels = None;
         }
     }
+}
+
+/// A cracked-stiffness preset box (ACI 318-19 Table 6.6.3.1.1(a), EN
+/// 1998-1 4.3.1(7)): picking one fills the stiffness factors; the hover
+/// note says where it comes from and what it changes.
+fn modifier_presets(ui: &mut Ui, salt: &str, presets: impl Iterator<Item = StiffnessPreset>, mut pick: impl FnMut(StiffnessPreset)) {
+    ui.push_id(salt, |ui| {
+        ui.menu_button("Cracked stiffness preset…", |ui| {
+            for p in presets {
+                if ui.button(p.label()).on_hover_text(p.note()).clicked() {
+                    pick(p);
+                    ui.close();
+                }
+            }
+        });
+    });
 }

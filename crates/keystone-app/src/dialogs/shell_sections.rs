@@ -103,14 +103,47 @@ impl ShellSectionsDialog {
                             }
                         });
                         ui.end_row();
-                        widgets::quantity_row(ui, "Thickness", &mut d.thickness, Quantity::SectionDimension, &u);
+                        ui.label("Thickness");
+                        ui.horizontal(|ui| {
+                            widgets::quantity(ui, &mut d.thickness, Quantity::SectionDimension, &u);
+                            // Common thicknesses in the working units (mm or whole inches).
+                            egui::ComboBox::from_id_salt("shell_thickness_preset").selected_text("Common").width(70.0).show_ui(ui, |ui| {
+                                for t in keystone_core::properties::presets::thickness_presets(u.is_metric()) {
+                                    if ui.selectable_label((d.thickness - t).abs() < 1e-9, u.format_with_unit(Quantity::SectionDimension, t)).clicked() {
+                                        d.thickness = t;
+                                    }
+                                }
+                            });
+                        });
+                        ui.end_row();
                         ui.label("Membrane stiffness ×");
                         ui.add_enabled(d.kind.membrane(), egui::DragValue::new(&mut d.membrane_modifier).range(0.0..=100.0).speed(0.01));
                         ui.end_row();
                         ui.label("Bending stiffness ×");
                         ui.add_enabled(d.kind.plate(), egui::DragValue::new(&mut d.bending_modifier).range(0.0..=100.0).speed(0.01));
                         ui.end_row();
+                        ui.label("Cracked stiffness");
+                        let mut preset = None;
+                        egui::ComboBox::from_id_salt("shell_cracked_preset").selected_text(cracked_label(d)).width(260.0).show_ui(ui, |ui| {
+                            if ui.selectable_label(d.membrane_modifier == 1.0 && d.bending_modifier == 1.0, "Uncracked (1.0)").clicked() {
+                                d.membrane_modifier = 1.0;
+                                d.bending_modifier = 1.0;
+                            }
+                            for p in StiffnessPreset::for_areas() {
+                                if ui.selectable_label(false, p.label()).on_hover_text(p.note()).clicked() {
+                                    preset = Some(p);
+                                }
+                            }
+                        });
+                        if let Some((mem, bend)) = preset.and_then(StiffnessPreset::shell_section_factors) {
+                            d.membrane_modifier = mem;
+                            d.bending_modifier = bend;
+                        }
+                        ui.end_row();
                     });
+                    if let Some(p) = matching_preset(d) {
+                        ui.label(RichText::new(p.note()).small().weak());
+                    }
                     let note = match d.kind {
                         ShellKind::Shell => "Membrane and plate bending behaviour.",
                         ShellKind::Membrane => "In-plane behaviour only (walls, diaphragm slabs).",
@@ -139,5 +172,19 @@ impl ShellSectionsDialog {
             });
         });
         self.open = open;
+    }
+}
+
+/// The cracked-stiffness preset whose factors the section has, if any.
+fn matching_preset(d: &ShellSection) -> Option<StiffnessPreset> {
+    StiffnessPreset::for_areas().find(|p| p.shell_section_factors() == Some((d.membrane_modifier, d.bending_modifier)))
+}
+
+/// What the cracked-stiffness box shows: the preset, "Uncracked" or "User factors".
+fn cracked_label(d: &ShellSection) -> String {
+    match matching_preset(d) {
+        Some(p) => p.label().to_string(),
+        None if d.membrane_modifier == 1.0 && d.bending_modifier == 1.0 => "Uncracked (1.0)".into(),
+        None => "User factors".into(),
     }
 }

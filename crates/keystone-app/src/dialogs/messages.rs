@@ -30,6 +30,8 @@ pub(crate) fn topic_command(t: Topic) -> Cmd {
         Topic::Storeys => Cmd::Storeys,
         Topic::SectionCuts => Cmd::SectionCuts,
         Topic::MemberSets => Cmd::MemberSets,
+        Topic::Supports => Cmd::Supports,
+        Topic::Releases => Cmd::Releases,
     }
 }
 

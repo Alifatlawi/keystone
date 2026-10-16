@@ -42,7 +42,7 @@ impl Category {
     pub fn classes(self) -> &'static [Class] {
         match self {
             Category::Structure => &[Class::Joints, Class::Frames, Class::Areas],
-            Category::Properties => &[Class::Materials, Class::Sections, Class::ShellSections, Class::Diaphragms],
+            Category::Properties => &[Class::Materials, Class::Sections, Class::ShellSections, Class::SupportTypes, Class::ReleaseTypes, Class::Diaphragms],
             Category::Loading => &[Class::Patterns, Class::Cases, Class::Combos, Class::LoadAreas, Class::SeismicLoads, Class::WindLoads],
             Category::Building => &[Class::Storeys, Class::SectionCuts],
             Category::Functions => &[Class::Spectra, Class::TimeFunctions],
@@ -71,6 +71,10 @@ pub enum Class {
     Materials,
     Sections,
     ShellSections,
+    /// Named support types (shown when the model has any).
+    SupportTypes,
+    /// Named release (member hinge) types (shown when the model has any).
+    ReleaseTypes,
     Diaphragms,
     Patterns,
     Cases,
@@ -108,6 +112,8 @@ impl Class {
             Class::Materials => "Materials",
             Class::Sections => "Frame sections",
             Class::ShellSections => "Shell sections",
+            Class::SupportTypes => "Supports",
+            Class::ReleaseTypes => "Releases (hinges)",
             Class::Diaphragms => "Diaphragms",
             Class::Patterns => "Load patterns",
             Class::Cases => "Load cases",
@@ -142,6 +148,8 @@ impl Class {
             Class::Materials => Icon::Materials,
             Class::Sections => Icon::FrameSections,
             Class::ShellSections => Icon::ShellSections,
+            Class::SupportTypes => Icon::SupportPinned,
+            Class::ReleaseTypes => Icon::DrawFrame,
             Class::Diaphragms => Icon::Diaphragm,
             Class::Patterns => Icon::LoadPatterns,
             Class::Cases => Icon::LoadCases,
@@ -170,6 +178,8 @@ impl Class {
             Class::LoadAreas => !m.load_areas.is_empty(),
             Class::SeismicLoads => m.seismic.is_some(),
             Class::WindLoads => m.wind.is_some(),
+            Class::SupportTypes => !m.support_types.is_empty(),
+            Class::ReleaseTypes => !m.release_types.is_empty(),
             _ => true,
         }
     }
@@ -197,6 +207,8 @@ impl Class {
             Class::Materials => m.materials.len(),
             Class::Sections => m.sections.len(),
             Class::ShellSections => m.shell_sections.len(),
+            Class::SupportTypes => m.support_types.len(),
+            Class::ReleaseTypes => m.release_types.len(),
             Class::Diaphragms => m.diaphragms.len(),
             Class::Patterns => m.patterns.len(),
             Class::Cases => m.cases.len(),
@@ -241,6 +253,8 @@ pub enum Item {
     Material(MaterialId),
     Section(SectionId),
     ShellSection(ShellSectionId),
+    SupportType(SupportTypeId),
+    ReleaseType(ReleaseTypeId),
     Diaphragm(DiaphragmId),
     Pattern(PatternId),
     Case(CaseId),
@@ -268,6 +282,8 @@ impl Item {
             Item::Material(_) => Class::Materials,
             Item::Section(_) => Class::Sections,
             Item::ShellSection(_) => Class::ShellSections,
+            Item::SupportType(_) => Class::SupportTypes,
+            Item::ReleaseType(_) => Class::ReleaseTypes,
             Item::Diaphragm(_) => Class::Diaphragms,
             Item::Pattern(_) => Class::Patterns,
             Item::Case(_) => Class::Cases,
@@ -294,6 +310,8 @@ impl Item {
             Item::Material(id) => &m.materials.get(id)?.name,
             Item::Section(id) => &m.sections.get(id)?.name,
             Item::ShellSection(id) => &m.shell_sections.get(id)?.name,
+            Item::SupportType(id) => &m.support_types.get(id)?.name,
+            Item::ReleaseType(id) => &m.release_types.get(id)?.name,
             Item::Diaphragm(id) => &m.diaphragms.get(id)?.name,
             Item::Pattern(id) => &m.patterns.get(id)?.name,
             Item::Case(id) => &m.cases.get(id)?.name,
@@ -321,6 +339,8 @@ impl Item {
             Item::Material(_) => "Material",
             Item::Section(_) => "Frame section",
             Item::ShellSection(_) => "Shell section",
+            Item::SupportType(_) => "Support type",
+            Item::ReleaseType(_) => "Release type",
             Item::Diaphragm(_) => "Diaphragm",
             Item::Pattern(_) => "Load pattern",
             Item::Case(_) => "Load case",
@@ -352,6 +372,8 @@ impl Item {
             Item::Joint(_)
             | Item::Frame(_)
             | Item::Area(_)
+            | Item::SupportType(_)
+            | Item::ReleaseType(_)
             | Item::MemberSet(_)
             | Item::Group(_)
             | Item::SavedSelection(_)
@@ -458,6 +480,16 @@ pub(crate) fn class_groups(m: &Model, class: Class, needle: &str) -> Groups {
                 *uses.entry(a.section).or_default() += 1;
             }
             flat(m.shell_sections.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::ShellSection(id), uses.get(&id).copied().unwrap_or(0))).collect())
+        }
+        Class::SupportTypes => {
+            let uses = m.support_type_usage();
+            let n = |id| uses.get(&id).map_or(0, |v: &Vec<JointId>| v.len() as u32);
+            flat(m.support_types.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::SupportType(id), n(id))).collect())
+        }
+        Class::ReleaseTypes => {
+            let uses = m.release_type_usage();
+            let n = |id| uses.get(&id).map_or(0, |v: &Vec<FrameId>| v.len() as u32);
+            flat(m.release_types.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::ReleaseType(id), n(id))).collect())
         }
         Class::Diaphragms => {
             let mut uses: HashMap<DiaphragmId, u32> = HashMap::new();

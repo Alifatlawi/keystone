@@ -114,6 +114,8 @@ fn row_text(state: &State, row: &Row) -> (String, String, String) {
                 Item::Material(id) => m.materials.get(id).map(|x| x.kind.label().to_string()),
                 Item::Section(_) => Some(plural(row.count, "frame")),
                 Item::ShellSection(_) => Some(plural(row.count, "area")),
+                Item::SupportType(id) => m.support_types.get(id).map(|t| format!("{}, {}", plural(row.count, "joint"), t.summary())),
+                Item::ReleaseType(id) => m.release_types.get(id).map(|t| format!("{}, {}", plural(row.count, "frame"), t.summary())),
                 Item::Diaphragm(_) => Some(plural(row.count, "joint")),
                 Item::Pattern(id) => m.patterns.get(id).map(|p| format!("{}, {}", p.kind.label(), plural(row.count, "load"))),
                 Item::Case(id) => m.cases.get(id).map(|c| c.type_label().to_string()),

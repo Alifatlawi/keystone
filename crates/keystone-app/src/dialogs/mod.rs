@@ -48,6 +48,8 @@ mod shell_sections;
 pub(crate) mod storey_plot;
 pub(crate) mod storeys;
 mod spectra;
+pub(crate) mod releases;
+pub(crate) mod supports;
 mod time_functions;
 mod time_history_plot;
 pub(crate) mod units;
@@ -123,6 +125,10 @@ pub struct Dialogs {
     pub units: units::UnitsDialog,
     /// Assign › Joint / Frame / Area loads… windows.
     pub loads: loads::LoadDialogs,
+    /// Assign › Supports… window (support types).
+    pub supports: supports::SupportsDialog,
+    /// Assign › Releases… window (release types).
+    pub releases: releases::ReleasesDialog,
     pub about: bool,
 }
 
@@ -152,6 +158,8 @@ impl Dialogs {
         self.modelling.show(ctx, state);
         self.constraints.show(ctx, state);
         self.loads.show(ctx, state);
+        self.supports.show(ctx, state);
+        self.releases.show(ctx, state);
         self.spectra.show(ctx, state);
         self.time_functions.show(ctx, state);
         self.time_history_plot.show(ctx, state);
