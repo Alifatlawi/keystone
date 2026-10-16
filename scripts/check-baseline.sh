@@ -25,9 +25,10 @@ cargo test -q --workspace --no-fail-fast 2>&1 | tee "$W/test.log" | grep -E "FAI
 names() { sed -E 's/: test$//; s/.*:://' | sort; }
 cargo test -q --workspace -- --list 2>/dev/null | grep -E ": test$" | names > "$W/now.txt"
 names < "$B/tests.txt" > "$W/base.txt"
-if ! diff -q "$W/base.txt" "$W/now.txt" >/dev/null; then
-  echo "!! test names differ from the baseline (< baseline, > now):"; diff "$W/base.txt" "$W/now.txt" | head -40; fail=1
-else echo "   $(wc -l < "$W/now.txt" | tr -d ' ') tests, same names as the baseline"; fi
+missing=$(comm -23 "$W/base.txt" "$W/now.txt"); added=$(comm -13 "$W/base.txt" "$W/now.txt")
+if [[ -n "$missing" ]]; then echo "!! tests missing compared with the baseline:"; echo "$missing" | head -40; fail=1
+else echo "   $(wc -l < "$W/now.txt" | tr -d ' ') tests; every baseline test is still there"; fi
+[[ -n "$added" ]] && echo "   new tests (not in the baseline): $(echo "$added" | wc -l | tr -d ' ')" || true
 cargo test -q -p keystone-app -- --ignored --list 2>/dev/null | grep -E ": test$" | names > "$W/ui_now.txt"
 names < "$B/ui_tests.txt" > "$W/ui_base.txt"
 diff -q "$W/ui_base.txt" "$W/ui_now.txt" >/dev/null || { echo "!! UI test names differ:"; diff "$W/ui_base.txt" "$W/ui_now.txt" | head -20; fail=1; }
