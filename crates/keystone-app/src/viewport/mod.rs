@@ -26,6 +26,7 @@ pub(crate) mod mesh;
 pub(crate) mod openings;
 mod overlays;
 pub(crate) mod quick_draw;
+pub(crate) mod region_select;
 mod result_labels;
 mod results;
 pub(crate) mod section_cuts;
@@ -65,6 +66,8 @@ type PickKey = (u64, ViewPlane, (u64, u64), u64);
 #[derive(Default)]
 pub struct Viewport {
     box_start: Option<Pos2>,
+    /// The lasso being dragged (screen points), or `None` for a box.
+    lasso: Option<Vec<Pos2>>,
     last_rect: Option<Rect>,
     /// Picking geometry for (model revision, view plane, visibility and clipping).
     pick: Option<(PickKey, PickScene)>,
@@ -110,7 +113,7 @@ impl Viewport {
 /// The classes shown and the colour mode (Display options), for the GPU scene.
 fn scene_style(state: &State) -> render::mesh_builder::SceneStyle {
     let d = &state.display;
-    let frame_colors = crate::design::display::current_colors(state);
+    let frame_colors = crate::design::display::current_colors(state).or_else(|| crate::selection::group_colours(state));
     render::mesh_builder::SceneStyle { colors: d.color_mode, frames: d.show_frames, areas: d.show_areas, frame_colors }
 }
 
@@ -692,6 +695,10 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     {
         let project_checked = |p: [f64; 3]| in_front(p).then(|| project(p));
         section_cuts::draw(&painter, state, &project_checked, &pal);
+        region_select::draw_find_marker(&painter, state, &project_checked, &pal);
+    }
+    if result_view == ResultView::None && !design_view {
+        region_select::draw_group_legend(&painter, state, rect, &pal);
     }
 
     // ---- interaction --------------------------------------------------------------------
@@ -792,6 +799,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     // the information window (on an object) or the context menu (empty space).
     let picking = state.aids.picking.is_some() && !flying;
     let chain_active = picking
+        || (state.tool == Tool::Select && state.select_shape == SelectShape::Polygon && !state.select_line && !state.draw_cut)
         || (state.tool == Tool::DrawFrame && state.draw_from.is_some())
         || state.drafting_polygon()
         || (state.tool == Tool::DrawLoadArea && !state.floor.draft.is_empty());
@@ -810,8 +818,15 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     match tool {
         None => {}
         Some(Tool::Select) => {
+            let modifiers = ui.input(|i| i.modifiers);
+            if response.clicked_by(PointerButton::Primary) || response.drag_started_by(PointerButton::Primary) {
+                // A click in the window ends the find marker (as RFEM's arrow).
+                state.find_marker.clear();
+            }
             if response.drag_started_by(PointerButton::Primary) {
                 vp.box_start = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos());
+                let lasso = modifiers.alt || state.select_shape == SelectShape::Lasso;
+                vp.lasso = (lasso && !state.select_line && !state.draw_cut).then(|| vp.box_start.into_iter().collect());
             }
             let line = state.select_line || state.draw_cut;
             if let (true, true, Some(start), Some(now)) = (state.draw_cut, line, vp.box_start, response.interact_pointer_pos().or(hover)) {
@@ -846,6 +861,22 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                     state.select_line = false;
                     vp.box_start = None;
                 }
+            } else if let (false, Some(_), Some(now), Some(lasso)) = (line, vp.box_start, response.interact_pointer_pos().or(hover), vp.lasso.as_mut()) {
+                // Lasso: a freehand outline (clockwise: window, counter-clockwise: crossing).
+                if lasso.last().is_none_or(|q| q.distance(now) >= 3.0) {
+                    lasso.push(now);
+                }
+                region_select::paint_outline(&painter, lasso, &pal, Some(now));
+                if response.drag_stopped_by(PointerButton::Primary) {
+                    let points = vp.lasso.take().unwrap_or_default();
+                    vp.box_start = None;
+                    let region = region_select::outline_region(&points);
+                    if region.is_usable() {
+                        let crossing = region_select::outline_crossing(&points);
+                        let (objects, openings) = region_select::objects_in(state, vp, rect, &joints, &region, crossing);
+                        region_select::finish(state, &objects, &openings, modifiers);
+                    }
+                }
             } else if let (false, Some(start), Some(now)) = (line, vp.box_start, response.interact_pointer_pos().or(hover)) {
                 let r = Rect::from_two_pos(start, now);
                 let crossing = now.x < start.x;
@@ -857,58 +888,61 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                     painter.rect_stroke(r, 0.0, Stroke::new(1.0, pal.selected), StrokeKind::Inside);
                 }
                 if response.drag_stopped_by(PointerButton::Primary) {
-                    let additive = ui.input(|i| i.modifiers.shift || i.modifiers.command);
-                    if !additive {
-                        state.selection.clear();
-                    }
-                    for (id, p) in &joints {
-                        if r.contains(*p) {
-                            state.selection.joints.insert(*id);
-                        }
-                    }
-                    let screen = |p: Pos2| render::screen::pos2(p.x, p.y);
-                    let r_px = render::screen::Rect::from_min_max(screen(r.min), screen(r.max));
-                    let picked = vp.pick_scene(state).box_select(r_px, |p| cam.project_checked(rect, p.to_array()).map(screen), crossing);
-                    for o in picked {
-                        match o {
-                            ObjectRef::Frame(f) => state.selection.frames.insert(f),
-                            ObjectRef::Area(a) => state.selection.areas.insert(a),
-                        };
-                    }
-                    for a in load_areas::in_box(state, rect, r, crossing) {
-                        state.selection.load_areas.insert(a);
-                    }
-                    for o in openings::in_box(state, rect, r, crossing) {
-                        state.selection.openings.insert(o);
-                    }
+                    let screen = region_select::sp;
+                    let region = render::screen::Region::Rect(render::screen::Rect::from_min_max(screen(r.min), screen(r.max)));
+                    let (objects, openings) = region_select::objects_in(state, vp, rect, &joints, &region, crossing);
+                    region_select::finish(state, &objects, &openings, modifiers);
                     vp.box_start = None;
                 }
             }
-            if response.clicked_by(PointerButton::Primary) {
-                let toggle = ui.input(|i| i.modifiers.shift || i.modifiers.command);
-                if !toggle {
-                    state.selection.clear();
+            let polygon = state.select_shape == SelectShape::Polygon && !line;
+            if polygon {
+                // Select › Polygon: clicked corners (clockwise: window, counter-clockwise: crossing).
+                if let Some(points) = region_select::polygon_clicks(state, &response, key, hover) {
+                    let region = region_select::outline_region(&points);
+                    if region.is_usable() {
+                        let crossing = region_select::outline_crossing(&points);
+                        let (objects, openings) = region_select::objects_in(state, vp, rect, &joints, &region, crossing);
+                        region_select::finish(state, &objects, &openings, modifiers);
+                    } else {
+                        state.status = "The polygon has no area: click at least three corners around the objects".into();
+                    }
                 }
-                if let Some(j) = hovered_joint {
-                    if !state.selection.joints.insert(j) {
-                        state.selection.joints.remove(&j);
+                if state.polygon.window == key && !state.polygon.points.is_empty() {
+                    let mut pts = state.polygon.points.clone();
+                    if let Some(h) = hover {
+                        pts.push(h);
                     }
-                } else if let Some(f) = hovered_frame {
-                    if !state.selection.frames.insert(f) {
-                        state.selection.frames.remove(&f);
+                    region_select::paint_outline(&painter, &pts, &pal, hover);
+                    if response.hovered() {
+                        state.status = format!(
+                            "Polygon selection: corner {} (double-click, Enter, right-click or the first corner closes it; clockwise: window, counter-clockwise: crossing; Esc cancels)",
+                            state.polygon.points.len() + 1
+                        );
                     }
-                } else if let Some(o) = hovered_opening {
+                }
+            } else if response.clicked_by(PointerButton::Primary) {
+                let toggle = modifiers.shift || modifiers.command;
+                let picked = region_select::hovered_set(hovered_joint, hovered_frame, hovered_area, hovered_load_area);
+                let opening = hovered_opening.filter(|_| hovered_joint.is_none() && hovered_frame.is_none());
+                if state.group_brush.is_some() {
+                    // Assign › To group by clicking: Shift removes from the group.
+                    if let Some(o) = picked {
+                        let mut one = keystone_core::groups::ObjectSet::default();
+                        one.insert(o);
+                        state.brush(&one, modifiers.shift);
+                    }
+                } else if let Some(o) = opening {
+                    if !toggle {
+                        state.selection.clear();
+                    }
                     if !state.selection.openings.insert(o) {
                         state.selection.openings.remove(&o);
                     }
-                } else if let Some(a) = hovered_area {
-                    if !state.selection.areas.insert(a) {
-                        state.selection.areas.remove(&a);
-                    }
-                } else if let Some(a) = hovered_load_area {
-                    if !state.selection.load_areas.insert(a) {
-                        state.selection.load_areas.remove(&a);
-                    }
+                } else if let Some(o) = picked {
+                    state.click_select(o, toggle);
+                } else if !toggle {
+                    state.selection.clear();
                 }
             }
         }

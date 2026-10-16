@@ -199,6 +199,11 @@ impl KeystoneApp {
         (&mut d.groups, &mut d.select_by, &mut d.rules, &mut self.state)
     }
 
+    /// The Select › Find by label window, with the state.
+    pub fn find_window(&mut self) -> (&mut crate::FindDialog, &mut State) {
+        (&mut self.dialogs.find, &mut self.state)
+    }
+
     /// The File › New model window.
     pub fn new_model_window(&mut self) -> &mut crate::NewModelDialog {
         &mut self.dialogs.new_model
@@ -338,6 +343,10 @@ impl KeystoneApp {
         self.state.draw_from = None;
         self.state.area_draft.clear();
         self.state.floor.draft.clear();
+        self.state.polygon = Default::default();
+        if tool != Tool::Select {
+            self.state.group_brush = None;
+        }
         if tool != Tool::Select && self.state.results.is_some() {
             self.state.result_view = ResultView::None;
         }
@@ -426,6 +435,9 @@ impl KeystoneApp {
         if self.state.tool == Tool::DrawLoadArea && self.state.floor.draft.len() >= 3 && pressed(Modifiers::NONE, Key::Enter) {
             self.state.finish_floor_polygon();
         }
+        if self.state.polygon.points.len() >= 3 && pressed(Modifiers::NONE, Key::Enter) {
+            self.state.polygon.close = true;
+        }
         // Escape closes open menus and popups first (egui handles those).
         if !egui::Popup::is_any_open(ctx) && pressed(Modifiers::NONE, Key::Escape) {
             if self.info.menu.is_some() {
@@ -436,6 +448,13 @@ impl KeystoneApp {
                 self.state.area_draft.clear();
             } else if !self.state.floor.draft.is_empty() {
                 self.state.floor.draft.clear();
+            } else if !self.state.polygon.points.is_empty() {
+                self.state.polygon = Default::default();
+                self.state.status = "Polygon selection cancelled".into();
+            } else if self.state.group_brush.is_some() {
+                self.state.set_group_brush(None);
+            } else if !self.state.find_marker.is_empty() {
+                self.state.find_marker.clear();
             } else if self.state.tool != Tool::Select {
                 self.state.tool = Tool::Select;
             } else {

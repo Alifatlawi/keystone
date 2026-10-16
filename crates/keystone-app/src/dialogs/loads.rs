@@ -414,7 +414,7 @@ impl LoadDialogs {
 
     fn show_joint(&mut self, ctx: &Context, state: &mut State) {
         let Some(form) = &mut self.joint else { return };
-        let joints = state.selection.joints.clone();
+        let joints = state.assign_targets().joints;
         let units = state.units();
         let naming = crate::terms::naming(&state.model);
         let with_axes = joints.iter().filter(|&&j| state.model.joints.get(j).is_some_and(|j| j.rotation().is_some())).count();
@@ -507,7 +507,7 @@ impl LoadDialogs {
 
     fn show_frame(&mut self, ctx: &Context, state: &mut State) {
         let Some(form) = &mut self.frame else { return };
-        let frames = state.selection.frames.clone();
+        let frames = state.assign_targets().frames;
         let units = state.units();
         let naming = crate::terms::naming(&state.model);
         let mut open = true;
@@ -697,7 +697,7 @@ impl LoadDialogs {
 
     fn show_area(&mut self, ctx: &Context, state: &mut State) {
         let Some(form) = &mut self.area else { return };
-        let areas = state.selection.areas.clone();
+        let areas = state.assign_targets().areas;
         let units = state.units();
         let naming = crate::terms::naming(&state.model);
         let mut open = true;

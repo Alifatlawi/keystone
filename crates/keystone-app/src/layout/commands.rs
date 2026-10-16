@@ -7,7 +7,7 @@ use super::icons::Icon;
 use super::windows::WindowArrangement;
 use crate::app::{KeystoneApp, Pending};
 use crate::design::{self, DesignKind};
-use crate::state::{DisplayMode, QuickKind, ResultView, State, Tool, ViewPlane};
+use crate::state::{DisplayMode, QuickKind, ResultView, SelectShape, State, Tool, ViewPlane};
 use eframe::egui::{Context, Key, KeyboardShortcut, Modifiers};
 use crate::dialogs::select_by::SelectBy;
 use keystone_core::groups::ObjectKind;
@@ -145,6 +145,10 @@ pub enum Cmd {
     SelectLabel,
     SelectProperty,
     SelectIntersecting,
+    SelectLasso,
+    SelectPolygon,
+    SelectPlanePoints,
+    FindObject,
     SelectAllJoints,
     SelectAllFrames,
     SelectAllAreas,
@@ -174,6 +178,7 @@ pub enum Cmd {
     AreaLoads,
     FreeLoads,
     FloorAreasFromSelection,
+    GroupBrush,
     // Analyze
     AnalysisOptions,
     Run,
@@ -371,6 +376,18 @@ fn design_idle(s: &State) -> bool {
 fn has_design(s: &State, kind: DesignKind) -> bool {
     design::valid_run(s, kind).is_some()
 }
+/// Select › Lasso / Polygon: toggles the shape of the select tool (back to a box).
+fn select_shape(app: &mut KeystoneApp, shape: SelectShape) {
+    let on = app.state.select_shape != shape;
+    app.set_tool(Tool::Select);
+    app.state.select_shape = if on { shape } else { SelectShape::Box };
+    app.state.status = match app.state.select_shape {
+        SelectShape::Box => "Box selection: left to right selects what lies wholly inside, right to left also what it touches".into(),
+        SelectShape::Lasso => "Lasso: drag around the objects (clockwise: wholly inside, counter-clockwise: touching too)".into(),
+        SelectShape::Polygon => "Polygon: click the corners (clockwise: wholly inside, counter-clockwise: touching too)".into(),
+    };
+}
+
 fn one_designed_frame(s: &State) -> bool {
     s.selection.frames.len() == 1 && s.selection.frames.iter().all(|&f| design::row_of(s, f).is_some())
 }
@@ -455,7 +472,7 @@ pub(crate) fn show_only_storey(app: &mut KeystoneApp, k: usize) {
 
 /// Gives the selected joints the support type of `preset` (one undo step).
 fn support_preset(app: &mut KeystoneApp, preset: SupportPreset) {
-    let joints = app.state.selection.joints.clone();
+    let joints = app.state.assign_targets().joints;
     let r = app.state.session.assign_support_preset(&joints, preset);
     app.state.apply(r);
 }
@@ -701,9 +718,9 @@ pub static COMMANDS: &[Command] = &[
     c(QuickBraces, "Quick draw braces", "Click a grid cell in an elevation: X, V, inverted V or single diagonal braces").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Braces).run(|a, _| quick(a, QuickKind::Braces)),
     c(QuickBeams, "Quick draw secondary beams", "Click a grid cell in a plan: beams framing into its edges (the girders are not split; the analysis connects them)").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Beams).run(|a, _| quick(a, QuickKind::Beams)),
     c(QuickAreas, "Quick draw areas", "Click a grid cell: an area on its four corners").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Areas).run(|a, _| quick(a, QuickKind::Areas)),
-    c(DrawOnOne, "Draw on this floor only", "Drawing adds objects only where you draw").check(|a| a.state.floor_scope == FloorScope::One).run(|a, _| a.state.floor_scope = FloorScope::One),
-    c(DrawOnSimilar, "Draw on similar floors", "Objects drawn on a storey are also drawn on its master and the storeys similar to it (the Similar to column of the storey table)").when(|s| !s.model.storeys.is_empty()).check(|a| a.state.floor_scope == FloorScope::Similar).run(|a, _| a.state.floor_scope = FloorScope::Similar),
-    c(DrawOnAll, "Draw on all floors", "Objects drawn on a storey are also drawn on every other storey").when(|s| !s.model.storeys.is_empty()).check(|a| a.state.floor_scope == FloorScope::All).run(|a, _| a.state.floor_scope = FloorScope::All),
+    c(DrawOnOne, "This floor only", "Drawing, selecting and assigning act only on the objects you draw, click or assign").check(|a| a.state.floor_scope == FloorScope::One).run(|a, _| a.state.floor_scope = FloorScope::One),
+    c(DrawOnSimilar, "Similar floors", "Drawing, selecting and assigning also act on the master storey and the storeys similar to it (the Similar to column of the storey table): on the objects of the same kind at the same plan position").when(|s| !s.model.storeys.is_empty()).check(|a| a.state.floor_scope == FloorScope::Similar).run(|a, _| a.state.floor_scope = FloorScope::Similar),
+    c(DrawOnAll, "All floors", "Drawing, selecting and assigning also act on every other storey: on the objects of the same kind at the same plan position").when(|s| !s.model.storeys.is_empty()).check(|a| a.state.floor_scope == FloorScope::All).run(|a, _| a.state.floor_scope = FloorScope::All),
     // ---- Select ----
     c(SelectAll, "Select all in view", "Select every object shown in the active window").short("Select all").key(Modifiers::COMMAND, Key::A).icon(Icon::SelectAll).run(|a, _| {
         a.state.select_all();
@@ -753,6 +770,14 @@ pub static COMMANDS: &[Command] = &[
             a.state.status = "Drag a line across the frames and areas to select (Shift or Ctrl adds)".into();
         }
     }),
+    c(SelectLasso, "Lasso", "Drag a freehand outline around objects: clockwise selects what lies wholly inside, counter-clockwise also what it touches (Alt+drag draws a lasso at any time)").check(|a| a.state.select_shape == SelectShape::Lasso).run(|a, _| select_shape(a, SelectShape::Lasso)),
+    c(SelectPolygon, "Polygon", "Click the corners of a polygon around objects; double-click, Enter, right-click or the first corner closes it. Clockwise selects what lies wholly inside, counter-clockwise also what it touches").check(|a| a.state.select_shape == SelectShape::Polygon).run(|a, _| select_shape(a, SelectShape::Polygon)),
+    c(SelectPlanePoints, "In plane by three points", "Pick three points in a model window (snapped like drawing): the objects lying in their plane are selected").run(|a, _| {
+        a.set_tool(Tool::Select);
+        a.state.aids.picking = Some(crate::drawing::Picking::SelectPlane(Vec::new()));
+        a.state.status = "Select in plane: pick point 1 of 3 (Esc cancels)".into();
+    }),
+    c(FindObject, "Find by label…", "Find a joint, frame, area or floor load area by its label or number: it is selected, zoomed to and marked with an arrow").key(Modifiers::COMMAND, Key::F).run(|a, _| a.dialogs.find.open = true),
     c(SelectAllJoints, "All joints", "Select every joint").run(|a, _| select_all_of(a, ObjectKind::Joint)),
     c(SelectAllFrames, "All frames", "Select every frame").run(|a, _| select_all_of(a, ObjectKind::Frame)),
     c(SelectAllAreas, "All areas", "Select every area").run(|a, _| select_all_of(a, ObjectKind::Area)),
@@ -763,7 +788,7 @@ pub static COMMANDS: &[Command] = &[
     c(SupportPinned, "Pinned", "Support type Pinned on the selected joints: translations held, rotations free").short("Pinned support").icon(Icon::SupportPinned).when(has_joints_selected).run(|a, _| support_preset(a, SupportPreset::Pinned)),
     c(SupportRoller, "Roller (UZ only)", "Support type Roller on the selected joints: only UZ held, free to slide in X and Y").short("Roller support").icon(Icon::SupportRoller).when(has_joints_selected).run(|a, _| support_preset(a, SupportPreset::Roller)),
     c(SupportFree, "Remove supports", "Remove every restraint and spring of the selected joints").short("Free joint").icon(Icon::SupportFree).when(has_joints_selected).run(|a, _| {
-        let joints = a.state.selection.joints.clone();
+        let joints = a.state.assign_targets().joints;
         let r = a.state.session.remove_supports(&joints);
         a.state.apply(r);
     }),
@@ -772,14 +797,14 @@ pub static COMMANDS: &[Command] = &[
     c(Supports, "Supports…", "Support types (fixed, pinned, rollers, springs, inclined axes) and their assignment to the selected joints").run(|a, _| a.dialogs.supports.open(&a.state)),
     c(Releases, "Releases…", "Release types (member hinges) with partial fixity springs, and their assignment to the selected frames").run(|a, _| a.dialogs.releases.open(&a.state)),
     c(AssignSection, "Drawing section to frames", "Give the selected frames the current drawing section").when(|s| has_frames_selected(s) && s.active_section.is_some()).run(|a, _| {
-        let (frames, sec) = (a.state.selection.frames.clone(), a.state.active_section);
+        let (frames, sec) = (a.state.assign_targets().frames, a.state.active_section);
         if let Some(sec) = sec {
             let change = a.state.session.assign_frame_section(&frames, sec);
             a.state.apply(Ok(change));
         }
     }),
     c(AssignShellSection, "Drawing shell section to areas", "Give the selected areas the current shell section").when(|s| has_areas_selected(s) && s.active_shell_section.is_some()).run(|a, _| {
-        let (areas, sec) = (a.state.selection.areas.clone(), a.state.active_shell_section);
+        let (areas, sec) = (a.state.assign_targets().areas, a.state.active_shell_section);
         if let Some(sec) = sec {
             let change = a.state.session.assign_shell_section(&areas, sec);
             a.state.apply(Ok(change));
@@ -809,6 +834,19 @@ pub static COMMANDS: &[Command] = &[
         if !msgs.is_empty() {
             a.state.messages.extend(msgs.into_iter().map(|m| keystone_core::Message::warning(format!("Cell skipped: {m}")).linked(&a.state.session.model)));
             a.state.show_messages = true;
+        }
+    }),
+    c(GroupBrush, "To group by clicking", "Click objects (or drag around them) to add them to a group, Shift-click removes them; with similar or all floors, their counterparts too. Esc ends").check(|a| a.state.group_brush.is_some()).run(|a, _| {
+        if a.state.group_brush.is_some() {
+            a.state.set_group_brush(None);
+        } else if a.state.model.groups.is_empty() {
+            a.state.status = "Define a group first (Define › Groups…)".into();
+            a.dialogs.groups.open_at(None);
+        } else {
+            let g = a.dialogs.groups.selected.filter(|&g| a.state.model.groups.contains(g)).or(a.state.model.groups.first_id());
+            a.set_tool(Tool::Select);
+            a.state.set_group_brush(g);
+            a.dialogs.groups.open_at(g);
         }
     }),
     // ---- Analyze ----

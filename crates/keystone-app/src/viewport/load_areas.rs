@@ -207,9 +207,9 @@ pub(crate) fn draw_tool(painter: &egui::Painter, state: &State, rect: Rect, pal:
     }
 }
 
-/// Load areas inside a selection box (all corners inside; any corner for a
-/// crossing box).
-pub(crate) fn in_box(state: &State, rect: Rect, r: Rect, crossing: bool) -> Vec<LoadAreaId> {
+/// Load areas a selection box, lasso or polygon selects (window: the whole
+/// outline inside; crossing: touching too).
+pub(crate) fn in_region(state: &State, rect: Rect, region: &render::screen::Region, crossing: bool) -> Vec<LoadAreaId> {
     if !state.display.show_load_areas {
         return Vec::new();
     }
@@ -219,8 +219,8 @@ pub(crate) fn in_box(state: &State, rect: Rect, r: Rect, crossing: bool) -> Vec<
         .iter()
         .filter_map(|(id, a)| {
             let (s, _) = screen_polygon(state, rect, a)?;
-            let hit = if crossing { s.iter().any(|p| r.contains(*p)) } else { s.iter().all(|p| r.contains(*p)) };
-            hit.then_some(id)
+            let s: Vec<_> = s.iter().map(|p| Some(super::region_select::sp(*p))).collect();
+            render::picking::region_hit(region, &s, true, crossing).then_some(id)
         })
         .collect()
 }

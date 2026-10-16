@@ -5,7 +5,7 @@ use super::*;
 /// The previous point of the drawing in progress (frame start, last area corner, last picked point).
 pub fn previous_point(state: &State) -> Option<[f64; 3]> {
     match &state.aids.picking {
-        Some(Picking::Guide(p) | Picking::WorkPlane(p)) => return p.last().copied(),
+        Some(Picking::Guide(p) | Picking::WorkPlane(p) | Picking::SelectPlane(p)) => return p.last().copied(),
         None => {}
     }
     match state.tool {

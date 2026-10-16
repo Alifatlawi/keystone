@@ -350,6 +350,46 @@ mod tests {
     }
 
     #[test]
+    fn groups_table() {
+        let mut m = templates::slab_building(1, 6.0, 1, 5.0, 2, 3.5, 1);
+        let frames: Vec<FrameId> = m.frames.ids().collect();
+        let g = m.add_group("CORE", &keystone_core::groups::ObjectSet { frames: frames[..2].iter().copied().collect(), ..Default::default() });
+        let ctx = Ctx::new(&m);
+        let rows = build_rows(&ctx, TableId::Groups);
+        assert_eq!(rows.len(), 1);
+        let names = |ids: &[FrameId]| ids.iter().map(|&f| m.frames.name_of(f).to_string()).collect::<Vec<_>>().join(", ");
+        assert_eq!(rows[0].cells, vec!["CORE".to_string(), "#E69F00".into(), String::new(), names(&frames[..2]), String::new(), String::new(), String::new(), "2 frames".into()]);
+        // Colour, members (any separators), errors naming the missing object.
+        let key = rows[0].key;
+        let mut obj = get(&m, key).unwrap();
+        set_cell(&ctx, TableId::Groups, Some(key), &mut obj, 1, "0, 114, 178", None).unwrap();
+        set_cell(&ctx, TableId::Groups, Some(key), &mut obj, 3, &format!("{} {}; {}", m.frames.name_of(frames[2]), m.frames.name_of(frames[3]), m.frames.name_of(frames[0])), None).unwrap();
+        let area = m.areas.first_id().unwrap();
+        set_cell(&ctx, TableId::Groups, Some(key), &mut obj, 4, m.areas.name_of(area), None).unwrap();
+        let err = set_cell(&ctx, TableId::Groups, Some(key), &mut obj, 2, "NOPE", None).unwrap_err();
+        assert!(err.contains("no joint 'NOPE'"), "{err}");
+        assert!(set_cell(&ctx, TableId::Groups, Some(key), &mut obj, 1, "orange", None).unwrap_err().contains("#RRGGBB"));
+        assert!(set_cell(&ctx, TableId::Groups, Some(key), &mut obj, 7, "x", None).is_err(), "the summary is computed");
+        let Obj::Group(edited) = &obj else { panic!() };
+        assert_eq!(edited.color, [0, 114, 178]);
+        assert_eq!(edited.objects.frames, [frames[0], frames[2], frames[3]].into());
+        assert_eq!(edited.objects.areas, [area].into());
+        assert_eq!(edit::parse_colour("#00ff7F").unwrap(), [0, 255, 127]);
+        put(&mut m, key, obj);
+        assert_eq!(m.groups[g].objects.frames.len(), 3);
+        // A new row from the selection; a group used by a section cut cannot be deleted.
+        let ctx = Ctx::new(&m);
+        let sel = crate::state::Selection { joints: [m.joints.first_id().unwrap()].into(), ..Default::default() };
+        let new = rows_to_add(&ctx, TableId::Groups, &sel, None, None, None).unwrap();
+        let Obj::Group(n) = &new[0] else { panic!() };
+        assert_eq!((n.name.as_str(), n.objects.joints.len()), ("G1", 1));
+        assert!(delete_blocker(&m, key).is_none());
+        m.section_cuts.insert(SectionCut { definition: CutDefinition::Group { group: g, reverse: false }, ..SectionCut::horizontal("CUT", 0.0) });
+        assert!(delete_blocker(&m, key).is_some());
+        assert!(TableId::Groups.keeps_results() && TableId::Groups.is_shown(&m));
+    }
+
+    #[test]
     fn corners_are_ordered() {
         let mut m = Model::new("t");
         let a = m.add_joint([0.0, 0.0, 0.0]);

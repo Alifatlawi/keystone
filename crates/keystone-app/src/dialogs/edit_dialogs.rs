@@ -224,6 +224,9 @@ impl EditDialogs {
             ui.separator();
             ui.checkbox(&mut self.options.copy_joint_assignments, "Copy supports, springs and masses of selected joints");
             ui.checkbox(&mut self.options.copy_loads, "Copy loads (all patterns)");
+            ui.add_enabled(!s.model.groups.is_empty(), egui::Checkbox::new(&mut self.options.copy_groups, "Add the copies to the groups of the originals"))
+                .on_hover_text("Each copy joins every group its original belongs to (frames, areas and the selected joints)")
+                .on_disabled_hover_text("The model has no groups");
             apply = ui.add_enabled(!s.selection.is_empty(), egui::Button::new("Replicate")).clicked();
         });
         if apply {

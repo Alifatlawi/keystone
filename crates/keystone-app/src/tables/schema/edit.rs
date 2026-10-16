@@ -378,6 +378,18 @@ pub fn set_cell(
                 set.frames = parse_set_frames(ctx, text)?;
             }
         }
+        Obj::Group(g) => {
+            let o = &mut g.objects;
+            match col {
+                1 => g.color = parse_colour(text)?,
+                2 => o.joints = parse_names(text, "joint", |n| ctx.joint(n))?,
+                3 => o.frames = parse_names(text, "frame", |n| ctx.frame(n))?,
+                4 => o.areas = parse_names(text, "area", |n| ctx.area(n))?,
+                5 => o.load_areas = parse_names(text, "floor load area", |n| m.load_areas.find(n))?,
+                6 => o.member_sets = parse_names(text, "member set", |n| m.member_sets.find(n))?,
+                _ => {}
+            }
+        }
         Obj::Case(_) => {}
         Obj::Combo(cb) => match col {
             1 => cb.kind = ComboType::ALL[parse_choice(text, &options())?],
@@ -405,6 +417,36 @@ pub fn set_cell(
         }
     }
     Ok(())
+}
+
+/// Object names separated by commas, semicolons or blanks ("3, 4, 5" or
+/// "3 4 5"), each of which must exist.
+fn parse_names<I: Ord>(text: &str, what: &str, find: impl Fn(&str) -> Option<I>) -> Result<BTreeSet<I>, String> {
+    text.split([',', ';', ' ', '\t'])
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(|n| find(n).ok_or_else(|| format!("there is no {what} '{n}'")))
+        .collect()
+}
+
+/// A colour as "#RRGGBB" (or "RRGGBB") or "R, G, B" with 0 to 255 each.
+pub(crate) fn parse_colour(text: &str) -> Result<[u8; 3], String> {
+    let t = text.trim();
+    let err = || format!("'{t}' is not a colour: write #RRGGBB (e.g. #E69F00) or R, G, B (e.g. 230, 159, 0)");
+    let hex = t.strip_prefix('#').unwrap_or(t);
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        let byte = |k: usize| u8::from_str_radix(&hex[k..k + 2], 16).map_err(|_| err());
+        return Ok([byte(0)?, byte(2)?, byte(4)?]);
+    }
+    let parts: Vec<&str> = t.split([',', ';', ' ']).map(str::trim).filter(|p| !p.is_empty()).collect();
+    if parts.len() == 3 {
+        let mut c = [0u8; 3];
+        for (k, p) in parts.iter().enumerate() {
+            c[k] = p.parse::<u8>().map_err(|_| err())?;
+        }
+        return Ok(c);
+    }
+    Err(err())
 }
 
 /// Frame names of a member set ("3, 4, 5" or "3 4 5"), put in order along

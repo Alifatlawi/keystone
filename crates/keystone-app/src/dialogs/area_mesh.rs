@@ -82,7 +82,7 @@ impl AreaMeshDialog {
         if !self.open {
             return;
         }
-        let areas: BTreeSet<AreaId> = state.selection.areas.iter().copied().collect();
+        let areas: BTreeSet<AreaId> = state.assign_targets().areas;
         let units = state.units();
         let mut open = true;
         let mut apply = false;

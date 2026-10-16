@@ -96,9 +96,12 @@ pub fn show(ui: &mut Ui, app: &mut KeystoneApp) {
                     }
                 })
                 .response
-                .on_hover_text("Where drawing adds objects: on this floor only, also on the similar floors (Define › Storeys: Similar to) or on all floors");
+                .on_hover_text(
+                    "Where drawing, selecting and assigning act: on this floor only, also on the similar floors (Define › Storeys: Similar to) or on all floors. \
+                     A selected or assigned object brings the objects of the same kind at the same plan position on those floors along.",
+                );
                 app.state.floor_scope = scope;
-                ui.label("Draw on");
+                ui.label("Floors");
                 ui.separator();
             }
             ui.label(app.windows.describe_active(&app.state));

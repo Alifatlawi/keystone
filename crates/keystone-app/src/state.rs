@@ -340,6 +340,9 @@ pub struct DisplayOptions {
     pub show_supports: bool,
     /// How frames and areas are coloured.
     pub color_mode: ColorMode,
+    /// Groups left out when colouring by group (their objects take the
+    /// colour of their next group, or grey).
+    pub uncoloured_groups: std::collections::BTreeSet<GroupId>,
     /// Floor load areas are drawn (outline and light fill).
     pub show_load_areas: bool,
     /// Floor load areas are coloured by the frame (or joints) that carry each part.
@@ -474,6 +477,7 @@ impl Default for DisplayOptions {
             show_areas: true,
             show_supports: true,
             color_mode: ColorMode::Section,
+            uncoloured_groups: Default::default(),
             show_load_areas: true,
             tributary_map: false,
             show_mesh: false,
@@ -546,9 +550,36 @@ pub struct State {
     /// Signature of the saved views, guides and work plane last written into
     /// the session (see `views::file`).
     pub(crate) workspace_signature: Option<crate::views::file::WorkspaceSignature>,
-    /// Drawing also draws on the similar floors or all floors (ETABS "one /
-    /// similar / all stories"); see [`State::drawing`].
+    /// Drawing, selecting and assigning also act on the similar floors or
+    /// all floors (ETABS "one / similar / all stories"); see
+    /// [`State::drawing`] and `crate::selection`.
     pub floor_scope: keystone_core::edit::FloorScope,
+    /// The shape a drag (or clicks) in the select tool selects with.
+    pub select_shape: SelectShape,
+    /// Assign › To group by clicking: clicks and regions add objects to this
+    /// group instead of selecting them (Shift removes).
+    pub group_brush: Option<GroupId>,
+    /// Objects found by Select › Find by label…, marked with an arrow until
+    /// the next click in a model window.
+    pub find_marker: Vec<keystone_core::groups::ObjectRef>,
+    /// The selection polygon being clicked ([`SelectShape::Polygon`]).
+    pub polygon: crate::selection::PolygonDraft,
+    /// Colours of "colour by group" (see `selection::group_colours`).
+    pub(crate) group_colours: crate::selection::GroupColourCache,
+    pub(crate) assign_cache: crate::selection::AssignCache,
+}
+
+/// How the select tool selects by dragging (Alt+drag always draws a lasso).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SelectShape {
+    /// A box: left to right a window, right to left a crossing selection.
+    #[default]
+    Box,
+    /// A freehand outline: clockwise a window, counter-clockwise crossing.
+    Lasso,
+    /// A polygon of clicked corners (double-click, Enter or right-click
+    /// closes it): clockwise a window, counter-clockwise crossing.
+    Polygon,
 }
 
 impl std::ops::Deref for State {
@@ -612,6 +643,12 @@ impl State {
             post: Default::default(),
             workspace_signature: None,
             floor_scope: Default::default(),
+            select_shape: SelectShape::Box,
+            group_brush: None,
+            find_marker: Vec::new(),
+            polygon: Default::default(),
+            group_colours: Default::default(),
+            assign_cache: Default::default(),
         };
         s.load_workspace();
         s

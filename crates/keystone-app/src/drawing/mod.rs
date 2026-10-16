@@ -142,6 +142,8 @@ pub enum Picking {
     Guide(Vec<[f64; 3]>),
     /// The work plane through three points.
     WorkPlane(Vec<[f64; 3]>),
+    /// Select › In plane by three points: the objects in their plane.
+    SelectPlane(Vec<[f64; 3]>),
 }
 
 /// Drawing aid settings and transient drawing input. The guide lines, work

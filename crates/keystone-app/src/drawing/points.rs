@@ -100,7 +100,7 @@ fn pick_point(state: &mut State, p: [f64; 3]) {
     let tol = state.model.merge_tolerance();
     let Some(picking) = &mut state.aids.picking else { return };
     let points = match picking {
-        Picking::Guide(v) | Picking::WorkPlane(v) => v,
+        Picking::Guide(v) | Picking::WorkPlane(v) | Picking::SelectPlane(v) => v,
     };
     if points.iter().any(|q| crate::util::same_point(*q, p, tol)) {
         return;
@@ -122,6 +122,11 @@ fn pick_point(state: &mut State, p: [f64; 3]) {
                 state.status = "The 3 points are on one line; the work plane was not changed".into();
             }
         }
+        Picking::SelectPlane(v) if v.len() == 3 => {
+            state.aids.picking = None;
+            state.select_in_plane([v[0], v[1], v[2]], keystone_session::SelectMode::Replace);
+        }
+        Picking::SelectPlane(v) => state.status = format!("Select in plane: pick point {} of 3 (Esc cancels)", v.len() + 1),
         Picking::Guide(_) => state.status = "Guide line: pick the second point".into(),
         Picking::WorkPlane(v) => state.status = format!("Work plane: pick point {} of 3", v.len() + 1),
     }

@@ -13,6 +13,12 @@ pub enum MenuCommand {
     Hide,
     ShowAll,
     ZoomTo,
+    /// Groups: open the groups table.
+    Table,
+    /// Groups: colour the model by group.
+    ColourByGroup,
+    /// A group: assign to it by clicking (the group brush).
+    GroupBrush,
 }
 
 /// Context-menu commands of the design nodes (and member sets).
@@ -282,6 +288,20 @@ pub fn run(app: &mut KeystoneApp, nav: &mut Navigator, cmd: MenuCommand, entry: 
         MenuCommand::Hide => hide(&mut app.state, &objs),
         MenuCommand::ShowAll => show_all(&mut app.state),
         MenuCommand::ZoomTo => zoom_to(&mut app.state, &objs),
+        MenuCommand::Table => {
+            app.table_editor.open = true;
+            app.table_editor.set_table(crate::tables::schema::TableId::Groups);
+        }
+        MenuCommand::ColourByGroup => {
+            app.state.display.color_mode = ColorMode::Group;
+            app.state.status = "Colouring the model by group (navigator, Display tab: the groups shown)".into();
+        }
+        MenuCommand::GroupBrush => {
+            if let Entry::Item(Item::Group(id)) = entry {
+                app.set_tool(Tool::Select);
+                app.state.set_group_brush(Some(id));
+            }
+        }
     }
     nav.seen = app.state.selection.clone();
 }

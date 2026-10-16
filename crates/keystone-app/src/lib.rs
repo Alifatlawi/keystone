@@ -8,6 +8,7 @@ pub mod drawing;
 pub mod layout;
 pub mod panels;
 pub mod render_glue;
+pub mod selection;
 pub mod state;
 pub mod tables;
 pub mod terms;
@@ -17,6 +18,7 @@ pub mod views;
 mod widgets;
 
 pub use app::KeystoneApp;
+pub use dialogs::find::FindDialog;
 pub use dialogs::groups::GroupsDialog;
 pub use dialogs::select_by::{Property, SelectBy, SelectByDialog};
 pub use dialogs::selection_rules::RulesDialog;
