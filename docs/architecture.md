@@ -373,7 +373,8 @@ src/
   format/       mod.rs, ksm.rs (read/write), version.rs, migrations/ (mod.rs, v1_legacy.rs)
   tables/       mod.rs, results.rs (Table, TableFmt and Style: export or on-screen numbers),
                 design.rs        later input.rs
-  import/       mod.rs, sections_csv.rs              later dxf.rs, ifc.rs, s2k.rs
+  import/       mod.rs, sections_csv.rs, dxf.rs (ASCII DXF to flat 2D geometry for background
+                layers: entities, blocks, layers, $INSUNITS, import report)   later ifc.rs, s2k.rs
   export/       mod.rs (placeholder)                 later csv.rs, json.rs, xlsx.rs
 ```
 A `Document` also carries a front end's `workspace` (an opaque JSON value, written as the file's optional `workspace` section only when present: `document_to_string_with`, `save_document_with`), so files without one are byte-identical. `load_model`, `save_model`, `load_document`, … are re-exported at the crate root; tables are `keystone_io::tables::results::…` and `keystone_io::tables::design::…`. `serde_json` is built with `float_roundtrip`, so every number reads back exactly as written and saving and opening a model never changes it (the default parser could be one bit off; tested in `tests/file_format.rs`; loading a 195 MB file takes as long as before).
@@ -565,6 +566,8 @@ src/
                 elevation preview shared by New model and Storeys), section_cuts.rs (Define ›
                 Section cuts…),
                 storey_plot.rs (Display › Building › Storey response plot…),
+                background.rs (View › Background layers…: import DXF, units, placement, DXF
+                layers), dimensions.rs (Draw › Dimension › Edit dimensions…; the Measure window),
                 groups.rs (Define › Groups…; select / show / hide helpers), select_by.rs (Select ›
                 By group, property, label, box, plane), selection_rules.rs (Select › Rule-based
                 selection…)
@@ -578,7 +581,13 @@ src/
                 service.rs, interaction.rs  (windows.rs: preferences incl. the cover fields,
                 cover sketch, rebar grade and per-code axis names, reused by props.rs)
   views/        mod.rs, ui.rs (saved views, clipping, partial views), file.rs (saved views,
-                guide lines and work plane as the model file's workspace section)
+                guide lines, work plane, background layers and dimensions as the model file's
+                workspace section)
+  background/   mod.rs (background layers: DXF drawing + placement (unit, plane and level, base
+                point, model point, rotation, scale), DXF layer styles, Prepared geometry in plane
+                coordinates with snap points, faint drawing in matching views)
+  dimensions/   mod.rs (dimension objects on joints or points: linear, angular, radius, level;
+                geometry, picking, drawing), measure.rs (Tools › Measure math and texts), tests.rs
 ```
 
 ## 3. Dependencies
@@ -694,4 +703,5 @@ code (T-I), not by this preference.
 - **Design codes are selectable by edition** (decision 0004): editions side by side behind the registry, the edition stored with the model and stamped on check sheets, NDPs as versioned data per edition and annex (2026-10-16, E1/E2).
 - **AISC 360-22 beside 360-16 in one parameterised implementation** (E3, 2026-10-16): the two editions differ in a handful of member clauses, so copying the code would double the AISC module for a few branches; the 360-16 tests and baseline outputs prove the older edition unchanged.
 - **Dialogs edit a copy; nothing unapplied is dropped silently** (T-K, 2026-10-17): OK / Cancel / Apply in RFEM's order, one undo step per apply, a prompt on close or list switch with unapplied edits; terminology from one SAP ↔ EN table chosen by the project's axis naming, on screen only.
+- **Own DXF reader for background layers** (2026-10-17): `keystone_io::import::dxf` reads the ASCII DXF entity subset a plan needs (about 1k lines, no new dependencies). The `dxf` crate (ixmilia/dxf-rs, MIT, maintained) was considered: its newest release (0.6.2, 2026-10-03) was under two weeks old, and it brings chrono, image, num, uuid, itertools and encoding_rs plus build-time code generation for a reader of six entity types. Binary DXF is refused with a message (rare for plans); DWG is not readable without a licensed library, so the message asks for a DXF export. Revisit for Phase 9 DXF export/import of model objects. Background layers keep the parsed drawing in the model file's workspace (self-contained models), not a link to the DXF file.
 - **Sparse direct solver from `faer`** (pinned version, pure Rust), with Keystone's own pivot checks; the skyline stays as the reference and for small systems (decision 0007, 2026-10-16).
