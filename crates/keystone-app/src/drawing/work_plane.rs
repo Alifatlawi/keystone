@@ -49,8 +49,8 @@ fn auto_level(state: &State, ray: Option<&Ray>) -> f64 {
 /// The plane free points lie on: the view plane in plan and elevation, the
 /// work plane in 3D (`h`: pointer position, for the automatic level).
 pub fn drawing_plane(state: &State, rect: Rect, h: Option<Pos2>) -> Plane {
-    if let Some((axis, value)) = state.view.coordinate(&state.model.grid) {
-        return Plane::axis_aligned(axis, value);
+    if let Some(plane) = view_plane(state) {
+        return plane;
     }
     let lowest = state.model.grid.z.first().copied().unwrap_or(0.0);
     match state.aids.work_plane {
@@ -63,6 +63,18 @@ pub fn drawing_plane(state: &State, rect: Rect, h: Option<Pos2>) -> Plane {
             Plane::axis_aligned(2, auto_level(state, ray.as_ref()))
         }
     }
+}
+
+/// The plane of a plan or elevation, also along a rotated grid line or a
+/// radial line (`None` in 3D views).
+pub fn view_plane(state: &State) -> Option<Plane> {
+    let grid = &state.model.grid;
+    if let Some((axis, value)) = state.view.coordinate(grid) {
+        return Some(Plane::axis_aligned(axis, value));
+    }
+    let p = state.view.plane(grid)?;
+    let (n, u) = (v3(p.normal), v3(p.u));
+    Some(Plane { origin: v3(p.point), u, v: n.cross(u) })
 }
 
 /// The point on the drawing plane under the pointer, rounded if asked.

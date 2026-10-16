@@ -58,7 +58,12 @@ src/
   lib.rs
   ids.rs, pvec.rs, units.rs
   model/        mod.rs (Model), joint.rs, frame.rs, area.rs, area_mesh.rs (AreaMesh, MeshMethod:
-                analysis-time meshing settings per area and as the model default), grid.rs, options.rs,
+                analysis-time meshing settings per area and as the model default), grid.rs (GridSystem:
+                the global grid's x/y/z ordinates plus LineStyle labels, hidden lines and bubble ends
+                found by ordinate, and further GridDef systems: name, origin, rotation about Z,
+                Cartesian or cylindrical lines; also the user coordinate systems; parse_pattern /
+                parse_bays "0, 4*6, 7.5", plan lines and arcs, line planes for views, glue_joints;
+                files without the new data are written exactly as before), options.rs,
                 axes.rs (frame and joint local axes, AxesReference, CardinalPoint, InsertionPoint,
                 frame_eccentricity: the geometry solver, renderer and edit tools share)
                 storeys/ (mod.rs: Storey (with "similar to" master), StoreySource, generate,
@@ -464,11 +469,15 @@ Depends on `wgpu` (the exact version eframe uses), `glam`, `bytemuck` and keysto
 src/
   app.rs, lib.rs, main.rs, render_glue.rs, widgets.rs, util.rs,
   building.rs   PostCache: section cut and storey results and the Σ loads check per model/results revision
-  state.rs      State = Session + UI state (tool, camera, view, display, status, aids, design windows)
+  state.rs      State = Session + UI state (tool, camera, view, display, status, aids, design windows);
+                ViewPlane: 3D, global plans/elevations by index, and SystemLine (a plan or a vertical
+                plane through any line of a further grid system: plane(), contains(), camera_angles())
   layout/       mod.rs, commands.rs, menus.rs, toolbars.rs, icons.rs, status_bar.rs, windows.rs,
                 info_popup.rs
   viewport/     mod.rs, camera.rs, input.rs, overlays.rs, labels.rs, colors.rs, diagrams.rs,
-                grid.rs, results.rs, load_areas.rs (floor load areas, tributary map, cell picking),
+                grid.rs (view_grid: lines, bubbles at the chosen end, dimension strings and level labels
+                of every visible grid system in the current view; grid_points for snapping),
+                results.rs, load_areas.rs (floor load areas, tributary map, cell picking),
                 line_select.rs (Select › Intersecting line), quick_draw.rs (Draw › Quick draw:
                 grid segment or cell under the pointer, preview, apply),
                 line_select.rs (Select › Intersecting line), section_cuts.rs (cuts on the view
@@ -485,7 +494,8 @@ src/
                 and saved selections as visibilities), results.rs (Results tab: results tree per
                 axis naming, value label options, Σ check), commands.rs; tree.rs also has Supports,
                 Member releases and Loads by pattern), properties.rs, inspector.rs, floor_loads.rs (load area rows)
-  dialogs/      mod.rs, one file per dialog: about.rs, grid.rs, materials.rs (+ material_library.rs), frame_sections.rs
+  dialogs/      mod.rs, one file per dialog: about.rs, grid.rs (Define › Grid systems…: systems, Label |
+                Spacing | Ordinate table per direction, pattern line, preview, glue), materials.rs (+ material_library.rs), frame_sections.rs
                 (Name type-ahead, drawing, properties in mm/cm units, used by), section_drawing.rs (section
                 drawn to scale with dimensions and callouts; dimension and property units), section_lists.rs,
                 section_library.rs (Add from library…, Get section tables panel), shell_sections.rs, diaphragms.rs,

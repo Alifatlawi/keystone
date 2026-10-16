@@ -155,10 +155,32 @@ pub enum ViewPlane {
     ElevationXZ(usize),
     /// Elevation in the YZ plane at grid x[k].
     ElevationYZ(usize),
+    /// Plan or elevation at line `line` of direction `axis` (0 X/radius,
+    /// 1 Y/angle, 2 Z) of grid system `system` (1 = the first of
+    /// [`GridSystem::systems`]): a plan for Z lines, a vertical plane along
+    /// X and Y lines (rotated with the system) and along radial lines.
+    SystemLine { system: u16, axis: u8, line: u16 },
 }
 
 impl ViewPlane {
-    /// Axis and coordinate of the view plane (`None` in the 3D view).
+    /// The plane of the view as a point, normal and in-plane horizontal
+    /// direction (`None` in the 3D view or when the grid line is gone).
+    pub fn plane(&self, grid: &GridSystem) -> Option<keystone_core::GridPlane> {
+        let at = |v: &Vec<f64>, k: usize| v.get(k).copied().unwrap_or(0.0);
+        match *self {
+            Self::ThreeD => None,
+            Self::Plan(k) => Some(keystone_core::GridPlane { point: [0.0, 0.0, at(&grid.z, k)], normal: [0.0, 0.0, 1.0], u: [1.0, 0.0, 0.0] }),
+            Self::ElevationXZ(k) => Some(keystone_core::GridPlane { point: [0.0, at(&grid.y, k), 0.0], normal: [0.0, 1.0, 0.0], u: [1.0, 0.0, 0.0] }),
+            Self::ElevationYZ(k) => Some(keystone_core::GridPlane { point: [at(&grid.x, k), 0.0, 0.0], normal: [1.0, 0.0, 0.0], u: [0.0, 1.0, 0.0] }),
+            Self::SystemLine { system, axis, line } => {
+                let def = grid.systems.get((system as usize).checked_sub(1)?)?;
+                def.line_plane(axis as usize, line as usize)
+            }
+        }
+    }
+
+    /// Axis and coordinate of the view plane (`None` in the 3D view and in
+    /// elevations along rotated grid lines: see [`ViewPlane::plane`]).
     pub fn coordinate(&self, grid: &GridSystem) -> Option<(usize, f64)> {
         let at = |v: &Vec<f64>, k: usize| v.get(k).copied().unwrap_or(0.0);
         match *self {
@@ -166,22 +188,44 @@ impl ViewPlane {
             Self::Plan(k) => Some((2, at(&grid.z, k))),
             Self::ElevationXZ(k) => Some((1, at(&grid.y, k))),
             Self::ElevationYZ(k) => Some((0, at(&grid.x, k))),
+            Self::SystemLine { .. } => self.plane(grid)?.axis_aligned(),
         }
     }
 
     pub fn contains(&self, grid: &GridSystem, p: [f64; 3], tol: f64) -> bool {
-        match self.coordinate(grid) {
+        if let Some((axis, value)) = self.coordinate(grid) {
+            return (p[axis] - value).abs() <= tol;
+        }
+        match self.plane(grid) {
+            Some(pl) => pl.distance(p).abs() <= tol,
             None => true,
-            Some((axis, value)) => (p[axis] - value).abs() <= tol,
+        }
+    }
+
+    /// Grid system, direction and line of a [`ViewPlane::SystemLine`] view, resolved.
+    pub fn system_line(&self, grid: &GridSystem) -> Option<(GridDef, usize, usize)> {
+        match *self {
+            Self::SystemLine { system, axis, line } => {
+                let def = grid.systems.get((system as usize).checked_sub(1)?)?.clone();
+                (def.lines.get(axis as usize)?.len() > line as usize).then_some((def, axis as usize, line as usize))
+            }
+            _ => None,
         }
     }
 
     /// Window title, e.g. "Plan  Z = 3.5 m", "Plan  Level 2  Z = 7 m" (a
-    /// storey's floor) or "Elevation XZ  Y = 0 m".
+    /// storey's floor), "Elevation XZ  Y = 0 m" or "Elevation  Wing  X B".
     pub fn title(&self, model: &Model, units: &UnitSystem) -> String {
         let grid = &model.grid;
         let fmt = |v: f64| crate::util::fmt_num(units.to_display(Quantity::Length, v));
         let len = units.length.label();
+        if let Some((def, axis, line)) = self.system_line(grid) {
+            let l = &def.lines[axis][line];
+            return match axis {
+                2 => format!("Plan  {} {}  Z = {} {len}", def.name, l.label, fmt(def.origin[2] + l.ordinate)),
+                _ => format!("Elevation  {}  {} {}", def.name, def.kind.axis_names()[axis], l.label),
+            };
+        }
         match (self, self.coordinate(grid)) {
             (Self::Plan(_), Some((_, v))) => match level_name(model, v) {
                 Some(name) => format!("Plan  {name}  Z = {} {len}", fmt(v)),
@@ -195,6 +239,13 @@ impl ViewPlane {
 
     pub fn label(&self, model: &Model, units: &UnitSystem) -> String {
         let fmt = |v: f64| crate::util::fmt_num(units.to_display(Quantity::Length, v));
+        if let Some((def, axis, line)) = self.system_line(&model.grid) {
+            let l = &def.lines[axis][line];
+            return match axis {
+                2 => format!("Plan {} {} Z={} {}", def.name, l.label, fmt(def.origin[2] + l.ordinate), units.length.label()),
+                _ => format!("Elevation {} {} {}", def.name, def.kind.axis_names()[axis], l.label),
+            };
+        }
         match self.coordinate(&model.grid) {
             None => "3D view".into(),
             Some((axis, v)) => {
@@ -220,16 +271,32 @@ impl ViewPlane {
             Self::Plan(k) => bump(k, grid.z.len()),
             Self::ElevationXZ(k) => bump(k, grid.y.len()),
             Self::ElevationYZ(k) => bump(k, grid.x.len()),
+            Self::SystemLine { system, axis, line } => {
+                let n = (*system as usize).checked_sub(1).and_then(|s| grid.systems.get(s)).map_or(0, |d| d.lines[(*axis as usize).min(2)].len());
+                let mut k = *line as usize;
+                bump(&mut k, n);
+                *line = k as u16;
+            }
         }
     }
 
-    /// Camera (yaw, pitch) in degrees for this view.
-    pub fn camera_angles(&self) -> Option<(f64, f64)> {
+    /// Camera (yaw, pitch) in degrees for this view: the view plane's
+    /// horizontal direction points right (plans of a rotated grid system
+    /// turn with it).
+    pub fn camera_angles(&self, grid: &GridSystem) -> Option<(f64, f64)> {
         match self {
             Self::ThreeD => None,
             Self::Plan(_) => Some((-90.0, 90.0)),
             Self::ElevationXZ(_) => Some((-90.0, 0.0)),
             Self::ElevationYZ(_) => Some((0.0, 0.0)),
+            Self::SystemLine { system, axis, .. } => {
+                let def = grid.systems.get((*system as usize).checked_sub(1)?)?;
+                if *axis == 2 {
+                    return Some((def.rotation - 90.0, 90.0));
+                }
+                let pl = self.plane(grid)?;
+                Some((pl.u[1].atan2(pl.u[0]).to_degrees() - 90.0, 0.0))
+            }
         }
     }
 }

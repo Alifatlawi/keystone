@@ -413,7 +413,7 @@ fn plan_level(s: &State) -> usize {
 fn level(view: ViewPlane) -> usize {
     match view {
         ViewPlane::Plan(k) | ViewPlane::ElevationXZ(k) | ViewPlane::ElevationYZ(k) => k,
-        ViewPlane::ThreeD => 0,
+        ViewPlane::ThreeD | ViewPlane::SystemLine { .. } => 0,
     }
 }
 
@@ -636,7 +636,7 @@ pub static COMMANDS: &[Command] = &[
     c(GuideLines, "Guide lines…", "Construction lines for drawing: add, edit and delete").check(|a| a.aids.guides).run(|a, _| a.aids.guides = !a.aids.guides),
     // ---- Define ----
     c(ProjectStandards, "Project standards…", "Standards of the project (Eurocode with National Annex, US, Saudi, Egyptian): combination standard, design codes and editions, seismic mass, spectra, axis naming").run(|a, _| a.dialogs.project_standards.open(&a.state)),
-    c(Grid, "Grid…", "Edit the grid lines").run(|a, _| a.dialogs.grid.open()),
+    c(Grid, "Grid systems…", "The grid lines (labels, spacings, bubbles, dimensions) and further grid systems: rotated, offset or cylindrical, also used as coordinate systems").run(|a, _| a.dialogs.grid.open()),
     c(Materials, "Materials…", "Define materials").short("Materials").icon(Icon::Materials).run(|a, _| a.dialogs.materials.open = true),
     c(FrameSections, "Frame sections…", "Define frame sections").short("Frame sections").icon(Icon::FrameSections).run(|a, _| a.dialogs.sections.open = true),
     c(SectionLists, "Section lists…", "Auto-select lists of frame sections for steel optimisation").run(|a, _| a.section_lists.lists_open = true),

@@ -155,12 +155,13 @@ impl AidWindows {
         let grid = s.model.grid.clone();
         let units = s.units();
         let plane_axis = s.view.coordinate(&grid).map_or(2, |(a, _)| a);
+        let g = &grid;
         let lines: Vec<(usize, usize, String)> = [0usize, 1, 2]
             .into_iter()
             .filter(|&a| a != plane_axis)
             .flat_map(|a| {
                 let values = [&grid.x, &grid.y, &grid.z][a];
-                values.iter().enumerate().map(move |(k, v)| (a, k, grid_line_name(a, k, *v, &units)))
+                values.iter().enumerate().map(move |(k, v)| (a, k, grid_line_name(g, a, k, *v, &units)))
             })
             .collect();
         if lines.is_empty() {
@@ -227,7 +228,7 @@ impl AidWindows {
                         if !levels.is_empty() {
                             egui::ComboBox::from_id_salt(("wp_level", k)).selected_text("Grid").width(60.0).show_ui(ui, |ui| {
                                 for (i, l) in levels.iter().enumerate() {
-                                    if ui.selectable_label((*v - l).abs() < 1e-9, grid_line_name(axis, i, *l, &units)).clicked() {
+                                    if ui.selectable_label((*v - l).abs() < 1e-9, grid_line_name(&grid, axis, i, *l, &units)).clicked() {
                                         *v = *l;
                                     }
                                 }
@@ -339,14 +340,15 @@ impl AidWindows {
     }
 }
 
-/// "Grid line B (X = 6 m)" / "Level 2 (Z = 3.5 m)".
-fn grid_line_name(axis: usize, k: usize, value: f64, units: &keystone_core::UnitSystem) -> String {
+/// "Grid line B (X = 6 m)" / "Level Z2 (Z = 3.5 m)", with the grid's labels.
+fn grid_line_name(grid: &GridSystem, axis: usize, k: usize, value: f64, units: &keystone_core::UnitSystem) -> String {
     let v = crate::util::fmt_num(units.to_display(Quantity::Length, value));
     let len = units.length.label();
+    let label = grid.label(axis, k);
     match axis {
-        0 => format!("Grid line {} (X = {v} {len})", GridSystem::x_label(k)),
-        1 => format!("Grid line {} (Y = {v} {len})", k + 1),
-        _ => format!("Level {} (Z = {v} {len})", k + 1),
+        0 => format!("Grid line {label} (X = {v} {len})"),
+        1 => format!("Grid line {label} (Y = {v} {len})"),
+        _ => format!("Level {label} (Z = {v} {len})"),
     }
 }
 
@@ -359,7 +361,13 @@ pub fn command_bar(ui: &mut Ui, s: &mut State) {
     if !drawing {
         return;
     }
-    let hint = if s.view == ViewPlane::ThreeD { "x, y, z  or  @dx, dy, dz" } else { "x, y, z  or  @dx, dy, dz  (or 2 values in the view plane)" };
+    let csys = (s.aids.csys > 0).then(|| s.model.grid.get(s.aids.csys)).flatten();
+    let xyz = match &csys {
+        Some(d) if d.kind == keystone_core::GridKind::Cylindrical => format!("r, θ (°), z in grid system {}", d.name),
+        Some(d) => format!("x, y, z in grid system {}", d.name),
+        None => "x, y, z".to_string(),
+    };
+    let hint = if s.view == ViewPlane::ThreeD { format!("{xyz}  or  @dx, dy, dz") } else { format!("{xyz}  or  @dx, dy, dz  (or 2 values in the view plane)") };
     let r = ui.add(egui::TextEdit::singleline(&mut s.aids.command).hint_text("x, y, z  or  @dx, dy, dz").desired_width(170.0).font(egui::TextStyle::Monospace));
     let r = r.on_hover_text(format!("Point entry: {hint}, in {} (formulas and parameters allowed); Enter places the point", s.units().length.label()));
     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {

@@ -505,7 +505,7 @@ fn auto_method_follows_the_grid() {
     // method cuts it at x = 4, so the mesh has a joint line there and both
     // bays are mapped meshes.
     let mut m = Model::new("grid");
-    m.grid = GridSystem { x: vec![0.0, 4.0, 8.0], y: vec![0.0, 5.0], z: vec![0.0] };
+    m.grid = GridSystem { x: vec![0.0, 4.0, 8.0], y: vec![0.0, 5.0], z: vec![0.0], ..Default::default() };
     let conc = m.materials.insert(Material::concrete("C", 30e6));
     let sec = m.shell_sections.insert(ShellSection::new("S", conc, ShellKind::Shell, 0.2));
     let js: Vec<JointId> = [[0.0, 0.0, 0.0], [8.0, 0.0, 0.0], [8.0, 5.0, 0.0], [0.0, 5.0, 0.0]].iter().map(|&p| m.add_joint(p)).collect();

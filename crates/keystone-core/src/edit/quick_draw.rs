@@ -216,7 +216,7 @@ mod tests {
     use super::*;
 
     fn grid() -> GridSystem {
-        GridSystem { x: vec![0.0, 6.0, 12.0], y: vec![0.0, 8.0], z: vec![0.0, 4.0, 7.5] }
+        GridSystem { x: vec![0.0, 6.0, 12.0], y: vec![0.0, 8.0], z: vec![0.0, 4.0, 7.5], ..Default::default() }
     }
 
     #[test]

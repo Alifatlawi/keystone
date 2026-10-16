@@ -186,7 +186,10 @@ pub fn apply_typed_length(state: &mut State, text: &str) {
 
 /// Parses a coordinate entry: `x, y, z` (or `a, b` in the plane of a plan or
 /// elevation) or `@dx, dy, dz` relative to the previous point. Values are in
-/// display units and may be formulas.
+/// display units and may be formulas. Three values are coordinates of the
+/// active coordinate system (`aids.csys`: the global system or a grid
+/// system, cylindrical systems take r, θ in degrees, z; relative entries
+/// are along the system's axes).
 pub fn parse_point(state: &State, text: &str) -> Result<[f64; 3], String> {
     let text = text.trim();
     let (relative, body) = match text.strip_prefix('@') {
@@ -194,15 +197,21 @@ pub fn parse_point(state: &State, text: &str) -> Result<[f64; 3], String> {
         None => (false, text),
     };
     let units = state.units();
-    let vals: Vec<f64> = crate::drawing::expr::eval_list(body, &state.model.parameters)?
-        .into_iter()
-        .map(|v| units.from_display(Quantity::Length, v))
-        .collect();
-    let plane = state.view.coordinate(&state.model.grid);
+    let raw = crate::drawing::expr::eval_list(body, &state.model.parameters)?;
+    let csys = (state.aids.csys > 0).then(|| state.model.grid.get(state.aids.csys)).flatten();
+    let angle_axis = |k: usize| !relative && raw.len() == 3 && csys.as_ref().is_some_and(|d| d.kind.is_angle(k));
+    let vals: Vec<f64> = raw.iter().enumerate().map(|(k, &v)| if angle_axis(k) { v } else { units.from_display(Quantity::Length, v) }).collect();
+    let plane = crate::drawing::view_plane(state);
     let p = match (vals.len(), plane) {
-        (3, _) => DVec3::new(vals[0], vals[1], vals[2]),
-        (2, Some((axis, value))) => {
-            let pl = Plane::axis_aligned(axis, value);
+        (3, _) => match &csys {
+            Some(d) if relative => {
+                let (x, y) = (v3(d.x_dir()), v3(d.y_dir()));
+                x * vals[0] + y * vals[1] + DVec3::Z * vals[2]
+            }
+            Some(d) => v3(d.to_global([vals[0], vals[1], vals[2]])),
+            None => DVec3::new(vals[0], vals[1], vals[2]),
+        },
+        (2, Some(pl)) => {
             if relative { pl.u * vals[0] + pl.v * vals[1] } else { pl.point(vals[0], vals[1]) }
         }
         _ => return Err("Enter x, y, z or @dx, dy, dz".into()),

@@ -85,6 +85,8 @@ pub enum ViewPlaneFile {
     Plan(usize),
     ElevationXz(usize),
     ElevationYz(usize),
+    /// A line of a further grid system: (system, direction, line).
+    GridLine(u16, u8, u16),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -291,6 +293,7 @@ impl ViewFile {
             ViewPlane::Plan(k) => ViewPlaneFile::Plan(k),
             ViewPlane::ElevationXZ(k) => ViewPlaneFile::ElevationXz(k),
             ViewPlane::ElevationYZ(k) => ViewPlaneFile::ElevationYz(k),
+            ViewPlane::SystemLine { system, axis, line } => ViewPlaneFile::GridLine(system, axis, line),
         };
         let clip = v.clip.is_active().then(|| ClipFile {
             planes: v.clip.planes.map(|p| ClipPlaneFile { enabled: p.enabled, axis: p.axis, value: p.value, keep_above: p.keep_above }),
@@ -322,6 +325,7 @@ impl ViewFile {
             ViewPlaneFile::Plan(k) => ViewPlane::Plan(k),
             ViewPlaneFile::ElevationXz(k) => ViewPlane::ElevationXZ(k),
             ViewPlaneFile::ElevationYz(k) => ViewPlane::ElevationYZ(k),
+            ViewPlaneFile::GridLine(system, axis, line) => ViewPlane::SystemLine { system, axis: axis.min(2), line },
         };
         let clip = self.clip.map_or_else(ClipState::default, |c| ClipState {
             planes: c.planes.map(|p| ClipPlane { enabled: p.enabled, axis: p.axis.min(2), value: p.value, keep_above: p.keep_above }),

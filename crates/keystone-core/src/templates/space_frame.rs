@@ -12,7 +12,7 @@ pub fn space_frame_on(xs: &[f64], ys: &[f64], zs: &[f64]) -> Model {
     let (nx, ny, stories) = (xs.len() - 1, ys.len() - 1, zs.len() - 1);
     let mut m = Model::new("3D building frame");
     let d = add_defaults(&mut m);
-    m.grid = GridSystem { x: xs.to_vec(), y: ys.to_vec(), z: zs.to_vec() };
+    m.grid = GridSystem { x: xs.to_vec(), y: ys.to_vec(), z: zs.to_vec(), ..Default::default() };
     let mut ids = vec![vec![vec![JointId(0); stories + 1]; ny + 1]; nx + 1];
     for (i, plane) in ids.iter_mut().enumerate() {
         for (j, col) in plane.iter_mut().enumerate() {

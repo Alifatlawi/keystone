@@ -23,6 +23,23 @@ pub fn cursor_text(p: Option<[f64; 3]>, units: &UnitSystem) -> String {
     }
 }
 
+/// Cursor coordinates in grid system `def` (global when `None`): "X 1  Y 2
+/// Z 0 m" in Cartesian systems, "R 5  T 30°  Z 0 m" in cylindrical ones.
+pub fn cursor_text_in(p: Option<[f64; 3]>, units: &UnitSystem, def: Option<&keystone_core::GridDef>) -> String {
+    let Some(def) = def else { return cursor_text(p, units) };
+    let Some(p) = p else { return cursor_text(None, units) };
+    let g = def.to_grid(p);
+    match def.kind {
+        keystone_core::GridKind::Cartesian => cursor_text(Some(g), units),
+        keystone_core::GridKind::Cylindrical => {
+            let xyz = cursor_text(Some([g[0], 0.0, g[2]]), units);
+            let mut parts = xyz.split("  ");
+            let (r, z) = (parts.next().unwrap_or_default().replacen('X', "R", 1), parts.nth(1).unwrap_or_default().to_string());
+            format!("{r}  T {:.2}°  {z}", g[1])
+        }
+    }
+}
+
 pub fn show(ui: &mut Ui, app: &mut KeystoneApp) {
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -47,8 +64,26 @@ pub fn show(ui: &mut Ui, app: &mut KeystoneApp) {
             }
             ui.separator();
             crate::drawing::ui::command_bar(ui, &mut app.state);
-            ui.label(RichText::new("Global").weak()).on_hover_text("Coordinate system of the cursor position");
-            let cursor = cursor_text(app.state.cursor, &app.state.units());
+            let names = app.state.model.grid.names();
+            if app.state.aids.csys >= names.len() {
+                app.state.aids.csys = 0;
+            }
+            let csys = app.state.aids.csys;
+            if names.len() > 1 {
+                let mut k = csys;
+                egui::ComboBox::from_id_salt("coordinate_system").selected_text(&names[k]).width(90.0).show_ui(ui, |ui| {
+                    for (i, n) in names.iter().enumerate() {
+                        ui.selectable_value(&mut k, i, n);
+                    }
+                })
+                .response
+                .on_hover_text("Coordinate system of the cursor position and of typed points (the grid systems of Define › Grid systems…)");
+                app.state.aids.csys = k;
+            } else {
+                ui.label(RichText::new("Global").weak()).on_hover_text("Coordinate system of the cursor position (add rotated or cylindrical grid systems in Define › Grid systems…)");
+            }
+            let def = (csys > 0).then(|| app.state.model.grid.get(csys)).flatten();
+            let cursor = cursor_text_in(app.state.cursor, &app.state.units(), def.as_ref());
             ui.add_sized([250.0, ui.available_height()], egui::Label::new(RichText::new(cursor).monospace()).truncate())
                 .on_hover_text("Pointer position: in plan and elevation the point on the view plane, in 3D the snap point or the point on the work plane");
             ui.separator();
@@ -115,5 +150,12 @@ mod tests {
         assert_eq!(cursor_text(Some([3.5, 0.0, 7.0]), &u), "X 3.5  Y 0  Z 7 m");
         assert_eq!(cursor_text(None, &u), "X -  Y -  Z -");
         assert_eq!(cursor_text(Some([7.344161, 3.0134, -0.0001]), &u), "X 7.344  Y 3.013  Z 0 m");
+        let mut ring = keystone_core::GridDef::cylindrical("Ring", &[5.0], &[0.0], &[]);
+        ring.origin = [1.0, 0.0, 0.0];
+        assert_eq!(cursor_text_in(Some([1.0, 5.0, 3.0]), &u, Some(&ring)), "R 5  T 90.00°  Z 3 m");
+        let mut wing = keystone_core::GridDef::cartesian("Wing", &[0.0], &[0.0], &[]);
+        wing.origin = [10.0, 0.0, 0.0];
+        wing.rotation = 90.0;
+        assert_eq!(cursor_text_in(Some([10.0, 2.0, 0.0]), &u, Some(&wing)), "X 2  Y 0  Z 0 m");
     }
 }
