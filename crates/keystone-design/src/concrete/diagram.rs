@@ -21,8 +21,8 @@
 //! projected onto the plane: their marked position is indicative and their
 //! ratio is that of the full biaxial check.
 
-use super::interaction::{ColumnSection, InteractionSurface, SectionLaw};
-use crate::check::EnvelopeSide;
+use super::section::{ColumnSection, InteractionSurface, SectionLaw};
+use crate::common::status::EnvelopeSide;
 use keystone_core::ResultSource;
 use serde::Serialize;
 use std::f64::consts::{FRAC_PI_2, TAU};
@@ -190,7 +190,7 @@ pub fn ratio_on_curve(points: &[[f64; 2]], d: [f64; 2], scale: [f64; 2]) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::concrete::params::{ConcreteMaterial, Confinement};
+    use crate::concrete::aci318::params::{ConcreteMaterial, Confinement};
     use std::f64::consts::PI;
 
     fn section() -> ColumnSection {

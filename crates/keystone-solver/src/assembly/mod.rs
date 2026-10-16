@@ -1,0 +1,7 @@
+//! Equation numbering (DOF maps, rigid diaphragms) and matrix assembly.
+
+mod assemble;
+mod dofmap;
+
+pub(crate) use assemble::assemble;
+pub(crate) use dofmap::{DofMap, Master, Owner};

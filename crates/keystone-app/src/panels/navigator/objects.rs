@@ -1,0 +1,263 @@
+//! What tree entries stand for, and showing, hiding, zooming to and deleting them.
+
+use super::*;
+
+/// The joints, frames and areas an entry stands for (what "Show only these",
+/// "Hide" and "Zoom to" act on). Properties stand for the objects using them.
+pub fn objects(m: &Model, entry: Entry) -> Selection {
+    let mut s = Selection::default();
+    match entry {
+        Entry::Node(Node::Category(Category::Structure)) => {
+            s.joints = m.joints.ids().collect();
+            s.frames = m.frames.ids().collect();
+            s.areas = m.areas.ids().collect();
+        }
+        Entry::Node(Node::Category(_)) => {}
+        Entry::Node(Node::Class(c)) => match c {
+            Class::Joints => s.joints = m.joints.ids().collect(),
+            Class::Frames => s.frames = m.frames.ids().collect(),
+            Class::Areas => s.areas = m.areas.ids().collect(),
+            Class::MemberSets => s.frames = m.member_set_index().into_keys().collect(),
+            Class::SteelDesign | Class::ConcreteDesign => {
+                let kind = if c == Class::SteelDesign { MaterialKind::Steel } else { MaterialKind::Concrete };
+                s.frames = m
+                    .frames
+                    .iter()
+                    .filter(|(_, f)| m.sections.get(f.section).and_then(|x| m.materials.get(x.material)).is_some_and(|x| x.kind == kind))
+                    .map(|(id, _)| id)
+                    .collect();
+            }
+            _ => {}
+        },
+        Entry::Node(Node::Level(k)) => s.joints = m.joints.iter().filter(|(_, j)| level_key(j.position[2]) == k).map(|(id, _)| id).collect(),
+        Entry::Node(Node::FramesOf(sec)) | Entry::Item(Item::Section(sec)) => {
+            s.frames = m.frames.iter().filter(|(_, f)| f.section == sec).map(|(id, _)| id).collect()
+        }
+        Entry::Node(Node::AreasOf(sec)) | Entry::Item(Item::ShellSection(sec)) => {
+            s.areas = m.areas.iter().filter(|(_, a)| a.section == sec).map(|(id, _)| id).collect()
+        }
+        Entry::Item(item) => match item {
+            Item::Joint(id) => {
+                s.joints.insert(id);
+            }
+            Item::Frame(id) => {
+                s.frames.insert(id);
+            }
+            Item::Area(id) => {
+                s.areas.insert(id);
+            }
+            Item::Material(mat) => {
+                s.frames = m.frames.iter().filter(|(_, f)| m.sections.get(f.section).is_some_and(|x| x.material == mat)).map(|(id, _)| id).collect();
+                s.areas = m.areas.iter().filter(|(_, a)| m.shell_sections.get(a.section).is_some_and(|x| x.material == mat)).map(|(id, _)| id).collect();
+            }
+            Item::Diaphragm(d) => s.joints = m.joints.iter().filter(|(_, j)| j.diaphragm == Some(d)).map(|(id, _)| id).collect(),
+            Item::Pattern(p) => {
+                s.joints = m.joint_loads.iter().filter(|l| l.pattern == p).map(|l| l.joint).collect();
+                s.joints.extend(m.joint_displacements.iter().filter(|l| l.pattern == p).map(|l| l.joint));
+                s.frames = m.frame_loads.iter().filter(|l| l.pattern == p).map(|l| l.frame).collect();
+                s.areas = m.area_loads.iter().filter(|l| l.pattern == p).map(|l| l.area).collect();
+            }
+            Item::MemberSet(id) => {
+                if let Some(set) = m.member_sets.get(id) {
+                    s.frames = set.frames.iter().copied().collect();
+                }
+            }
+            Item::Section(_) | Item::ShellSection(_) | Item::Case(_) | Item::Combo(_) | Item::Spectrum(_) | Item::TimeFunction(_) => {}
+        },
+    }
+    s.prune(m);
+    s
+}
+
+/// The frames a design node stands for: steel or concrete frames, frames in
+/// member sets, frames with design overwrites, or frames the design code does
+/// not cover in the current design runs.
+pub fn design_frames(state: &State, class: Class) -> BTreeSet<FrameId> {
+    match class {
+        Class::DesignOverwrites => state.model.frames.ids().filter(|&f| state.design.settings.has_overwrite(f)).collect(),
+        Class::DesignUnsupported => crate::design::valid_runs(state)
+            .flat_map(|r| r.rows.iter().filter(|row| matches!(row.status, keystone_design::CheckStatus::NotSupported(_))).map(|row| row.frame))
+            .collect(),
+        c => objects(&state.model, Entry::Node(Node::Class(c))).frames,
+    }
+}
+
+/// The number of frames of a design node, cheap enough for every repaint
+/// (`built` is the count the tree was built with, valid for the model).
+pub(crate) fn design_count(state: &State, class: Class, built: usize) -> usize {
+    match class {
+        Class::DesignOverwrites => {
+            let s = &state.design.settings;
+            let steel: Box<dyn Iterator<Item = &FrameId>> = match s.steel.code {
+                keystone_design::DesignCode::Aisc360_16 => Box::new(s.steel.overrides.keys()),
+                keystone_design::DesignCode::En1993_1_1 => Box::new(s.steel.ec3.overrides.keys()),
+            };
+            let ids: BTreeSet<FrameId> = steel.chain(s.concrete.overrides.keys()).copied().filter(|&f| state.model.frames.contains(f)).collect();
+            ids.len()
+        }
+        Class::DesignUnsupported => design_frames(state, class).len(),
+        _ => built,
+    }
+}
+
+/// What "Select all of this kind" selects: a joint, frame or area stands for
+/// its whole class, everything else for [`objects`].
+pub(crate) fn kind_objects(m: &Model, entry: Entry) -> Selection {
+    match entry {
+        Entry::Item(i @ (Item::Joint(_) | Item::Frame(_) | Item::Area(_))) => objects(m, Entry::Node(Node::Class(i.class()))),
+        _ => objects(m, entry),
+    }
+}
+
+pub(crate) fn count(s: &Selection) -> usize {
+    s.joints.len() + s.frames.len() + s.areas.len()
+}
+
+// Hiding goes through the active window's partial view (`state.visibility`),
+// the same mask as View > Show only selection / Hide selection / Show all.
+
+/// Shows only `keep` in the active window (and the joints of its frames and areas).
+pub fn show_only(state: &mut State, keep: &Selection) {
+    let set = ObjectSet { joints: keep.joints.clone(), frames: keep.frames.clone(), areas: keep.areas.clone() };
+    state.visibility.show_only(&state.model, &set);
+}
+
+/// Hides `objects` in the active window (and joints left without a visible frame or area).
+pub fn hide(state: &mut State, objects: &Selection) {
+    state.visibility.hide_selection(&state.model, objects);
+}
+
+/// Shows every object of the active window again.
+pub fn show_all(state: &mut State) {
+    state.visibility.show_all();
+}
+
+/// Points the active window's camera at `sel` with some room around it.
+pub fn zoom_to(state: &mut State, sel: &Selection) {
+    let rect = state.viewport_rect;
+    if !rect.is_positive() {
+        return;
+    }
+    let m = &state.model;
+    let mut pts: Vec<[f64; 3]> = sel.joints.iter().filter_map(|&j| m.joints.get(j)).map(|j| j.position).collect();
+    for &f in &sel.frames {
+        if m.frames.contains(f) {
+            let (a, b) = m.frame_endpoints(f);
+            pts.extend([a, b]);
+        }
+    }
+    for &a in &sel.areas {
+        if m.areas.contains(a) {
+            pts.extend(m.area_points(a));
+        }
+    }
+    if pts.is_empty() {
+        return;
+    }
+    let (mut lo, mut hi) = (pts[0], pts[0]);
+    for p in &pts {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let (mlo, mhi) = m.bounds();
+    let pad = (0.08 * distance(mlo, mhi)).max(0.25 * distance(lo, hi)).max(0.5);
+    let mut frame = Vec::with_capacity(8);
+    for c in 0..8 {
+        let pick = |k: usize, v: [f64; 3], w: [f64; 3]| if c >> k & 1 == 0 { v[k] - pad } else { w[k] + pad };
+        frame.push([pick(0, lo, hi), pick(1, lo, hi), pick(2, lo, hi)]);
+    }
+    state.camera.fit(rect, &frame);
+}
+
+/// Deletes the objects or properties of `entry`; properties in use are kept.
+pub(crate) fn delete(state: &mut State, entry: Entry) {
+    let m = &state.model;
+    let class = entry.class();
+    match entry {
+        Entry::Node(Node::Category(_)) => {}
+        _ if class.is_some_and(Class::is_geometry) => {
+            let sel = objects(m, entry);
+            let n = count(&sel);
+            if n == 0 {
+                return;
+            }
+            state.edit(&format!("Deleted {n} object(s)"), |m| {
+                m.delete_areas(&sel.areas);
+                m.delete_frames(&sel.frames);
+                m.delete_joints(&sel.joints);
+            });
+        }
+        Entry::Node(Node::Class(c)) => {
+            // Only unused items of the protected property classes.
+            let unused: Vec<Item> = class_groups(m, c, "")
+                .into_iter()
+                .flat_map(|g| g.1)
+                .map(|(item, _)| item)
+                .filter(|&item| !in_use(m, item))
+                .collect();
+            let kept = c.len(m) - unused.len();
+            if unused.is_empty() {
+                state.status = format!("Every item of {} is in use; nothing deleted", c.label().to_lowercase());
+                return;
+            }
+            let n = unused.len();
+            state.edit(&format!("Deleted {n} unused item(s) of {}", c.label().to_lowercase()), |m| {
+                for item in unused {
+                    remove(m, item);
+                }
+            });
+            if kept > 0 {
+                state.status = format!("Deleted {n} unused item(s); {kept} in use kept");
+            }
+        }
+        Entry::Item(item) => {
+            let name = item.name(m).unwrap_or_default().to_string();
+            if in_use(m, item) {
+                state.status = format!("{} {name} is in use and cannot be deleted", item.noun());
+                return;
+            }
+            state.edit(&format!("Deleted {} {name}", item.noun().to_lowercase()), |m| remove(m, item));
+        }
+        Entry::Node(_) => {}
+    }
+}
+
+/// True for properties and functions that something still uses.
+pub(crate) fn in_use(m: &Model, item: Item) -> bool {
+    match item {
+        Item::Material(id) => m.material_in_use(id),
+        Item::Section(id) => m.section_in_use(id),
+        Item::ShellSection(id) => m.shell_section_in_use(id),
+        Item::Spectrum(id) => m.spectrum_in_use(id),
+        Item::TimeFunction(id) => m.time_function_in_use(id),
+        _ => false,
+    }
+}
+
+fn remove(m: &mut Model, item: Item) {
+    match item {
+        Item::Joint(id) => m.delete_joints(&[id].into()),
+        Item::Frame(id) => m.delete_frames(&[id].into()),
+        Item::Area(id) => m.delete_areas(&[id].into()),
+        Item::Material(id) => {
+            m.materials.remove(id);
+        }
+        Item::Section(id) => m.delete_section(id),
+        Item::ShellSection(id) => {
+            m.shell_sections.remove(id);
+        }
+        Item::Diaphragm(id) => m.delete_diaphragm(id),
+        Item::MemberSet(id) => m.delete_member_set(id),
+        Item::Pattern(id) => m.delete_pattern(id),
+        Item::Case(id) => m.delete_case(id),
+        Item::Combo(id) => m.delete_combo(id),
+        Item::Spectrum(id) => {
+            m.spectra.remove(id);
+        }
+        Item::TimeFunction(id) => {
+            m.time_functions.remove(id);
+        }
+    }
+}

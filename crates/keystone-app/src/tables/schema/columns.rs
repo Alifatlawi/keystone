@@ -1,0 +1,273 @@
+//! Columns of the input tables and the options of their choice columns.
+
+use super::*;
+
+/// What a column holds and how it is edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColKind {
+    /// The unique object name (also the key for pasting).
+    Name,
+    /// A number in display units.
+    Num,
+    /// A yes/no flag shown as a check box.
+    Bool,
+    /// One of a list of names or labels.
+    Choice,
+    /// Free text (object names, lists).
+    Text,
+    /// A load value whose unit depends on the load type.
+    LoadValue,
+    /// Computed, read-only.
+    Fixed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Col {
+    pub title: &'static str,
+    pub kind: ColKind,
+    pub q: Option<Quantity>,
+}
+
+impl Col {
+    pub fn editable(&self) -> bool {
+        self.kind != ColKind::Fixed
+    }
+
+    /// Header with the display unit, e.g. "X (m)".
+    pub fn header(&self, units: &UnitSystem) -> String {
+        match self.q.map(|q| q.label(units)).filter(|l| !l.is_empty()) {
+            Some(l) => format!("{} ({l})", self.title),
+            None => self.title.to_string(),
+        }
+    }
+}
+
+const fn name() -> Col {
+    Col {
+        title: "Name",
+        kind: ColKind::Name,
+        q: None,
+    }
+}
+const fn num(title: &'static str, q: Quantity) -> Col {
+    Col {
+        title,
+        kind: ColKind::Num,
+        q: Some(q),
+    }
+}
+const fn flag(title: &'static str) -> Col {
+    Col {
+        title,
+        kind: ColKind::Bool,
+        q: None,
+    }
+}
+const fn choice(title: &'static str) -> Col {
+    Col {
+        title,
+        kind: ColKind::Choice,
+        q: None,
+    }
+}
+const fn text(title: &'static str) -> Col {
+    Col {
+        title,
+        kind: ColKind::Text,
+        q: None,
+    }
+}
+const fn value(title: &'static str) -> Col {
+    Col {
+        title,
+        kind: ColKind::LoadValue,
+        q: None,
+    }
+}
+const fn fixed(title: &'static str, q: Option<Quantity>) -> Col {
+    Col {
+        title,
+        kind: ColKind::Fixed,
+        q,
+    }
+}
+
+const JOINT_COLS: &[Col] = &[
+    name(),
+    num("X", Q::Length),
+    num("Y", Q::Length),
+    num("Z", Q::Length),
+    flag("UX"),
+    flag("UY"),
+    flag("UZ"),
+    flag("RX"),
+    flag("RY"),
+    flag("RZ"),
+    choice("Diaphragm"),
+];
+const FRAME_COLS: &[Col] = &[
+    name(),
+    text("Joint I"),
+    text("Joint J"),
+    choice("Section"),
+    num("Angle", Q::Angle),
+    fixed("Releases", None),
+    num("Offset I", Q::Length),
+    num("Offset J", Q::Length),
+    num("Rigid factor", Q::Dimensionless),
+    fixed("Length", Some(Q::Length)),
+];
+const AREA_COLS: &[Col] = &[
+    name(),
+    text("Joints"),
+    choice("Shell section"),
+    fixed("Area", Some(Q::Area)),
+];
+const MEMBER_SET_COLS: &[Col] = &[
+    name(),
+    text("Frames"),
+    fixed("Length", Some(Q::Length)),
+    fixed("Section", None),
+    fixed("Continuity", None),
+];
+const MATERIAL_COLS: &[Col] = &[
+    name(),
+    choice("Type"),
+    num("E", Q::Stress),
+    num("Poisson", Q::Dimensionless),
+    num("Thermal coeff.", Q::ThermalCoefficient),
+    num("Unit weight", Q::UnitWeight),
+    num("Unit mass", Q::MassDensity),
+    num("Fy", Q::Stress),
+    num("Fu", Q::Stress),
+    num("f'c", Q::Stress),
+];
+const SECTION_COLS: &[Col] = &[
+    name(),
+    choice("Material"),
+    choice("Shape"),
+    num("Depth", Q::Length),
+    num("Width", Q::Length),
+    num("Flange thk.", Q::Length),
+    num("Web thk.", Q::Length),
+    fixed("Area", Some(Q::Area)),
+    fixed("I33", Some(Q::Inertia)),
+    fixed("I22", Some(Q::Inertia)),
+];
+const SHELL_COLS: &[Col] = &[
+    name(),
+    choice("Material"),
+    choice("Type"),
+    num("Thickness", Q::Length),
+    num("Membrane factor", Q::Dimensionless),
+    num("Bending factor", Q::Dimensionless),
+];
+const PATTERN_COLS: &[Col] = &[
+    name(),
+    choice("Type"),
+    num("Self-weight factor", Q::Dimensionless),
+];
+const JOINT_LOAD_COLS: &[Col] = &[
+    choice("Pattern"),
+    text("Joint"),
+    num("FX", Q::Force),
+    num("FY", Q::Force),
+    num("FZ", Q::Force),
+    num("MX", Q::Moment),
+    num("MY", Q::Moment),
+    num("MZ", Q::Moment),
+];
+const FRAME_LOAD_COLS: &[Col] = &[
+    choice("Pattern"),
+    text("Frame"),
+    choice("Type"),
+    choice("Direction"),
+    num("Rel. start", Q::Dimensionless),
+    num("Rel. end", Q::Dimensionless),
+    value("Value start"),
+    value("Value end"),
+    fixed("Unit", None),
+];
+const AREA_LOAD_COLS: &[Col] = &[
+    choice("Pattern"),
+    text("Area"),
+    choice("Type"),
+    choice("Direction"),
+    value("Value"),
+    fixed("Unit", None),
+];
+const CASE_COLS: &[Col] = &[name(), fixed("Type", None), fixed("Details", None)];
+const COMBO_COLS: &[Col] = &[name(), choice("Type"), text("Items")];
+
+/// Columns of an input table (result tables take theirs from the result builders).
+pub fn columns(t: TableId) -> &'static [Col] {
+    match t {
+        TableId::Joints => JOINT_COLS,
+        TableId::Frames => FRAME_COLS,
+        TableId::Areas => AREA_COLS,
+        TableId::MemberSets => MEMBER_SET_COLS,
+        TableId::Materials => MATERIAL_COLS,
+        TableId::FrameSections => SECTION_COLS,
+        TableId::ShellSections => SHELL_COLS,
+        TableId::Patterns => PATTERN_COLS,
+        TableId::JointLoads => JOINT_LOAD_COLS,
+        TableId::FrameLoads => FRAME_LOAD_COLS,
+        TableId::AreaLoads => AREA_LOAD_COLS,
+        TableId::Cases => CASE_COLS,
+        TableId::Combos => COMBO_COLS,
+        TableId::Result(_) => &[],
+    }
+}
+
+fn names<I: EntityId, T: Named>(a: &Arena<I, T>) -> Vec<String> {
+    a.values().map(|v| v.name().to_string()).collect()
+}
+
+pub(crate) fn pick<I: EntityId, T: Named>(a: &Arena<I, T>, text: &str) -> Result<I, String> {
+    let ids: Vec<I> = a.ids().collect();
+    parse_choice(text, &names(a)).map(|k| ids[k])
+}
+
+pub(crate) const SHAPES: [&str; 10] = [
+    "Rectangle",
+    "Circle",
+    "Pipe",
+    "Tube",
+    "I / Wide Flange",
+    "Channel",
+    "Tee",
+    "Angle",
+    "Double angle",
+    "General",
+];
+pub(crate) const FRAME_LOAD_TYPES: [&str; 3] = ["Distributed", "Point", "Temperature"];
+pub(crate) const AREA_LOAD_TYPES: [&str; 2] = ["Uniform", "Temperature"];
+pub(crate) const RELEASE_LABELS: [&str; 6] = ["P", "V2", "V3", "T", "M2", "M3"];
+
+fn labels<T: Copy>(all: &[T], f: impl Fn(T) -> &'static str) -> Vec<String> {
+    all.iter().map(|&v| f(v).to_string()).collect()
+}
+
+/// The options of a choice column.
+pub fn choices(m: &Model, t: TableId, col: usize) -> Vec<String> {
+    match (t, col) {
+        (TableId::Joints, 10) => std::iter::once("None".to_string())
+            .chain(names(&m.diaphragms))
+            .collect(),
+        (TableId::Frames, 3) => names(&m.sections),
+        (TableId::Areas, 2) => names(&m.shell_sections),
+        (TableId::Materials, 1) => labels(&MaterialKind::ALL, MaterialKind::label),
+        (TableId::FrameSections | TableId::ShellSections, 1) => names(&m.materials),
+        (TableId::FrameSections, 2) => SHAPES.map(String::from).to_vec(),
+        (TableId::ShellSections, 2) => labels(&ShellKind::ALL, ShellKind::label),
+        (TableId::Patterns, 1) => labels(&PatternType::ALL, PatternType::label),
+        (TableId::JointLoads | TableId::FrameLoads | TableId::AreaLoads, 0) => names(&m.patterns),
+        (TableId::FrameLoads, 2) => FRAME_LOAD_TYPES.map(String::from).to_vec(),
+        (TableId::AreaLoads, 2) => AREA_LOAD_TYPES.map(String::from).to_vec(),
+        (TableId::FrameLoads | TableId::AreaLoads, 3) => {
+            labels(&LoadDirection::ALL, LoadDirection::label)
+        }
+        (TableId::Combos, 1) => labels(&ComboType::ALL, ComboType::label),
+        _ => Vec::new(),
+    }
+}

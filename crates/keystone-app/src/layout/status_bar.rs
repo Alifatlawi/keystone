@@ -34,7 +34,7 @@ pub fn show(ui: &mut Ui, app: &mut KeystoneApp) {
             });
             app.state.set_units(units);
             ui.separator();
-            crate::drawing_ui::command_bar(ui, &mut app.state);
+            crate::drawing::ui::command_bar(ui, &mut app.state);
             ui.label(RichText::new("Global").weak()).on_hover_text("Coordinate system of the cursor position");
             let cursor = cursor_text(app.state.cursor, &app.state.units());
             ui.add_sized([250.0, ui.available_height()], egui::Label::new(RichText::new(cursor).monospace()).truncate())

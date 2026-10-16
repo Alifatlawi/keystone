@@ -10,7 +10,7 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use keystone_app::KeystoneApp;
-use keystone_app::table_editor::schema::{ResultTable, RowKey, TableId};
+use keystone_app::tables::schema::{ResultTable, RowKey, TableId};
 use keystone_core::*;
 use std::path::PathBuf;
 
