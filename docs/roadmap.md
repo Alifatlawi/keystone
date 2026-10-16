@@ -81,12 +81,12 @@ Still to do:
 - [ ] **Concrete:** T and L beams; member sets for concrete; ACI sway magnification; EN 1992-1-1 nominal-stiffness method and torsion reinforcement of columns.
 - [ ] **Review with a practising engineer:** check sheets, assumptions marked in code comments (circular-column shear in EC2, default φef, torsion wall thickness limit, F10/F9 equation numbers).
 
-### Restructure (between Phase 7 and Phase 8)
-Reorganise the code for growth without changing behaviour; full plan in [`architecture.md`](architecture.md).
+### Restructure (between Phase 7 and Phase 8): done
+Reorganise the code for growth without changing behaviour; full plan in [`architecture.md`](architecture.md). Done 2026-10-16: tests, file-format fixtures, CLI output on the verification models and the app screenshots unchanged throughout (checked by `scripts/check-baseline.sh`); autosave/crash recovery (U1) and the performance report (U6) landed with the session. Still open from the plan: an `xtask` helper (the verification runner is a cargo test for now) and decision records in `docs/decisions/` (they are in architecture §6 until then); both move to the CI step (architecture step 9).
 - Engine crates into folders: design by material and code (`steel/aisc360`, `steel/en1993`, `concrete/aci318`, `concrete/en1992`, `common/`), solver (`elements/`, `assembly/`, `linalg/`, `analysis/`, `results/`), core (`model/`, `properties/`, `edit/`, `check/`), io (`format/` with versioned migrations, `tables/`, `import/`, `export/`).
 - New crates: `keystone-loads` (combinations, notional loads; seismic/wind/snow land here in Phase 8), `keystone-library` (section and material data), `keystone-render` (renderer shared by desktop and iPad), `keystone-session` (model, undo, results, design state and commands shared by desktop, iPad, CLI and Python).
 - Split the app's large files (dialogs, table schema, navigator, viewport) into one file per dialog / panel.
-- `data/`, a `verification/` runner and an `xtask` helper; decision records in `docs/decisions/`.
+- `data/` (rules: every table states its source, edition and licence; folders for sections, materials and codes) and a `verification/` runner (expected results per benchmark model, compared on every test run; `verification/README.md`).
 - **Speed benchmark suite** (see the performance track): models of about 1k, 10k, 100k and 500k equations with timings and peak memory recorded on every push.
 - Proof of no change: same tests, unchanged file-format fixtures, byte-identical CLI output on the verification models, pixel-identical CI screenshots.
 
@@ -210,7 +210,7 @@ The engine already runs on iPad with results identical to the Mac (`apps/ipad/`,
 
 ### Verification and trust
 - Every new element, analysis type and design clause ships with hand-calculation or benchmark tests (already the rule).
-- Grow `verification/` into a **verification manual**: textbook and published benchmark problems with expected values and Keystone's results, generated automatically from the test models (Phase 9 draft, Phase 13 published).
+- Grow `verification/` into a **verification manual**: textbook and published benchmark problems with expected values and Keystone's results, generated automatically from the test models (Phase 9 draft, Phase 13 published). Seeded in the restructure: each model's key results are in `verification/expected/` and compared on every test run (see `verification/README.md`).
 - Cross-checks against results engineers trust (published examples; where possible the same model in other programs).
 - **Practising-engineer review:** every design code and load code is reviewed by an engineer before it is called finished, starting with the Phase 7 check sheets.
 - Regional codes (Saudi SBC, Egyptian ECP) are implemented only from the official documents, never from memory.
@@ -261,12 +261,12 @@ From research on calculation submissions, plan checking and day-to-day practice.
 ### Usability and reliability (from engineer feedback)
 | Item | Work | When |
 |---|---|---|
-| **U1** | **Autosave and crash recovery:** periodic background save to a recovery file, restore offer after a crash, atomic saves (already), never a corrupt model | Restructure / early Phase 8 |
+| **U1** ✅ | **Autosave and crash recovery:** periodic background save to a recovery file, restore offer after a crash, atomic saves (already), never a corrupt model. Done: `keystone_session::recovery` writes `.<name>.ksm.recovery` beside the model (or the per-user recovery folder for unsaved models) at most every 60 s while there are unsaved changes, atomically from a background thread; the app offers Restore / Discard on opening or start-up; deleted on save and close; the CLI never writes one | Restructure / early Phase 8 |
 | **U2** | **Specific error messages:** every analysis, design and import error names the objects involved, the likely cause and a fix (select them, open the dialog); instability messages show the mechanism | Phase 8, then every phase |
 | **U3** | **Fast onboarding:** guided first model, example models per typical job, searchable command palette, in-app help per dialog, consistent tool placement | Phase 9 |
 | **U4** | **Results that scale:** keep base case results and compute combinations and envelopes on demand with a cache, instead of storing full results per combination; never write results into the model file unless asked | Phase 8 (with P2/P3) |
 | **U5** | **Design with hundreds of combinations:** real progress, cancel, enumeration and envelope modes without losing deflection results; parallel per member | Phase 8 |
-| **U6** | **Performance report:** an exportable, anonymised profile (model size, timings per stage) users can send without sharing the model | Restructure (with P1) |
+| **U6** ✅ | **Performance report:** an exportable, anonymised profile (model size, timings per stage) users can send without sharing the model. Done: Tools > Performance report… (counts, equations, timings of the last analysis and design, peak memory; copy as JSON or save), built by `keystone_session::profile`, which the benchmark suite shares | Restructure (with P1) |
 | **U7** | **Show loads for every combination type** in the graphic view | Phase 9 |
 | **U8** | **Import with a report:** every import (CSV, DXF, IFC, `.s2k`/`.e2k`) lists what transferred, what was skipped and why, with repair suggestions; no silent failures | Phase 9 |
 | **U9** | **Independent units:** choose force, length, stress and temperature units separately (presets stay) | Phase 9 |
