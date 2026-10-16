@@ -54,12 +54,20 @@ pub(super) struct Chain {
     /// Start of each sub-element (distance from joint i) and its length.
     pub(super) starts: Vec<f64>,
     pub(super) h: f64,
-    /// Stiffness of a sub-element (beam and foundation), local axes.
-    pub(super) e: Mat12,
+    /// Stiffness of each sub-element (beam and foundation), local axes (one
+    /// for all of them on a prismatic element).
+    pub(super) e: Vec<Mat12>,
     /// Consistent foundation stiffness of a sub-element.
     pub(super) kf: Mat12,
     /// Fixed-end forces of each sub-element.
     pub(super) fe: Vec<Vec12>,
+}
+
+impl Chain {
+    /// Stiffness of sub-element `k`.
+    pub(super) fn stiffness(&self, k: usize) -> &Mat12 {
+        &self.e[k.min(self.e.len() - 1)]
+    }
 }
 
 /// One interior node eliminated: u_k = −M⁻¹·(C·[u₀; u_{k+1}] + b).
@@ -128,11 +136,11 @@ fn invert6(m: &M6) -> M6 {
 /// in flexible-end coordinates. The eliminated steps are kept when asked.
 pub(super) fn condense_chain(chain: &Chain, mut steps: Option<&mut Vec<Step>>) -> (Mat12, Vec12) {
     let n = chain.fe.len();
-    let e = &chain.e;
-    let mut s = *e;
+    let mut s = *chain.stiffness(0);
     let mut g = chain.fe[0];
     for k in 1..n {
         let fe = &chain.fe[k];
+        let e = chain.stiffness(k);
         // Nodes: 0 (rows 0..6 of s), k (rows 6..12 of s, eliminated), k + 1 (new).
         let m: M6 = s.fixed_view::<6, 6>(6, 6) + e.fixed_view::<6, 6>(0, 0);
         let mut c = M6x12::zeros();
@@ -178,7 +186,7 @@ impl FrameElement {
         let lf = self.flex_length();
         let h = lf / n as f64;
         let kf = foundation_matrix(&fd.k, h);
-        let e = span_stiffness(&self.props, h, axial) + kf;
+        let mut e = Vec::with_capacity(if self.varying.is_some() { n } else { 1 });
         let mut starts = Vec::with_capacity(n);
         let mut fe = Vec::with_capacity(n);
         for k in 0..n {
@@ -186,11 +194,11 @@ impl FrameElement {
             let last = k + 1 == n;
             let b = if last { self.length - self.rigid_j } else { self.rigid_i + (k + 1) as f64 * h };
             starts.push(a);
-            fe.push(if loads.is_empty() {
-                Vec12::zeros()
-            } else {
-                span_fixed_end_forces(&self.props, loads, a, b, b - a, last && self.rigid_j <= 0.0)
-            });
+            // A tapered element's sub-elements each have their own stiffness.
+            if k == 0 || self.varying.is_some() {
+                e.push(self.span_stiffness(a, b, axial) + kf);
+            }
+            fe.push(if loads.is_empty() { Vec12::zeros() } else { self.span_fixed_end_forces(loads, a, b, last && self.rigid_j <= 0.0) });
         }
         Chain { starts, h, e, kf, fe }
     }
@@ -223,7 +231,7 @@ impl FrameElement {
             d.fixed_rows_mut::<6>(6).copy_from(&nodes[k + 1]);
             d
         };
-        let sub_end: Vec<Vec12> = (0..n).map(|k| chain.e * pair(k) + chain.fe[k]).collect();
+        let sub_end: Vec<Vec12> = (0..n).map(|k| chain.stiffness(k) * pair(k) + chain.fe[k]).collect();
         // Foundation forces on the member at the nodes: −K_f·d of each piece.
         let mut reactions: Vec<(f64, [f64; 6])> =
             (0..=n).map(|k| (self.rigid_i + k as f64 * chain.h, [0.0; 6])).collect();
@@ -286,7 +294,7 @@ impl FrameElement {
                 Vector3::from_fn(|r, _| nodes[n][r] + (u_local[6 + r] - nodes[n][r]) * t)
             } else {
                 let k = piece_at(x);
-                self.piece_deflection(&|y| inside(k, y), loads.curvature, chain.starts[k], chain.h, &nodes[k], &nodes[k + 1], x)
+                self.piece_deflection(&|y| inside(k, y), [loads.curvature[0] + loads.curvature_strain[0], loads.curvature[1] + loads.curvature_strain[1]], chain.starts[k], chain.h, &nodes[k], &nodes[k + 1], x)
             };
             let g = self.rot.transpose() * local;
             deflections.push([g.x, g.y, g.z]);
@@ -304,8 +312,9 @@ impl FrameElement {
         let step = h / N as f64;
         let curvature = |y: f64| -> (f64, f64) {
             let s = forces(y);
-            let k3 = if self.props.ei33 > 0.0 { s[5] / self.props.ei33 } else { 0.0 } + kappa[0];
-            let k2 = if self.props.ei22 > 0.0 { -s[4] / self.props.ei22 } else { 0.0 } + kappa[1];
+            let p = self.props_at(y);
+            let k3 = if p.ei33 > 0.0 { s[5] / p.ei33 } else { 0.0 } + self.curvature_at(kappa[0], y, 0);
+            let k2 = if p.ei22 > 0.0 { -s[4] / p.ei22 } else { 0.0 } + self.curvature_at(kappa[1], y, 1);
             (k3, k2)
         };
         let mut dv = [0.0; N + 1];
@@ -414,6 +423,7 @@ mod tests {
             release_springs: [0.0; 12],
             eccentricity: None,
             foundation: None,
+            varying: None,
         }
     }
 
@@ -447,6 +457,7 @@ mod tests {
             thermal_force: 0.0,
             moment: vec![PointLoad { dir: 2, x: 2.0, p: 3.0 }, PointLoad { dir: 1, x: 4.4, p: -2.0 }, PointLoad { dir: 0, x: 1.2, p: 0.7 }, PointLoad { dir: 2, x: 0.1, p: 1.1 }, PointLoad { dir: 1, x: 5.8, p: 0.6 }],
             curvature: [1.0e-4, -2.0e-4],
+            curvature_strain: [0.0; 2],
         };
         let (_, f) = e.local_matrices(0.0, &loads);
         for x in [0.0, 0.2, 1.7, 2.5, 3.3, 5.8, 5.95, 6.0] {
@@ -487,7 +498,7 @@ mod tests {
             for a in 0..12 {
                 fb[6 * p + a] += chain.fe[p][a];
                 for b in 0..12 {
-                    big[(6 * p + a, 6 * p + b)] += chain.e[(a, b)];
+                    big[(6 * p + a, 6 * p + b)] += chain.stiffness(p)[(a, b)];
                 }
             }
         }

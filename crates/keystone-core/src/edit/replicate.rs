@@ -125,6 +125,16 @@ pub(super) fn xform_frame_kind(kind: &FrameLoadKind, xf: &Xform) -> Vec<FrameLoa
             .into_iter()
             .map(|(d, s)| FrameLoadKind::TemperatureGradient { direction: d, delta: delta * s })
             .collect(),
+        // Curvature about 2 bends in the 1-3 plane: it changes sign with local 3.
+        FrameLoadKind::Strain { strain, value } => {
+            let across = match strain {
+                FrameStrain::Curvature2 => Some(LoadDirection::Local3),
+                FrameStrain::Curvature3 => Some(LoadDirection::Local2),
+                _ => None,
+            };
+            let s = across.and_then(|d| xf.direction(d, true).first().map(|x| x.1)).unwrap_or(1.0);
+            vec![FrameLoadKind::Strain { strain: *strain, value: value * s }]
+        }
     }
 }
 

@@ -84,8 +84,20 @@ impl<'a> Prepared<'a> {
             }
             if self_weight && pattern.self_weight != 0.0 {
                 for (e, el) in self.elements.iter().enumerate() {
-                    let w = el.props.weight_per_length * pattern.self_weight * f;
-                    push_dist(&mut out.elements[e], el, LoadDirection::Gravity, 0.0, el.length, w, w);
+                    let factor = pattern.self_weight * f;
+                    match &el.varying {
+                        None => {
+                            let w = el.props.weight_per_length * factor;
+                            push_dist(&mut out.elements[e], el, LoadDirection::Gravity, 0.0, el.length, w, w);
+                        }
+                        // A tapered element: piecewise linear along it.
+                        Some(v) => {
+                            let scale = if v.nominal.weight_per_length > 0.0 { el.props.weight_per_length / v.nominal.weight_per_length } else { 1.0 };
+                            for (a, b, wa, wb) in v.weight_pieces() {
+                                push_dist(&mut out.elements[e], el, LoadDirection::Gravity, a, b, wa * scale * factor, wb * scale * factor);
+                            }
+                        }
+                    }
                 }
                 for (s, shell) in self.shells.iter().enumerate() {
                     out.shells[s].pressure[2] -= shell.weight_per_area * pattern.self_weight * f;
@@ -171,6 +183,24 @@ impl<'a> Prepared<'a> {
                             }
                         }
                     }
+                    FrameLoadKind::Strain { strain, value } => {
+                        // Imposed strain ε (or Δ over the flexible length):
+                        // the restrained force E·A·ε, like a temperature.
+                        // Curvatures in the sign of the moment causing
+                        // them: about 3 is d²u2/ds², about 2 is −d²u3/ds².
+                        let flexible: f64 = pieces.iter().map(|p| self.elements[p.element].flex_length()).sum();
+                        for p in pieces {
+                            let el = &self.elements[p.element];
+                            let loads = &mut out.elements[p.element];
+                            match strain {
+                                FrameStrain::Axial => loads.thermal_force += el.props.ea_restrained * value * f,
+                                FrameStrain::Elongation if flexible > 0.0 => loads.thermal_force += el.props.ea_restrained * value / flexible * f,
+                                FrameStrain::Elongation => {}
+                                FrameStrain::Curvature3 => loads.curvature_strain[0] += value * f,
+                                FrameStrain::Curvature2 => loads.curvature_strain[1] -= value * f,
+                            }
+                        }
+                    }
                     FrameLoadKind::TemperatureGradient { direction, delta } => {
                         // Free curvature −α·ΔT/h: the hotter + face lengthens,
                         // so the member bends away from it.
@@ -189,6 +219,9 @@ impl<'a> Prepared<'a> {
                         }
                     }
                 }
+            }
+            for (k, l) in self.model.free_loads.iter().enumerate().filter(|(_, l)| l.pattern == pf.pattern) {
+                self.add_free_load(k, l, f, &mut out, warnings, case);
             }
             for l in self.model.area_loads.iter().filter(|l| l.pattern == pf.pattern) {
                 // The load of an area object applies to each of its elements.

@@ -1,7 +1,8 @@
-//! Assign › Joint loads… / Frame loads… / Area loads… (T-F): the dialogs
-//! apply loads to the selection, "Apply & Next" keeps them open, "Replace"
-//! replaces the loads of the same type, and the properties panel's assign
-//! tools open them too.
+//! Assign › Joint loads… / Frame loads… / Area loads… (T-F) and Free
+//! loads…: the dialogs apply loads to the selection, "Apply & Next" keeps
+//! them open, "Replace" replaces the loads of the same type, and the
+//! properties panel's assign tools open them too. Frame strain loads and
+//! free loads (shape tabs, delete from the list) are entered and analysed.
 //!
 //! The screenshot test needs a GPU adapter, so it is ignored by default:
 //! `KEYSTONE_UI_SHOTS=/some/dir cargo test -p keystone-app --test load_dialogs -- --ignored`
@@ -193,6 +194,113 @@ fn assign_tools_open_the_load_dialogs() {
     assert!(h.query_by_label("Moment about Local 3").is_some(), "the frame's point moment is listed");
     click(&mut h, "Frame loads…");
     assert!(h.query_by_label("Apply & Next").is_some(), "the frame load dialog opened");
+}
+
+#[test]
+fn strain_loads_in_the_frame_dialog() {
+    let mut h = harness(model(), false);
+    let beam = first_beam(&h.state().state().model);
+    h.state_mut().state_mut().selection.frames.insert(beam);
+    h.run_steps(2);
+    execute(&mut h, Cmd::FrameLoads);
+    click(&mut h, "Strain / lack of fit");
+    click(&mut h, "Axial displacement Δ");
+    click(&mut h, "Apply & Next");
+    click(&mut h, "Curvature κ about 3");
+    click(&mut h, "OK");
+    let m = &h.state().state().model;
+    let kinds: Vec<&FrameLoadKind> = m.frame_loads.iter().filter(|l| l.frame == beam).map(|l| &l.kind).collect();
+    assert!(kinds.contains(&&FrameLoadKind::Strain { strain: FrameStrain::Elongation, value: 0.005 }), "{kinds:?}");
+    assert!(kinds.contains(&&FrameLoadKind::Strain { strain: FrameStrain::Curvature3, value: 1.0e-3 }), "{kinds:?}");
+    h.state_mut().state_mut().session.analyze().expect("analysis");
+}
+
+/// Free loads on the slab: a circle and a rectangle varying in X on the
+/// selected slab, one deleted from the list, then analysed (Σ FZ = the
+/// load left).
+#[test]
+fn free_loads_dialog() {
+    let mut h = harness(model(), false);
+    let slab = {
+        let s = h.state_mut().state_mut();
+        let a = s.model.areas.ids().next().unwrap();
+        s.selection.areas.insert(a);
+        a
+    };
+    h.run_steps(2);
+    execute(&mut h, Cmd::FreeLoads);
+    click(&mut h, "Circular");
+    click(&mut h, "Apply & Next");
+    let m = &h.state().state().model;
+    assert_eq!(m.free_loads.len(), 1);
+    let c = &m.free_loads[0];
+    assert!(matches!(c.shape, FreeShape::Circle { .. }) && c.areas == vec![slab] && c.projected, "{c:?}");
+    click(&mut h, "Rectangular");
+    click(&mut h, "linear in X");
+    click(&mut h, "Apply & Next");
+    let m = &h.state().state().model;
+    assert_eq!(m.free_loads.len(), 2);
+    assert!(matches!(m.free_loads[1].variation, FreeVariation::Linear { .. }));
+    // Delete the circle from the list.
+    h.get_all_by_label("Delete").next().unwrap().click();
+    h.run_steps(3);
+    let m = &h.state().state().model;
+    assert_eq!(m.free_loads.len(), 1);
+    assert!(matches!(m.free_loads[0].shape, FreeShape::Rectangle { .. }));
+    let total = m.free_loads[0].nominal_total();
+    click(&mut h, "Cancel");
+    assert!(h.query_by_label("Apply & Next").is_none());
+    // Analyse the free load alone (its own pattern and case): Σ FZ = the
+    // rectangle's total (it lies inside the slab).
+    let case = {
+        let s = h.state_mut().state_mut();
+        let mut id = None;
+        s.edit("case", |m| {
+            let (p, c) = m.add_pattern_with_case("FREE", PatternType::Live, 0.0);
+            m.free_loads[0].pattern = p;
+            id = Some(c);
+        });
+        id.unwrap()
+    };
+    let r = keystone_solver::analyze(&h.state().state().model).unwrap();
+    let keystone_solver::CaseResult::Static(s) = &r.cases[&case] else { panic!() };
+    assert!((s.base_reaction[2] - total).abs() < 1e-6 * total, "{} vs {total}", s.base_reaction[2]);
+}
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn ui_free_and_strain_loads() {
+    let mut h = harness(model(), true);
+    h.get_by_label("One window").click();
+    h.run_steps(2);
+    {
+        let s = h.state_mut().state_mut();
+        s.view = ViewPlane::ThreeD;
+        s.fit_requested = true;
+        let a = s.model.areas.ids().next().unwrap();
+        s.selection.areas.insert(a);
+    }
+    execute(&mut h, Cmd::FreeLoads);
+    click(&mut h, "linear in X");
+    shot(&mut h, "loads_08_free_rectangle");
+    click(&mut h, "Apply & Next");
+    click(&mut h, "Circular");
+    click(&mut h, "centre to rim");
+    click(&mut h, "Apply & Next");
+    click(&mut h, "Line");
+    shot(&mut h, "loads_09_free_line");
+    click(&mut h, "OK");
+    shot(&mut h, "loads_10_free_viewport");
+    let beam = first_beam(&h.state().state().model);
+    {
+        let s = h.state_mut().state_mut();
+        s.selection.clear();
+        s.selection.frames.insert(beam);
+    }
+    execute(&mut h, Cmd::FrameLoads);
+    click(&mut h, "Strain / lack of fit");
+    click(&mut h, "Curvature κ about 3");
+    shot(&mut h, "loads_11_frame_strain");
 }
 
 #[test]

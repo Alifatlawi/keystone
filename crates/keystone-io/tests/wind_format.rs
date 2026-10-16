@@ -34,3 +34,21 @@ fn wind_definition_round_trips() {
     en.wind.as_mut().unwrap().code = WindCode::En1991_1_4(En1991Wind { terrain: TerrainCategory::Zero, correlation: false, ..Default::default() });
     assert_eq!(keystone_io::from_str(&keystone_io::to_string(&en).unwrap()).unwrap(), en);
 }
+
+#[test]
+fn wind_roofs_round_trip_and_stay_out_of_old_files() {
+    let mut m = space_frame(1, 6.0, 1, 5.0, 2, 3.5);
+    m.wind = Some(WindLoads::new(WindCode::Asce7_22(Asce7Wind::default())));
+    let plain = keystone_io::to_string(&m).unwrap();
+    assert!(!plain.contains("roofs") && !plain.contains("roof_options"), "no roof keys without roofs");
+    let frames: Vec<keystone_core::FrameId> = m.frames.iter().map(|(id, _)| id).take(2).collect();
+    let w = m.wind.as_mut().unwrap();
+    w.roofs = vec![WindRoof { name: "R1".into(), frames, frame_width: 1.5, ridge: RidgeAxis::Y, ..Default::default() }];
+    w.roof_options = RoofOptions { internal: false, cpi: [0.2, -0.3], fit: ZoneFit::Average, parapet: 1.2 };
+    let back = keystone_io::from_str(&keystone_io::to_string(&m).unwrap()).unwrap();
+    assert_eq!(back, m);
+    // Deleting a roof frame forgets it.
+    let gone: std::collections::BTreeSet<_> = [m.wind.as_ref().unwrap().roofs[0].frames[0]].into();
+    m.delete_frames(&gone);
+    assert_eq!(m.wind.as_ref().unwrap().roofs[0].frames.len(), 1);
+}

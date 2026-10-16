@@ -6,13 +6,16 @@
 //! 300x600"), the parametric shape; choosing one fills the shape. The right
 //! side shows the section drawn to scale with its dimensions, its properties
 //! in readable units (mm, cm², cm⁴ or in, in², in⁴) and where it is used.
+//! "Along the member: Tapered" makes it a tapered section (see
+//! [`super::taper_editor`]): the right side then shows the elevation of the
+//! taper and the shape and properties at a station along it.
 
 use super::section_drawing::{self, PropertyUnits, dim_unit};
 use super::*;
 use keystone_library::sections::names::producer_series;
 use keystone_library::{Library, Suggestion};
 
-const SHAPE_KINDS: [&str; 12] = [
+pub(super) const SHAPE_KINDS: [&str; 12] = [
     "I / Wide Flange",
     "Asymmetric I",
     "Channel",
@@ -27,7 +30,7 @@ const SHAPE_KINDS: [&str; 12] = [
     "General",
 ];
 
-fn default_shape(kind: &str) -> SectionShape {
+pub(super) fn default_shape(kind: &str) -> SectionShape {
     match kind {
         "I / Wide Flange" => SectionShape::ISection {
             depth: 0.3,
@@ -172,6 +175,8 @@ pub struct SectionsDialog {
     typeahead: TypeAhead,
     /// The "Add from library…" window.
     pub library: super::section_library::SectionLibraryWindow,
+    /// Station readout of a tapered section.
+    taper_view: super::taper_editor::TaperView,
     /// A switch or close waiting for an answer about unapplied edits.
     unsaved: widgets::Unsaved<SectionId>,
 }
@@ -214,7 +219,7 @@ fn root_radius_row(ui: &mut Ui, r: &mut f64, u: &UnitSystem) {
     );
 }
 
-fn shape_fields(ui: &mut Ui, shape: &mut SectionShape, u: &UnitSystem, naming: AxisNaming) {
+pub(super) fn shape_fields(ui: &mut Ui, shape: &mut SectionShape, u: &UnitSystem, naming: AxisNaming) {
     match shape {
         SectionShape::Rectangle { depth, width } => {
             dim_row(ui, "Depth h (along 2)", depth, u);
@@ -380,6 +385,7 @@ impl SectionsDialog {
                 Some((widgets::Answer::Discard, target)) => self.perform(target, state),
                 _ => {}
             }
+            let naming = crate::terms::naming(&state.model);
             widgets::window_body(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     self.list_and_buttons(ui, state);
@@ -413,7 +419,21 @@ impl SectionsDialog {
                                 d.material = m;
                             }
                             ui.end_row();
-                            ui.label("Shape");
+                            ui.label("Along the member").on_hover_text(
+                                "Uniform: the same shape all along. Tapered (non-prismatic): the shape below at joint i, then segments \
+                                 to other shapes (haunches, tapered columns)",
+                            );
+                            let tapered = d.taper.is_some();
+                            egui::ComboBox::from_id_salt("sec_along").selected_text(if tapered { "Tapered" } else { "Uniform" }).show_ui(ui, |ui| {
+                                if ui.selectable_label(!tapered, "Uniform").clicked() && tapered {
+                                    d.taper = None;
+                                }
+                                if ui.selectable_label(tapered, "Tapered").clicked() && !tapered {
+                                    d.taper = Some(Taper::linear(super::taper_editor::with_depth(&d.shape, 0.5)));
+                                }
+                            });
+                            ui.end_row();
+                            ui.label(if d.taper.is_some() { "Start shape (joint i)" } else { "Shape" });
                             let current = d.shape.kind_label();
                             egui::ComboBox::from_id_salt("sec_shape").selected_text(current).show_ui(ui, |ui| {
                                 for k in SHAPE_KINDS {
@@ -423,13 +443,26 @@ impl SectionsDialog {
                                 }
                             });
                             ui.end_row();
-                            shape_fields(ui, &mut d.shape, &u, crate::terms::naming(&state.model));
+                            shape_fields(ui, &mut d.shape, &u, naming);
                         });
                         ui.weak(format!("Dimensions in {}.", dim_unit(&u).label()));
+                        if let Some(taper) = &mut d.taper {
+                            let others: Vec<(String, SectionShape)> = state
+                                .model
+                                .sections
+                                .iter()
+                                .filter(|(id, _)| Some(*id) != self.selected)
+                                .map(|(_, s)| (s.name.clone(), s.shape.clone()))
+                                .collect();
+                            ui.separator();
+                            ui.label(RichText::new("Segments along the member").strong());
+                            egui::ScrollArea::vertical().id_salt("taper_segments").max_height(300.0).show(ui, |ui| {
+                                super::taper_editor::taper_fields(ui, &d.shape, taper, &others, &u, naming);
+                            });
+                        }
                         egui::CollapsingHeader::new("Property modifiers").show(ui, |ui| {
                             egui::Grid::new("mods").num_columns(2).show(ui, |ui| {
                                 let m = &mut d.modifiers;
-                                let naming = crate::terms::naming(&state.model);
                                 let n = |sap| naming.term(TermKind::Section, sap);
                                 for (label, v) in [
                                     ("Area".to_string(), &mut m.area),
@@ -447,17 +480,22 @@ impl SectionsDialog {
                                 }
                             });
                         });
-                        valid = d.shape.validate();
+                        // Errors and "not applied" are shown in the footer.
+                        valid = d.validate();
                     });
                     ui.separator();
                     ui.vertical(|ui| {
-                        section_drawing::section_drawing(ui, &d.shape, egui::vec2(400.0, 300.0), &u, true);
-                        if valid.is_ok() {
+                        let density = state.model.materials.get(d.material).map_or(0.0, |m| m.unit_mass);
+                        if d.taper.is_some() && valid.is_ok() {
+                            Self::tapered_preview(&mut self.taper_view, self.selected, ui, d, density, state, &u);
+                        } else {
+                            section_drawing::section_drawing(ui, &d.shape, egui::vec2(400.0, 300.0), &u, true);
+                        }
+                        if valid.is_ok() && d.taper.is_none() {
                             let p = d.properties();
-                            let density = state.model.materials.get(d.material).map_or(0.0, |m| m.unit_mass);
                             ui.add_space(4.0);
                             ui.label(RichText::new("Section properties").strong());
-                            properties_grid(ui, &p, p.area * density, &u, crate::terms::naming(&state.model));
+                            properties_grid(ui, &p, p.area * density, &u, naming);
                         }
                         if let Some(id) = self.selected {
                             ui.add_space(4.0);
@@ -468,7 +506,7 @@ impl SectionsDialog {
                     });
                 });
             });
-            let error = self.draft.as_ref().and_then(|d| d.shape.validate().err());
+            let error = self.draft.as_ref().and_then(|d| d.validate().err());
             footer = widgets::edit_footer(ui, self.dirty(state), error.as_deref());
         });
         if let Some(r) = name_field {
@@ -524,7 +562,7 @@ impl SectionsDialog {
     /// Applies the working copy (one undo step); false when it cannot be.
     fn apply(&mut self, state: &mut State) -> bool {
         let (Some(id), Some(d)) = (self.selected, &self.draft) else { return true };
-        if let Err(e) = d.shape.validate() {
+        if let Err(e) = d.validate() {
             state.status = e;
             return false;
         }
@@ -537,6 +575,58 @@ impl SectionsDialog {
             state.edit("Edited section", |m| m.sections[id] = sec);
         }
         true
+    }
+
+    /// Right side for a tapered section: elevation of the depth along a
+    /// preview member, a station slider, and the shape and properties there.
+    #[allow(clippy::too_many_arguments)]
+    fn tapered_preview(
+        tv: &mut super::taper_editor::TaperView,
+        selected: Option<SectionId>,
+        ui: &mut Ui,
+        d: &FrameSection,
+        density: f64,
+        state: &State,
+        u: &UnitSystem,
+    ) {
+        // The preview member: the first frame using the section (its clear length), or 10 m.
+        let used = selected.and_then(|id| {
+            state.model.frames.iter().find(|(_, f)| f.section == id).map(|(fid, f)| {
+                (state.model.frame_length(fid) - f.offsets.i.max(0.0) - f.offsets.j.max(0.0)).max(0.0)
+            })
+        });
+        let mut length = tv.length.or(used).unwrap_or(10.0);
+        let Some(layout) = d.layout(length) else { return };
+        let x = tv.station.clamp(0.0, 1.0) * length;
+        let shape = layout.shape_at(x).unwrap_or_else(|| d.shape.clone());
+        section_drawing::section_drawing(ui, &shape, egui::vec2(400.0, 200.0), u, true);
+        super::taper_editor::elevation(ui, &layout, tv.station, egui::vec2(400.0, 90.0), u);
+        egui::Grid::new("taper_station").num_columns(2).show(ui, |ui| {
+            ui.label("Station x/L");
+            ui.add(egui::Slider::new(&mut tv.station, 0.0..=1.0).fixed_decimals(3))
+                .on_hover_text("Where along the member the shape and properties are shown");
+            ui.end_row();
+            ui.label("Preview member length");
+            ui.horizontal(|ui| {
+                if widgets::formula_value(ui, &mut length, "m", 0.1).changed() && length > 0.0 {
+                    tv.length = Some(length);
+                }
+                if used.is_some() {
+                    ui.weak("(first member using it, clear length)");
+                }
+            });
+            ui.end_row();
+        });
+        if layout.squeezed {
+            ui.colored_label(ui.visuals().warn_fg_color, "The absolute segment lengths exceed this member: they are scaled to fit");
+        }
+        let p = layout.properties_at(x);
+        ui.add_space(4.0);
+        ui.label(RichText::new(format!("Section properties at x = {} m", fmt_num(x))).strong());
+        properties_grid(ui, &p, p.area * density, u, crate::terms::naming(&state.model));
+        let mean = layout.area_integral() / length.max(1e-12);
+        ui.weak(format!("Mean area along the member {} (mass and weight)", PropertyUnits::new(u).show(mean, 2)));
+        ui.weak("Design checks do not support tapered members yet; the analysis integrates the varying section exactly.");
     }
 
     fn list_and_buttons(&mut self, ui: &mut Ui, state: &mut State) {

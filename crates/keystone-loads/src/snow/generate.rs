@@ -1,6 +1,6 @@
 //! Writing the snow loads into the model: one Snow pattern per load
-//! arrangement with projected area, load area and frame loads, and optional
-//! linear static cases.
+//! arrangement with projected area, load area, frame and free loads, and
+//! optional linear static cases.
 //!
 //! Generated patterns and cases are recorded in [`Model::snow`]; running the
 //! generator again finds them by name (or position) and replaces their
@@ -12,7 +12,7 @@
 use super::SnowOutcome;
 use keystone_core::snow::{SnowCode, SnowLoads};
 use keystone_core::{
-    ActionCategory, AreaLoad, CaseId, FrameLoad, LoadAreaLoad, LoadCase, LoadCaseKind, LoadDirection, LoadPattern, Model, PatternFactor, PatternId,
+    ActionCategory, AreaLoad, CaseId, FrameLoad, FreeLoad, LoadAreaLoad, LoadCase, LoadCaseKind, LoadDirection, LoadPattern, Model, PatternFactor, PatternId,
     PatternType,
 };
 
@@ -28,6 +28,8 @@ pub struct Applied {
     pub area_loads: usize,
     pub load_area_loads: usize,
     pub frame_loads: usize,
+    /// Free rectangular loads (where the load changes inside an area).
+    pub free_loads: usize,
     pub notes: Vec<String>,
 }
 
@@ -84,6 +86,7 @@ pub fn apply(model: &mut Model, def: &SnowLoads, outcome: &SnowOutcome) -> Appli
     model.joint_loads.retain(|l| !ids.contains(&l.pattern));
     model.frame_loads.retain(|l| !ids.contains(&l.pattern));
     model.area_loads.retain(|l| !ids.contains(&l.pattern));
+    model.free_loads.retain(|l| !ids.contains(&l.pattern));
     model.joint_displacements.retain(|l| !ids.contains(&l.pattern));
     for (_, la) in model.load_areas.iter_mut() {
         la.loads.retain(|l| !ids.contains(&l.pattern));
@@ -102,6 +105,10 @@ pub fn apply(model: &mut Model, def: &SnowLoads, outcome: &SnowOutcome) -> Appli
         for (frame, kind) in &loads.frames {
             model.frame_loads.push(FrameLoad { projected: true, ..FrameLoad::new(pattern, *frame, kind.clone()) });
             out.frame_loads += 1;
+        }
+        for l in &loads.free {
+            model.free_loads.push(FreeLoad { pattern, ..l.clone() });
+            out.free_loads += 1;
         }
     }
     out.patterns = ids;
@@ -164,6 +171,7 @@ pub fn remove(model: &mut Model) -> (usize, usize) {
     model.joint_loads.retain(|l| !def.patterns.contains(&l.pattern));
     model.frame_loads.retain(|l| !def.patterns.contains(&l.pattern));
     model.area_loads.retain(|l| !def.patterns.contains(&l.pattern));
+    model.free_loads.retain(|l| !def.patterns.contains(&l.pattern));
     if had_load_areas {
         crate::area_to_frame::update(model);
     }

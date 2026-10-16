@@ -68,6 +68,7 @@ pub fn add_points_to_area_edges(model: &mut Model, areas: &BTreeSet<AreaId>, joi
         for l in loads {
             model.area_loads.push(crate::loads::AreaLoad { area: piece, ..l });
         }
+        model.free_loads_follow(id, &[piece]);
         let groups = model.groups_of(ObjectRef::Area(id));
         model.groups_add_areas(&groups, &[piece]);
         work.push(piece);

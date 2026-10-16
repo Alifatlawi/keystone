@@ -29,8 +29,10 @@ pub struct StoreyForce {
     pub dimension: f64,
     /// Accidental eccentricity e = ratio·L (m).
     pub eccentricity: f64,
-    /// Accidental torsional moment Mt = Fx·e (N·m), applied with both signs.
+    /// Accidental torsional moment Mt = Ax·Fx·e (N·m), applied with both signs.
     pub torsion: f64,
+    /// Amplification Ax of the accidental torsion (ASCE 7-22 12.8.4.3), 1 otherwise.
+    pub amplification: f64,
 }
 
 /// Distributes `base_shear` over storeys with weights `w` and shape values

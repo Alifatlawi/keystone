@@ -21,7 +21,10 @@ use crate::wind::common::{WindDirectionResult, WindStoreyForce, WindStoreys, she
 use keystone_core::wind::{Asce7Gust, Asce7Wind};
 
 /// The parameters (one trace section) and the storey forces per direction.
-pub fn compute(p: &Asce7Wind, storeys: &WindStoreys, directions: &[Direction]) -> (TraceSection, Vec<WindDirectionResult>) {
+/// `parapet` is the parapet height hp above the top level (m), 0 for none
+/// (27.3.4: pp = qp·Kd·(GCpn), +1.5 windward and −1.0 leeward parapet, on
+/// the top storey).
+pub fn compute(p: &Asce7Wind, storeys: &WindStoreys, directions: &[Direction], parapet: f64) -> (TraceSection, Vec<WindDirectionResult>) {
     let n = TraceUnit::Dimensionless;
     let l = TraceUnit::Length;
     let pr = TraceUnit::Pressure;
@@ -158,6 +161,25 @@ pub fn compute(p: &Asce7Wind, storeys: &WindStoreys, directions: &[Direction]) -
                 torsion: f * 0.15 * width,
             });
         }
+        if parapet > 0.0 {
+            if let Some(top) = forces.last_mut() {
+                let zp = h + parapet;
+                let kp = tables::kz(p.exposure, zp);
+                let qp = tr.value("26.10-1", "Velocity pressure at the top of the parapet", "qp", "0.613·Kz({z})·{Kzt}·{Ke}·({V})²", &[("z", zp, l), ("Kzt", kzt, n), ("Ke", ke, n), ("V", v, TraceUnit::Velocity)], tables::velocity_pressure(kp, kzt, ke, v), pr);
+                let fp = tr.value(
+                    "27.3-3",
+                    &format!("Parapet force on storey {} (windward GCpn = +1.5, leeward −1.0, 27.3.4)", top.name),
+                    "Fp",
+                    "{qp}·{Kd}·(1.5 + 1.0)·{hp}·{B}",
+                    &[("qp", qp, pr), ("Kd", kd, n), ("hp", parapet, l), ("B", top.width, l)],
+                    qp * kd * 2.5 * parapet * top.width,
+                    TraceUnit::Force,
+                );
+                top.force += fp;
+                top.torsional_force = top.force;
+                top.torsion = top.force * 0.15 * top.width;
+            }
+        }
         // Wind on the wall below the lowest zone goes straight into the base.
         let below = match storeys.storeys.first() {
             Some(st) if st.zone[0] > 0.0 => {
@@ -191,7 +213,7 @@ pub fn compute(p: &Asce7Wind, storeys: &WindStoreys, directions: &[Direction]) -
             "Cases 2 and 4: torsional moment per storey Mt = ±0.75·F·e (case 2) or ±0.563·(Fx·ex + Fy·ey) (case 4), with e = 0.15 × the storey's loaded width ({:.3} m here for the building).",
             e
         ));
-        out.push(WindDirectionResult { direction: d, crosswind: b, alongwind: len, forces, base_shear: total, overturning, below, trace: tr });
+        out.push(WindDirectionResult { direction: d, crosswind: b, alongwind: len, forces, base_shear: total, overturning, below, factor: gd, trace: tr });
     }
     (g, out)
 }

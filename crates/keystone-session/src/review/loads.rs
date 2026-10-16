@@ -240,7 +240,13 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
                 // A couple: the same moment about every point.
                 r.couple(direction(dir, &rot).map(|c| c * value));
             }
-            FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } => {}
+            FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } | FrameLoadKind::Strain { .. } => {}
+        }
+    }
+    // Free loads: summed over their areas net of openings, independently of the mesh.
+    for l in model.free_loads.iter().filter(|l| l.pattern == pid && l.problem().is_none()) {
+        for (_, p, f) in l.applied_forces(model) {
+            r.force_at(p, f);
         }
     }
     for l in model.area_loads.iter().filter(|l| l.pattern == pid) {
@@ -463,7 +469,10 @@ pub(super) fn check(model: &Model, ctx: &LoadContext, opts: &ReviewOptions, out:
             if pat.kind == PatternType::Notional || pat.kind == PatternType::Temperature {
                 continue;
             }
-            let has_temperature = model.frame_loads.iter().any(|l| l.pattern == pid && matches!(l.kind, FrameLoadKind::Temperature { .. }))
+            let has_temperature = model
+                .frame_loads
+                .iter()
+                .any(|l| l.pattern == pid && matches!(l.kind, FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } | FrameLoadKind::Strain { .. }))
                 || model.area_loads.iter().any(|l| l.pattern == pid && matches!(l.kind, AreaLoadKind::Temperature { .. }))
                 || model.joint_displacements.iter().any(|l| l.pattern == pid);
             if !has_temperature {

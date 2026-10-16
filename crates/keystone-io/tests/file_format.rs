@@ -251,3 +251,41 @@ fn load_dialog_types_round_trip() {
     assert_eq!(read, m);
     assert_eq!(keystone_io::to_string(&read).unwrap(), text);
 }
+
+#[test]
+fn free_and_strain_loads_round_trip() {
+    // Free loads and frame strain loads are written only when used: the
+    // reference file reads back and writes out without them (no new keys),
+    // and a model with every kind of them reads back identical.
+    let fixture = std::fs::read_to_string(FIXTURE_PATH).unwrap();
+    for key in ["free_loads", "Strain"] {
+        assert!(!fixture.contains(key), "the reference file mentions {key}");
+    }
+    let old = keystone_io::from_str(&fixture).unwrap();
+    assert!(old.free_loads.is_empty());
+    assert!(!keystone_io::to_string(&old).unwrap().contains("free_loads"));
+    let mut m = slab_building(1, 6.0, 1, 5.0, 1, 3.0, 2);
+    let dead = m.patterns.find("DEAD").unwrap();
+    let beam = m.frames.ids().next().unwrap();
+    let area = m.areas.ids().next().unwrap();
+    for (strain, value) in [(FrameStrain::Axial, 2.0e-4), (FrameStrain::Elongation, 0.003), (FrameStrain::Curvature2, 1.0e-3), (FrameStrain::Curvature3, -2.0e-3)] {
+        m.add_frame_load(dead, beam, FrameLoadKind::Strain { strain, value });
+    }
+    m.free_loads.push(FreeLoad::new(dead, FreePlane::XY, FreeShape::Point { at: [1.3, 0.7] }, [5.0e3, 0.0], LoadDirection::Gravity));
+    let mut line = FreeLoad::new(dead, FreePlane::XZ, FreeShape::Line { from: [0.0, 1.0], to: [6.0, 2.0] }, [1.0e3, 2.0e3], LoadDirection::GlobalY);
+    line.projected = true;
+    line.range = Some([-1.0, 1.0]);
+    m.free_loads.push(line);
+    let mut rect = FreeLoad::new(dead, FreePlane::XY, FreeShape::Rectangle { from: [1.0, 1.0], to: [3.0, 2.0] }, [1.0e3, 3.0e3], LoadDirection::Gravity);
+    rect.variation = FreeVariation::Linear { from: [1.0, 1.0], to: [3.0, 1.0] };
+    rect.areas = vec![area];
+    rect.comment = "drift".into();
+    m.free_loads.push(rect);
+    let circle = FreeLoad { variation: FreeVariation::Radial, ..FreeLoad::new(dead, FreePlane::YZ, FreeShape::Circle { centre: [2.0, 1.5], radius: 0.4 }, [4.0e3, 0.0], LoadDirection::Local3) };
+    m.free_loads.push(circle);
+    m.free_loads.push(FreeLoad::new(dead, FreePlane::XY, FreeShape::Polygon { points: vec![[0.0, 0.0], [2.0, 0.0], [1.0, 1.5]] }, [2.0e3, 2.0e3], LoadDirection::Gravity));
+    let text = keystone_io::to_string(&m).unwrap();
+    let read = keystone_io::from_str(&text).unwrap();
+    assert_eq!(read, m);
+    assert_eq!(keystone_io::to_string(&read).unwrap(), text);
+}

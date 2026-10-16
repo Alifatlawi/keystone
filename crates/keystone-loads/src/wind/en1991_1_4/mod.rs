@@ -8,6 +8,7 @@
 //! * [`walls`]: storey forces from the windward and leeward wall pressures.
 
 pub mod profile;
+pub mod roof;
 pub mod structural;
 pub mod tables;
 pub mod walls;

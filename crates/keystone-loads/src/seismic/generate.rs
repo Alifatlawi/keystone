@@ -80,6 +80,50 @@ pub fn case_slots(def: &SeismicLoads, directions: &[Direction]) -> Vec<CaseSlot>
             }
         }
     }
+    if def.orthogonal && directions.len() == 2 {
+        out.extend(orthogonal_slots(def));
+    }
+    out
+}
+
+/// The lateral load of a direction without accidental torsion, as
+/// (pattern name, factor): with torsion in the patterns, the mean of the
+/// +e and −e patterns.
+fn lateral_only(def: &SeismicLoads, d: Direction, factor: f64) -> Vec<(String, f64)> {
+    let base = format!("{}{}", def.prefix, d.label());
+    match def.torsion {
+        TorsionMode::InPatterns => vec![(format!("{base}+e"), 0.5 * factor), (format!("{base}-e"), 0.5 * factor)],
+        TorsionMode::None | TorsionMode::SeparatePatterns => vec![(base, factor)],
+    }
+}
+
+/// The orthogonal combination cases: 100 % of each direction (with its
+/// accidental torsion, both signs of e) plus or minus 30 % of the other
+/// direction without torsion (ASCE 7-22 12.5.1.2(a); EN 1998-1 4.3.3.5.1(3),
+/// expressions 4.18 and 4.19). Each case is one sign of the 30 % part; the
+/// sign of the whole case is left to the combinations.
+pub fn orthogonal_slots(def: &SeismicLoads) -> Vec<CaseSlot> {
+    let mut out = Vec::new();
+    for d in Direction::ALL {
+        let other = Direction::ALL[d.perpendicular()];
+        let base = format!("{}{}", def.prefix, d.label());
+        type Loads = Vec<(String, f64)>;
+        let primary: Vec<(&str, i8, Loads)> = match def.torsion {
+            TorsionMode::None => vec![("", 0, vec![(base.clone(), 1.0)])],
+            TorsionMode::InPatterns => vec![("+e", 1, vec![(format!("{base}+e"), 1.0)]), ("-e", -1, vec![(format!("{base}-e"), 1.0)])],
+            TorsionMode::SeparatePatterns => vec![
+                ("+e", 1, vec![(base.clone(), 1.0), (format!("{base}-T"), 1.0)]),
+                ("-e", -1, vec![(base.clone(), 1.0), (format!("{base}-T"), -1.0)]),
+            ],
+        };
+        for (s, sign, loads) in primary {
+            for (o, f) in [("+", 0.3), ("-", -0.3)] {
+                let mut l = loads.clone();
+                l.extend(lateral_only(def, other, f));
+                out.push(CaseSlot { name: format!("{base}{s}{o}0.3{}", other.label()), direction: d, sign, loads: l });
+            }
+        }
+    }
     out
 }
 
@@ -198,7 +242,7 @@ pub fn apply(model: &mut Model, def: &SeismicLoads, outcome: &SeismicOutcome) ->
     // The same layout as before: generated items are matched by position
     // too, so renamed ones (or ones that got a unique suffix) are reused.
     let same_layout = previous.as_ref().is_some_and(|p| {
-        p.torsion == def.torsion && p.prefix == def.prefix && p.directions == def.directions && p.create_cases == def.create_cases
+        p.torsion == def.torsion && p.prefix == def.prefix && p.directions == def.directions && p.create_cases == def.create_cases && p.orthogonal == def.orthogonal
     });
     let slots = pattern_slots(def, &directions);
     let positional = |old: &[PatternId], k: usize| if same_layout && old.len() == slots.len() { old.get(k).copied() } else { None };
@@ -277,7 +321,12 @@ pub fn apply(model: &mut Model, def: &SeismicLoads, outcome: &SeismicOutcome) ->
         }
     }
     out.notes.dedup();
-    model.seismic = Some(SeismicLoads { patterns: out.patterns.clone(), cases: out.cases.clone(), ..def.clone() });
+    let mut stored = SeismicLoads { patterns: out.patterns.clone(), cases: out.cases.clone(), ..def.clone() };
+    if let keystone_core::seismic::SeismicCode::Asce7_22(p) = &mut stored.code {
+        // The Ax the loads were made with (12.8.4.3); empty for Ax = 1.
+        p.ax = if p.amplify_torsion { outcome.ax.clone() } else { Vec::new() };
+    }
+    model.seismic = Some(stored);
     out
 }
 

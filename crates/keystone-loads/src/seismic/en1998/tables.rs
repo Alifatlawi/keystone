@@ -14,7 +14,17 @@ pub fn period_coefficient(system: En1998PeriodSystem) -> f64 {
         En1998PeriodSystem::ConcreteFrameOrSteelEbf => 0.075,
         En1998PeriodSystem::Other => 0.050,
         En1998PeriodSystem::User { ct } => ct,
+        // Direction dependent: see `wall_coefficient`.
+        En1998PeriodSystem::ShearWalls => f64::NAN,
     }
+}
+
+/// Ac = Σ Ai·(0.2 + (lwi/H)²) (4.8 as corrected by AC:2009; the 2004
+/// print squared the whole bracket) with lwi/H ≤ 0.9, of the walls in one
+/// direction, for building height H (m); and Ct = 0.075/√Ac (4.7).
+pub fn wall_coefficient(walls: &[(f64, f64)], h: f64) -> (f64, f64) {
+    let ac: f64 = walls.iter().map(|&(a, lw)| a * (0.2 + (lw / h).min(0.9).powi(2))).sum();
+    (ac, 0.075 / ac.sqrt())
 }
 
 pub fn system_label(system: En1998PeriodSystem) -> &'static str {
@@ -23,6 +33,7 @@ pub fn system_label(system: En1998PeriodSystem) -> &'static str {
         En1998PeriodSystem::ConcreteFrameOrSteelEbf => "Moment-resisting space concrete frames, eccentrically braced steel frames",
         En1998PeriodSystem::Other => "All other structures",
         En1998PeriodSystem::User { .. } => "User coefficient",
+        En1998PeriodSystem::ShearWalls => "Concrete or masonry shear walls (Ct = 0.075/√Ac)",
     }
 }
 

@@ -205,9 +205,13 @@ pub fn total_steel_weight(model: &Model) -> f64 {
         .frames
         .iter()
         .filter_map(|(id, f)| {
-            per_section
-                .get(&f.section)
-                .map(|w| w * model.frame_length(id))
+            let w = per_section.get(&f.section)?;
+            let l = model.frame_length(id);
+            // A tapered member weighs its mean area.
+            Some(match model.sections.get(f.section).filter(|s| s.is_tapered()) {
+                Some(s) => model.materials.get(s.material).map_or(0.0, |m| m.unit_weight) * s.area_integral(l),
+                None => w * l,
+            })
         })
         .sum()
 }

@@ -104,7 +104,7 @@ pub(crate) fn draw_distributed_springs(painter: &egui::Painter, model: &Model, f
 }
 
 /// Unit screen direction of a world-space direction at point `at`.
-fn screen_dir(cam: &crate::viewport::camera::Camera, rect: Rect, at: [f64; 3], dir: [f64; 3]) -> Vec2 {
+pub(crate) fn screen_dir(cam: &crate::viewport::camera::Camera, rect: Rect, at: [f64; 3], dir: [f64; 3]) -> Vec2 {
     let s = 1.0 / cam.scale;
     let v = cam.project(rect, add(at, dir, s)) - cam.project(rect, at);
     if v.length() < 1e-6 { Vec2::ZERO } else { v.normalized() }
@@ -236,6 +236,16 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
                 let axis = if direction == LoadDirection::Local3 { "3" } else { "2" };
                 painter.text(p + vec2(0.0, 6.0), Align2::CENTER_TOP, format!("ΔT{axis}={}", u.format_with_unit(Quantity::TemperatureChange, delta)), font.clone(), pal.load);
             }
+            FrameLoadKind::Strain { strain, value } => {
+                let p = fg.sa + (fg.sb - fg.sa) * 0.5;
+                let (name, q) = match strain {
+                    FrameStrain::Axial => ("ε", Quantity::Dimensionless),
+                    FrameStrain::Elongation => ("Δ", Quantity::Displacement),
+                    FrameStrain::Curvature2 => ("κ2", Quantity::Curvature),
+                    FrameStrain::Curvature3 => ("κ3", Quantity::Curvature),
+                };
+                painter.text(p + vec2(0.0, 6.0), Align2::CENTER_TOP, format!("{name}={}", u.format_with_unit(q, value)), font.clone(), pal.load);
+            }
         }
     }
     let visible: HashMap<AreaId, &AreaGeom> = areas.iter().map(|a| (a.id, a)).collect();
@@ -292,6 +302,7 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
         let text = if l.projected && l.kind.direction().is_some_and(|d| d.is_global()) { format!("{text} (proj.)") } else { text };
         text_no_overlap(painter, &mut placed, text_at, Align2::CENTER_TOP, text, font.clone(), pal.load);
     }
+    super::free_loads::draw(painter, state, pattern, areas, rect, pal, &mut placed);
 }
 
 pub(crate) fn deformation_scale(state: &State, a: &StaticResult, b: &StaticResult) -> f64 {

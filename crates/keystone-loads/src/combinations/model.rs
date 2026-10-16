@@ -103,8 +103,9 @@ pub fn default_case_action(model: &Model, code: CombinationCode, id: CaseId) -> 
     Some(CaseAction {
         case: id,
         category,
-        // Spectral results are unsigned envelopes: one sign is enough.
-        both_signs: category.default_both_signs() && !spectral,
+        // Spectral results are unsigned envelopes: one sign is enough; wind
+        // cases with roof pressures must not be reversed.
+        both_signs: category.default_both_signs() && !spectral && !crate::wind::one_sign_case(model, id),
         include: true,
         group: snow_group(model, id),
         direction: (category == ActionCategory::Seismic).then(|| seismic_direction(model, id)).flatten(),
@@ -144,6 +145,10 @@ pub fn case_actions(model: &Model, settings: &CombinationSettings) -> Vec<CaseAc
                 }
             } else {
                 a.category = convert_category(settings.code, a.category);
+            }
+            if a.both_signs && crate::wind::one_sign_case(model, id) {
+                // Suction on a roof stays suction when the wind turns round.
+                a.both_signs = false;
             }
             Some(a)
         })

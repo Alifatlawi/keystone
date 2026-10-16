@@ -248,7 +248,7 @@ impl PickScene {
     pub fn from_model_where(model: &Model, keep: impl Fn(ObjectRef) -> bool) -> Self {
         let pos = |j| model.joints.get(j).map(|jt: &keystone_core::Joint| DVec3::from_array(jt.position));
         let bounds: HashMap<SectionId, ([f64; 2], [f64; 2])> =
-            model.sections.iter().map(|(id, s)| (id, s.shape.profile().bounds())).collect();
+            model.sections.iter().map(|(id, s)| (id, section_bounds(s))).collect();
         let frames = model
             .frames
             .iter()
@@ -438,6 +438,14 @@ fn point_in_polygon(p: Pos2, poly: &[Pos2]) -> bool {
     inside
 }
 
+/// Bounds of a section's drawn outline (a tapered section: of all its shapes).
+fn section_bounds(s: &keystone_core::FrameSection) -> ([f64; 2], [f64; 2]) {
+    s.shapes().into_iter().map(|sh| sh.profile().bounds()).fold(
+        ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
+        |(lo, hi), (a, b)| ([lo[0].min(a[0]), lo[1].min(a[1])], [hi[0].max(b[0]), hi[1].max(b[1])]),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -613,3 +621,4 @@ mod tests {
         assert!((t - 9.7).abs() < 1e-9);
     }
 }
+

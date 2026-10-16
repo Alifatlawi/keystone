@@ -593,6 +593,8 @@ pub enum Quantity {
     RotationalStiffness,
     TemperatureChange,
     ThermalCoefficient,
+    /// Curvature (imposed curvature strains), 1/length.
+    Curvature,
     Angle,
     Time,
     Frequency,
@@ -625,6 +627,7 @@ impl Quantity {
             Self::MassMomentOfInertia => f * l,
             Self::TemperatureChange => t,
             Self::ThermalCoefficient => 1.0 / t,
+            Self::Curvature => 1.0 / l,
             Self::Angle | Self::Time | Self::Frequency | Self::Dimensionless => 1.0,
         }
     }
@@ -658,6 +661,7 @@ impl Quantity {
             Self::MassMomentOfInertia => format!("{f}-{l}-s²"),
             Self::TemperatureChange => t.to_string(),
             Self::ThermalCoefficient => format!("1/{t}"),
+            Self::Curvature => format!("1/{l}"),
             Self::Angle => "deg".to_string(),
             Self::Time => "s".to_string(),
             Self::Frequency => "Hz".to_string(),

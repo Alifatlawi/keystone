@@ -71,6 +71,27 @@ fn area_loads_and_notional_loads_are_summed() {
     assert!((rn.force[0] - 0.002 * 45e3).abs() < 1e-6 * 45e3, "{:?}", rn.force);
 }
 
+/// Free loads are summed from their definitions (on the areas they hit)
+/// and match the analysis' reactions, force and moment.
+#[test]
+fn free_loads_are_summed_and_balance_the_reactions() {
+    let mut m = templates::slab_building(1, 6.0, 1, 5.0, 1, 3.5, 2);
+    let (p, case) = m.add_pattern_with_case("EQ", PatternType::Live, 0.0);
+    let mut rect = FreeLoad::new(p, FreePlane::XY, FreeShape::Rectangle { from: [1.0, 1.0], to: [3.0, 2.5] }, [2.0e3, 4.0e3], LoadDirection::Gravity);
+    rect.variation = FreeVariation::Linear { from: [1.0, 0.0], to: [3.0, 0.0] };
+    m.free_loads.push(rect);
+    m.free_loads.push(FreeLoad::new(p, FreePlane::XY, FreeShape::Point { at: [4.3, 3.7] }, [10.0e3, 0.0], LoadDirection::Gravity));
+    let r = pattern_resultant(&m, p);
+    // 2 × 1.5 m at 3 kPa on average, plus 10 kN.
+    assert!(close(r.gravity(), 9.0e3 + 10.0e3), "{}", r.gravity());
+    let results = keystone_solver::analyze(&m).unwrap();
+    let keystone_solver::CaseResult::Static(s) = &results.cases[&case] else { panic!() };
+    for k in 0..3 {
+        assert!((s.base_reaction[k] + r.force[k]).abs() < 1e-6 * 19.0e3, "F{k}: {:?} vs {:?}", s.base_reaction, r.force);
+        assert!((s.base_reaction[3 + k] + r.moment[k]).abs() < 1e-6 * 19.0e3 * 6.0, "M{k}: {:?} vs {:?}", s.base_reaction, r.moment);
+    }
+}
+
 #[test]
 fn area_loads_and_self_weight_leave_openings_out_and_concave_areas_count_right() {
     let mut m = templates::slab_building(1, 6.0, 1, 5.0, 1, 3.5, 2);

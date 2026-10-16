@@ -13,7 +13,7 @@
 //!   convention is reproduced here in [`default_axes`]; keep the two in sync.
 
 use crate::ids::*;
-use crate::loads::{FrameLoadKind, JointDisplacement, JointLoad, LoadDirection};
+use crate::loads::{FrameLoadKind, FrameStrain, JointDisplacement, JointLoad, LoadDirection};
 use crate::model::{Model, distance, polygon_area};
 use crate::AreaLoadKind;
 use std::collections::{BTreeMap, BTreeSet};

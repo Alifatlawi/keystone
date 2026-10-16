@@ -109,10 +109,11 @@ fn snow_window_generates_and_regenerates() {
     assert!(m.snow.is_some());
 
     // ASCE 7-22: the unbalanced surcharge (7.6.1) ends inside the leeward
-    // shell area, which cannot carry it: the preview says where to divide.
+    // shell area, which takes it as free rectangular loads (no longer refused).
     let s_id = m.patterns.find("S").unwrap();
     click(&mut h, "ASCE 7-22");
-    h.get_by_label_contains("changes inside area");
+    assert!(h.query_by_label_contains("changes inside area").is_none());
+    assert!(h.get_all_by_label("S-UB1").count() >= 1, "the unbalanced arrangement is previewed");
     // Without unbalanced loads it regenerates in place (30° ≥ 15°: no
     // minimum load), the S pattern keeps its id, the drifted ones go.
     click(&mut h, "Gable roofs, wind from each side");

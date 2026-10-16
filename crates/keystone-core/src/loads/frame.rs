@@ -112,6 +112,50 @@ pub enum FrameLoadKind {
     /// width along local 3 (`Local3`). Gives the free curvature α·ΔT/h; a
     /// restrained member gets the moment E·I·α·ΔT/h.
     TemperatureGradient { direction: LoadDirection, delta: f64 },
+    /// An imposed strain of the whole member (SAP2000 frame strain and
+    /// deformation loads; RFEM axial strain, axial displacement and
+    /// precamber): see [`FrameStrain`] for the kinds and their signs. A free
+    /// member deforms without forces; a restrained one gets the forces of
+    /// the opposite sign (N = −E·A·ε, M = −E·I·κ when fully restrained).
+    Strain { strain: FrameStrain, value: f64 },
+}
+
+/// The kinds of imposed strain on a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FrameStrain {
+    /// Axial strain ε (positive lengthens the member).
+    Axial,
+    /// Change of length Δ (m; positive lengthens; "lack of fit"): the
+    /// axial strain Δ/L over the flexible length.
+    Elongation,
+    /// Curvature κ about local 2 (1/m), with the sign of the curvature a
+    /// positive M2 causes.
+    Curvature2,
+    /// Curvature κ about local 3 (1/m), with the sign of the curvature a
+    /// positive M3 causes.
+    Curvature3,
+}
+
+impl FrameStrain {
+    pub const ALL: [FrameStrain; 4] = [Self::Axial, Self::Elongation, Self::Curvature2, Self::Curvature3];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Axial => "Axial strain ε",
+            Self::Elongation => "Axial displacement Δ",
+            Self::Curvature2 => "Curvature κ about 2",
+            Self::Curvature3 => "Curvature κ about 3",
+        }
+    }
+
+    /// Short name of the load type.
+    pub fn type_label(self) -> &'static str {
+        match self {
+            Self::Axial => "Axial strain",
+            Self::Elongation => "Axial displacement",
+            Self::Curvature2 | Self::Curvature3 => "Curvature strain",
+        }
+    }
 }
 
 impl FrameLoadKind {
@@ -133,6 +177,7 @@ impl FrameLoadKind {
             Self::Temperature { .. } => "Temperature",
             Self::PointMoment { .. } => "Point moment",
             Self::TemperatureGradient { .. } => "Temperature gradient",
+            Self::Strain { strain, .. } => strain.type_label(),
         }
     }
 
@@ -144,7 +189,7 @@ impl FrameLoadKind {
                 *end *= s;
             }
             Self::Point { at, .. } | Self::PointMoment { at, .. } => *at *= s,
-            Self::Temperature { .. } | Self::TemperatureGradient { .. } => {}
+            Self::Temperature { .. } | Self::TemperatureGradient { .. } | Self::Strain { .. } => {}
         }
     }
 

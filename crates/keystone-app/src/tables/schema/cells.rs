@@ -269,6 +269,9 @@ pub(crate) fn frame_load_type(k: &FrameLoadKind) -> &'static str {
         FrameLoadKind::Temperature { .. } => FRAME_LOAD_TYPES[2],
         FrameLoadKind::PointMoment { .. } => FRAME_LOAD_TYPES[3],
         FrameLoadKind::TemperatureGradient { .. } => FRAME_LOAD_TYPES[4],
+        FrameLoadKind::Strain { strain: FrameStrain::Axial, .. } => FRAME_LOAD_TYPES[5],
+        FrameLoadKind::Strain { strain: FrameStrain::Elongation, .. } => FRAME_LOAD_TYPES[6],
+        FrameLoadKind::Strain { .. } => FRAME_LOAD_TYPES[7],
     }
 }
 
@@ -278,6 +281,16 @@ pub(crate) fn frame_load_quantity(k: &FrameLoadKind) -> Quantity {
         FrameLoadKind::Point { .. } => Q::Force,
         FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } => Q::TemperatureChange,
         FrameLoadKind::PointMoment { .. } => Q::Moment,
+        FrameLoadKind::Strain { strain, .. } => strain_quantity(*strain),
+    }
+}
+
+/// The unit of an imposed strain's value: ε, Δ (length) or κ (1/length).
+pub(crate) fn strain_quantity(s: FrameStrain) -> Quantity {
+    match s {
+        FrameStrain::Axial => Q::Dimensionless,
+        FrameStrain::Elongation => Q::Displacement,
+        FrameStrain::Curvature2 | FrameStrain::Curvature3 => Q::Curvature,
     }
 }
 
@@ -599,6 +612,18 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                     String::new(),
                     String::new(),
                     f(delta, q),
+                    String::new(),
+                ]),
+                // Curvatures: the axis they turn about in the direction column.
+                FrameLoadKind::Strain { strain, value } => c.extend([
+                    match strain {
+                        FrameStrain::Curvature2 => LoadDirection::Local2.label().into(),
+                        FrameStrain::Curvature3 => LoadDirection::Local3.label().into(),
+                        _ => String::new(),
+                    },
+                    String::new(),
+                    String::new(),
+                    f(value, q),
                     String::new(),
                 ]),
             }

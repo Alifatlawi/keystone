@@ -53,6 +53,15 @@ pub enum Asce7PeriodSystem {
     Other,
     /// User coefficients for hn in metres.
     User { ct: f64, x: f64 },
+    /// Ta = 0.1·N (12.8-9): structures of at most 12 storeys above the base
+    /// whose seismic force-resisting system consists entirely of concrete or
+    /// steel moment-resisting frames, with an average storey height of at
+    /// least 10 ft (3.05 m).
+    StoreyCount,
+    /// Masonry or concrete shear wall structures not over 120 ft (36.6 m):
+    /// Ta = Cq·hn/√Cw (12.8-10, Cq = 0.0019 for hn in ft) with Cw of 12.8-11
+    /// from [`Asce7Elf::walls`].
+    ShearWalls,
 }
 
 /// Where the fundamental period comes from.
@@ -89,6 +98,49 @@ pub struct Asce7Elf {
     pub ie: Option<f64>,
     pub system: Asce7PeriodSystem,
     pub period: PeriodSource,
+    /// Shear walls for Cw (12.8-11) with [`Asce7PeriodSystem::ShearWalls`].
+    #[serde(skip_serializing_if = "ShearWalls::is_empty")]
+    pub walls: ShearWalls,
+    /// Use the capped SDS of 12.8.1.3 for Cs (regular structures of at most
+    /// five storeys with T ≤ 0.5 s). The user confirms the conditions the
+    /// model cannot show (no irregularities, site class); the generator
+    /// checks the others and refuses when they fail.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sds_cap: bool,
+    /// Amplify the accidental torsional moments by Ax (12.8.4.3), from the
+    /// displacements of the generated cases analysed with Ax = 1.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub amplify_torsion: bool,
+    /// Ax per storey (bottom-up) and direction [X, Y] used by the last
+    /// generation (from an analysis with Ax = 1). Empty when not amplified.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ax: Vec<[f64; 2]>,
+}
+
+/// One shear wall effective in the direction considered (ASCE 7-22 12.8-11).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct ShearWall {
+    /// Web area of the wall Ai (m²).
+    pub area: f64,
+    /// Length of the wall Di (m).
+    pub length: f64,
+    /// The wall resists the X (index 0) or Y (index 1) direction.
+    pub direction: usize,
+}
+
+/// The shear walls and the base area of the structure for Cw.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShearWalls {
+    /// Area of the base of the structure AB (m²).
+    pub base_area: f64,
+    pub walls: Vec<ShearWall>,
+}
+
+impl ShearWalls {
+    pub fn is_empty(&self) -> bool {
+        self.walls.is_empty() && self.base_area == 0.0
+    }
 }
 
 impl Default for Asce7Elf {
@@ -106,6 +158,10 @@ impl Default for Asce7Elf {
             ie: None,
             system: Asce7PeriodSystem::Other,
             period: PeriodSource::Approximate,
+            walls: ShearWalls::default(),
+            sds_cap: false,
+            amplify_torsion: false,
+            ax: Vec::new(),
         }
     }
 }
@@ -122,6 +178,43 @@ pub enum En1998PeriodSystem {
     Other,
     /// User coefficient for H in metres.
     User { ct: f64 },
+    /// Concrete or masonry shear walls: Ct = 0.075/√Ac (4.7) with Ac of 4.8 (AC:2009)
+    /// from [`En1998Lf::walls`].
+    ShearWalls,
+}
+
+/// One shear wall of the first storey (EN 1998-1 4.3.3.2.2(4)).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct En1998Wall {
+    /// Cross-section area Ai (m²).
+    pub area: f64,
+    /// Length lwi parallel to the applied forces (m).
+    pub length: f64,
+    /// The wall resists the X (index 0) or Y (index 1) direction.
+    pub direction: usize,
+}
+
+/// Accidental torsion by the δ factor of EN 1998-1 4.3.3.2.4 instead of
+/// torsional moments: the lateral forces are multiplied by
+/// δ = 1 + k·x/Le (4.12), for the element (a planar frame) at distance x
+/// from the centre of mass, Le apart from the outermost elements.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DeltaFactor {
+    /// Distance x of the element from the centre of mass in plan,
+    /// perpendicular to the seismic action, for X and Y (m).
+    pub x: [f64; 2],
+    /// Distance Le between the two outermost lateral load resisting elements,
+    /// perpendicular to the seismic action, for X and Y (m).
+    pub le: [f64; 2],
+    /// Analysis with two planar models: k = 1.2 (4.3.3.2.4(2)); otherwise
+    /// k = 0.6 (4.3.3.2.4(1)).
+    pub planar: bool,
+}
+
+impl Default for DeltaFactor {
+    fn default() -> Self {
+        Self { x: [0.0, 0.0], le: [1.0, 1.0], planar: true }
+    }
 }
 
 /// Distribution of the base shear over the height (EN 1998-1 4.3.3.2.3).
@@ -151,6 +244,12 @@ pub struct En1998Lf {
     pub system: En1998PeriodSystem,
     pub period: PeriodSource,
     pub distribution: En1998Distribution,
+    /// Walls for Ac (4.8) with [`En1998PeriodSystem::ShearWalls`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub walls: Vec<En1998Wall>,
+    /// Accidental torsion by the δ factor (4.3.3.2.4) instead of moments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delta: Option<DeltaFactor>,
 }
 
 impl Default for En1998Lf {
@@ -164,6 +263,8 @@ impl Default for En1998Lf {
             system: En1998PeriodSystem::Other,
             period: PeriodSource::Approximate,
             distribution: En1998Distribution::Heights,
+            walls: Vec::new(),
+            delta: None,
         }
     }
 }
@@ -243,6 +344,12 @@ pub struct SeismicLoads {
     pub prefix: String,
     /// Also create one linear static case per lateral load (with torsion).
     pub create_cases: bool,
+    /// Also create the orthogonal combination cases: 100 % of one direction
+    /// plus 30 % of the other with both signs (ASCE 7-22 12.5.1.2(a), EN 1998-1
+    /// 4.3.3.5.1(3) expressions 4.18, 4.19). The 30 % part carries no
+    /// accidental torsion. Needs both directions and the cases.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub orthogonal: bool,
     /// Patterns the generator made (marked as generated).
     #[serde(default)]
     pub patterns: Vec<PatternId>,
@@ -262,6 +369,7 @@ impl SeismicLoads {
             base_elevation: None,
             prefix: "EQ".into(),
             create_cases: true,
+            orthogonal: false,
             patterns: Vec::new(),
             cases: Vec::new(),
         }

@@ -1352,9 +1352,14 @@ impl PropertyModifiers {
 pub struct FrameSection {
     pub name: String,
     pub material: MaterialId,
+    /// The shape (of a tapered section: the shape at joint i).
     pub shape: SectionShape,
     #[serde(default)]
     pub modifiers: PropertyModifiers,
+    /// Non-prismatic (tapered) section: how the shape changes from `shape`
+    /// at joint i along the member. Left out of files when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taper: Option<super::taper::Taper>,
 }
 
 impl Named for FrameSection {
@@ -1365,11 +1370,71 @@ impl Named for FrameSection {
 
 impl FrameSection {
     pub fn new(name: impl Into<String>, material: MaterialId, shape: SectionShape) -> Self {
-        Self { name: name.into(), material, shape, modifiers: PropertyModifiers::default() }
+        Self { name: name.into(), material, shape, modifiers: PropertyModifiers::default(), taper: None }
     }
 
+    /// A tapered section starting with `shape` at joint i.
+    pub fn tapered(name: impl Into<String>, material: MaterialId, shape: SectionShape, taper: super::taper::Taper) -> Self {
+        Self { taper: Some(taper), ..Self::new(name, material, shape) }
+    }
+
+    /// The properties of `shape` (of a tapered section: at joint i; see
+    /// [`FrameSection::properties_at`]).
     pub fn properties(&self) -> SectionProperties {
         self.shape.properties()
+    }
+
+    pub fn is_tapered(&self) -> bool {
+        self.taper.is_some()
+    }
+
+    /// The taper laid out along a member of length `length` (`None` for a
+    /// prismatic section).
+    pub fn layout(&self, length: f64) -> Option<super::taper::TaperLayout> {
+        self.taper.as_ref().map(|t| t.layout(&self.shape, length))
+    }
+
+    /// Properties at distance `x` from joint i of a member of length `length`.
+    pub fn properties_at(&self, length: f64, x: f64) -> SectionProperties {
+        match self.layout(length) {
+            Some(l) => l.properties_at(x),
+            None => self.properties(),
+        }
+    }
+
+    /// The shape at joint j.
+    pub fn end_shape(&self) -> &SectionShape {
+        self.taper.as_ref().map_or(&self.shape, |t| t.end_shape(&self.shape))
+    }
+
+    /// Every shape the section uses (its own and the taper's segment ends
+    /// and steps).
+    pub fn shapes(&self) -> Vec<&SectionShape> {
+        let mut out = vec![&self.shape];
+        if let Some(t) = &self.taper {
+            for s in &t.segments {
+                out.extend(s.start.as_ref());
+                out.push(&s.end);
+            }
+        }
+        out
+    }
+
+    /// The shape and the taper.
+    pub fn validate(&self) -> Result<(), String> {
+        self.shape.validate()?;
+        if let Some(t) = &self.taper {
+            t.validate(&self.shape)?;
+        }
+        Ok(())
+    }
+
+    /// ∫ A dx along a member of length `length`.
+    pub fn area_integral(&self, length: f64) -> f64 {
+        match self.layout(length) {
+            Some(l) => l.area_integral(),
+            None => self.properties().area * length,
+        }
     }
 }
 
@@ -1393,13 +1458,18 @@ impl crate::model::Model {
         let density = self.materials.get(section.material).map_or(0.0, |m| m.unit_mass);
         let area = section.properties().area;
         let mut usage = SectionUsage::default();
+        let mut volume = 0.0;
         for (fid, f) in self.frames.iter() {
             if f.section == id {
                 usage.members += 1;
-                usage.length += self.frame_length(fid);
+                let l = self.frame_length(fid);
+                usage.length += l;
+                if section.is_tapered() {
+                    volume += section.area_integral(l);
+                }
             }
         }
-        usage.mass = area * density * usage.length;
+        usage.mass = if section.is_tapered() { volume * density } else { area * density * usage.length };
         usage
     }
 }

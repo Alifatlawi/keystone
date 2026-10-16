@@ -15,9 +15,13 @@
 //! per horizontal length of their tributary width: rafters (across the
 //! ridge) follow the profile exactly, purlins (along the ridge) take the
 //! integral of the profile over their tributary width. Where the load
-//! changes inside an area (a step at the ridge of an area that spans it, a
-//! surcharge edge), the area cannot carry it exactly and the definition is
-//! refused with the position, so the area can be divided there.
+//! changes inside a shell area (a step at the ridge of an area that spans
+//! it, an ASCE surcharge edge, the end of a drift), the area gets free
+//! rectangular loads instead (`keystone_core::FreeLoad`, plane XY, per plan
+//! area, listed on that area only): one per piece of the profile over the
+//! area, uniform or linear across the ridge, so the area need not be
+//! divided. Floor load areas carry uniform loads only and are still
+//! refused there, with the position.
 //!
 //! [`compute`] evaluates a [`SnowLoads`] definition without changing the
 //! model (the dialog's preview); [`generate()`] computes and writes it.
@@ -34,7 +38,7 @@ pub use keystone_core::snow::*;
 pub use profile::{Piece, Profile};
 pub use roof::{Axis, RoofGeometry, Shape, Side};
 
-use keystone_core::{AreaId, AreaLoadKind, FrameId, FrameLoadKind, LoadAreaId, LoadDirection, Model};
+use keystone_core::{AreaId, AreaLoadKind, FrameId, FrameLoadKind, FreeLoad, FreePlane, FreeShape, FreeVariation, LoadAreaId, LoadDirection, Model, PatternId};
 use serde::Serialize;
 
 /// Name of the action group the generated snow cases form in the
@@ -60,6 +64,9 @@ pub struct PatternLoads {
     pub areas: Vec<(AreaId, AreaLoadKind)>,
     pub load_areas: Vec<(LoadAreaId, f64)>,
     pub frames: Vec<(FrameId, FrameLoadKind)>,
+    /// Free rectangular loads on areas inside which the load changes (their
+    /// pattern is set when they are written).
+    pub free: Vec<FreeLoad>,
 }
 
 /// One roof of the outcome.
@@ -181,15 +188,33 @@ fn place(model: &Model, roof: &SnowRoof, g: &RoofGeometry, profile: &Profile, ou
         let Some(area) = model.areas.get(a) else { continue };
         let pts = model.area_points(a);
         let (ua, ub) = range(&pts);
-        let (qa, qb) = profile.linear_over(ua, ub, tol).map_err(|u| {
-            format!(
-                "the snow load changes inside area '{}' at {} = {} m{}; divide the area there, or load its frames",
-                area.name,
-                g.axis.u_name(),
-                fmt_m(u),
-                ridge_note(u)
-            )
-        })?;
+        let Ok((qa, qb)) = profile.linear_over(ua, ub, tol) else {
+            // The load changes inside the area: one free rectangle per
+            // piece of the profile over it, on this area only.
+            let (va, vb) = pts.iter().map(|p| p[g.axis.along()]).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| (l.min(v), h.max(v)));
+            let at = |u: f64, v: f64| {
+                let mut q = [0.0; 2];
+                q[g.axis.across()] = u;
+                q[g.axis.along()] = v;
+                q
+            };
+            for p in profile.pieces_in(ua, ub, tol) {
+                let (lo, hi) = (p.u[0].max(ua), p.u[1].min(ub));
+                let (qa, qb) = (p.at(lo), p.at(hi));
+                if qa == 0.0 && qb == 0.0 {
+                    continue;
+                }
+                let mut l = FreeLoad::new(PatternId(0), FreePlane::XY, FreeShape::Rectangle { from: at(lo, va), to: at(hi, vb) }, [qa, qb], LoadDirection::Gravity);
+                if (qa - qb).abs() > 1e-9 * qa.abs().max(qb.abs()) {
+                    l.variation = FreeVariation::Linear { from: at(lo, va), to: at(hi, va) };
+                }
+                l.projected = true;
+                l.areas = vec![a];
+                l.comment = p.what.clone();
+                out.free.push(l);
+            }
+            continue;
+        };
         if qa == 0.0 && qb == 0.0 {
             continue;
         }

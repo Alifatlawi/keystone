@@ -172,6 +172,7 @@ pub enum Cmd {
     JointLoads,
     FrameLoads,
     AreaLoads,
+    FreeLoads,
     FloorAreasFromSelection,
     // Analyze
     AnalysisOptions,
@@ -796,6 +797,7 @@ pub static COMMANDS: &[Command] = &[
     c(JointLoads, "Joint loads…", "Forces and moments on the selected joints (global or joint local axes), or imposed displacements (support settlement)").when(has_joints_selected).run(|a, _| a.dialogs.loads.open_joint(&a.state)),
     c(FrameLoads, "Frame loads…", "Distributed, point, moment and temperature loads on the selected frames, with relative or absolute distances and loads per projected length").when(has_frames_selected).run(|a, _| a.dialogs.loads.open_frame(&a.state)),
     c(AreaLoads, "Area loads…", "Uniform, linear, hydrostatic and temperature loads on the selected areas, per true or projected area").when(has_areas_selected).run(|a, _| a.dialogs.loads.open_area(&a.state)),
+    c(FreeLoads, "Free loads…", "Concentrated, line, rectangular, circular and polygon loads at any position, projected onto the selected areas or every area they hit").run(|a, _| a.dialogs.loads.open_free(&a.state)),
     c(FloorAreasFromSelection, "Floor load areas in cells of selected frames", "Create a floor load area in every closed cell the selected frames bound (with the floor load tool's distribution and loads)").when(has_frames_selected).run(|a, _| {
         let frames = a.state.selection.frames.clone();
         let (cells, msgs) = keystone_loads::area_to_frame::cells_of_frames(&a.state.model, &frames);
