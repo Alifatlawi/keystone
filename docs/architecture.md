@@ -114,13 +114,22 @@ src/
   lib.rs, error.rs
   elements/     mod.rs, frame.rs, shell/ (mod.rs, membrane.rs, plate.rs)   later link.rs, solid.rs, cable.rs
   assembly/     mod.rs, dofmap.rs (incl. diaphragms, later constraints), assemble.rs
-  linalg/       mod.rs, skyline.rs, ordering.rs, eigen.rs    later sparse.rs (supernodal)
+  linalg/       mod.rs, factorization.rs (Factorization trait, SymmetricMatrix, solver choice, pivot checks),
+                skyline.rs (reference solver), sparse.rs (sparse pattern, supernodal LDLᵀ), ordering.rs (RCM),
+                eigen.rs    later lanczos.rs (P4), iterative.rs (P6)
   analysis/     mod.rs, driver.rs (analyze), prepared.rs, loads.rs, linear_static.rs, pdelta.rs,
                 direct_analysis.rs, modal.rs, spectrum.rs, time_history.rs, frame_mesh.rs, combos.rs
                 later buckling.rs, nonlinear/, staged.rs, moving_load.rs
   results/      mod.rs, static_result.rs, modal.rs, envelopes.rs
 ```
 Public: `elements`, `linalg`, `results` (also glob re-exported at the root) and `analyze`, `gravity_joint_loads`, `pattern_joint_forces`, `AnalysisError`. `analysis` and `assembly` are private. Frame local axes are `keystone_solver::elements::frame::local_axes`; shell axes and resultant labels are in `keystone_solver::elements::shell`.
+
+**Equation solvers (`linalg`, roadmap P2).** Every analysis assembles a `SymmetricMatrix` in the storage of the model's solver, factorises it once and solves through the `Factorization` trait (`solve`, `solve_many`, `diagnostics`: ill-conditioning warnings per equation and the pivot `Inertia`). Users: static and P-Delta cases and the direct analysis method (`Prepared::factorize`), modal cases (subspace iteration calls `solve_many` once per iteration; response spectrum and modal time history use its modes), and direct integration time history (its effective stiffness K·(1+α)(1+a₁β) + (a₀ + …)M is built on the same storage and factorised once).
+- **Skyline** (`skyline.rs`): LDLᵀ in the equation order of reverse Cuthill-McKee (`ordering.rs`, also used to number the equations for both solvers), one thread; the reference.
+- **Sparse** (`sparse.rs`): the upper triangle in compressed columns, built directly from the joint connectivity (every equation pair of joints that share an element, diaphragm master equations included; no skyline is built). Factorised by the [`faer`](https://codeberg.org/sarah-quinones/faer) crate, version pinned (`=0.24.4`, pure Rust): approximate minimum degree ordering, supernodal (or, for very sparse factors, simplicial) LDLᵀ with multithreaded dense kernels, blocked multi-RHS solves. The ordering and symbolic factorisation are made once per model (`Prepared::sparse_structure`) and reused by every factorisation with that pattern (P-Delta iterations, time history). Element matrices are computed in parallel; the scatter into the matrix runs in element order, and `solve_many` solves fixed blocks of four right-hand sides, so results do not depend on the number of threads (checked bit for bit with 1 to 16 threads on the 10k-equation benchmark models).
+- **Choice** (`SolverKind::choose`): `AnalysisOptions::equation_solver` is `Auto` (default), `Skyline` or `Sparse`. `Auto` uses the skyline below 1,000 equations, where both take the same time (measured, see `bench/README.md`), and the sparse solver from there on (15 times faster at 10k equations, 35 times for a frame and 240 times for a slab building at 100k). The option is not written to `.ksm` files while it is `Auto`.
+- **Diagnostics.** `faer` stops only on an exactly zero or non-finite pivot. The skyline's checks are therefore applied to the sparse factor's D, in elimination order, mapped back to equations: a zero or negative pivot, or one that lost 11 digits against the original diagonal, is a mechanism (`Unstable`, or `Buckled` in a P-Delta state); 6 digits give an ill-conditioning warning; the count of negative pivots (inertia) is available for Sturm checks. Pivots depend on the elimination order, so the two solvers can name different DOFs of the same mechanism (the sway mechanism of a pinned portal: skyline "joint 4 RY", sparse "joint 2 UX"). To keep messages as they were, when the sparse solver finds a problem on a system whose skyline profile is at most 25 million numbers (200 MB, a few seconds), the analysis factorises again with the skyline and reports (and solves with) that. Above that size the sparse solver's own findings are reported: the same checks, at a DOF of the same mechanism or ill-conditioned region, possibly a different one than the skyline would name.
+- **Agreement.** Results of the two solvers agree to round-off: static, P-Delta and direct integration results to about 1e-11 relative (worst 2e-9 on thin-plate shell forces), checked by running every solver test with both (`tests/parity`). Modal results agree to the subspace iteration's convergence (eigenvalues 1e-8, vectors of the highest modes 1e-5), except that a mode shape's sign is arbitrary and may differ between solvers (the sign follows round-off in the projected eigenproblem), as may the split of repeated eigenvalues into modes. Design results can report the other end of a symmetric member when two stations tie, and the design ratio labels of the 3D view (which give priority to the higher ratio, in exact comparison) can pick another of two members with equal ratios.
 
 ### 2.4 keystone-design
 
@@ -264,7 +273,7 @@ Each crate may depend only on the crates listed for it.
 |---|---|---|
 | keystone-core | (external: serde, imbl) | no |
 | keystone-library | core | no |
-| keystone-solver | core | no |
+| keystone-solver | core (+ nalgebra, rayon, faer) | no |
 | keystone-loads | core, library, solver (e.g. periods for seismic loads) | no |
 | keystone-design | core, library, solver, loads (+ toml for the embedded code data) | no |
 | keystone-io | core, library, solver, loads, design | no |
@@ -329,3 +338,4 @@ Steps 1–4 run sequentially in one worktree, because each updates imports in th
 - **Rust engine shared with the iPad app**, SwiftUI for the iPad UI, UniFFI bindings: results identical across platforms (proved by the iPad test, 2026-10-16).
 - **The `.ksm` format stays JSON** with an explicit version and migrations; a table-based text format comes in Phase 9 alongside it.
 - **Design codes are selectable by edition** (decision 0004): editions side by side behind the registry, the edition stored with the model and stamped on check sheets, NDPs as versioned data per edition and annex (2026-10-16, E1/E2).
+- **Sparse direct solver from `faer`** (pinned version, pure Rust), with Keystone's own pivot checks; the skyline stays as the reference and for small systems (decision 0007, 2026-10-16).

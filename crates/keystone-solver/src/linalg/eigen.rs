@@ -6,9 +6,8 @@
 //! ratios of many orders of magnitude (axially rigid members, for example) are
 //! handled without forming an ill-conditioned projected mass matrix.
 
-use crate::linalg::skyline::Skyline;
+use crate::linalg::factorization::Factorization;
 use nalgebra::{DMatrix, SymmetricEigen};
-use rayon::prelude::*;
 
 pub struct EigenSolution {
     /// Eigenvalues ω², ascending.
@@ -46,7 +45,7 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 }
 
 /// `k` must already be factorised. `kdiag` holds the unfactorised diagonal of K.
-pub fn subspace_iteration(k: &Skyline, kdiag: &[f64], mass: &[f64], wanted: usize) -> Result<EigenSolution, String> {
+pub fn subspace_iteration(k: &dyn Factorization, kdiag: &[f64], mass: &[f64], wanted: usize) -> Result<EigenSolution, String> {
     let n = mass.len();
     let mut mass_dofs: Vec<usize> = (0..n).filter(|&i| mass[i] > 0.0).collect();
     let p = wanted.min(mass_dofs.len());
@@ -77,14 +76,8 @@ pub fn subspace_iteration(k: &Skyline, kdiag: &[f64], mass: &[f64], wanted: usiz
             x.push(rng.vector(mass));
         }
         let mut y: Vec<Vec<f64>> = x.iter().map(|v| v.iter().zip(mass).map(|(a, m)| a * m).collect()).collect();
-        let mut xbar: Vec<Vec<f64>> = y
-            .par_iter()
-            .map(|yv| {
-                let mut b = yv.clone();
-                k.solve(&mut b);
-                b
-            })
-            .collect();
+        let mut xbar: Vec<Vec<f64>> = y.clone();
+        k.solve_many(&mut xbar);
 
         // Modified Gram–Schmidt in the M inner product; K·xbar = y follows the same operations.
         let mut basis: Vec<Vec<f64>> = Vec::with_capacity(q);

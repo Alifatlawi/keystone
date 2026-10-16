@@ -173,12 +173,12 @@ Reorganise the code for growth without changing behaviour; full plan in [`archit
 These run alongside the phases; each item names the phase it should land in.
 
 ### Performance and algorithms
-Rust gives C++-class speed and safe parallelism, but speed comes from algorithms. Today's equation solver (skyline LDLᵀ with reverse Cuthill-McKee ordering) is fast for small and medium models (480 equations in about 21 ms, 1,062 in about 58 ms) but scales poorly to large 3D models with meshed slabs, where SAP2000's sparse solver is faster. Factorisations are already reused across load cases, and element matrices are computed in parallel.
+Rust gives C++-class speed and safe parallelism, but speed comes from algorithms. Since P2 the analysis factorises with a sparse supernodal LDLᵀ (the `faer` crate, AMD ordering, multithreaded) from 1,000 equations and keeps the skyline LDLᵀ (reverse Cuthill-McKee) as the reference and for small models; a 100k-equation static analysis takes 1–2.5 s instead of 1.5–4 minutes. Factorisations are reused across load cases, and element matrices are computed in parallel.
 
 | Step | Work | When |
 |---|---|---|
 | **P1** ✅ | **Benchmark suite:** generated models of about 1k, 10k, 100k and 500k equations (frames, meshed slabs, a tall building); time per stage (assembly, ordering, factorisation, solves, eigen, recovery, design) and peak memory; run on every push and kept as a history | Restructure |
-| **P2** | **Sparse direct solver:** supernodal or multifrontal LDLᵀ (the `faer` crate or our own), fill-reducing ordering (approximate minimum degree / nested dissection) instead of RCM, parallel factorisation; skyline kept as a reference for tests. Same answers to round-off, checked on every verification model | Phase 8, before analysis-time slab meshing multiplies model sizes |
+| **P2** ✅ | **Sparse direct solver:** supernodal LDLᵀ from the `faer` crate (pinned, decision 0007), approximate minimum degree ordering, parallel factorisation, behind a `Factorization` interface used by every analysis; skyline kept as the reference and for systems under 1,000 equations (analysis option to force either). Same answers to round-off, checked by running every solver test and the verification models with both. Open: nested dissection ordering (less fill for large 3D frames), a stage-timing hook for the benchmarks | Phase 8, before analysis-time slab meshing multiplies model sizes |
 | **P3** | **Parallel assembly** into the sparse matrix; parallel stress recovery and output stations; parallel design checks and combinations | Phase 8 |
 | **P4** | **Eigen solver:** shift-invert block Lanczos (or LOBPCG) on the sparse factorisation instead of subspace iteration for many modes; Ritz vectors (Phase 10); static-correction modes | Phase 10 |
 | **P5** | **Nonlinear solution:** Newton-Raphson with line search, arc-length for snap-through, event-to-event for hinges, reuse of the symbolic factorisation between iterations; fast nonlinear analysis (FNA) in modal coordinates | Phase 10 |
@@ -199,6 +199,21 @@ Rust gives C++-class speed and safe parallelism, but speed comes from algorithms
 
 - The skyline factorisation is over 99 % of static time at 100k equations and runs on one core: 10× the equations costs 180–200× the time, and its storage grows about 40× (1.2–1.8 GB). A 500k-equation building would need about 9 GB and 18 minutes per factorisation, so **P2 is needed before Phase 8's slab meshing** makes such models common.
 - Found by P1 and to fix early in Phase 8: model building is quadratic (automatic object naming scans all existing names; 5.2 s to build a 100k model), steel design nearly doubles peak memory on the largest frame (U4/U5), and concrete design runs on one core at about 5 ms per member (P3).
+
+**After P2 (2026-10-16, commit 20d7b4e, same machine; another build was running, so times are a little high):**
+
+| Model | Equations | Solver | Static analysis | Modal (12 modes) | Factor (skyline) | Peak after static |
+|---|---|---|---|---|---|---|
+| frame-1k | 960 | skyline | 9 ms | 24 ms | 1 MB | 17 MB |
+| frame-10k | 9,720 | sparse | 0.11 s (was 0.54 s) | 0.46 s (1.0 s) | 19 MB (31 MB) | 194 MB |
+| slab-10k | 10,440 | sparse | 78 ms (1.1 s) | – | 6 MB (45 MB) | 104 MB |
+| frame-100k | 100,572 | sparse | **2.5 s** (88 s) | 7.0 s (105 s) | 698 MB (1,194 MB) | 2.7 GB (2.9 GB) |
+| slab-100k | 100,884 | sparse | **0.94 s** (222 s) | – | 94 MB (1,824 MB) | 0.94 GB (2.9 GB) |
+| tall-500k | 504,420 | sparse | **4.7 s** (skyline: about 18 min, not run) | – | 482 MB (about 23 GB) | 4.7 GB |
+
+- At 100k equations the static analysis is 35 times faster for the frame and 240 times for the slab building; the numeric factorisation is 1.65 s and 0.25 s of it, the ordering and symbolic analysis 0.1 s, assembly 0.03–0.12 s. The 500k tall building now runs (static in under 5 s); its 2 minutes of model building and 1 minute of concrete design are the remaining slow parts (the quadratic naming and single-threaded design noted above).
+- Fill is low for the slab buildings (diaphragm floors, shells) but high for the 3D frame (AMD gives 87M factor entries against 157M for the skyline); a nested dissection ordering would reduce it, and `faer` accepts one (`SymmetricOrdering::Custom`).
+- Peak memory is now dominated by results (every case and combination stored in full, U4) and steel design, not by the solver.
 
 Targets, to be fixed once P1 gives baselines: a 100k-equation linear static model solved in seconds on a laptop; the interface never blocks during analysis or design; memory within an iPad's limits for typical buildings.
 

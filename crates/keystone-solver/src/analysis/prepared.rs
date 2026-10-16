@@ -4,12 +4,18 @@ use crate::elements::frame::{ElementProps, FrameElement, Mat12, local_axes};
 use crate::elements::shell::{ShellElement, ShellProps};
 use crate::error::AnalysisError;
 use crate::linalg::skyline::Skyline;
+use crate::linalg::sparse::{SparsePattern, SparseSymbolic, SparseSymmetric};
+use crate::linalg::{SolverKind, SymmetricMatrix};
 use crate::assembly::{assemble, DofMap, Master, Owner};
 use super::frame_mesh::{self, ObjectStations, Piece};
 use keystone_core::*;
 use nalgebra::DMatrix;
 use rayon::prelude::*;
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+
+/// Sparse pattern of the stiffness matrix and its symbolic factorisation.
+pub(crate) type SparseStructure = (Arc<SparsePattern>, Arc<SparseSymbolic>);
 
 pub(crate) struct Prepared<'a> {
     pub(crate) model: &'a Model,
@@ -35,8 +41,14 @@ pub(crate) struct Prepared<'a> {
     pub(crate) reaction_dof: Vec<[bool; 6]>,
     pub(crate) owners: Vec<Owner>,
     pub(crate) masters: Vec<Master>,
+    /// Skyline column starts (smallest row per column) of the equation numbering.
     pub(crate) first: Vec<usize>,
     pub(crate) neq: usize,
+    /// The equation solver for this model (option and size).
+    pub(crate) solver: SolverKind,
+    /// Sparse pattern and its symbolic factorisation, made on first use and
+    /// shared by every stiffness matrix of the model.
+    sparse: OnceLock<Result<SparseStructure, String>>,
     /// Output stations per frame object.
     pub(crate) stations: Vec<ObjectStations>,
     /// Per analysis element: its frame object (index into `frame_ids`) and,
@@ -200,12 +212,15 @@ impl<'a> Prepared<'a> {
             masters: Vec::new(),
             first: Vec::new(),
             neq: 0,
+            solver: SolverKind::Skyline,
+            sparse: OnceLock::new(),
             stations,
             element_frame,
             element_steel,
             warnings,
         };
         prepared.number_equations();
+        prepared.solver = SolverKind::choose(model.options.equation_solver, prepared.neq);
         Ok(prepared)
     }
 
@@ -273,12 +288,73 @@ impl<'a> Prepared<'a> {
         }
     }
 
-    /// Assembled (unfactorised) stiffness matrix.
-    pub(crate) fn assemble_stiffness(&self, axial: &[f64], scales: Option<&[[f64; 2]]>) -> Skyline {
+    /// Entries a skyline of this equation numbering stores.
+    pub(crate) fn skyline_profile(&self) -> usize {
+        self.first.iter().enumerate().map(|(j, &f)| j - f + 1).sum()
+    }
+
+    /// Sparse pattern of the stiffness matrix (every equation pair of joints
+    /// that share an element, diaphragm master equations included) and its
+    /// fill-reducing ordering and symbolic factorisation.
+    pub(crate) fn sparse_structure(&self) -> Result<SparseStructure, AnalysisError> {
+        self.sparse
+            .get_or_init(|| {
+                let nj = self.joint_ids.len();
+                let joint_eqs: Vec<Vec<usize>> = self
+                    .dof
+                    .iter()
+                    .map(|maps| {
+                        let mut eqs: Vec<usize> = maps.iter().flat_map(|m| m.terms().map(|(p, _)| p)).collect();
+                        eqs.sort_unstable();
+                        eqs.dedup();
+                        eqs
+                    })
+                    .collect();
+                let mut neighbours: Vec<Vec<usize>> = (0..nj).map(|j| vec![j]).collect();
+                let mut connect = |joints: &[usize]| {
+                    for &a in joints {
+                        for &b in joints {
+                            if a != b {
+                                neighbours[a].push(b);
+                            }
+                        }
+                    }
+                };
+                for joints in &self.element_joints {
+                    connect(joints);
+                }
+                for joints in &self.shell_joints {
+                    connect(joints);
+                }
+                neighbours.par_iter_mut().for_each(|n| {
+                    n.sort_unstable();
+                    n.dedup();
+                });
+                let pattern = SparsePattern::from_groups(self.neq, &joint_eqs, &neighbours);
+                let symbolic = SparseSymbolic::analyse(&pattern)?;
+                Ok((Arc::new(pattern), Arc::new(symbolic)))
+            })
+            .clone()
+            .map_err(AnalysisError::Solver)
+    }
+
+    /// An empty (zero) matrix in the storage of `solver`.
+    pub(crate) fn empty_matrix(&self, solver: SolverKind) -> Result<SymmetricMatrix, AnalysisError> {
+        Ok(match solver {
+            SolverKind::Skyline => SymmetricMatrix::Skyline(Skyline::new(self.first.clone())),
+            SolverKind::Sparse => {
+                let (pattern, symbolic) = self.sparse_structure()?;
+                SymmetricMatrix::Sparse(SparseSymmetric::new(pattern), symbolic)
+            }
+        })
+    }
+
+    /// Assembled (unfactorised) stiffness matrix, stored for the model's solver.
+    pub(crate) fn assemble_stiffness(&self, axial: &[f64], scales: Option<&[[f64; 2]]>) -> Result<SymmetricMatrix, AnalysisError> {
         let frame_k: Vec<Mat12> =
             (0..self.elements.len()).into_par_iter().map(|e| self.element(e, scales).global_stiffness(axial[e])).collect();
         let shell_k: Vec<DMatrix<f64>> = self.shells.par_iter().map(|s| s.global_stiffness()).collect();
-        let mut k = Skyline::new(self.first.clone());
+        let mut k = self.empty_matrix(self.solver)?;
         for (km, joints) in frame_k.iter().zip(&self.element_joints) {
             assemble(&mut k, &self.maps(joints), |a, b| km[(a, b)]);
         }
@@ -290,6 +366,6 @@ impl<'a> Prepared<'a> {
             let maps = self.dof[j];
             assemble(&mut k, &maps, |a, b| if a == b { spring[a] } else { 0.0 });
         }
-        k
+        Ok(k)
     }
 }
