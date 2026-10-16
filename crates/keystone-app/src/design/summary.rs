@@ -26,12 +26,12 @@ fn available(method: DesignMethod) -> (&'static str, &'static str) {
     }
 }
 
-/// AISC 360-16 summary at the governing point.
-pub fn aisc(model: &Model, c: &MemberCheck) -> Option<CheckTrace> {
+/// AISC 360 summary (of the `edition` the run used) at the governing point.
+pub fn aisc(model: &Model, c: &MemberCheck, edition: keystone_design::CodeEdition) -> Option<CheckTrace> {
     let g = c.governing.as_ref()?;
     let cap = c.capacity.as_ref()?;
-    let mut t = CheckTrace::for_edition(keystone_design::steel::aisc360::EDITION, format!(
-        "AISC 360-16 {} - frame {} ({}), {}, x = {:.3} m",
+    let mut t = CheckTrace::for_edition(edition, format!(
+        "{edition} {} - frame {} ({}), {}, x = {:.3} m",
         c.method.label(),
         c.frame_name,
         c.section_name,
@@ -65,8 +65,11 @@ pub fn aisc(model: &Model, c: &MemberCheck) -> Option<CheckTrace> {
             s.value("E2", "Slenderness about 3", "Lc33/r33", "{Lc33}/r33", &[("Lc33", p.lc33, Length)], p.slenderness_33, Dimensionless);
             s.value("E2", "Slenderness about 2", "Lc22/r22", "{Lc22}/r22", &[("Lc22", p.lc22, Length)], p.slenderness_22, Dimensionless);
             s.value("E3-4", "Elastic buckling stress", "Fe", "min(Fe33, Fe22, Fe,t)", &[], p.fe, Stress);
-            s.value(&p.equation, "Critical stress", "Fcr", "{Fcr}", &[("Fcr", p.fcr, Stress)], p.fcr, Stress);
-            s.value("E3-1", "Nominal compressive strength", "Pn", "{Fcr}·{Ae}", &[("Fcr", p.fcr, Stress), ("Ae", p.ae, Area)], p.nominal, Force);
+            // 360-22 calls the stress of chapter E Fn (360-16: Fcr).
+            let spec = keystone_design::steel::aisc360::Spec::of(edition).unwrap_or_default();
+            let fs = spec.ch_e("Fcr");
+            s.value(&p.equation, &spec.ch_e("Critical stress"), &fs, &format!("{{{fs}}}"), &[(&fs, p.fcr, Stress)], p.fcr, Stress);
+            s.value("E3-1", "Nominal compressive strength", "Pn", &format!("{{{fs}}}·{{Ae}}"), &[(&fs, p.fcr, Stress), ("Ae", p.ae, Area)], p.nominal, Force);
             factor(s, "E1", "Available compressive strength", "Pc", p.nominal, p.phi, p.omega, p.available, Force);
         } else {
             let p = &cap.tension;

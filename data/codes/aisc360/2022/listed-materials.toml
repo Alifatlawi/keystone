@@ -1,0 +1,206 @@
+# Listed structural steel materials of AISC 360-22, Table A3.1 (Section A3.1a):
+# the ASTM designations, permissible grades and other limitations under which a
+# structural steel is approved for use under the Specification without a
+# separate determination of suitability (A3.1b, by the engineer of record).
+#
+# Embedded into keystone-design at build time
+# (crates/keystone-design/src/steel/aisc360_22/materials.rs), which notes on
+# the AISC 360-22 check sheets whether the material is a listed one.
+#
+# `grades = []` means the table places no restriction on grade or strength;
+# `limitations = ""` means it lists no other limitation. Grades are written as
+# in the table, US customary with the SI designation in brackets.
+
+[table]
+edition = "AISC 360-22"
+name = "Table A3.1 Listed Materials"
+source = "ANSI/AISC 360-22, Specification for Structural Steel Buildings, August 1, 2022, Section A3.1a and Table A3.1 (pages 16.1-7 and 16.1-8); free PDF from aisc.org, read from the Wayback Machine copy of https://www.aisc.org/globalassets/product-files-not-searched/publications/standards/a360-22w.pdf (snapshot 2025-01-15)"
+licence = "Designations and grade names only (facts), entered by the Keystone project from the cited table; no text of the Specification is reproduced. The Specification is copyright of the American Institute of Steel Construction."
+revision = 1
+date = "2026-10-16"
+notes = "Footnote [a]: ASTM A1085/A1085M is only made in Grade A and may be specified without a grade. Footnote [b]: for welded construction with ASTM A514/A514M the producer is to be asked for preheat and heat-input limits."
+
+# (a) Hot-rolled shapes
+[[material]]
+product = "hot-rolled shapes"
+standard = "A36/A36M"
+grades = []
+limitations = ""
+
+[[material]]
+product = "hot-rolled shapes"
+standard = "A529/A529M"
+grades = ["50 [345]", "55 [380]"]
+limitations = ""
+
+[[material]]
+product = "hot-rolled shapes"
+standard = "A572/A572M"
+grades = ["42 [290]", "50 [345]", "55 [380]", "60 [415]", "65 [450]"]
+limitations = "Type 1, 2, or 3"
+
+[[material]]
+product = "hot-rolled shapes"
+standard = "A588/A588M"
+grades = []
+limitations = ""
+
+[[material]]
+product = "hot-rolled shapes"
+standard = "A709/A709M"
+grades = ["36 [250]", "50 [345]", "50S [345S]", "50W [345W]", "QST 50 [QST345]", "QST 50S [QST345S]", "QST 65 [QST450]", "QST 70 [QST485]"]
+limitations = ""
+
+[[material]]
+product = "hot-rolled shapes"
+standard = "A913/A913M"
+grades = ["50 [345]", "60 [415]", "65 [450]", "70 [485]", "80 [550]"]
+limitations = ""
+
+[[material]]
+product = "hot-rolled shapes"
+standard = "A992/A992M"
+grades = []
+limitations = ""
+
+[[material]]
+product = "hot-rolled shapes"
+standard = "A1043/A1043M"
+grades = ["36 [250]", "50 [345]"]
+limitations = ""
+
+# (b) Hollow structural sections (HSS)
+[[material]]
+product = "HSS"
+standard = "A53/A53M"
+grades = ["B"]
+limitations = ""
+
+[[material]]
+product = "HSS"
+standard = "A500/A500M"
+grades = ["B", "C", "D"]
+limitations = ""
+
+[[material]]
+product = "HSS"
+standard = "A501/A501M"
+grades = ["B"]
+limitations = "ERW or seamless"
+
+[[material]]
+product = "HSS"
+standard = "A618/A618M"
+grades = ["Ia", "Ib", "II", "III"]
+limitations = "ERW or seamless"
+
+[[material]]
+product = "HSS"
+standard = "A847/A847M"
+grades = []
+limitations = ""
+
+[[material]]
+product = "HSS"
+standard = "A1065/A1065M"
+grades = ["50 [345]", "50W [345W]"]
+limitations = "A572, A588, or A709 HPS 50W [345W]"
+
+[[material]]
+product = "HSS"
+standard = "A1085/A1085M"
+grades = ["A"]
+limitations = ""
+
+# (c) Plates
+[[material]]
+product = "plates"
+standard = "A36/A36M"
+grades = []
+limitations = ""
+
+[[material]]
+product = "plates"
+standard = "A283/A283M"
+grades = ["C", "D"]
+limitations = ""
+
+[[material]]
+product = "plates"
+standard = "A514/A514M"
+grades = []
+limitations = "see footnote [b] (welded construction)"
+
+[[material]]
+product = "plates"
+standard = "A529/A529M"
+grades = ["50 [345]", "55 [380]"]
+limitations = ""
+
+[[material]]
+product = "plates"
+standard = "A572/A572M"
+grades = ["42 [290]", "50 [345]", "55 [380]", "60 [415]", "65 [450]"]
+limitations = "Type 1, 2, or 3"
+
+[[material]]
+product = "plates"
+standard = "A588/A588M"
+grades = []
+limitations = ""
+
+[[material]]
+product = "plates"
+standard = "A709/A709M"
+grades = ["36 [250]", "50 [345]", "50W [345W]", "HPS 50W [HPS345W]", "HPS 70W [HPS485W]", "HPS 100W [HPS690W]"]
+limitations = ""
+
+[[material]]
+product = "plates"
+standard = "A1043/A1043M"
+grades = ["36 [250]", "50 [345]"]
+limitations = ""
+
+[[material]]
+product = "plates"
+standard = "A1066/A1066M"
+grades = ["50 [345]", "60 [415]", "65 [450]", "70 [485]", "80 [550]"]
+limitations = ""
+
+# (d) Bars
+[[material]]
+product = "bars"
+standard = "A36/A36M"
+grades = []
+limitations = ""
+
+[[material]]
+product = "bars"
+standard = "A529/A529M"
+grades = ["50 [345]", "55 [380]"]
+limitations = ""
+
+[[material]]
+product = "bars"
+standard = "A572/A572M"
+grades = ["42 [290]", "50 [345]", "55 [380]", "60 [415]", "65 [450]"]
+limitations = "Type 1, 2, or 3"
+
+[[material]]
+product = "bars"
+standard = "A709/A709M"
+grades = ["36 [250]", "50 [345]", "50W [345W]", "HPS 50W [HPS345W]"]
+limitations = ""
+
+# (e) Sheet
+[[material]]
+product = "sheet"
+standard = "A606/A606M"
+grades = ["45 [310]", "50 [345]"]
+limitations = "Type 2, 4, or 5"
+
+[[material]]
+product = "sheet"
+standard = "A1011/A1011M"
+grades = ["30 [205] through 80 [550]"]
+limitations = "SS, HSLAS, HSLAS-F; all types and classes"

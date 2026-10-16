@@ -845,13 +845,15 @@ pub(super) fn minor_i(sec: &SteelSection, class: &Classification, tr: &mut Tr) -
             "Mn,FLB",
         ),
         ElementClass::Slender => {
+            // F6-4: 0.69 in 360-16, 0.70 in 360-22.
+            let k = f6_4_coefficient(tr.spec());
             let fcr = tr.value(
                 "F6-4",
                 "Critical stress for flange local buckling",
                 "Fcr,FLB",
-                "0.69·{E}/{λf}²",
+                &format!("{k:.2}·{{E}}/{{λf}}²"),
                 &[("E", sec.e, U::Stress), fl_in[0]],
-                0.69 * sec.e / (flange.ratio * flange.ratio),
+                k * sec.e / (flange.ratio * flange.ratio),
                 U::Stress,
             ); // F6-4
             limits.add(
