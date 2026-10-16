@@ -217,7 +217,7 @@ pub fn mixed_building(p: &MixedBuilding) -> Model {
     beam_section.modifiers = cracked(0.35, 0.1);
     let conc_beam = m.sections.insert(beam_section);
     let i_shape = |&(n, d, b, tf, tw): &(&str, f64, f64, f64, f64)| {
-        (n.to_string(), SectionShape::ISection { depth: d, flange_width: b, flange_thickness: tf, web_thickness: tw })
+        (n.to_string(), SectionShape::ISection { depth: d, flange_width: b, flange_thickness: tf, web_thickness: tw, root_radius: 0.0 })
     };
     let beam_list = shape_list(&mut m, "BEAMS", BEAM_SHAPES.iter().map(i_shape).collect(), steel);
     for &id in &m.section_lists[beam_list].sections.clone() {

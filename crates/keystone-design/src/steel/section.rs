@@ -2,17 +2,19 @@
 //! checks cover and the section with its material data.
 //!
 //! Element widths follow the AISC 360-16 B4.1 definitions with the
-//! simplifications that the Keystone shapes imply: rolled I and channel
-//! shapes have no fillets, so the web height `h` is the clear distance
-//! `d − 2·tf`; each flat width of a rectangular HSS is the outside dimension
+//! simplifications that the Keystone shapes imply: the web height `h` of
+//! rolled I and channel shapes is the clear distance `d − 2·tf`, also when
+//! the shape has a root radius (conservative: AISC takes d − 2k; the fillets
+//! enter only through the section properties A, I, S, Z, J); each flat width of a rectangular HSS is the outside dimension
 //! less three times that wall's thickness (the B4.1(b) rule for an unknown
 //! corner radius, which is also how the AISC Manual tabulates b/t and h/t,
 //! and the c = b − 3t of EN 1993-1-1 Table 5.2), whatever the corner radius
 //! of the shape: the radius only enters through the section properties (A,
 //! I, S, Z, J), which the checks take from the shape. Thicknesses are taken
-//! as given (no 0.93 design-thickness factor: give the design wall thickness). Angles, tees and double angles
-//! have no root fillets or toe radii; leg and stem widths are the full
-//! nominal dimensions, as Table B4.1 defines them.
+//! as given (no 0.93 design-thickness factor: give the design wall thickness). Leg and stem
+//! widths of angles, tees and double angles are the full nominal dimensions,
+//! as Table B4.1 defines them (a root radius enters only the properties).
+//! Asymmetric I and double channel shapes are not covered yet.
 
 use keystone_core::{Material, SectionProperties, SectionShape};
 
@@ -54,6 +56,7 @@ impl SteelShape {
                 flange_width,
                 flange_thickness,
                 web_thickness,
+                ..
             } => Self::I {
                 d: depth,
                 bf: flange_width,
@@ -65,6 +68,7 @@ impl SteelShape {
                 flange_width,
                 flange_thickness,
                 web_thickness,
+                ..
             } => Self::Channel {
                 d: depth,
                 bf: flange_width,
@@ -98,6 +102,7 @@ impl SteelShape {
                 width,
                 flange_thickness,
                 web_thickness,
+                ..
             } => Self::Angle {
                 d: depth,
                 b: width,
@@ -109,6 +114,7 @@ impl SteelShape {
                 flange_width,
                 flange_thickness,
                 web_thickness,
+                ..
             } => Self::Tee {
                 d: depth,
                 bf: flange_width,
@@ -121,6 +127,7 @@ impl SteelShape {
                 flange_thickness,
                 web_thickness,
                 separation,
+                ..
             } => Self::DoubleAngle {
                 d: depth,
                 b: width,
@@ -128,7 +135,7 @@ impl SteelShape {
                 tw: web_thickness,
                 s: separation,
             },
-            SectionShape::General(_) => {
+            SectionShape::AsymmetricI { .. } | SectionShape::DoubleChannel { .. } | SectionShape::General(_) => {
                 return Err(format!(
                     "{} sections are not supported by the AISC 360-16 steel checks",
                     shape.kind_label()
@@ -284,6 +291,7 @@ mod tests {
             flange_width: 0.075,
             flange_thickness: 0.011,
             web_thickness: 0.008,
+            root_radius: 0.0,
         };
         let area = shape.properties().area;
         let (cw, xo) = channel_warping(0.2, 0.075, 0.011, 0.008, area);
@@ -313,6 +321,7 @@ mod tests {
             width: 0.1,
             flange_thickness: 0.01,
             web_thickness: 0.01,
+            root_radius: 0.0,
         };
         assert!(SteelShape::from_shape(&angle).unwrap().is_angle_or_tee());
     }

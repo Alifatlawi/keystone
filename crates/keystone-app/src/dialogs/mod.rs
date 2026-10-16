@@ -36,6 +36,7 @@ pub(crate) mod performance;
 mod plots;
 pub(crate) mod recovery;
 pub(crate) mod section_cuts;
+pub(crate) mod section_drawing;
 pub(crate) mod section_library;
 pub(crate) mod section_lists;
 pub(crate) mod select_by;

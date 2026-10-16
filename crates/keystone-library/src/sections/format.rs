@@ -26,9 +26,9 @@
 //!
 //! | shape   | Keystone shape | columns                                                   |
 //! |---------|----------------|-----------------------------------------------------------|
-//! | `I`     | I section      | `d`, `bf`, `tf`, `tw` (`r` optional, informative)         |
-//! | `C`     | channel        | `d`, `bf`, `tf`, `tw`                                     |
-//! | `T`     | tee            | `d`, `bf`, `tf`, `tw`                                     |
+//! | `I`     | I section      | `d`, `bf`, `tf`, `tw`, `r` root radius (optional)         |
+//! | `C`     | channel        | `d`, `bf`, `tf`, `tw`, `r`                                |
+//! | `T`     | tee            | `d`, `bf`, `tf`, `tw`, `r`                                |
 //! | `L`     | angle          | `d` vertical leg, `bf` horizontal leg, `t` (or `tf` for the horizontal and `tw` for the vertical leg) |
 //! | `2L`    | double angle   | `d` back-to-back leg, `bf` outstanding leg, `t` (or `tf`/`tw`), `s` separation (default 0) |
 //! | `RHS`   | tube           | `d`, `bf`, `t` (or `tf`/`tw`), `r` outside corner radius (blank = square corners; used in the properties) |
@@ -36,8 +36,9 @@
 //! | `RECT`  | rectangle      | `d`, `bf`                                                 |
 //! | `ROUND` | circle         | `od` (or `d`)                                             |
 //!
-//! Optional: `r` root radius of the other shapes (informative, not used in
-//! the properties),
+//! Optional: `r` root radius of I, C, T, L and 2L shapes: the fillets are
+//! part of the shape and its computed properties (blank = 0, plates only),
+//! except with sloped flanges, where the radius is kept for information;
 //! `sloped` (`1` for tapered flanges such as S, C, IPN and UPN, whose `tf` is
 //! then the mean thickness). Optional tabulated values: `mass` (mass unit), `A`, `I33`, `I22`, `J`,
 //! `S33`, `S22`, `Z33`, `Z22` (axis 3 perpendicular to the depth; angles use
@@ -52,6 +53,41 @@ use keystone_core::units::LengthUnit;
 
 /// Format version written in the header.
 pub const FORMAT_VERSION: &str = "1";
+
+/// A blank table to fill in (from a spreadsheet or by hand), with every
+/// column explained. Its two example rows are invented and marked as such.
+pub const TEMPLATE: &str = "\
+# keystone-section-table: 1
+# title: My sections
+# source: <publisher and document the dimensions come from>
+# edition: <version or date of that document>
+# licence: <the terms under which you use it, e.g. 'licensed copy, office use'>
+# url: <where it can be obtained>
+# length_unit: mm
+# mass_unit: kg/m
+#
+# Fill one row per section and save as CSV (UTF-8) in your section library folder.
+# Lengths in length_unit (mm, cm, m, in or ft); areas, moduli and inertias in its powers.
+# Columns (any order; blank or - = not given):
+#   series    product series for filtering (IPE, HEA, W, ...)
+#   name      section name, as typed in the Frame sections window
+#   shape     I, C (channel), T, L (angle), 2L (double angle), RHS, CHS, RECT, ROUND
+#   d         depth (L: vertical leg; 2L: back-to-back leg)
+#   bf        flange width (L: horizontal leg; 2L: outstanding leg)
+#   tf, tw    flange and web thickness (or t for both)
+#   t         wall or leg thickness (RHS, CHS, L, 2L)
+#   od        outside diameter (CHS, ROUND)
+#   s         gap between the angles of a 2L
+#   r         root radius of I, C, T, L, 2L (used in the properties);
+#             outside corner radius of RHS (blank = square corners)
+#   sloped    1 for tapered flanges (IPN, UPN, S, C): tf is then the mean thickness
+#   mass      mass per length (mass_unit)
+#   A, I33, I22, J, S33, S22, Z33, Z22   tabulated properties (optional; 33 = major axis)
+# The two rows below are invented examples: replace or delete them.
+series,name,shape,d,bf,tf,tw,t,od,s,r,sloped,mass,A,I33,I22,J,S33,S22,Z33,Z22
+EXAMPLE,EXAMPLE-I 300x150,I,300,150,10.7,7.1,,,,15,,,,,,,,,,
+EXAMPLE,EXAMPLE-RHS 200x100x8,RHS,200,100,,,8,,,20,,,,,,,,,,
+";
 
 /// Column order used when writing.
 pub const COLUMNS: [&str; 21] = [
@@ -197,18 +233,21 @@ fn parse_row(h: &Header, row: &[String], meta: &TableMeta) -> Result<SectionEntr
                     flange_width,
                     flange_thickness,
                     web_thickness,
+                    root_radius: 0.0,
                 },
                 ShapeKind::Channel => SectionShape::Channel {
                     depth,
                     flange_width,
                     flange_thickness,
                     web_thickness,
+                    root_radius: 0.0,
                 },
                 _ => SectionShape::Tee {
                     depth,
                     flange_width,
                     flange_thickness,
                     web_thickness,
+                    root_radius: 0.0,
                 },
             }
         }
@@ -219,6 +258,7 @@ fn parse_row(h: &Header, row: &[String], meta: &TableMeta) -> Result<SectionEntr
                 width: need("bf")?,
                 flange_thickness: tf,
                 web_thickness: tw,
+                root_radius: 0.0,
             }
         }
         ShapeKind::DoubleAngle => {
@@ -229,6 +269,7 @@ fn parse_row(h: &Header, row: &[String], meta: &TableMeta) -> Result<SectionEntr
                 flange_thickness: tf,
                 web_thickness: tw,
                 separation: get("s")?.unwrap_or(0.0),
+                root_radius: 0.0,
             }
         }
         ShapeKind::Tube => {
@@ -254,6 +295,22 @@ fn parse_row(h: &Header, row: &[String], meta: &TableMeta) -> Result<SectionEntr
             diameter: diameter()?,
         },
     };
+    let sloped_flanges = match h.cell(row, "sloped").to_ascii_lowercase().as_str() {
+        "" | "0" | "no" | "false" => false,
+        "1" | "yes" | "true" => true,
+        other => return Err(format!("column 'sloped': '{other}' is not 1 or 0")),
+    };
+    // A tube's `r` is part of its shape (corner radius), not a root radius.
+    let root_radius = if kind == ShapeKind::Tube { None } else { get("r")? };
+    // Rolled shapes with parallel flanges get their root fillets; with
+    // sloped flanges the radius is kept for information only (the mean
+    // flange thickness already includes material near the web).
+    let mut shape = shape;
+    if let (Some(r), false) = (root_radius, sloped_flanges) {
+        if let Some(slot) = shape.root_radius_mut() {
+            *slot = r;
+        }
+    }
     shape
         .validate()
         .map_err(|e| format!("invalid dimensions ({e})"))?;
@@ -271,11 +328,6 @@ fn parse_row(h: &Header, row: &[String], meta: &TableMeta) -> Result<SectionEntr
         z22: p("Z22", 3)?,
     };
     let series = h.cell(row, "series");
-    let sloped_flanges = match h.cell(row, "sloped").to_ascii_lowercase().as_str() {
-        "" | "0" | "no" | "false" => false,
-        "1" | "yes" | "true" => true,
-        other => return Err(format!("column 'sloped': '{other}' is not 1 or 0")),
-    };
     Ok(SectionEntry {
         name: String::new(),
         series: if series.is_empty() {
@@ -285,12 +337,7 @@ fn parse_row(h: &Header, row: &[String], meta: &TableMeta) -> Result<SectionEntr
         },
         shape,
         sloped_flanges,
-        // A tube's `r` is part of its shape (corner radius), not a root radius.
-        root_radius: if kind == ShapeKind::Tube {
-            None
-        } else {
-            get("r")?
-        },
+        root_radius,
         mass: h.num(row, "mass")?.map(|m| m * meta.mass_unit.to_si()),
         tabulated,
     })
@@ -346,18 +393,21 @@ pub fn write(table: &SectionTable) -> String {
                 flange_width,
                 flange_thickness,
                 web_thickness,
+                ..
             }
             | SectionShape::Channel {
                 depth,
                 flange_width,
                 flange_thickness,
                 web_thickness,
+                ..
             }
             | SectionShape::Tee {
                 depth,
                 flange_width,
                 flange_thickness,
                 web_thickness,
+                ..
             } => {
                 [c[3], c[4], c[5], c[6]] = [
                     len(depth),
@@ -371,6 +421,7 @@ pub fn write(table: &SectionTable) -> String {
                 width,
                 flange_thickness: tf,
                 web_thickness: tw,
+                ..
             }
             | SectionShape::Tube {
                 depth,
@@ -407,7 +458,7 @@ pub fn write(table: &SectionTable) -> String {
             } => [c[8], c[7]] = [len(diameter), len(thickness)],
             SectionShape::Rectangle { depth, width } => [c[3], c[4]] = [len(depth), len(width)],
             SectionShape::Circle { diameter } => c[8] = len(diameter),
-            SectionShape::General(_) => {}
+            SectionShape::AsymmetricI { .. } | SectionShape::DoubleChannel { .. } | SectionShape::General(_) => {}
         }
         if let Some(r) = e.root_radius {
             c[10] = len(r);

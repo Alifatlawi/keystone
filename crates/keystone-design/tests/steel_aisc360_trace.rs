@@ -25,6 +25,7 @@ fn simple_beam() -> (Model, ResultSource) {
         flange_width: 0.2,
         flange_thickness: 0.016,
         web_thickness: 0.0095,
+        root_radius: 0.0,
     };
     let dead = m.patterns.find("DEAD").unwrap();
     m.patterns[dead].self_weight = 0.0;
@@ -640,30 +641,35 @@ fn all_passed_agrees_with_status_over_many_members() {
             flange_width: 0.2,
             flange_thickness: 0.016,
             web_thickness: 0.0095,
+            root_radius: 0.0,
         },
         SectionShape::ISection {
             depth: 0.3,
             flange_width: 0.15,
             flange_thickness: 0.01,
             web_thickness: 0.007,
+            root_radius: 0.0,
         },
         SectionShape::ISection {
             depth: 0.6,
             flange_width: 0.25,
             flange_thickness: 0.02,
             web_thickness: 0.006,
+            root_radius: 0.0,
         },
         SectionShape::ISection {
             depth: 0.6,
             flange_width: 0.25,
             flange_thickness: 0.02,
             web_thickness: 0.004,
+            root_radius: 0.0,
         },
         SectionShape::Channel {
             depth: 0.3,
             flange_width: 0.09,
             flange_thickness: 0.016,
             web_thickness: 0.01,
+            root_radius: 0.0,
         },
         SectionShape::Tube {
             depth: 0.25,
@@ -886,6 +892,7 @@ fn traced_strength_functions_equal_untraced_ones() {
         flange_width: bf,
         flange_thickness: tf,
         web_thickness: tw,
+        root_radius: 0.0,
     };
     let shapes = [
         i(0.45, 0.2, 0.016, 0.0095), // compact beam
@@ -901,6 +908,7 @@ fn traced_strength_functions_equal_untraced_ones() {
             flange_width: 0.075,
             flange_thickness: 0.011,
             web_thickness: 0.008,
+            root_radius: 0.0,
         },
         SectionShape::Tube {
             depth: 0.25,
@@ -974,13 +982,13 @@ fn traced_strength_functions_equal_untraced_ones() {
         },
         SectionShape::Circle { diameter: 0.15 },
         // Angles, tees and double angles (compact, slender, unequal legs).
-        SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01 },
-        SectionShape::Angle { depth: 0.15, width: 0.09, flange_thickness: 0.008, web_thickness: 0.008 },
-        SectionShape::Angle { depth: 0.1, width: 0.15, flange_thickness: 0.006, web_thickness: 0.006 },
-        SectionShape::Tee { depth: 0.2, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.008 },
-        SectionShape::Tee { depth: 0.3, flange_width: 0.3, flange_thickness: 0.008, web_thickness: 0.006 },
-        SectionShape::DoubleAngle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01, separation: 0.01 },
-        SectionShape::DoubleAngle { depth: 0.15, width: 0.1, flange_thickness: 0.006, web_thickness: 0.006, separation: 0.0 },
+        SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01, root_radius: 0.0 },
+        SectionShape::Angle { depth: 0.15, width: 0.09, flange_thickness: 0.008, web_thickness: 0.008, root_radius: 0.0 },
+        SectionShape::Angle { depth: 0.1, width: 0.15, flange_thickness: 0.006, web_thickness: 0.006, root_radius: 0.0 },
+        SectionShape::Tee { depth: 0.2, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.008, root_radius: 0.0 },
+        SectionShape::Tee { depth: 0.3, flange_width: 0.3, flange_thickness: 0.008, web_thickness: 0.006, root_radius: 0.0 },
+        SectionShape::DoubleAngle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01, separation: 0.01, root_radius: 0.0 },
+        SectionShape::DoubleAngle { depth: 0.15, width: 0.1, flange_thickness: 0.006, web_thickness: 0.006, separation: 0.0, root_radius: 0.0 },
     ];
     let mut flexure_equations = std::collections::BTreeSet::new();
     for shape in &shapes {

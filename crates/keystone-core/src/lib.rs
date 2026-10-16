@@ -43,7 +43,7 @@ pub use message::{Message, Topic};
 pub use model::*;
 pub use properties::{
     FrameSection, GRAVITY, Material, MaterialGrade, MaterialKind, PropertyModifiers,
-    SectionProfile, SectionProperties, SectionShape, ShellKind, ShellModifiers, ShellSection,
+    SectionProfile, SectionProperties, SectionShape, SectionUsage, ShellKind, ShellModifiers, ShellSection,
     ThicknessRange,
 };
 pub use pvec::PVec;

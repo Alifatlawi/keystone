@@ -168,6 +168,7 @@ fn steel_beam(m: &mut Model) -> SectionId {
             flange_width: 0.2,
             flange_thickness: 0.015,
             web_thickness: 0.009,
+            root_radius: 0.0,
         },
     ))
 }

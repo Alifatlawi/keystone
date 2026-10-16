@@ -1,9 +1,10 @@
 //! Computed against tabulated properties.
 //!
-//! Keystone computes properties from the nominal plates of a shape: root
-//! fillets, toe radii and sloped flanges are not modelled; the corner radius
-//! of a rectangular hollow section is, when the table gives it (AISC HSS:
-//! 2·tdes). [`expected`] is the largest difference measured per
+//! Keystone computes properties from the nominal plates of a shape, with
+//! the root fillets when the table gives the root radius (AISC W, HP, WT:
+//! kdes − tf) and the corner radius of a rectangular hollow section when the
+//! table gives it (AISC HSS: 2·tdes); toe radii and sloped flanges are not
+//! modelled. [`expected`] is the largest difference measured per
 //! family on the AISC Shapes Database v16.0 (all 2,299 shapes, see
 //! `data/sections/README.md`); the library window marks every property that
 //! differs by more than [`SIGNIFICANT`], and for those the tabulated value can
@@ -137,6 +138,33 @@ pub fn expected(kind: ShapeKind, sloped_flanges: bool, prop: Prop) -> f64 {
     }
 }
 
+/// Largest relative difference expected for a rolled shape modelled with its
+/// root fillets (a table that gives `r`, or the AISC W, HP and WT shapes with
+/// r = kdes − tf). Measured on AISC v16.0: W shapes within 1.5 % (J 1.2 %),
+/// WT within 1.7 % (J 1.3 %), HP within 2.9 % (J +18 % on HP8X36, mean
+/// +3 %); angles with r = kdes − t within 4 % (J 16 %: their toe radii are
+/// not modelled). Channels with parallel flanges were not measured (AISC has
+/// none): they keep the plate tolerances.
+pub fn expected_with_fillets(kind: ShapeKind, prop: Prop) -> Option<f64> {
+    use Prop::*;
+    use ShapeKind as K;
+    Some(match kind {
+        K::I => match prop {
+            J => 0.20,
+            _ => 0.03,
+        },
+        K::Tee => match prop {
+            J => 0.05,
+            _ => 0.03,
+        },
+        K::Angle | K::DoubleAngle => match prop {
+            J => 0.17,
+            _ => 0.045,
+        },
+        _ => return None,
+    })
+}
+
 /// One property: Keystone's computed value against the table's.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Check {
@@ -170,9 +198,12 @@ pub fn compare(entry: &SectionEntry) -> Vec<Check> {
     let t = &entry.tabulated;
     let (kind, sloped) = (entry.kind(), entry.sloped_flanges);
     let rounded_tube = matches!(entry.shape, SectionShape::Tube { corner_radius, .. } if corner_radius > 0.0);
+    let filleted = entry.shape.root_radius() > 0.0;
     let expected = |prop| {
         if rounded_tube {
             ROUNDED_TUBE
+        } else if filleted {
+            expected_with_fillets(kind, prop).unwrap_or_else(|| expected(kind, sloped, prop))
         } else {
             expected(kind, sloped, prop)
         }

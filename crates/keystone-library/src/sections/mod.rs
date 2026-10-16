@@ -16,6 +16,7 @@ pub mod compare;
 pub(crate) mod csv;
 pub mod format;
 pub mod library;
+pub mod names;
 
 use keystone_core::units::LengthUnit;
 use keystone_core::{FrameSection, MaterialId, SectionProperties, SectionShape};
@@ -115,7 +116,7 @@ impl ShapeKind {
             SectionShape::Pipe { .. } => Self::Pipe,
             SectionShape::Rectangle { .. } => Self::Rectangle,
             SectionShape::Circle { .. } => Self::Circle,
-            SectionShape::General(_) => return None,
+            SectionShape::AsymmetricI { .. } | SectionShape::DoubleChannel { .. } | SectionShape::General(_) => return None,
         })
     }
 }

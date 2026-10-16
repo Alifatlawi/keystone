@@ -896,11 +896,11 @@ mod tests {
             SectionShape::Rectangle { depth: 0.5, width: 0.3 },
             SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.01, web_thickness: 0.008, corner_radius: 0.0 },
             SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.008, web_thickness: 0.008, corner_radius: 0.016 },
-            SectionShape::ISection { depth: 0.3, flange_width: 0.15, flange_thickness: 0.0107, web_thickness: 0.0071 },
-            SectionShape::Channel { depth: 0.2, flange_width: 0.075, flange_thickness: 0.0115, web_thickness: 0.0085 },
-            SectionShape::Tee { depth: 0.15, flange_width: 0.15, flange_thickness: 0.014, web_thickness: 0.01 },
-            SectionShape::Angle { depth: 0.1, width: 0.075, flange_thickness: 0.008, web_thickness: 0.01 },
-            SectionShape::DoubleAngle { depth: 0.1, width: 0.075, flange_thickness: 0.008, web_thickness: 0.008, separation: 0.01 },
+            SectionShape::ISection { depth: 0.3, flange_width: 0.15, flange_thickness: 0.0107, web_thickness: 0.0071, root_radius: 0.0 },
+            SectionShape::Channel { depth: 0.2, flange_width: 0.075, flange_thickness: 0.0115, web_thickness: 0.0085, root_radius: 0.0 },
+            SectionShape::Tee { depth: 0.15, flange_width: 0.15, flange_thickness: 0.014, web_thickness: 0.01, root_radius: 0.0 },
+            SectionShape::Angle { depth: 0.1, width: 0.075, flange_thickness: 0.008, web_thickness: 0.01, root_radius: 0.0 },
+            SectionShape::DoubleAngle { depth: 0.1, width: 0.075, flange_thickness: 0.008, web_thickness: 0.008, separation: 0.01, root_radius: 0.0 },
             SectionShape::Circle { diameter: 0.4 },
             SectionShape::Pipe { diameter: 0.2191, thickness: 0.0082 },
             SectionShape::General(SectionProperties { area: 0.01, i33: 2e-4, i22: 5e-5, torsion: 1e-6, ..Default::default() }),
@@ -911,7 +911,7 @@ mod tests {
     const B: f64 = 0.15;
 
     fn i_section() -> SectionShape {
-        SectionShape::ISection { depth: D, flange_width: B, flange_thickness: 0.0107, web_thickness: 0.0071 }
+        SectionShape::ISection { depth: D, flange_width: B, flange_thickness: 0.0107, web_thickness: 0.0071, root_radius: 0.0 }
     }
 
     fn one_beam(pi: [f64; 3], pj: [f64; 3], angle: f64) -> (Model, FrameId) {

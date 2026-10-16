@@ -48,12 +48,12 @@ fn add_defaults(m: &mut Model) -> Defaults {
     let column = m.sections.insert(FrameSection::new(
         "COL",
         steel,
-        SectionShape::ISection { depth: 0.30, flange_width: 0.30, flange_thickness: 0.019, web_thickness: 0.011 },
+        SectionShape::ISection { depth: 0.30, flange_width: 0.30, flange_thickness: 0.019, web_thickness: 0.011, root_radius: 0.0 },
     ));
     let beam = m.sections.insert(FrameSection::new(
         "BEAM",
         steel,
-        SectionShape::ISection { depth: 0.40, flange_width: 0.18, flange_thickness: 0.0135, web_thickness: 0.0086 },
+        SectionShape::ISection { depth: 0.40, flange_width: 0.18, flange_thickness: 0.0135, web_thickness: 0.0086, root_radius: 0.0 },
     ));
     let brace = m.sections.insert(FrameSection::new(
         "PIPE",

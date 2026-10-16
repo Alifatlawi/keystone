@@ -306,6 +306,7 @@ fn steel_frame(name: &str, nx: usize, ny: usize, storeys: usize) -> Model {
         flange_width: b,
         flange_thickness: tf,
         web_thickness: tw,
+        root_radius: 0.0,
     };
     // Columns get lighter in three bands up the height.
     let columns: [SectionId; 3] = [

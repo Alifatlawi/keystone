@@ -18,7 +18,7 @@
 pub mod materials;
 pub mod sections;
 
-pub use sections::library::{EntryRef, Library, Query, user_library_dir};
+pub use sections::library::{EntryRef, Library, Query, Suggestion, user_library_dir};
 pub use sections::{
     MassUnit, Origin, PropertySource, SectionEntry, SectionTable, ShapeKind, TableMeta, Tabulated,
 };
