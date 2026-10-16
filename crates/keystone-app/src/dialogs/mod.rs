@@ -39,6 +39,7 @@ pub(crate) mod project_standards;
 pub(crate) mod recovery;
 pub(crate) mod section_cuts;
 pub(crate) mod section_drawing;
+mod taper_editor;
 pub(crate) mod section_library;
 pub(crate) mod section_lists;
 pub(crate) mod select_by;
