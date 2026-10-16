@@ -1,0 +1,3 @@
+//! Exporters (CSV, JSON, later xlsx). There is no export code yet: result
+//! tables are produced by [`crate::tables`] and written to CSV by the callers.
+//! New exporters go here as `csv.rs`, `json.rs`, ...
