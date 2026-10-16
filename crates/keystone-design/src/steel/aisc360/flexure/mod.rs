@@ -1,8 +1,11 @@
-//! Flexure (AISC 360-16 chapter F): the bending axis and moment sense, the
+//! Flexure (AISC 360 chapter F): the bending axis and moment sense, the
 //! limit-state bookkeeping shared by the shapes, and the dispatch to
 //! [`i_shapes`] (F2 to F6), [`tubes`] (F7, F8) and [`bars`] (F11); angles
-//! and tees are in [`crate::steel::aisc360::angles`].
+//! and tees are in [`crate::steel::aisc360::angles`]. AISC 360-16 and 360-22
+//! share F1 to F5 and F8 to F10; F6.2(c), F7 and F11 branch on the edition
+//! (see [`crate::steel::aisc360::edition`]).
 
+use crate::steel::aisc360::edition::Spec;
 use crate::steel::aisc360::params::DesignMethod;
 use crate::steel::section::{SteelSection, SteelShape};
 use crate::steel::aisc360::classify::{Classification, ElementSlenderness};
@@ -120,6 +123,15 @@ impl Limits {
             .iter()
             .map(|&(v, eq, _)| (v, eq))
             .fold((f64::INFINITY, ""), |a, b| if b.0 < a.0 { b } else { a })
+    }
+}
+
+/// Coefficient k of Eq. F6-4, Fcr = k·E/(b/tf)², for slender flanges in
+/// minor-axis bending: 0.69 in AISC 360-16, 0.70 in AISC 360-22 (F6.2(c)).
+pub(crate) fn f6_4_coefficient(spec: Spec) -> f64 {
+    match spec {
+        Spec::V16 => 0.69,
+        Spec::V22 => 0.70,
     }
 }
 

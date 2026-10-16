@@ -1,11 +1,28 @@
 //! Flexure of rectangular HSS (F7) and round HSS (F8).
+//!
+//! AISC 360-22 changes F7 (Comparison of 360-22 to 360-16, Chapter F):
+//! F7-2 and F7-6 are written as interpolations between λp and λr instead of
+//! the fitted coefficients of 360-16 (3.57/4.0, 0.305/0.738), F7.3(c) for
+//! slender webs keeps only Mn = Rpg·Fy·S (the compression-flange local
+//! buckling limit state of 360-16 F7-8/F7-9 is gone), and the
+//! lateral-torsional buckling equations are renumbered F7-8 to F7-11
+//! (360-16: F7-10 to F7-13). F8 is unchanged.
 
 use crate::steel::section::{SteelSection, SteelShape};
 use crate::steel::aisc360::classify::{Classification, ElementClass};
+use crate::steel::aisc360::edition::Spec;
 use crate::common::trace::TraceUnit;
 use super::*;
 
 use TraceUnit as U;
+
+/// Equation numbers of F7.4 in an edition: (Lp, Lr, inelastic LTB, elastic LTB).
+fn f7_ltb_equations(spec: Spec) -> [&'static str; 4] {
+    match spec {
+        Spec::V16 => ["F7-12", "F7-13", "F7-10", "F7-11"],
+        Spec::V22 => ["F7-10", "F7-11", "F7-8", "F7-9"],
+    }
+}
 
 /// F7: rectangular HSS about either axis.
 pub(super) fn tube(
@@ -49,10 +66,26 @@ pub(super) fn tube(
             &class.flexure_22,
         ),
     };
+    // The webs: walls parallel to the plane of bending.
+    let (t_web, web_flat) = match axis {
+        BendingAxis::Axis33 => (tw, h_flat),
+        BendingAxis::Axis22 => (tf, b_flat),
+    };
+    let sp = tr.spec();
     let flange = Classification::element(list, "flange").expect("flange classified");
     let web = Classification::element(list, "web").expect("web classified");
     if web.class == ElementClass::Slender {
-        return Err("rectangular HSS with a slender web in flexure: not supported".into());
+        match sp {
+            Spec::V16 => return Err("rectangular HSS with a slender web in flexure: not supported".into()),
+            // F7.3(c) of 360-22 covers slender webs with compact or noncompact flanges; the user
+            // note states that slender webs with slender flanges are not addressed.
+            Spec::V22 if flange.class == ElementClass::Slender => {
+                return Err("rectangular HSS or box with slender webs and slender flanges in flexure: not \
+                            addressed by AISC 360-22 F7 (not supported)"
+                    .into());
+            }
+            Spec::V22 => {}
+        }
     }
     tr.note(|| {
         format!(
@@ -85,6 +118,20 @@ pub(super) fn tube(
     let mut limits = Limits::new();
     limits.add(yielding(tr, "F7-1", "Mp", mp), "F7-1 yielding", "Mn,Y");
     match flange.class {
+        ElementClass::Noncompact if sp == Spec::V22 => limits.add(
+            // 360-22 F7-2: linear between λp,f and λr,f of Table B4.1b.
+            tr.value(
+                "F7-2",
+                "Nominal strength for flange local buckling (noncompact flange)",
+                "Mn,FLB",
+                "min({Mp} − ({Mp} − {My})·({λf} − {λp,f})/({λr,f} − {λp,f}), {Mp})",
+                &[("Mp", mp, U::Moment), ("My", my, U::Moment), fl_in[0], fl_in[1], fl_in[2]],
+                lb_linear(mp, my, flange.ratio, flange.lambda_p.unwrap_or(0.0), flange.lambda_r).min(mp),
+                U::Moment,
+            ),
+            "F7-2 flange local buckling",
+            "Mn,FLB",
+        ),
         ElementClass::Noncompact => limits.add(
             tr.value(
                 "F7-2",
@@ -148,7 +195,68 @@ pub(super) fn tube(
         }
         _ => tr.note(|| "Compact flanges: flange local buckling does not apply.".into()),
     }
-    if web.class == ElementClass::Noncompact {
+    let web_in = [
+        ("λw", web.ratio, U::Dimensionless),
+        ("λp,w", web.lambda_p.unwrap_or(0.0), U::Dimensionless),
+        ("λr,w", web.lambda_r, U::Dimensionless),
+    ];
+    if web.class == ElementClass::Slender {
+        // 360-22 F7.3(c) (only reached for 360-22): Mn = Rpg·Fy·S with Rpg of
+        // F5-6, hc = h and aw = 2·h·tw/(b·tf) not above 10. No flange local
+        // buckling limit state of the web clause (360-16 F7-8/F7-9 removed).
+        tr.note(|| {
+            "Slender webs with compact or noncompact flanges (F7.3(c)): the bending strength \
+             reduction factor Rpg of F5-6 applies with aw = 2htw/(btf); AISC 360-22 has no \
+             compression flange local buckling limit state here."
+                .into()
+        });
+        let aw = tr.value(
+            "F7.3",
+            "Ratio of twice the web area to the flange area (not above 10)",
+            "aw",
+            "min(2·{h}·{tw}/({b}·{tf}), 10)",
+            &[("h", web_flat, U::Length), ("tw", t_web, U::Length), ("b", flange_flat, U::Length), ("tf", t_flange, U::Length)],
+            (2.0 * web_flat * t_web / (flange_flat * t_flange)).min(10.0),
+            U::Dimensionless,
+        );
+        let rpg = tr.value(
+            "F5-6",
+            "Bending strength reduction factor (not above 1)",
+            "Rpg",
+            "min(1 − {aw}/(1200 + 300·{aw})·({λw} − 5.7·√({E}/{Fy})), 1)",
+            &[("aw", aw, U::Dimensionless), web_in[0], ef[0], ef[1]],
+            (1.0 - aw / (1200.0 + 300.0 * aw) * (web.ratio - 5.7 / root_fy_e)).min(1.0),
+            U::Dimensionless,
+        );
+        limits.add(
+            tr.value(
+                "F7-7",
+                "Nominal strength for web local buckling (slender web)",
+                "Mn,WLB",
+                "{Rpg}·{Fy}·{S}",
+                &[("Rpg", rpg, U::Dimensionless), ef[1], ("S", s, U::SectionModulus)],
+                rpg * fy * s,
+                U::Moment,
+            ),
+            "F7-7 web local buckling",
+            "Mn,WLB",
+        );
+    } else if web.class == ElementClass::Noncompact && sp == Spec::V22 {
+        // 360-22 F7-6: linear between λp,w and λr,w of Table B4.1b.
+        limits.add(
+            tr.value(
+                "F7-6",
+                "Nominal strength for web local buckling (noncompact web)",
+                "Mn,WLB",
+                "min({Mp} − ({Mp} − {My})·({λw} − {λp,w})/({λr,w} − {λp,w}), {Mp})",
+                &[("Mp", mp, U::Moment), ("My", my, U::Moment), web_in[0], web_in[1], web_in[2]],
+                lb_linear(mp, my, web.ratio, web.lambda_p.unwrap_or(0.0), web.lambda_r).min(mp),
+                U::Moment,
+            ),
+            "F7-6 web local buckling",
+            "Mn,WLB",
+        );
+    } else if web.class == ElementClass::Noncompact {
         limits.add(
             tr.value(
                 "F7-6",
@@ -194,8 +302,9 @@ pub(super) fn tube(
             r_other,
             U::Length,
         );
+        let [eq_lp, eq_lr, eq_inelastic, eq_elastic] = f7_ltb_equations(sp);
         let ja = tr.value(
-            "F7-12",
+            eq_lp,
             "Torsional term",
             "√(JA)",
             "√({J}·{A})",
@@ -204,7 +313,7 @@ pub(super) fn tube(
             U::SectionModulus,
         );
         let lp = tr.value(
-            "F7-12",
+            eq_lp,
             "Limiting unbraced length for the plastic moment",
             "Lp",
             "0.13·{E}·{ry}·{√(JA)}/{Mp}",
@@ -218,7 +327,7 @@ pub(super) fn tube(
             U::Length,
         );
         let lr = tr.value(
-            "F7-13",
+            eq_lr,
             "Limiting unbraced length for inelastic lateral-torsional buckling",
             "Lr",
             "2·{E}·{ry}·{√(JA)}/(0.7·{Fy}·{S})",
@@ -232,12 +341,12 @@ pub(super) fn tube(
             2.0 * e * r_other * ja / (0.7 * fy * s),
             U::Length,
         );
-        ltb_range_note(tr, lb, lp, lr, "F7-10", "F7-11");
+        ltb_range_note(tr, lb, lp, lr, eq_inelastic, eq_elastic);
         if lb > lp {
             if lb <= lr {
                 limits.add(
                     tr.value(
-                        "F7-10",
+                        eq_inelastic,
                         "Nominal strength for inelastic lateral-torsional buckling",
                         "Mn,LTB",
                         "min({Cb}·[{Mp} − ({Mp} − 0.7·{Fy}·{S})·({Lb} − {Lp})/({Lr} − {Lp})], {Mp})",
@@ -253,13 +362,13 @@ pub(super) fn tube(
                         ltb_linear(cb, mp, 0.7 * fy * s, lb, lp, lr).min(mp),
                         U::Moment,
                     ),
-                    "F7-10 LTB (inelastic)",
+                    if sp.is_22() { "F7-8 LTB (inelastic)" } else { "F7-10 LTB (inelastic)" },
                     "Mn,LTB",
                 );
             } else {
                 limits.add(
                     tr.value(
-                        "F7-11",
+                        eq_elastic,
                         "Nominal strength for elastic lateral-torsional buckling",
                         "Mn,LTB",
                         "min(2·{E}·{Cb}·{√(JA)}/({Lb}/{ry}), {Mp})",
@@ -274,7 +383,7 @@ pub(super) fn tube(
                         (2.0 * e * cb * ja / (lb / r_other)).min(mp),
                         U::Moment,
                     ),
-                    "F7-11 LTB (elastic)",
+                    if sp.is_22() { "F7-9 LTB (elastic)" } else { "F7-11 LTB (elastic)" },
                     "Mn,LTB",
                 );
             }

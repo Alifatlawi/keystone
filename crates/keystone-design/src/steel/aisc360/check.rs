@@ -1,7 +1,11 @@
 //! Member check driver: evaluates every output station of every requested
-//! result source and reports the governing demand/capacity ratio.
+//! result source and reports the governing demand/capacity ratio. The
+//! driver is shared by AISC 360-16 and AISC 360-22 ([`Spec`]); the public
+//! functions without an edition argument check to AISC 360-16.
 
 use crate::steel::aisc360::angles::{AngleMember, angle_axes, h2_interaction, h2_interaction_with};
+use crate::steel::aisc360::compression::{BracingOffset, cross_section_strength};
+use crate::steel::aisc360::edition::Spec;
 use crate::steel::aisc360::interaction::{
     Interaction, cb_for_segment, cb_for_segment_with, h1_interaction, h1_interaction_with,
 };
@@ -13,7 +17,7 @@ use crate::steel::segments_at;
 use crate::common::status::{CheckStatus, EnvelopeSide};
 use crate::steel::aisc360::{
     BendingAxis, CompressionStrength, FlexureStrength, MomentSense, ShearStrength,
-    TensionStrength, Tr, compression_with, flexure, flexure_for, flexure_with, shear, shear_with,
+    TensionStrength, Tr, compression_with, flexure_with, shear_with,
     tension_with,
 };
 use crate::common::dispatch::Traces;
@@ -131,6 +135,7 @@ fn flexure_at(
     stations: &[f64],
     moments: &[f64],
     m_point: f64,
+    spec: Spec,
 ) -> (FlexureStrength, usize) {
     segments
         .iter()
@@ -139,7 +144,7 @@ fn flexure_at(
                 .cb
                 .unwrap_or_else(|| cb_for_segment(stations, moments, a, b));
             let sense = MomentSense::of_segment(stations, moments, a, b, m_point);
-            flexure_for(sec, class, axis, b - a, cb, params.method, sense)
+            flexure_with(sec, class, axis, b - a, cb, params.method, sense, &mut Tr::off_in(spec))
                 .expect("flexure scope verified up front")
         })
         .enumerate()
@@ -195,6 +200,11 @@ fn angle_member(params: &SteelDesignParams, length: f64) -> AngleMember {
     AngleMember { length, mode: params.angle_compression, leg: params.angle_connected_leg }
 }
 
+/// The lateral bracing offset of E4(d)/(e) (AISC 360-22).
+fn bracing_offset(params: &SteelDesignParams) -> BracingOffset {
+    BracingOffset { ya: params.bracing_offset_minor, xa: params.bracing_offset_major }
+}
+
 /// The steel section of a frame, or why the frame cannot be checked.
 fn steel_section(
     model: &Model,
@@ -219,8 +229,8 @@ fn steel_section(
     SteelSection::new(&section.shape, material)
 }
 
-/// Checks one frame for the given result sources. Both sides of each
-/// envelope are evaluated at every output station.
+/// Checks one frame for the given result sources to AISC 360-16. Both
+/// sides of each envelope are evaluated at every output station.
 pub fn check_frame(
     model: &Model,
     frame_id: FrameId,
@@ -228,10 +238,31 @@ pub fn check_frame(
     combos: &[ResultSource],
     params: &SteelDesignParams,
 ) -> MemberCheck {
-    check_frame_with(model, frame_id, results, combos, params, Traces::Keep)
+    check_frame_with(model, frame_id, results, combos, params, Traces::Keep, Spec::V16)
 }
 
-/// [`check_frame`], building the calculation record of the governing point or not.
+/// The C2.3 note of AISC 360-22 for a slender-element section designed with
+/// the direct analysis method and an iterated τb: the analysis takes
+/// Pns = Fy·Ag, 360-22 defines Pns = Fy·Ae (E7 at Fn = Fy).
+fn pns_note(model: &Model, sec: &SteelSection, class: &Classification) -> Option<String> {
+    let dam = model.options.direct_analysis()?;
+    if dam.tau_b != keystone_core::TauB::Iterate || !class.has_slender_compression_element() {
+        return None;
+    }
+    let pns = cross_section_strength(sec, class).ok()?;
+    let gross = sec.fy * sec.area();
+    (pns < gross * (1.0 - 1e-6)).then(|| {
+        format!(
+            "C2.3: Pns = Fy·Ae = {:.1} kN for this slender-element section (Ae of E7 at Fn = Fy); the \
+             analysis used Fy·Ag = {:.1} kN for τb, which reduces the stiffness less",
+            pns / 1e3,
+            gross / 1e3
+        )
+    })
+}
+
+/// [`check_frame`] to the edition `spec`, building the calculation record of
+/// the governing point or not.
 pub(crate) fn check_frame_with(
     model: &Model,
     frame_id: FrameId,
@@ -239,6 +270,7 @@ pub(crate) fn check_frame_with(
     combos: &[ResultSource],
     params: &SteelDesignParams,
     traces: Traces,
+    spec: Spec,
 ) -> MemberCheck {
     let mut out = MemberCheck::empty(model, frame_id, params.method);
     let sec = match steel_section(model, frame_id, params) {
@@ -254,22 +286,26 @@ pub(crate) fn check_frame_with(
     if model.options.direct_analysis().is_some() {
         out.notes.push("direct analysis method: K = 1 for flexural buckling (C3)".into());
     }
+    if spec.is_22() {
+        out.notes.extend(pns_note(model, &sec, &class));
+    }
 
     // Member-level strengths that do not depend on the station.
     let member = angle_member(params, length);
-    let comp = match compression_with(&sec, &class, lc33, lc22, lcz, method, Some(member), &mut Tr::off()) {
+    let off = || Tr::off_in(spec);
+    let comp = match compression_with(&sec, &class, lc33, lc22, lcz, method, Some(member), bracing_offset(params), &mut off()) {
         Ok(c) => c,
         Err(e) => return out.unsupported(e),
     };
     for axis in [BendingAxis::Axis33, BendingAxis::Axis22] {
-        if let Err(e) = flexure(&sec, &class, axis, lb.min(length), 1.0, method) {
+        if let Err(e) = flexure_with(&sec, &class, axis, lb.min(length), 1.0, method, MomentSense::UNKNOWN, &mut off()) {
             return out.unsupported(e);
         }
     }
-    let tens = tension_with(&sec, params.net_area_ratio, params.shear_lag_factor, method, &mut Tr::off());
+    let tens = tension_with(&sec, params.net_area_ratio, params.shear_lag_factor, method, &mut off());
     let single_angle = matches!(sec.shape, SteelShape::Angle { .. });
-    let shear_2 = shear(&sec, BendingAxis::Axis33, length, method);
-    let shear_3 = shear(&sec, BendingAxis::Axis22, length, method);
+    let shear_2 = shear_with(&sec, BendingAxis::Axis33, length, method, &mut off());
+    let shear_3 = shear_with(&sec, BendingAxis::Axis22, length, method, &mut off());
 
     let mut any_compression = false;
     let mut best: Option<(f64, GoverningPoint, FlexureStrength, FlexureStrength)> = None;
@@ -305,6 +341,7 @@ pub(crate) fn check_frame_with(
                     &fr.stations,
                     &m3,
                     m3[index],
+                    spec,
                 );
                 let (f22, _) = flexure_at(
                     &sec,
@@ -315,6 +352,7 @@ pub(crate) fn check_frame_with(
                     &fr.stations,
                     &m2,
                     m2[index],
+                    spec,
                 );
                 let p = forces[0];
                 let pc = if p < 0.0 {
@@ -386,6 +424,7 @@ pub(crate) fn check_frame_with(
             point.source,
             point.side,
             point.station_index,
+            spec,
         )
     });
     out.governing = Some(point);
@@ -404,7 +443,7 @@ pub(crate) fn check_frame_with(
 /// source and envelope side, e.g. for showing the check sheet of a station
 /// other than the governing one. Returns `None` when the frame cannot be
 /// checked (see [`check_frame`]) or has no result at that station. The trace
-/// of the governing point equals [`MemberCheck::trace`].
+/// of the governing point equals [`MemberCheck::trace`]. AISC 360-16.
 pub fn trace_frame_at(
     model: &Model,
     frame: FrameId,
@@ -413,6 +452,21 @@ pub fn trace_frame_at(
     side: EnvelopeSide,
     station_index: usize,
     params: &SteelDesignParams,
+) -> Option<CheckTrace> {
+    trace_frame_at_in(model, frame, results, source, side, station_index, params, Spec::V16)
+}
+
+/// [`trace_frame_at`] to the edition `spec`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn trace_frame_at_in(
+    model: &Model,
+    frame: FrameId,
+    results: &AnalysisResults,
+    source: ResultSource,
+    side: EnvelopeSide,
+    station_index: usize,
+    params: &SteelDesignParams,
+    spec: Spec,
 ) -> Option<CheckTrace> {
     let sec = steel_section(model, frame, params).ok()?;
     let (fr, enveloped) = frame_result(results, source, side, frame)?;
@@ -426,6 +480,7 @@ pub fn trace_frame_at(
         source,
         side,
         station_index,
+        spec,
     )
 }
 
@@ -443,6 +498,7 @@ fn trace_point(
     source: ResultSource,
     side: EnvelopeSide,
     index: usize,
+    spec: Spec,
 ) -> Option<CheckTrace> {
     let x = *fr.stations.get(index)?;
     let forces = *fr.forces.get(index)?;
@@ -458,8 +514,9 @@ fn trace_point(
         (true, EnvelopeSide::Max) => " (max)",
         (true, EnvelopeSide::Min) => " (min)",
     };
-    let mut t = CheckTrace::for_edition(super::EDITION, format!(
-        "AISC 360-16 {} — frame {} ({}), {}{}, x = {:.3} m",
+    let mut t = CheckTrace::for_edition(spec.edition(), format!(
+        "{} {} — frame {} ({}), {}{}, x = {:.3} m",
+        spec.label(),
         method.label(),
         frame.name,
         section_name,
@@ -470,12 +527,19 @@ fn trace_point(
 
     // Material and section.
     let s = t.section("Material and section properties");
-    sec.trace_properties(s);
-    Tr::on(s).given("Member length, joint to joint", "L", length, U::Length);
-    let class = sec.classify_traced(t.section("Local buckling classification (B4.1)"));
+    let mut tr = Tr::on_in(s, spec);
+    if spec.is_22() {
+        let material = model.sections.get(frame.section).and_then(|s| model.materials.get(s.material));
+        if let Some(m) = material {
+            tr.note(|| crate::steel::aisc360_22::materials::table_a3_1_note(&m.name));
+        }
+    }
+    sec.trace_properties_with(&mut tr);
+    tr.given("Member length, joint to joint", "L", length, U::Length);
+    let class = sec.classify_with(&mut Tr::on_in(t.section("Local buckling classification (B4.1)"), spec));
 
     // Demands.
-    let mut tr = Tr::on(t.section("Required strengths at the point"));
+    let mut tr = Tr::on_in(t.section("Required strengths at the point"), spec);
     tr.note(|| {
         format!(
             "Forces at x = {x:.3} m from joint i of the result '{}{side_label}', taken directly \
@@ -519,7 +583,7 @@ fn trace_point(
     tr.given("Shear along axis 2", "Vr2", forces[1], U::Force);
     tr.given("Shear along axis 3", "Vr3", forces[2], U::Force);
     tr.given("Torsional moment", "Tr", forces[3], U::Moment);
-    tr.note(|| "Torsion is not part of the AISC 360-16 member check in Keystone.".into());
+    tr.note(|| format!("Torsion is not part of the {} member check in Keystone.", spec.label()));
 
     // Lengths, as in check_frame.
     let (lc33, lc22, lb, lcz) = effective_lengths(model, params, length);
@@ -529,17 +593,25 @@ fn trace_point(
 
     // Axial strength.
     let pc = if p < 0.0 {
-        let mut tr = Tr::on(t.section(if principal.is_some() {
-            "Axial compression strength (E3, E4, E5, E7)"
-        } else {
-            "Axial compression strength (E3, E4, E7)"
-        }));
+        let mut tr = Tr::on_in(
+            t.section(if principal.is_some() {
+                "Axial compression strength (E3, E4, E5, E7)"
+            } else {
+                "Axial compression strength (E3, E4, E7)"
+            }),
+            spec,
+        );
         if dam {
             tr.note(|| {
                 "Direct analysis method (Chapter C): second-order effects and member \
                  imperfections are in the analysis, so K = 1 for flexural buckling (C3)."
                     .into()
             });
+            if spec.is_22() {
+                if let Some(n) = pns_note(model, sec, &class) {
+                    tr.note(|| format!("{n}."));
+                }
+            }
         }
         tr.value(
             "E2",
@@ -597,14 +669,14 @@ fn trace_point(
             U::Length,
         );
         let member = angle_member(params, length);
-        let comp = compression_with(sec, &class, lc33, lc22, lcz, method, Some(member), &mut tr).ok()?;
+        let comp = compression_with(sec, &class, lc33, lc22, lcz, method, Some(member), bracing_offset(params), &mut tr).ok()?;
         let kl_r = comp.slenderness_33.max(comp.slenderness_22);
         if kl_r > 200.0 {
             tr.note(|| format!("Lc/r = {kl_r:.0} is above the recommended maximum of 200 (E2)."));
         }
         comp.available
     } else {
-        let mut tr = Tr::on(t.section("Axial tension strength (D2)"));
+        let mut tr = Tr::on_in(t.section("Axial tension strength (D2)"), spec);
         if p == 0.0 {
             tr.note(|| {
                 "No axial force at this point: the axial term of the interaction is zero; the \
@@ -629,9 +701,9 @@ fn trace_point(
     .into_iter()
     .enumerate()
     {
-        let mut tr = Tr::on(t.section(heading));
+        let mut tr = Tr::on_in(t.section(heading), spec);
         let segs = segments_at(x, length, lb);
-        let (_, governing) = flexure_at(sec, &class, axis, params, &segs, &fr.stations, moments, moments[index]);
+        let (_, governing) = flexure_at(sec, &class, axis, params, &segs, &fr.stations, moments, moments[index], spec);
         let (a, b) = segs[governing];
         if segs.len() > 1 {
             tr.note(|| {
@@ -698,7 +770,7 @@ fn trace_point(
     .into_iter()
     .enumerate()
     {
-        let mut tr = Tr::on(t.section(heading));
+        let mut tr = Tr::on_in(t.section(heading), spec);
         let sh = shear_with(sec, axis, length, method, &mut tr);
         let symbol = format!("{demand}/{capacity}");
         let v = tr.value(
@@ -725,10 +797,10 @@ fn trace_point(
 
     // Combined forces.
     let inter = if principal.is_some() {
-        let mut tr = Tr::on(t.section("Combined axial force and flexure (H2)"));
+        let mut tr = Tr::on_in(t.section("Combined axial force and flexure (H2)"), spec);
         h2_interaction_with(sec, p, pc, m_a[index], mc[0], m_b[index], mc[1], &mut tr)
     } else {
-        let mut tr = Tr::on(t.section("Combined axial force and flexure (H1.1)"));
+        let mut tr = Tr::on_in(t.section("Combined axial force and flexure (H1.1)"), spec);
         h1_interaction_with(p, pc, forces[5], mc[0], forces[4], mc[1], &mut tr)
     };
     let mut tr = Tr::on(t.sections.last_mut().expect("interaction section"));
@@ -779,13 +851,16 @@ fn trace_point(
 /// Checks every frame whose section material is steel. Shapes outside the
 /// implemented scope (general sections) are returned with a `NotSupported`
 /// status rather than skipped silently. Frames are checked in parallel; the
-/// results are in frame order.
+/// results are in frame order. The AISC 360 edition is that of `settings`
+/// (AISC 360-16 unless AISC 360-22 is selected); member sets are not
+/// combined here (see [`crate::common::member_sets::check_model_aisc`]).
 pub fn check_model(
     model: &Model,
     results: &AnalysisResults,
     combos: &[ResultSource],
     settings: &SteelDesignSettings,
 ) -> Vec<MemberCheck> {
+    let spec = Spec::of(settings.edition()).unwrap_or_default();
     let frames: Vec<FrameId> = model
         .frames
         .iter()
@@ -798,7 +873,10 @@ pub fn check_model(
         })
         .map(|(id, _)| id)
         .collect();
-    frames.par_iter().map(|&id| check_frame(model, id, results, combos, settings.params_for(id))).collect()
+    frames
+        .par_iter()
+        .map(|&id| check_frame_with(model, id, results, combos, settings.params_for(id), Traces::Keep, spec))
+        .collect()
 }
 
 #[cfg(test)]
