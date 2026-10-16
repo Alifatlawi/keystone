@@ -215,6 +215,7 @@ impl SetMember {
                 reactions: BTreeMap::new(),
                 frames,
                 areas: BTreeMap::new(),
+                generated_reactions: BTreeMap::new(),
                 base_reaction: [0.0; 6],
             }
         };
@@ -259,6 +260,7 @@ impl SetMember {
             combos,
             warnings: Vec::new(),
             stats: AnalysisStats::default(),
+            mesh: Default::default(),
         }
     }
 

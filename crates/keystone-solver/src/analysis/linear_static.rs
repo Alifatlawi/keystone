@@ -148,7 +148,7 @@ impl<'a> Prepared<'a> {
         }
         state.matrix.solve(&mut rhs);
 
-        let displacements: Vec<[f64; 6]> = (0..self.joint_ids.len())
+        let displacements: Vec<[f64; 6]> = (0..self.node_count())
             .map(|j| {
                 let mut u = loads.prescribed[j];
                 for d in 0..6 {
@@ -190,7 +190,8 @@ impl<'a> Prepared<'a> {
     /// Like [`Self::recover`] without removing round-off. Every value is linear in
     /// (displacements, end forces, loads), which time history recovery relies on.
     pub(crate) fn recover_raw(&self, displacements: &[[f64; 6]], end_forces: &[Vec12], shell_forces: &[DVector<f64>], loads: &CaseLoads) -> StaticResult {
-        let nj = self.joint_ids.len();
+        let nj = self.node_count();
+        let nm = self.joint_ids.len();
         // Reactions: forces the elements need from the joint, minus applied joint loads.
         let mut nodal = vec![[0.0; 6]; nj];
         for (e, f) in end_forces.iter().enumerate() {
@@ -210,6 +211,7 @@ impl<'a> Prepared<'a> {
             }
         }
         let mut reactions = BTreeMap::new();
+        let mut generated_reactions = BTreeMap::new();
         let mut base = [0.0; 6];
         for j in 0..nj {
             if !self.reaction_dof[j].iter().any(|&r| r) {
@@ -228,7 +230,11 @@ impl<'a> Prepared<'a> {
                 base[d] += force[d];
                 base[3 + d] += moment[d];
             }
-            reactions.insert(self.joint_ids[j], r);
+            if j < nm {
+                reactions.insert(self.joint_ids[j], r);
+            } else {
+                generated_reactions.insert((j - nm) as u32, r);
+            }
         }
 
         // One result per frame object, assembled from its pieces.
@@ -249,13 +255,51 @@ impl<'a> Prepared<'a> {
                 (self.frame_ids[o], FrameResult { stations: st.xs.clone(), forces, deflections })
             })
             .collect();
-        let areas: BTreeMap<AreaId, AreaResult> = self
+        let shell_resultants: Vec<Vec<[f64; 8]>> = self
             .shells
             .par_iter()
             .enumerate()
             .map(|(s, shell)| {
                 let u = self.shell_local_displacements(s, displacements);
-                (self.area_ids[s], AreaResult { forces: shell.resultants(&u, &loads.shells[s]) })
+                shell.resultants(&u, &loads.shells[s])
+            })
+            .collect();
+        let areas: BTreeMap<AreaId, AreaResult> = self
+            .area_ids
+            .iter()
+            .enumerate()
+            .map(|(o, &aid)| {
+                let range = self.area_shells[o].clone();
+                let Some(nodes) = &self.area_nodes[o] else {
+                    return (aid, AreaResult { forces: shell_resultants[range.start].clone(), mesh: None });
+                };
+                // Corner values, four per element (triangles repeat their value).
+                let mut forces = Vec::with_capacity(4 * range.len());
+                for s in range.clone() {
+                    let r = &shell_resultants[s];
+                    forces.extend((0..4).map(|k| r[k.min(r.len() - 1)]));
+                }
+                // The area's own joints: average of the elements meeting there.
+                let mut sum: std::collections::HashMap<usize, ([f64; 8], usize)> = std::collections::HashMap::new();
+                for s in range.clone() {
+                    for (k, &j) in self.shell_joints[s].iter().enumerate() {
+                        let e = sum.entry(j).or_insert(([0.0; 8], 0));
+                        for c in 0..8 {
+                            e.0[c] += shell_resultants[s][k][c];
+                        }
+                        e.1 += 1;
+                    }
+                }
+                let corner = self.model.areas[aid]
+                    .joints
+                    .iter()
+                    .map(|j| match sum.get(&self.joint_index[j]) {
+                        Some((v, n)) => v.map(|x| x / *n as f64),
+                        None => [0.0; 8],
+                    })
+                    .collect();
+                let mesh = MeshedAreaResult { displacements: nodes.iter().map(|&j| displacements[j]).collect(), forces };
+                (aid, AreaResult { forces: corner, mesh: Some(mesh) })
             })
             .collect();
 
@@ -264,8 +308,25 @@ impl<'a> Prepared<'a> {
             reactions,
             frames,
             areas,
+            generated_reactions,
             base_reaction: base,
         }
+    }
+
+    /// Displacements of every node from a result (model joints from its
+    /// joint map, generated joints from the meshed areas' results).
+    pub(crate) fn node_displacements(&self, r: &StaticResult) -> Vec<[f64; 6]> {
+        let mut out: Vec<[f64; 6]> = r.displacements.values().copied().collect();
+        out.resize(self.node_count(), [0.0; 6]);
+        for (o, nodes) in self.area_nodes.iter().enumerate() {
+            let (Some(nodes), Some(res)) = (nodes, r.areas.get(&self.area_ids[o]).and_then(|a| a.mesh.as_ref())) else { continue };
+            for (&j, d) in nodes.iter().zip(&res.displacements) {
+                if j >= self.joint_ids.len() {
+                    out[j] = *d;
+                }
+            }
+        }
+        out
     }
 }
 

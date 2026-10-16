@@ -208,7 +208,7 @@ impl Prepared<'_> {
         warnings: &mut Vec<String>,
         case: &str,
     ) -> PatternLoad {
-        let nj = self.joint_ids.len();
+        let nj = self.node_count();
         let mut loads = self.case_loads(
             &[PatternFactor {
                 pattern,
@@ -377,10 +377,9 @@ impl Prepared<'_> {
                         (TimeHistorySource::GroundAcceleration { direction }, _) => {
                             -mode.participation_factor[direction]
                         }
-                        (TimeHistorySource::Pattern(_), Some(p)) => mode
-                            .shape
-                            .displacements
-                            .values()
+                        (TimeHistorySource::Pattern(_), Some(p)) => self
+                            .node_displacements(&mode.shape)
+                            .iter()
                             .zip(&p.joint)
                             .map(|(phi, f)| phi.iter().zip(f).map(|(a, b)| a * b).sum::<f64>())
                             .sum(),
@@ -553,7 +552,7 @@ impl Prepared<'_> {
             .map(|(s, sh)| sh.local_matrices(&empty.shells[s]).0)
             .collect();
         let respond = |x: &[f64], n: usize| -> Vec<f64> {
-            let displacements: Vec<[f64; 6]> = (0..self.joint_ids.len())
+            let displacements: Vec<[f64; 6]> = (0..self.node_count())
                 .map(|j| {
                     std::array::from_fn(|d| {
                         if self.dof[j][d].n > 0 {
@@ -602,7 +601,7 @@ impl Prepared<'_> {
         let mut rec = Recorder::new(first.len(), joints, steps);
         rec.record(&first);
         let template = self.recover_raw(
-            &vec![[0.0; 6]; self.joint_ids.len()],
+            &vec![[0.0; 6]; self.node_count()],
             &vec![Vec12::zeros(); self.elements.len()],
             &self
                 .shell_joints
