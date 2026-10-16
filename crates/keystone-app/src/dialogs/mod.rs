@@ -13,6 +13,7 @@ mod combinations;
 pub(crate) mod combo_wizard;
 mod diaphragms;
 pub(crate) mod edit_dialogs;
+mod floor_loads;
 mod frame_sections;
 mod grid;
 pub(crate) mod history;
@@ -38,6 +39,7 @@ pub(crate) use about::*;
 pub use analysis_options::*;
 pub use combinations::*;
 pub use diaphragms::*;
+pub use floor_loads::*;
 pub use frame_sections::*;
 pub use grid::*;
 pub use load_cases::*;
@@ -69,6 +71,7 @@ pub struct Dialogs {
     pub notional: NotionalDialog,
     pub seismic: SeismicDialog,
     pub wind: WindDialog,
+    pub floor_loads: FloorLoadsDialog,
     pub options: OptionsDialog,
     pub spectra: SpectraDialog,
     pub time_functions: TimeFunctionsDialog,
@@ -94,6 +97,7 @@ impl Dialogs {
         self.notional.show(ctx, state);
         self.seismic.show(ctx, state);
         self.wind.show(ctx, state);
+        self.floor_loads.show(ctx, state);
         self.options.show(ctx, state);
         self.spectra.show(ctx, state);
         self.time_functions.show(ctx, state);

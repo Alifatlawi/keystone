@@ -76,6 +76,10 @@ pub struct Model {
     /// generated (see [`crate::loads::wind`]). Left out of the file when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wind: Option<crate::loads::wind::WindLoads>,
+    /// Floor load areas: surface loads distributed to the frames on their
+    /// edges (see [`crate::loads::LoadArea`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub load_areas: Arena<LoadAreaId, LoadArea>,
 }
 
 impl Default for Model {
@@ -124,6 +128,7 @@ impl Model {
             member_sets: Arena::new(),
             seismic: None,
             wind: None,
+            load_areas: Arena::new(),
         }
     }
 
@@ -237,6 +242,9 @@ impl Model {
         let areas: BTreeSet<AreaId> =
             self.areas.iter().filter(|(_, a)| a.joints.iter().any(|j| ids.contains(j))).map(|(id, _)| id).collect();
         self.delete_areas(&areas);
+        let load_areas: BTreeSet<LoadAreaId> =
+            self.load_areas.iter().filter(|(_, a)| a.joints.iter().any(|j| ids.contains(j))).map(|(id, _)| id).collect();
+        self.delete_load_areas(&load_areas);
         for id in ids {
             self.joints.remove(*id);
         }
@@ -251,6 +259,7 @@ impl Model {
             .values()
             .flat_map(|f| [f.joint_i, f.joint_j])
             .chain(self.areas.values().flat_map(|a| a.joints.iter().copied()))
+            .chain(self.load_areas.values().flat_map(|a| a.joints.iter().copied()))
             .collect();
         let loaded: BTreeSet<JointId> = self.joint_loads.iter().map(|l| l.joint).collect();
         let orphans: BTreeSet<JointId> = self
@@ -291,6 +300,11 @@ impl Model {
         }
         if let Some(w) = &mut self.wind {
             w.patterns.retain(|&p| p != id);
+        }
+        let users: Vec<LoadAreaId> =
+            self.load_areas.iter().filter(|(_, a)| a.loads.iter().any(|l| l.pattern == id)).map(|(k, _)| k).collect();
+        for k in users {
+            self.load_areas[k].loads.retain(|l| l.pattern != id);
         }
     }
 
@@ -390,6 +404,29 @@ impl Model {
         self.areas.insert(Area { name, joints, section })
     }
 
+    /// Adds a floor load area (no loads are generated yet).
+    pub fn add_load_area(&mut self, joints: Vec<JointId>, distribution: Distribution, loads: Vec<LoadAreaLoad>) -> LoadAreaId {
+        let name = self.load_areas.next_numeric_name();
+        self.load_areas.insert(LoadArea::new(name, joints, distribution, loads))
+    }
+
+    /// Deletes floor load areas and the loads generated from them.
+    pub fn delete_load_areas(&mut self, ids: &BTreeSet<LoadAreaId>) {
+        if ids.is_empty() {
+            return;
+        }
+        for id in ids {
+            self.load_areas.remove(*id);
+        }
+        let mine = |g: Option<GeneratedBy>| g.and_then(GeneratedBy::load_area).is_some_and(|a| ids.contains(&a));
+        if self.frame_loads.iter().any(|l| mine(l.generated)) {
+            self.frame_loads.retain(|l| !mine(l.generated));
+        }
+        if self.joint_loads.iter().any(|l| mine(l.generated)) {
+            self.joint_loads.retain(|l| !mine(l.generated));
+        }
+    }
+
     pub fn add_area_load(&mut self, pattern: PatternId, area: AreaId, kind: crate::AreaLoadKind) {
         self.area_loads.push(AreaLoad { pattern, area, kind });
     }
@@ -425,11 +462,11 @@ impl Model {
     }
 
     pub fn add_joint_load(&mut self, pattern: PatternId, joint: JointId, values: [f64; 6]) {
-        self.joint_loads.push(JointLoad { pattern, joint, values });
+        self.joint_loads.push(JointLoad::new(pattern, joint, values));
     }
 
     pub fn add_frame_load(&mut self, pattern: PatternId, frame: FrameId, kind: FrameLoadKind) {
-        self.frame_loads.push(FrameLoad { pattern, frame, kind });
+        self.frame_loads.push(FrameLoad::new(pattern, frame, kind));
     }
 
     pub fn add_combo(&mut self, name: &str, kind: ComboType, items: &[(ResultSource, f64)]) -> ComboId {
@@ -511,6 +548,11 @@ impl Model {
         for l in &self.area_loads {
             if !self.areas.contains(l.area) || !self.patterns.contains(l.pattern) {
                 err("an area load references a missing area or pattern".into());
+            }
+        }
+        for (_, a) in self.load_areas.iter() {
+            for p in a.problems(self) {
+                err(p);
             }
         }
         for (_, j) in self.joints.iter() {

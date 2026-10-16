@@ -40,6 +40,7 @@ fn grid_model(n: usize, stories: usize) -> Model {
             pattern,
             frame: f,
             kind: FrameLoadKind::uniform(LoadDirection::Gravity, 1.0e3),
+            generated: None,
         });
     };
     for i in 0..=n {

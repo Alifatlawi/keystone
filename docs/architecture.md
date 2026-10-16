@@ -61,7 +61,9 @@ src/
   properties/   mod.rs, material.rs, section.rs (shapes, properties, outline), shell.rs
   loads/        mod.rs, patterns.rs, joint.rs, frame.rs, area.rs, cases.rs, combos.rs,
                 spectrum.rs, time_function.rs, seismic.rs and wind.rs (seismic and wind load
-                definitions saved with the model: inputs and the generated pattern/case ids)
+                definitions saved with the model: inputs and the generated pattern/case ids),
+                load_area.rs (floor load areas: polygon of joints, distribution, loads per
+                pattern; GeneratedBy, the mark on frame and joint loads a generator wrote)
   groups/       mod.rs, member_set.rs              later groups.rs, selections.rs
   edit/         mod.rs, move_objects.rs, replicate.rs, divide.rs, merge.rs, extrude.rs,
                 join.rs, delete.rs, mesh.rs, tests.rs
@@ -94,8 +96,13 @@ src/
                 zones D/E, Fig. 7.1 torsion)   later sbc301/, ecp201/
   later:
   snow/         asce7/, en1991_1_3/, …
-  area_to_frame.rs   one-way, two-way, tributary distribution
+  area_to_frame/ floor loads to beams: mod.rs (algorithms and decisions), geometry.rs (plane
+                frame, clipping), layout.rs (sides and the stretches frames carry), methods.rs
+                (one-way strips, two-way bisector regions, tributary sampling), distribute.rs
+                (frame pieces, lever rule for sides without a frame, warnings), generate.rs
+                (compute, apply, is_stale), cells.rs (cells of a beam grid), tests.rs
 ```
+Floor load areas (`Model::load_areas`) have no stiffness: `area_to_frame` writes ordinary frame distributed loads (and joint loads for sides without a frame) marked `GeneratedBy::LoadArea(id)`, which the solver, tables and load display treat like any other load. Updating replaces exactly the marked loads (ids of load areas and patterns kept); the session updates them in every load area command and, when `is_stale` finds them out of date, before an analysis.
 
 ### 2.2a keystone-library
 
@@ -202,13 +209,16 @@ src/
                 create_member_set, dissolve_member_sets, generate_member_sets
   seismic.rs    preview_seismic_loads, generate_seismic_loads, remove_seismic_loads
   wind.rs       preview_wind_loads, generate_wind_loads, remove_wind_loads
+  floor_loads.rs preview_floor_loads, floor_loads_stale, add_load_areas, change_load_areas,
+                delete_load_areas, update_floor_loads, update_floor_loads_if_stale (called by
+                analyze / start_analysis)
   recovery.rs   Autosave (enabled, interval, dir), autosave_tick / autosave_due_in / wait_autosave,
                 write_recovery_now, delete_recovery, recovery_path, check_recovery,
                 unsaved_recoveries, restore_recovery, discard_recovery, format_time
   profile.rs    Timings, Stage, peak_rss_bytes, profile_summary (anonymised performance report),
                 Session::performance_timings / performance_report
 tests/          session.rs, recovery.rs, profile.rs, verification.rs (runs verification/*.ksm),
-                seismic.rs, wind.rs
+                seismic.rs, wind.rs, floor_loads.rs
 ```
 What the desktop app's `State` held that is not UI, so the desktop, iPad, CLI and Python all share it:
 - the model and its path / dirty flag;
@@ -252,13 +262,14 @@ src/
   layout/       mod.rs, commands.rs, menus.rs, toolbars.rs, icons.rs, status_bar.rs, windows.rs,
                 info_popup.rs
   viewport/     mod.rs, camera.rs, input.rs, overlays.rs, labels.rs, colors.rs, diagrams.rs,
-                grid.rs, results.rs
+                grid.rs, results.rs, load_areas.rs (floor load areas, tributary map, cell picking)
   panels/       mod.rs, navigator/ (mod.rs, tree.rs, data.rs, display.rs, objects.rs, views.rs,
-                results.rs, commands.rs), properties.rs, inspector.rs
+                results.rs, commands.rs), properties.rs, inspector.rs, floor_loads.rs (load area rows)
   dialogs/      mod.rs, one file per dialog: about.rs, grid.rs, materials.rs, frame_sections.rs,
                 section_lists.rs, section_library.rs (Add from library…), shell_sections.rs, diaphragms.rs,
                 load_patterns.rs, load_cases.rs, combinations.rs, combo_wizard.rs, notional_loads.rs,
-                seismic_loads.rs, wind_loads.rs, spectra.rs,
+                seismic_loads.rs, wind_loads.rs, floor_loads.rs (Define › Floor load areas…),
+                spectra.rs,
                 time_functions.rs, time_history_plot.rs, plots.rs, analysis_options.rs,
                 edit_dialogs.rs, model_check.rs, new_model.rs, history.rs, messages.rs,
                 performance.rs (Tools > Performance report…), recovery.rs (restore prompt)

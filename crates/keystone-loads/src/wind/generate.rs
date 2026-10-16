@@ -177,7 +177,7 @@ pub fn apply(model: &mut Model, def: &WindLoads, outcome: &WindOutcome) -> Appli
     model.joint_displacements.retain(|l| !ids.contains(&l.pattern));
     for (pattern, acc) in loads {
         for (joint, values) in acc {
-            model.joint_loads.push(JointLoad { pattern, joint, values });
+            model.joint_loads.push(JointLoad::new(pattern, joint, values));
             out.joint_loads += 1;
         }
     }

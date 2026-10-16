@@ -1,6 +1,6 @@
 //! The selection, as object ids (every front end selects).
 
-use keystone_core::{AreaId, FrameId, JointId, Model};
+use keystone_core::{AreaId, FrameId, JointId, LoadAreaId, Model};
 use std::collections::BTreeSet;
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -8,17 +8,20 @@ pub struct Selection {
     pub joints: BTreeSet<JointId>,
     pub frames: BTreeSet<FrameId>,
     pub areas: BTreeSet<AreaId>,
+    /// Floor load areas (not part of the editing operations' selection).
+    pub load_areas: BTreeSet<LoadAreaId>,
 }
 
 impl Selection {
     pub fn is_empty(&self) -> bool {
-        self.joints.is_empty() && self.frames.is_empty() && self.areas.is_empty()
+        self.joints.is_empty() && self.frames.is_empty() && self.areas.is_empty() && self.load_areas.is_empty()
     }
 
     pub fn clear(&mut self) {
         self.joints.clear();
         self.frames.clear();
         self.areas.clear();
+        self.load_areas.clear();
     }
 
     /// Drops ids that no longer exist in the model.
@@ -26,6 +29,7 @@ impl Selection {
         self.joints.retain(|&j| model.joints.contains(j));
         self.frames.retain(|&f| model.frames.contains(f));
         self.areas.retain(|&a| model.areas.contains(a));
+        self.load_areas.retain(|&a| model.load_areas.contains(a));
     }
 
     /// The selection as the core editing operations take it.

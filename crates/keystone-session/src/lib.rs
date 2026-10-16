@@ -20,9 +20,10 @@
 //! applies a closure as one undoable step with a description, and the named
 //! commands in [`commands`] (delete, assign, join, member sets, …) and the
 //! seismic and wind load commands ([`Session::generate_seismic_loads`],
-//! [`Session::generate_wind_loads`]) are built on it. Undo and redo
-//! ([`Session::undo`], [`Session::redo`], [`Session::jump_to`]) restore
-//! snapshots. Each returns a [`Changed`] that
+//! [`Session::generate_wind_loads`]) and the floor load area commands
+//! ([`Session::add_load_areas`], updated automatically before an analysis
+//! when stale) are built on it. Undo and redo ([`Session::undo`],
+//! [`Session::redo`], [`Session::jump_to`]) restore snapshots. Each returns a [`Changed`] that
 //! says what happened, so every front end reports, invalidates and marks the
 //! model dirty the same way.
 //!
@@ -32,6 +33,7 @@
 pub mod analysis;
 pub mod commands;
 pub mod design;
+mod floor_loads;
 mod history;
 pub mod profile;
 pub mod recovery;
@@ -42,6 +44,7 @@ mod wind;
 pub use analysis::AnalysisJob;
 pub use commands::{CommandError, CommandResult};
 pub use design::{DesignKind, DesignRun, DesignSession, RunOutput};
+pub use floor_loads::FloorLoadsUpdated;
 pub use history::{Changed, HistoryInfo};
 pub use recovery::{Autosave, AutosaveEvent, Recovery, RecoveryCheck};
 pub use seismic::SeismicGenerated;
