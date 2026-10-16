@@ -204,6 +204,8 @@ pub struct DisplayOptions {
     pub show_load_areas: bool,
     /// Floor load areas are coloured by the frame (or joints) that carry each part.
     pub tributary_map: bool,
+    /// The analysis mesh of meshed areas is drawn, coloured by element quality.
+    pub show_mesh: bool,
 }
 
 /// How frames and areas are coloured in the model windows.
@@ -228,6 +230,7 @@ impl Default for DisplayOptions {
             color_mode: ColorMode::Section,
             show_load_areas: true,
             tributary_map: false,
+            show_mesh: false,
         }
     }
 }
@@ -530,6 +533,9 @@ impl State {
                 ));
                 if let Some(n) = s.pdelta_iterations {
                     self.messages.push(format!("P-Delta converged in {n} iterations"));
+                }
+                if !results.mesh.is_empty() {
+                    self.messages.push(results.mesh.summary.message());
                 }
                 self.messages.extend(results.warnings.iter().map(|w| format!("Warning: {w}")));
                 self.status = self.messages[0].clone();

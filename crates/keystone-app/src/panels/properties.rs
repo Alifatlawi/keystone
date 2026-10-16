@@ -744,6 +744,21 @@ fn area_group(ui: &mut Ui, model: &Model, areas: &[(AreaId, &Area)], changes: &m
                 ui.label(varies_text());
             }
             ui.end_row();
+            // Analysis-time meshing (shown once any selected area is meshed).
+            let meshes = Shared::of(areas, |a| model.area_mesh(a.0));
+            if !matches!(meshes, Shared::One(m) if m.method.is_none()) {
+                ui.label("Mesh").on_hover_text("Assign › Area mesh…");
+                match meshes {
+                    Shared::One(m) => {
+                        let own = areas.iter().all(|a| a.1.mesh.is_some());
+                        ui.label(if own { m.describe() } else { format!("{} (model default)", m.describe()) });
+                    }
+                    _ => {
+                        ui.label(varies_text());
+                    }
+                }
+                ui.end_row();
+            }
         });
     });
 }

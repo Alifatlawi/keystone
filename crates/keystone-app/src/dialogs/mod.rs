@@ -9,6 +9,7 @@ use keystone_io::tables::results::fmt_num;
 
 mod about;
 mod analysis_options;
+mod area_mesh;
 mod combinations;
 pub(crate) mod combo_wizard;
 mod diaphragms;
@@ -37,6 +38,7 @@ mod time_history_plot;
 mod wind_loads;
 pub(crate) use about::*;
 pub use analysis_options::*;
+pub use area_mesh::*;
 pub use combinations::*;
 pub use diaphragms::*;
 pub use floor_loads::*;
@@ -73,6 +75,7 @@ pub struct Dialogs {
     pub wind: WindDialog,
     pub floor_loads: FloorLoadsDialog,
     pub options: OptionsDialog,
+    pub area_mesh: AreaMeshDialog,
     pub spectra: SpectraDialog,
     pub time_functions: TimeFunctionsDialog,
     pub time_history_plot: TimeHistoryPlot,
@@ -99,6 +102,7 @@ impl Dialogs {
         self.wind.show(ctx, state);
         self.floor_loads.show(ctx, state);
         self.options.show(ctx, state);
+        self.area_mesh.show(ctx, state);
         self.spectra.show(ctx, state);
         self.time_functions.show(ctx, state);
         self.time_history_plot.show(ctx, state);

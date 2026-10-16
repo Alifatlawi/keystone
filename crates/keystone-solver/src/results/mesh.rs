@@ -195,7 +195,7 @@ impl MeshSummary {
         let tri = if self.triangles > 0 { format!(" ({} triangles)", self.triangles) } else { String::new() };
         let constraints = if self.edge_constraints > 0 { format!(", {} joints tied to unmeshed edges", self.edge_constraints) } else { String::new() };
         format!(
-            "area mesh: {} areas meshed into {} elements{tri}, {} joints added{constraints}; quality: {} good, {} fair, {} poor, {} invalid",
+            "Area mesh: {} areas meshed into {} elements{tri}, {} joints added{constraints}; quality: {} good, {} fair, {} poor, {} invalid",
             self.areas, self.elements, self.generated_joints, self.bands[0], self.bands[1], self.bands[2], self.bands[3]
         )
     }

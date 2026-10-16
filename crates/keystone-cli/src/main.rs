@@ -138,6 +138,9 @@ fn run(cli: Cli) -> Result<(), String> {
             };
             let results = session.analyze().map_err(|e| e.to_string())?;
             let m = &session.model;
+            if !results.mesh.is_empty() {
+                println!("{}", results.mesh.summary.message());
+            }
             for w in &results.warnings {
                 println!("warning: {w}");
             }

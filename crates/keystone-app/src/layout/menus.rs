@@ -149,6 +149,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             Sub("Joint supports", &[C(SupportFixed), C(SupportPinned), C(SupportRoller), C(SupportFree)]),
             C(AssignSection),
             C(AssignShellSection),
+            C(AreaMesh),
             C(AutoSelectList),
             C(PropertyModifiers),
             C(InsertionPoint),
@@ -180,6 +181,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(LocalAxes),
             C(ShowLoadAreas),
             C(TributaryMap),
+            C(ShowMesh),
         ],
     ),
     (

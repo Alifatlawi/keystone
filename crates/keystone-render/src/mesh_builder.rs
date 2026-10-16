@@ -15,7 +15,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Vec3};
 use crate::ColorMode;
 use keystone_core::{AreaId, FrameId, JointId, MaterialId, Model, SectionId, SectionProfile, ShellSectionId};
-use keystone_solver::FrameResult;
+use keystone_solver::{AnalysisMesh, FrameResult, MeshNodeId};
 use keystone_solver::elements::frame::local_axes;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -652,9 +652,19 @@ pub struct SceneMeshes {
     pub frame_instances: Vec<FrameInstance>,
     pub slab: Prototype,
     pub area_instances: Vec<AreaInstance>,
-    /// Joint order used by [`AreaInstance::joint_idx`].
+    /// Joint order used by [`AreaInstance::joint_idx`]; indices past its end
+    /// are generated mesh joints (see `generated`).
     pub joints: Vec<JointId>,
+    /// Per area instance: the analysis mesh element it draws, or `NO_ELEMENT`
+    /// for an area drawn as one piece.
+    pub area_elements: Vec<u32>,
+    /// Generated mesh joint k (index `joints.len() + k`): an area and the
+    /// index of the joint among that area's mesh nodes, where its results are.
+    pub generated: Vec<(AreaId, u32)>,
 }
+
+/// [`SceneMeshes::area_elements`] of an area drawn as one piece.
+pub const NO_ELEMENT: u32 = u32::MAX;
 
 /// Builds the instanced meshes of a model with positions relative to `origin`.
 /// Frames or areas with missing joints/sections or degenerate geometry are skipped.
@@ -664,6 +674,12 @@ pub fn build_scene(model: &Model, origin: DVec3) -> SceneMeshes {
 
 /// [`build_scene`] leaving out switched-off classes and colouring by `style.colors`.
 pub fn build_scene_styled(model: &Model, origin: DVec3, style: &SceneStyle) -> SceneMeshes {
+    build_scene_meshed(model, origin, style, None)
+}
+
+/// [`build_scene_styled`] drawing the areas of `mesh` as their analysis mesh
+/// elements (so deflections and contours follow the mesh).
+pub fn build_scene_meshed(model: &Model, origin: DVec3, style: &SceneStyle, mesh: Option<&AnalysisMesh>) -> SceneMeshes {
     let pos = |j: JointId| model.joints.get(j).map(|jt| DVec3::from_array(jt.position));
     let mut by_section: BTreeMap<SectionId, Vec<FrameInstance>> = BTreeMap::new();
     for (id, f) in model.frames.iter() {
@@ -692,8 +708,49 @@ pub fn build_scene_styled(model: &Model, origin: DVec3, style: &SceneStyle) -> S
     let joints: Vec<JointId> = model.joints.ids().collect();
     let joint_index: BTreeMap<JointId, u32> = joints.iter().enumerate().map(|(k, &j)| (j, k as u32)).collect();
     let mut area_instances = Vec::new();
+    let mut area_elements = Vec::new();
+    let mut generated: Vec<(AreaId, u32)> = vec![(AreaId(u32::MAX), 0); mesh.map_or(0, |m| m.generated.len())];
     for (id, a) in model.areas.iter() {
         let n = a.joints.len();
+        if let Some(m) = mesh.and_then(|m| m.areas.get(&id)).filter(|_| style.areas) {
+            let Some(section) = model.shell_sections.get(a.section) else { continue };
+            let color = area_color(model, id, style.colors).unwrap_or_else(|| shell_color(a.section));
+            let node_index: Vec<u32> = m
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(local, node)| match *node {
+                    MeshNodeId::Joint(j) => joint_index.get(&j).copied().unwrap_or(0),
+                    MeshNodeId::Generated(g) => {
+                        if generated[g as usize].0 .0 == u32::MAX {
+                            generated[g as usize] = (id, local as u32);
+                        }
+                        (joints.len() + g as usize) as u32
+                    }
+                })
+                .collect();
+            for (e, el) in m.elements.iter().enumerate() {
+                let mut inst = AreaInstance {
+                    p: [[0.0; 3]; 4],
+                    thickness: section.thickness as f32,
+                    color,
+                    object: id.0,
+                    joint_idx: [0; 4],
+                    _pad: 0,
+                };
+                for k in 0..4 {
+                    let local = el[k] as usize;
+                    inst.p[k] = (DVec3::from_array(m.positions[local]) - origin).as_vec3().to_array();
+                    inst.joint_idx[k] = node_index[local];
+                }
+                if inst.normal() == Vec3::ZERO {
+                    continue;
+                }
+                area_instances.push(inst);
+                area_elements.push(e as u32);
+            }
+            continue;
+        }
         if !(3..=4).contains(&n) || !style.areas {
             continue;
         }
@@ -716,9 +773,10 @@ pub fn build_scene_styled(model: &Model, origin: DVec3, style: &SceneStyle) -> S
             continue;
         }
         area_instances.push(inst);
+        area_elements.push(NO_ELEMENT);
     }
 
-    SceneMeshes { origin, batches, frame_instances, slab: slab_prototype(), area_instances, joints }
+    SceneMeshes { origin, batches, frame_instances, slab: slab_prototype(), area_instances, joints, area_elements, generated }
 }
 
 // ---- results -------------------------------------------------------------------

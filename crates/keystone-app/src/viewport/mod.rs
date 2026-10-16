@@ -20,6 +20,7 @@ mod grid;
 mod input;
 mod labels;
 mod load_areas;
+pub(crate) mod mesh;
 mod overlays;
 mod results;
 pub(crate) use colors::*;
@@ -63,6 +64,8 @@ pub struct Viewport {
     pub(crate) snap: crate::drawing::SnapCache,
     /// Floor load areas: tributary map and cell graph.
     floor: load_areas::FloorCache,
+    /// The analysis mesh for Display › Analysis mesh.
+    mesh: mesh::MeshCache,
 }
 
 /// Picking hit-test tolerance for centre lines, in pixels.
@@ -321,10 +324,36 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         1.0
     };
     let design_view = crate::design::display_active(state);
-    let contour_data = match (&results, result_view) {
+    let mut contour_data = match (&results, result_view) {
         (Some(res), ResultView::AreaForces(src, comp)) => res.envelope(src).and_then(|(max, _)| contour_values(state, &areas, max, comp)),
         _ => None,
     };
+    // Meshed areas show their results on the analysis mesh.
+    let shown_areas: std::collections::HashSet<AreaId> = areas.iter().map(|a| a.id).collect();
+    let is_shown = |id: AreaId| shown_areas.contains(&id);
+    let result_mesh = results.as_ref().map(|r| &r.mesh).filter(|m| !m.is_empty() && result_view != ResultView::None);
+    let mesh_contours = match (&results, result_view, result_mesh) {
+        (Some(res), ResultView::AreaForces(src, comp), Some(m)) => res.envelope(src).map(|(max, _)| mesh::contour_values(m, max, comp)),
+        _ => None,
+    };
+    if let Some(mv) = &mesh_contours {
+        let mesh_range = mesh::contour_range(mv, &is_shown);
+        let (values, range) = contour_data.get_or_insert_with(|| (vec![None; areas.len()], (f64::INFINITY, f64::NEG_INFINITY)));
+        for (a, v) in areas.iter().zip(values.iter_mut()) {
+            if mv.contains_key(&a.id) {
+                *v = None;
+            }
+        }
+        let (mut lo, mut hi) = values.iter().flatten().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+        if let Some((a, b)) = mesh_range {
+            lo = lo.min(a);
+            hi = hi.max(b);
+        }
+        *range = (lo, hi);
+        if !lo.is_finite() {
+            contour_data = None;
+        }
+    }
     let solid_image = match gfx {
         Some(gfx) if want_solid => {
             let origin = render::scene_origin(model);
@@ -343,6 +372,8 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                     })
                     .collect()
             });
+            let mesh_corner_values: Option<HashMap<AreaId, Vec<[f32; 4]>>> =
+                mesh_contours.as_ref().map(|mv| mv.iter().map(|(id, v)| (*id, v.iter().map(|c| c.map(|x| x as f32)).collect())).collect());
             let results_key = {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -362,7 +393,8 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                 hover: hovered_object,
                 colors: ViewColors { background: pal.background, grid: pal.grid, selected: pal.selected },
                 grid: &lines,
-                results: results.as_ref().map(|_| SceneResults { key: results_key, deform: solid.deform, contour: corner_values.as_ref() }),
+                results: results.as_ref().map(|_| SceneResults { key: results_key, deform: solid.deform, contour: corner_values.as_ref(), mesh_contour: mesh_corner_values.as_ref() }),
+                mesh: result_mesh.map(|m| (m, state.results_rev)),
                 deform_scale: solid.scale,
                 contour_range: contour_data.as_ref().map(|(_, range)| *range),
                 // Design ratios: slabs and walls fade so the members stand out.
@@ -400,6 +432,9 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     if let (ResultView::AreaForces(_, comp), Some((values, range))) = (result_view, &contour_data) {
         if !solid {
             draw_contours(&painter, &areas, values, *range);
+            if let (Some(mv), Some(m)) = (&mesh_contours, result_mesh) {
+                mesh::draw_contours(&painter, m, mv, &is_shown, &|p| in_front(p).then(|| project(p)), *range);
+            }
         }
         legend = Some((comp, *range));
     }
@@ -576,6 +611,18 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                 if let Some((comp, (lo, hi))) = legend {
                     draw_legend(&painter, state, rect, comp, lo, hi, &pal);
                 }
+            }
+        }
+    }
+
+    if state.display.show_mesh && result_view == ResultView::None {
+        let project_checked = |p: [f64; 3]| in_front(p).then(|| project(p));
+        match results.as_ref().map(|r| &r.mesh).filter(|m| !m.is_empty()) {
+            // The mesh that was analysed.
+            Some(m) => mesh::draw_quality(&painter, Ok(m), &is_shown, &project_checked, rect, &pal),
+            None => {
+                let made = vp.mesh.get(state).unwrap_or_else(|| Err(String::new()));
+                mesh::draw_quality(&painter, made.as_deref().map_err(|e| e.as_str()), &is_shown, &project_checked, rect, &pal);
             }
         }
     }

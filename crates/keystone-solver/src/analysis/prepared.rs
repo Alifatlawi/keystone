@@ -254,9 +254,6 @@ impl<'a> Prepared<'a> {
             area_ids.push(aid);
         }
         let area_index: HashMap<AreaId, usize> = area_ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
-        if !built.public.is_empty() {
-            warnings.push(built.public.summary.message());
-        }
 
         let stations = Self::stations(model, &frame_ids, &frame_pieces, &frame_lengths, &elements);
         let mut prepared = Self {

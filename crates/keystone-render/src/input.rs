@@ -138,4 +138,7 @@ pub struct SceneInput<'a> {
     pub visibility: VisibilityMask<'a>,
     /// Clip planes and section box of this view.
     pub clip: ClipPlanes,
+    /// Draw the meshed areas as this analysis mesh, with a key that changes
+    /// whenever the mesh does (`None`: areas drawn as objects).
+    pub mesh: Option<(&'a keystone_solver::AnalysisMesh, u64)>,
 }
