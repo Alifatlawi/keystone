@@ -18,8 +18,10 @@ mod loads;
 mod modal;
 mod pdelta;
 mod prepared;
+mod rigidity;
 pub mod spectrum;
 mod time_history;
 
 pub(crate) use prepared::Prepared;
 pub use driver::{analyze, gravity_joint_loads, joint_masses, pattern_joint_forces};
+pub use rigidity::{DiaphragmRigidity, centres_of_rigidity};

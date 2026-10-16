@@ -21,6 +21,12 @@ pub struct FrameResult {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AreaResult {
     pub forces: Vec<[f64; 8]>,
+    /// Forces acting on the area at each of its joints, global axes
+    /// [Fx, Fy, Fz, Mx, My, Mz] (stiffness times displacements plus the
+    /// fixed-joint forces of its loads). Section cuts through the area's
+    /// joints use them (exact equilibrium). Not written to result files.
+    #[serde(skip)]
+    pub nodal: Vec<[f64; 6]>,
 }
 
 /// Results of one static load case, one mode shape, or one side of a combination envelope.
@@ -58,6 +64,11 @@ impl StaticResult {
                 v.extend_from_slice(f);
             }
         }
+        for a in self.areas.values() {
+            for f in &a.nodal {
+                v.extend_from_slice(f);
+            }
+        }
         v.extend_from_slice(&self.base_reaction);
         v
     }
@@ -90,6 +101,11 @@ impl StaticResult {
                 fill(f);
             }
         }
+        for a in out.areas.values_mut() {
+            for f in &mut a.nodal {
+                fill(f);
+            }
+        }
         fill(&mut out.base_reaction);
         out
     }
@@ -116,6 +132,8 @@ impl StaticResult {
         chop(&mut self.areas.values_mut().flat_map(|a| a.forces.iter_mut().flat_map(|f| f[..3].iter_mut())));
         chop(&mut self.areas.values_mut().flat_map(|a| a.forces.iter_mut().flat_map(|f| f[3..6].iter_mut())));
         chop(&mut self.areas.values_mut().flat_map(|a| a.forces.iter_mut().flat_map(|f| f[6..].iter_mut())));
+        chop(&mut self.areas.values_mut().flat_map(|a| a.nodal.iter_mut().flat_map(|f| f[..3].iter_mut())));
+        chop(&mut self.areas.values_mut().flat_map(|a| a.nodal.iter_mut().flat_map(|f| f[3..].iter_mut())));
     }
 
     /// Largest absolute joint translation, useful for scaling plots.

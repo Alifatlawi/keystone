@@ -1,9 +1,14 @@
 //! Storey drift.
+//!
+//! The column lines and their drift statistics are the storey results' own
+//! ([`keystone_solver::post::storeys`]), so the check and the storey results
+//! report the same drifts; the check amplifies them for its criterion.
 
 use crate::common::status::{CheckStatus, EnvelopeSide};
 use crate::common::trace::{CheckTrace, Comparison, TraceUnit};
 use keystone_core::{JointId, Model, ResultSource};
 use keystone_solver::AnalysisResults;
+use keystone_solver::post::storeys::{column_lines, drift_stats};
 use serde::Serialize;
 
 use super::result_sides;
@@ -36,9 +41,10 @@ impl DriftCriterion {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DriftParams {
     pub criterion: DriftCriterion,
-    /// Explicit storey level elevations (m). When `None` the levels come from
-    /// diaphragms (plus the lowest joint level) or, without diaphragms, from
-    /// the grid Z lines that have joints.
+    /// Explicit storey level elevations (m). When `None` the levels are the
+    /// model's storeys (their elevations and the bottom of the lowest) when it
+    /// has any; otherwise they come from diaphragms (plus the lowest joint
+    /// level) or, without diaphragms, from the grid Z lines that have joints.
     pub levels: Option<Vec<f64>>,
     /// Elevation and plan matching tolerance (m); default from the model size.
     pub tolerance: Option<f64>,
@@ -153,6 +159,13 @@ pub fn storey_levels(model: &Model, params: &DriftParams) -> Vec<f64> {
         l.dedup_by(|a, b| (*a - *b).abs() <= tol);
         return l;
     }
+    if let Some(base) = model.storey_base() {
+        let mut l = vec![base];
+        l.extend(model.storey_elevations());
+        l.sort_by(f64::total_cmp);
+        l.dedup_by(|a, b| (*a - *b).abs() <= tol);
+        return l;
+    }
     let all: Vec<f64> = model.joints.iter().map(|(_, j)| j.position[2]).collect();
     let Some(lowest) = all.iter().copied().reduce(f64::min) else { return Vec::new() };
     let dia: Vec<f64> = model.joints.iter().filter(|(_, j)| j.diaphragm.is_some()).map(|(_, j)| j.position[2]).collect();
@@ -165,9 +178,14 @@ pub fn storey_levels(model: &Model, params: &DriftParams) -> Vec<f64> {
     if grid.len() >= 2 { cluster(grid, tol) } else { cluster(all, tol) }
 }
 
-struct Pair {
-    lower: JointId,
-    upper: JointId,
+/// Name of the storey whose top is level `k` (`k >= 1`): the model storey
+/// at that elevation, else "Storey k".
+fn storey_name(model: &Model, levels: &[f64], k: usize, tol: f64) -> String {
+    model
+        .storeys
+        .values()
+        .find(|s| (s.elevation - levels[k]).abs() <= tol && (s.bottom() - levels[k - 1]).abs() <= tol)
+        .map_or_else(|| format!("Storey {k}"), |s| s.name.clone())
 }
 
 /// Computes storey drifts for every source and envelope side.
@@ -197,24 +215,8 @@ pub fn check_storey_drift(model: &Model, results: &AnalysisResults, sources: &[R
         out.notes.push("fewer than two storey levels found".into());
         return out;
     }
-    let at_level = |k: usize| -> Vec<JointId> {
-        model.joints.iter().filter(|(_, j)| (j.position[2] - levels[k]).abs() <= tol).map(|(id, _)| id).collect()
-    };
     for k in 1..levels.len() {
-        let (lower, upper) = (at_level(k - 1), at_level(k));
-        let pairs: Vec<Pair> = upper
-            .iter()
-            .filter_map(|&u| {
-                let pu = model.joints[u].position;
-                lower
-                    .iter()
-                    .find(|&&l| {
-                        let pl = model.joints[l].position;
-                        (pl[0] - pu[0]).abs() <= tol && (pl[1] - pu[1]).abs() <= tol
-                    })
-                    .map(|&l| Pair { lower: l, upper: u })
-            })
-            .collect();
+        let pairs: Vec<(JointId, JointId)> = column_lines(model, levels[k - 1], levels[k], tol);
         if pairs.is_empty() {
             out.notes.push(format!("storey {k}: no column lines connect level {:.3} to {:.3}", levels[k - 1], levels[k]));
             continue;
@@ -228,26 +230,15 @@ pub fn check_storey_drift(model: &Model, results: &AnalysisResults, sources: &[R
             }
             for (side, res) in sides {
                 let dir = |d: usize| -> Option<DirectionDrift> {
-                    let rows: Vec<(&Pair, f64, f64)> = pairs
-                        .iter()
-                        .filter_map(|p| {
-                            let lo = res.displacements.get(&p.lower)?[d];
-                            let up = res.displacements.get(&p.upper)?[d];
-                            Some((p, lo, up))
-                        })
-                        .collect();
-                    let (gov, glo, gup) = *rows.iter().max_by(|a, b| (a.2 - a.1).abs().total_cmp(&(b.2 - b.1).abs()))?;
-                    let drifts: Vec<f64> = rows.iter().map(|r| (r.2 - r.1).abs()).collect();
-                    let max = drifts.iter().copied().fold(0.0, f64::max);
-                    let min = drifts.iter().copied().fold(f64::INFINITY, f64::min);
-                    let mean = drifts.iter().sum::<f64>() / drifts.len() as f64;
-                    let ext_avg = 0.5 * (max + min);
-                    let torsion = if ext_avg > 0.0 { max / ext_avg } else { 1.0 };
+                    let st = drift_stats(res, &pairs, d, h)?;
+                    let (gl, gu) = st.governing;
+                    let (glo, gup) = (res.displacements[&gl][d], res.displacements[&gu][d]);
+                    let (max, torsion) = (st.max, st.max_over_avg);
                     let ratio = amp * max / h;
                     Some(DirectionDrift {
                         max_drift: amp * max,
-                        min_drift: amp * min,
-                        avg_drift: amp * mean,
+                        min_drift: amp * st.min,
+                        avg_drift: amp * st.mean,
                         drift_ratio: ratio,
                         torsion_ratio: torsion,
                         irregularity: if torsion > 1.4 {
@@ -257,11 +248,11 @@ pub fn check_storey_drift(model: &Model, results: &AnalysisResults, sources: &[R
                         } else {
                             TorsionalIrregularity::None
                         },
-                        lines: rows.len(),
-                        lower_joint: Some(gov.lower),
-                        upper_joint: Some(gov.upper),
-                        lower_name: model.joints.name_of(gov.lower).to_string(),
-                        upper_name: model.joints.name_of(gov.upper).to_string(),
+                        lines: st.lines,
+                        lower_joint: Some(gl),
+                        upper_joint: Some(gu),
+                        lower_name: model.joints.name_of(gl).to_string(),
+                        upper_name: model.joints.name_of(gu).to_string(),
                         lower_disp: glo,
                         upper_disp: gup,
                         utilisation: ratio / limit_ratio,
@@ -270,7 +261,7 @@ pub fn check_storey_drift(model: &Model, results: &AnalysisResults, sources: &[R
                 let (x, y) = (dir(0), dir(1));
                 let ratio = [&x, &y].iter().filter_map(|d| d.as_ref()).map(|d| d.utilisation).fold(0.0, f64::max);
                 out.storeys.push(StoreyDrift {
-                    name: format!("Storey {k}"),
+                    name: storey_name(model, &levels, k, tol),
                     z_bottom: levels[k - 1],
                     z_top: levels[k],
                     height: h,

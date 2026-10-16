@@ -255,7 +255,9 @@ impl<'a> Prepared<'a> {
             .enumerate()
             .map(|(s, shell)| {
                 let u = self.shell_local_displacements(s, displacements);
-                (self.area_ids[s], AreaResult { forces: shell.resultants(&u, &loads.shells[s]) })
+                let fg = shell.transformation().transpose() * &shell_forces[s];
+                let nodal = (0..self.shell_joints[s].len()).map(|n| std::array::from_fn(|d| fg[6 * n + d])).collect();
+                (self.area_ids[s], AreaResult { forces: shell.resultants(&u, &loads.shells[s]), nodal })
             })
             .collect();
 
