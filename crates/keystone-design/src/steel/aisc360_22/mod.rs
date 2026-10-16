@@ -18,7 +18,7 @@
 //! |---|---|---|
 //! | A3.1a, Table A3.1 | listed materials (new table) | data `data/codes/aisc360/2022/listed-materials.toml`; the check sheet notes whether the material name gives a listed ASTM designation ([`materials`]) |
 //! | B4.1 | Table B4.1b presumes flanges continuously connected to the webs; new B4.1b(g): round HSS width D, design wall thickness | limits unchanged; noted on the check sheet |
-//! | C2.3 | Pns of slender-element sections = Fy·Ae with Ae of E7 at Fn = Fy | the analysis (keystone-solver) uses Fy·Ag for τb; for a slender-element section with an iterated τb the check notes Pns = Fy·Ae ([`crate::steel::aisc360::compression::cross_section_strength`]) |
+//! | C2.3 | Pns of slender-element sections = Fy·Ae with Ae of E7 at Fn = Fy (360-16 already had Fy·Ae, without the stress of Ae) | for either edition the analysis takes Pns = Fy·Ae for τb ([`crate::steel::aisc360::check::direct_analysis_pns`] through `SteelDesignSettings::analysis_inputs`, Ae at Fn = Fy), and the check notes it ([`crate::steel::aisc360::compression::cross_section_strength`]) |
 //! | D3, Table D3.1 | Cases 5 and 6 for HSS revised | U is a design parameter; [`crate::steel::aisc360::shear_lag`] computes it for both editions |
 //! | Chapter E | Fcr renamed Fn (equations unchanged) | traces use Fn |
 //! | E4(d), E4(e) | doubly symmetric I-members with lateral bracing offset from the shear centre, Eq. E4-10 to E4-12; E4(f) others by analysis | design parameters `bracing_offset_minor` (ya) and `bracing_offset_major` (xa); both, or another shape, are reported as not supported (E4(f)) |

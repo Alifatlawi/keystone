@@ -178,14 +178,90 @@ fn bracing_offset_and_direct_analysis_notes() {
     params.bracing_offset_major = 0.1;
     assert!(matches!(aisc360_22::check_frame(&m, frame, &results, &sources, &params).status, CheckStatus::NotSupported(ref r) if r.contains("E4(f)")));
 
-    // Direct analysis with iterated τb: 360-22 notes Pns = Fy·Ae of the
-    // slender-web section (C2.3); 360-16 does not.
+    // Direct analysis with iterated τb: both editions note Pns = Fy·Ae of
+    // the slender-web section (C2.3), the value the analysis takes.
     let (m, frame, sources) = column(true);
     let results = keystone_solver::analyze(&m).unwrap();
     let params = SteelDesignParams::default();
     let c16 = check_frame(&m, frame, &results, &sources, &params);
     let c22 = aisc360_22::check_frame(&m, frame, &results, &sources, &params);
-    assert!(!c16.notes.iter().any(|n| n.starts_with("C2.3")));
-    let note = c22.notes.iter().find(|n| n.starts_with("C2.3")).expect("C2.3 note");
-    assert!(note.contains("3390.0 kN") && note.contains("3578.0 kN"), "{note}");
+    for c in [&c16, &c22] {
+        let note = c.notes.iter().find(|n| n.starts_with("C2.3")).expect("C2.3 note");
+        assert!(note.contains("3390.0 kN") && note.contains("3578.0 kN"), "{note}");
+    }
+}
+
+/// C2.3 in the analysis: a 4 m cantilever of the slender-web 450 section
+/// (10 pieces) under Pr = 2500 kN and H = 10 kN at the top, direct analysis
+/// with iterated τb. Pns = Fy·Ae = 3389.959 kN (Ae of E7 at Fn = Fy) instead
+/// of Fy·Ag = 3577.995 kN:
+///   αPr/Pns = 2500/3389.959 = 0.737472 → τb = 4·0.737472·0.262528 = 0.774428
+///   (with Fy·Ag: 0.698715 → τb = 0.842049).
+/// Drift Δ = H/(P·k)·(tan kh − kh), k = √(P/EI*), EI* = 0.8·τb·E·I33
+/// (shear deformation made negligible by the shear area modifiers).
+#[test]
+fn direct_analysis_takes_pns_of_the_effective_area() {
+    let mut m = Model::new("slender column");
+    m.options.active_dofs = keystone_core::AnalysisOptions::PLANE_FRAME_XZ;
+    let steel = m.materials.insert(Material::steel("S345", 345.0e6, 450.0e6));
+    let shape = SectionShape::ISection { depth: 0.45, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.0095, root_radius: 0.0 };
+    let sec = m.sections.insert(FrameSection::new("W450", steel, shape.clone()));
+    // Shear deformation out of the way of the hand formula (flexure only).
+    m.sections[sec].modifiers.as2 = 1e6;
+    m.sections[sec].modifiers.as3 = 1e6;
+    let n = 10;
+    let joints: Vec<_> = (0..=n).map(|k| m.add_joint([0.0, 0.0, 4.0 * k as f64 / n as f64])).collect();
+    m.joints[joints[0]].restraint = [true; 6];
+    for w in joints.windows(2) {
+        m.add_frame(w[0], w[1], sec);
+    }
+    let top = joints[n];
+    let gravity = m.add_pattern("GRAV", PatternType::Dead, 0.0);
+    m.add_joint_load(gravity, top, [0.0, 0.0, -2.5e6, 0.0, 0.0, 0.0]);
+    let (_, case) = m.add_pattern_with_case("LAT", PatternType::Wind, 0.0);
+    let lateral = m.patterns.find("LAT").unwrap();
+    m.add_joint_load(lateral, top, [1.0e4, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    m.options.p_delta = Some(PDeltaOptions {
+        loads: vec![PatternFactor { pattern: gravity, factor: 1.0 }],
+        max_iterations: 50,
+        tolerance: 1e-10,
+        direct_analysis: Some(DirectAnalysis { tau_b: TauB::Iterate, asd: false }),
+    });
+    if let LoadCaseKind::LinearStatic { use_pdelta, .. } = &mut m.cases[case].kind {
+        *use_pdelta = true;
+    }
+    // Every piece gets Pns = Fy·Ae, for either AISC 360 edition; EN 1993-1-1 none.
+    let pns = keystone_design::steel::aisc360::check::direct_analysis_pns(&m);
+    assert_eq!(pns.len(), n);
+    assert!(pns.values().all(|&p| (p - 3_389_958.9).abs() < 1.0), "{pns:?}");
+    for edition in [CodeEdition::AISC_360_16, CodeEdition::AISC_360_22] {
+        assert_eq!(settings(edition).steel.analysis_inputs(&m).pns, pns);
+    }
+    let mut ec3 = DesignSettings::default();
+    ec3.steel.code = DesignCode::En1993_1_1;
+    assert!(ec3.steel.analysis_inputs(&m).pns.is_empty());
+    // Nothing without an iterated τb.
+    let mut one = m.clone();
+    one.options.p_delta.as_mut().unwrap().direct_analysis = Some(DirectAnalysis { tau_b: TauB::One, asd: false });
+    assert!(keystone_design::steel::aisc360::check::direct_analysis_pns(&one).is_empty());
+
+    let drift = |r: &keystone_solver::AnalysisResults| match &r.cases[&case] {
+        keystone_solver::CaseResult::Static(s) => s.displacements[&top][0],
+        _ => unreachable!(),
+    };
+    let i33 = m.sections[sec].properties().i33;
+    let hand = |tau: f64| {
+        let k = (2.5e6 / (0.8 * tau * 2.0e11 * i33)).sqrt();
+        1.0e4 / (2.5e6 * k) * ((k * 4.0).tan() - k * 4.0)
+    };
+    let tau = |pns: f64| {
+        let r = 2.5e6 / pns;
+        4.0 * r * (1.0 - r)
+    };
+    assert!((tau(3_389_958.9) - 0.774_428).abs() < 1e-6 && (tau(345e6 * shape.properties().area) - 0.842_049).abs() < 1e-6);
+    let with_ae = drift(&keystone_solver::analyze_with(&m, &settings(CodeEdition::AISC_360_22).steel.analysis_inputs(&m)).unwrap());
+    let with_ag = drift(&keystone_solver::analyze(&m).unwrap());
+    assert!((with_ae / hand(tau(3_389_958.9)) - 1.0).abs() < 2e-4, "{with_ae} vs {}", hand(tau(3_389_958.9)));
+    assert!((with_ag / hand(tau(345e6 * shape.properties().area)) - 1.0).abs() < 2e-4, "{with_ag}");
+    assert!(with_ae > 1.05 * with_ag, "{with_ae} vs {with_ag}");
 }

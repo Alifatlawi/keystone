@@ -249,3 +249,20 @@ fn notional_loads_are_a_fraction_of_the_gravity_at_each_joint() {
     assert_close(static_result(&r, ncase).base_reaction[0], -0.002 * total, 1e-9, "notional base shear");
 }
 
+
+#[test]
+fn given_pns_replaces_fy_ag_for_tau_b() {
+    // AISC 360 C2.3: a front end may give Pns (Fy·Ae of a slender-element
+    // section). Pns = 3000 kN: αPr/Pns = 2500/3000 = 0.833333 →
+    // τb = 4·0.833333·0.166667 = 0.555556; EI* = 0.8·τb·EI.
+    let dam = DirectAnalysis { tau_b: TauB::Iterate, asd: false };
+    let (m, case, _, top) = sway_column(2.5e6, MaterialKind::Steel, Some(dam));
+    let inputs = AnalysisInputs { pns: m.frames.ids().map(|f| (f, 3.0e6)).collect() };
+    let r = analyze_with(&m, &inputs).unwrap();
+    let ei_star = 0.8 * (4.0 * 2.5 / 3.0 * (1.0 - 2.5 / 3.0)) * E * 2.0e-4;
+    assert_close(static_result(&r, case).displacements[&top][0], cantilever_drift(4.0, 2.5e6, ei_star, 1.0e4), 2e-4, "drift with the given Pns");
+    // Empty inputs are the plain analysis, bit for bit.
+    let plain = keystone_solver::analyze(&m).unwrap();
+    let empty = analyze_with(&m, &AnalysisInputs::default()).unwrap();
+    assert_eq!(static_result(&plain, case).displacements[&top], static_result(&empty, case).displacements[&top]);
+}

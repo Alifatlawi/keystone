@@ -129,6 +129,18 @@ impl SteelDesignSettings {
             .or_else(|| registry::steel_engine(CodeEdition::AISC_360_16))
             .expect("the legacy edition of every steel code is registered")
     }
+
+    /// What the analysis needs from the steel design code: with AISC 360
+    /// (either edition) and the direct analysis method with an iterated τb,
+    /// Pns = Fy·Ae of slender-element sections (C2.3,
+    /// [`crate::steel::aisc360::check::direct_analysis_pns`]); nothing for
+    /// other codes. Front ends pass it to `keystone_solver::analyze_with`.
+    pub fn analysis_inputs(&self, model: &Model) -> keystone_solver::AnalysisInputs {
+        match self.code {
+            DesignCode::Aisc360_16 => keystone_solver::AnalysisInputs { pns: crate::steel::aisc360::check::direct_analysis_pns(model) },
+            DesignCode::En1993_1_1 => keystone_solver::AnalysisInputs::default(),
+        }
+    }
 }
 
 /// Concrete frame design code family; the edition is
