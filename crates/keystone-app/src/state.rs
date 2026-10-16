@@ -317,6 +317,18 @@ impl State {
         (self.display_mode, self.gpu, self.snap, self.background) = keep;
     }
 
+    /// Replaces the model by a recovered one (see
+    /// [`Session::restore_recovery`]), resetting the view as
+    /// [`State::replace_model`] does.
+    pub fn restore_recovery(&mut self, recovery: keystone_session::Recovery) -> Result<(), keystone_io::IoError> {
+        let keep = (self.display_mode, self.gpu, self.snap, self.background);
+        let mut session = std::mem::replace(&mut self.session, Session::new(Model::default()));
+        let result = session.restore_recovery(recovery);
+        *self = Self::with_session(session);
+        (self.display_mode, self.gpu, self.snap, self.background) = keep;
+        result
+    }
+
     /// Applies an undoable edit (see [`Session::edit`]) and reports it in
     /// the status line. Any edit invalidates analysis results.
     pub fn edit(&mut self, description: &str, f: impl FnOnce(&mut Model)) {

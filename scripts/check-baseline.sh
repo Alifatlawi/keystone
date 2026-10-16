@@ -31,7 +31,9 @@ else echo "   $(wc -l < "$W/now.txt" | tr -d ' ') tests; every baseline test is 
 [[ -n "$added" ]] && echo "   new tests (not in the baseline): $(echo "$added" | wc -l | tr -d ' ')" || true
 cargo test -q -p keystone-app -- --ignored --list 2>/dev/null | grep -E ": test$" | names > "$W/ui_now.txt"
 names < "$B/ui_tests.txt" > "$W/ui_base.txt"
-diff -q "$W/ui_base.txt" "$W/ui_now.txt" >/dev/null || { echo "!! UI test names differ:"; diff "$W/ui_base.txt" "$W/ui_now.txt" | head -20; fail=1; }
+ui_missing=$(comm -23 "$W/ui_base.txt" "$W/ui_now.txt"); ui_added=$(comm -13 "$W/ui_base.txt" "$W/ui_now.txt")
+if [[ -n "$ui_missing" ]]; then echo "!! UI tests missing compared with the baseline:"; echo "$ui_missing" | head -20; fail=1; fi
+[[ -n "$ui_added" ]] && echo "   new UI tests (not in the baseline): $(echo "$ui_added" | tr '\n' ' ')" || true
 
 echo "== CLI outputs"
 cargo build -q --release -p keystone-cli
