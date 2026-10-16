@@ -283,6 +283,7 @@ fn fast_frame(m: &mut Model, i: JointId, j: JointId, section: SectionId) {
         insertion: Default::default(),
         modifiers: None,
         axes_reference: None,
+        line_spring: None,
     });
 }
 

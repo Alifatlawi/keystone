@@ -69,6 +69,10 @@ pub struct Frame {
     /// or point; `angle` is then an additional rotation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axes_reference: Option<AxesReference>,
+    /// Elastic foundation along the frame (stiffness per unit length). Not
+    /// written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_spring: Option<super::constraints::LineSpring>,
 }
 
 impl Frame {
@@ -86,6 +90,7 @@ impl Frame {
             insertion: InsertionPoint::default(),
             modifiers: None,
             axes_reference: None,
+            line_spring: None,
         }
     }
 
@@ -107,6 +112,7 @@ impl Frame {
     /// section and end conditions are the same (for joining and member sets).
     pub fn same_assignments(&self, other: &Frame) -> bool {
         self.modifiers == other.modifiers
+            && self.line_spring == other.line_spring
             && self.axes_reference == other.axes_reference
             && self.insertion.cardinal == other.insertion.cardinal
             && self.insertion.local == other.insertion.local

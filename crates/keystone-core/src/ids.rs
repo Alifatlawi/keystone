@@ -40,6 +40,7 @@ macro_rules! define_ids {
 define_ids!(
     JointId, FrameId, MaterialId, SectionId, PatternId, CaseId, ComboId, SpectrumId, ShellSectionId, AreaId, DiaphragmId,
     TimeFunctionId, SectionListId, MemberSetId, LoadAreaId, GroupId, SelectionRuleId, StoreyId, SectionCutId,
+    ConstraintId,
 );
 
 /// Entities with a user-visible, unique name.

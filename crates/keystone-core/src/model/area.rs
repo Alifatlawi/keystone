@@ -22,6 +22,10 @@ pub struct Area {
     /// ([`crate::AnalysisOptions::area_mesh`]). Not written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh: Option<AreaMesh>,
+    /// Elastic foundation under the area (stiffness per unit area). Not
+    /// written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub springs: Option<super::constraints::AreaSpring>,
 }
 
 impl Named for Area {
