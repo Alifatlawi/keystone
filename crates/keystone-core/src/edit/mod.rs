@@ -33,6 +33,7 @@ mod join;
 mod merge;
 mod move_objects;
 mod replicate;
+mod similar;
 
 pub use align::*;
 pub use area_edge::*;
@@ -47,6 +48,7 @@ pub use join::*;
 pub use merge::*;
 pub use move_objects::*;
 pub use replicate::*;
+pub use similar::*;
 
 type V3 = [f64; 3];
 type M3 = [[f64; 3]; 3];
@@ -105,11 +107,16 @@ pub struct ReplicateOptions {
     pub copy_joint_assignments: bool,
     /// Joint (explicitly selected joints only), frame and area loads, all patterns.
     pub copy_loads: bool,
+    /// The copies join the groups of their originals (explicitly selected
+    /// joints, frames and areas). Off by default: CSI's programs leave group
+    /// membership to the user, and a group such as "Core walls of level 3"
+    /// should not grow with every copy.
+    pub copy_groups: bool,
 }
 
 impl Default for ReplicateOptions {
     fn default() -> Self {
-        Self { copy_joint_assignments: true, copy_loads: true }
+        Self { copy_joint_assignments: true, copy_loads: true, copy_groups: false }
     }
 }
 

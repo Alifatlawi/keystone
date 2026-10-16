@@ -87,7 +87,7 @@ impl LevelMap {
 }
 
 /// Tolerance for "on a level": the merge tolerance, at least 0.1 mm.
-fn level_tol(model: &Model) -> f64 {
+pub(super) fn level_tol(model: &Model) -> f64 {
     model.merge_tolerance().max(1e-4)
 }
 
@@ -422,7 +422,7 @@ pub fn insert_storeys(
         // Index of the source storey after the insertion.
         let src = if c < level { c } else { c + heights.len() };
         let targets: Vec<usize> = (level..level + heights.len()).collect();
-        out = copy_storey(model, src, &targets, &ReplicateOptions { copy_joint_assignments: false, copy_loads: true })?;
+        out = copy_storey(model, src, &targets, &ReplicateOptions { copy_joint_assignments: false, copy_loads: true, copy_groups: false })?;
     }
     Ok(out)
 }

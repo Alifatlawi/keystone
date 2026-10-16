@@ -90,11 +90,36 @@ fn replicate_without_loads_or_assignments() {
     let mut sel = portal(&mut f);
     sel.joints.extend(f.m.joints.ids());
     let n = f.m.frame_loads.len();
-    let opts = ReplicateOptions { copy_joint_assignments: false, copy_loads: false };
+    let opts = ReplicateOptions { copy_joint_assignments: false, copy_loads: false, copy_groups: false };
     replicate_linear(&mut f.m, &sel, [0.0, 5.0, 0.0], 1, &opts);
     assert_eq!(f.m.frames.len(), 6);
     assert_eq!(f.m.frame_loads.len(), n);
     assert_eq!(f.m.joints.values().filter(|j| j.is_supported()).count(), 1);
+}
+
+#[test]
+fn replicate_copies_group_membership_on_request() {
+    use crate::groups::ObjectSet;
+    let mut f = fx();
+    let sel = portal(&mut f);
+    let frames: Vec<FrameId> = sel.frames.iter().copied().collect();
+    let cols = f.m.add_group("COLS", &ObjectSet { frames: frames[..1].iter().copied().collect(), ..Default::default() });
+    let other = f.m.add_group("OTHER", &ObjectSet::default());
+    // Default: the copies join no group (as CSI's programs).
+    let out = replicate_linear(&mut f.m, &sel, [0.0, 5.0, 0.0], 1, &ReplicateOptions::default());
+    assert_eq!(f.m.groups[cols].objects.frames.len(), 1);
+    assert!(out.frames.iter().all(|&c| f.m.groups_of(crate::groups::ObjectRef::Frame(c)).is_empty()));
+    // With the option: the copy of the grouped frame joins its group, twice for two copies.
+    let opts = ReplicateOptions { copy_groups: true, ..Default::default() };
+    let out = replicate_linear(&mut f.m, &sel, [0.0, 10.0, 0.0], 2, &opts);
+    assert_eq!(out.frames.len(), 2 * sel.frames.len());
+    assert_eq!(f.m.groups[cols].objects.frames.len(), 3);
+    let a = f.m.frame_endpoints(frames[0]).0;
+    for k in [10.0, 20.0] {
+        let j = f.m.joint_at([a[0], a[1] + k, a[2]], 1e-9).unwrap();
+        assert!(f.m.groups[cols].objects.frames.iter().any(|&c| f.m.frames[c].joint_i == j || f.m.frames[c].joint_j == j));
+    }
+    assert!(f.m.groups[other].objects.is_empty());
 }
 
 #[test]
