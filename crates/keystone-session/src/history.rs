@@ -52,6 +52,26 @@ impl Session {
         self.edit_with(description, f, true)
     }
 
+    /// Adds `f` to the last undo step (one step with the edit before it,
+    /// described as `description`): for follow-ups of a command, such as the
+    /// copies drawn on similar floors. Like [`Session::edit`] when there is
+    /// no step to add to. Returns `None` when the model did not change.
+    pub fn amend_last(&mut self, description: &str, f: impl FnOnce(&mut Model)) -> Option<Changed> {
+        if self.position == 0 {
+            return self.edit(description, f);
+        }
+        let before = self.model.clone();
+        f(&mut self.model);
+        if self.model == before {
+            return None;
+        }
+        self.history.truncate(self.position + 1);
+        let last = &mut self.history[self.position];
+        last.description = description.to_string();
+        last.model = self.model.clone();
+        Some(self.after_change(description.to_string(), false))
+    }
+
     fn edit_with(&mut self, description: &str, f: impl FnOnce(&mut Model), post_only: bool) -> Option<Changed> {
         let before = self.model.clone();
         f(&mut self.model);

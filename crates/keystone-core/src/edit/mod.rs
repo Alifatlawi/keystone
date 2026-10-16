@@ -1,5 +1,6 @@
 //! Model-editing operations: move, replicate (linear / radial / mirror), divide,
-//! join, merge, extrude and delete. Everything is SI and operates on [`Model`] in place.
+//! join, merge, extrude, delete and floor editing (storey heights, insert and
+//! delete storeys, copy a storey). Everything is SI and operates on [`Model`] in place.
 //!
 //! Conventions
 //! * Replication skips a frame (or area) when an identical one already exists
@@ -27,6 +28,7 @@ mod labels;
 mod trim;
 mod divide;
 mod extrude;
+mod floors;
 mod join;
 mod merge;
 mod move_objects;
@@ -40,6 +42,7 @@ pub use labels::*;
 pub use trim::*;
 pub use divide::*;
 pub use extrude::*;
+pub use floors::*;
 pub use join::*;
 pub use merge::*;
 pub use move_objects::*;
