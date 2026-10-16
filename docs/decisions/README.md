@@ -11,3 +11,4 @@ Format: context, decision, consequences, date.
 | 0003 | [Local tests are the merge gate; CI is a background check](0003-testing-gate.md) | 2026-10-16 |
 | 0004 | [Design codes are selectable by edition](0004-code-editions.md) | 2026-10-16 |
 | 0005 | [Regional codes only from official documents, after permission](0005-regional-codes.md) | 2026-10-16 |
+| 0006 | [Implement SBC/ECP now; permission before publishing](0006-regional-codes-before-permission.md) (supersedes 0005 timing) | 2026-10-16 |

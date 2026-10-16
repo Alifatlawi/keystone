@@ -6,6 +6,7 @@ Goal: the analysis depth and trustworthiness engineers expect from SAP2000, comb
 - [`sap2000-inventory.md`](research/sap2000-inventory.md): 633 pages of CSI's public SAP2000 help crawled (about 150 read in full), the 556-page Analysis Reference table of contents, and release notes v24.0–v27.1.
 - [`rfem6-inventory.md`](research/rfem6-inventory.md): the Dlubal RFEM 6 online manuals and add-on manuals, plus the 2026 "What's New" posts.
 
+- [`verified-facts.md`](research/verified-facts.md): code timelines, technical changes, review expectations and SBC/ECP access checked in primary sources (corrects the file below).
 - [`future-research.md`](research/future-research.md): design-code editions and timelines, industry trends, how engineers work beyond the solver, and Middle East practice.
 - [`engineer-feedback.md`](research/engineer-feedback.md): what engineers praise and complain about in SAP2000, RFEM 6 and competitors, plus the Middle East market (thin evidence; confidence marked per finding).
 
@@ -216,16 +217,16 @@ The engine already runs on iPad with results identical to the Mac (`apps/ipad/`,
 - Regional codes (Saudi SBC, Egyptian ECP) are implemented only from the official documents, never from memory.
 
 ### Code editions (keeping the codes current)
-Keystone implements AISC 360-16, ACI 318-19 and the first-generation Eurocodes. Newer editions are out, and the first-generation Eurocodes are withdrawn on **30 March 2028** (second generation: national implementation by 30 September 2027). SAP2000 v27 already ships EN 1992-1-1:2023 and ACI 318-25. Every code is selectable by edition; reports stamp the edition on every page (the most common plan-review comment is "outdated code").
+Keystone implements AISC 360-16, ACI 318-19 and the first-generation Eurocodes. Newer editions are out (verified): all second-generation Eurocodes have a common date of publication of **30 September 2027** and the first generation is withdrawn on **30 March 2028**; UK national annexes for EN 1992-1-1:2023 (March 2026) and EN 1993-1-1:2022 (July 2026) and the German NA to EN 1993-1-1 (April 2026) already exist; amendments prA1:2026 to both codes are in progress. ACI 318-25 was released 22 January 2025. SAP2000 v27 already ships EN 1992-1-1:2023 and ACI 318-25. Every code is selectable by edition; reports stamp the edition on every page (the most common plan-review comment is "outdated code").
 
 | Step | Work | When |
 |---|---|---|
 | **E1** | **Edition-aware design architecture:** several editions of one code side by side, clause tags per edition, edition stamped in check sheets and reports, project-level code profile with an "out of date" warning | Phase 8 (before any new edition) |
 | **E2** | **NDP data pipeline:** nationally determined parameters as versioned data per edition and country, so national annexes arriving after 2027 load as data | Phase 8 |
-| **E3** | **AISC 360-22** alongside 360-16 (start from AISC's official comparison document) | H1 2027 |
-| **E4** | **ACI 318-25** alongside 318-19 (one-way shear, hooked-bar development, structural integrity, special shear walls, anchorage) | H1 2027 |
-| **E5** | **EN 1993-1-1:2022** (new lateral-torsional buckling, stability flowchart, Class 3 method, mono-symmetric buckling, S700, elliptical hollow sections) | beta mid-2027, release before 30 Sep 2027 |
-| **E6** | **EN 1992-1-1:2023** (new shear model, punching by critical shear crack theory, ductility) | beta mid-2027, release before 30 Sep 2027 |
+| **E3** | **AISC 360-22** alongside 360-16: E4(d)/(e) bracing offset from the shear centre, F6/F7/F11 changes, G2.3 end-panel tension field; Chapter H interaction unchanged (from AISC's official comparison) | H1 2027 |
+| **E4** | **ACI 318-25** alongside 318-19: φ in the compression-to-tension transition (21.2.2.3, affects column interaction), lower bound on Vc (22.5.5.1), perimeter-beam stirrups (9.7.7.1(c)), hooked and headed bar development, anchorage | H1 2027 |
+| **E5** | **EN 1993-1-1:2022**: interaction by Method 2 in the main text (Method 1 lives on in CEN/TS 1993-1-101, an option for Germany), Annex C (mono-symmetric sections, torsion with bimoment), new lateral-torsional buckling curves, Class 3 elastic-plastic modulus, analysis methods M0–M5; UK and German NA data first | beta mid-2027, release before 30 Sep 2027 |
+| **E6** | **EN 1992-1-1:2023**: shear without links and punching by the critical shear crack theory (control perimeter at 0.5·dv), new material strains, cracking model; UK NA data first | beta mid-2027, release before 30 Sep 2027 |
 | **E7** | **EN 1990-1:2023 (+A1:2026)** combinations re-verified; **EN 1998-1-1/1-2** second generation (spectra, ductility classes, displacement-based method) | 2027–2028 |
 | **E8** | Watch list, no code against drafts: ASCE 7-28 (expected 2028), next AISC 341 (2027); AISC 341-22/358-22 seismic detailing with Phase 10 | ongoing |
 
@@ -235,7 +236,7 @@ From research on calculation submissions, plan checking and day-to-day practice.
 | Step | Work | When |
 |---|---|---|
 | **W1** | **Reviewer-style model QA:** applied loads vs reactions per case with a hand-check estimate, mass participation, free joints and mechanisms, missing loads, unit sanity, support sanity; extends today's model check | Phase 8 |
-| **W2** | **Calculation package export:** cover, index, design basis and assumptions, code editions, list of every element covered, check sheets with clauses, revision pages and cloud marks | Phase 9 |
+| **W2** | **Calculation package export** (spec from the IStructE calculation-model certificate and the Massachusetts review guide: design criteria statement, inputs/assumptions/outputs record, checker workspace with category, independence, depth and sign-offs, representative independent calculations): cover, index, design basis and assumptions, code editions, list of every element covered, check sheets with clauses, revision pages and cloud marks | Phase 9 |
 | **W3** | **Compare two model versions:** changed geometry, loads, sections and the resulting changes in reactions, ratios and drift (BIM tools compare models; analysis programs don't) | Phase 9 |
 | **W4** | **Named revisions:** snapshots with a change reason, linked to the calculation package's revision pages; a response-letter helper listing affected pages after a re-run | Phase 9 |
 | **W5** | **Code-trigger flags:** irregularities, redundancy, torsion, soft storey, fed into the calculation package | Phase 8 (with seismic loads) |
@@ -248,10 +249,10 @@ From research on calculation submissions, plan checking and day-to-day practice.
 ### Regional (Saudi Arabia, Egypt, Gulf, Iraq)
 | Step | Work | When |
 |---|---|---|
-| **R0** | **Ask permission first:** SBC is copyrighted (Arabic free, English sold; reproduction needs the National Committee's written permission); ask the SBC National Committee and HBRC (Egypt) what a commercial program may implement, and take legal advice | **now** |
-| **R1** | Edition-selectable SBC (2018 and 2024; 2024 mandatory since 30 Jun 2025) and ECP 203 (2018 and 2020; English 2020 edition approved 2024) | with E1 |
-| **R2** | SBC 301 loads: city-based seismic and wind parameters and combinations (engineers write their own ETABS add-ons for this today) | Phase 8, after R0 |
-| **R3** | SBC 304 concrete design (ACI-based with Saudi modifications) including durability and exposure checks (hot climate, sulfates, chlorides, sabkha) | Phase 12 (earlier if R0 allows) |
+| **R0** | **Permission before publishing** (decision 0006: implementation may proceed now; no release before permission): SBC is copyrighted (Arabic free, English sold; reproduction needs the National Committee's written permission); ask the SBC National Committee and HBRC (Egypt) what a commercial program may implement, and take legal advice | **release blocker** |
+| **R1** | Edition-selectable SBC (2018 and 2024; 2024 mandatory for permits from 30 Jun 2025) and ECP 203 (6th update 2025, 7th in preparation). **Source documents:** the free Arabic SBC is a partial translation not for design; the binding English Code Requirements are paid (about SAR 400–450 per code, DRM viewer only) and must be bought; ECP codes are sold by HBRC | framework with E1; values after the documents are bought |
+| **R2** | SBC 301 loads: city-based seismic and wind parameters and combinations (engineers write their own ETABS add-ons for this today) | Phase 8 |
+| **R3** | SBC 304 concrete design (ACI-based with Saudi modifications) including durability and exposure checks (hot climate, sulfates, chlorides, sabkha) | Phase 8–12 |
 | **R4** | ECP 203 concrete and ECP 201 loads/seismic as their own modules (never aliased to BS or ACI: different strain limits and factors) | Phase 12 |
 | **R5** | Flat-slab design and punching (SBC 304 / ECP 203); raft and piled-raft foundations with soil springs (sabkha and weak soils drive Saudi foundation design) | Phases 8–12 |
 | **R6** | Regional libraries: local steel sections, metric rebar sizes and grades | Phase 8 (with the section library) |
