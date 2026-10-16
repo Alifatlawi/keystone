@@ -36,7 +36,17 @@ All models are generated deterministically through the public model API.
 | `slab-10k` | concrete building, 4 x 4 bays of 8 m, 12 storeys, slab meshed 4 x 4 per bay | 10,440 |
 | `frame-100k` | steel moment frame, 16 x 16 bays, 58 storeys | 100,572 |
 | `slab-100k` | concrete building, 8 x 8 bays, 14 storeys, slab meshed 6 x 6 per bay | 100,884 |
+| `meshed-10k` | `slab-10k` drawn with one slab area per bay, meshed 4 x 4 at analysis time | 10,440 |
+| `meshed-100k` | `slab-100k` drawn with one slab area per bay, meshed 6 x 6 at analysis time | 100,884 |
 | `tall-500k` | the `slab-100k` floor plate, 70 storeys (`--large` only) | 504,420 |
+
+The `meshed-*` models give the same analysis model as their `slab-*` twins (same equations
+and profile; the slab areas carry an `AreaMesh` maximum size of bay / mesh), so the difference
+in `prepare` is the cost of analysis-time area meshing. First run (2026-10-16, M3 Max, release):
+meshed-10k 192 areas into 3,072 elements, `prepare` 24 ms against 18 ms, static 90 ms against
+84 ms; meshed-100k 896 areas into 32,256 elements, `prepare` 243 ms against 154 ms, static
+1.01 s against 0.98 s, peak memory 1,205 MB against 1,131 MB (the mesh and its node results).
+Building the model takes 23 ms instead of 4.6 s (far fewer objects to name).
 
 Every model has DEAD (self weight), SDL and LIVE patterns with their static cases and five
 combinations (three strength combinations, a service one, and the envelope of the strength

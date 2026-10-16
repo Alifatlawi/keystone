@@ -57,8 +57,10 @@ mod tests {
                 "frame-1k",
                 "frame-10k",
                 "slab-10k",
+                "meshed-10k",
                 "frame-100k",
-                "slab-100k"
+                "slab-100k",
+                "meshed-100k"
             ]
         );
         assert!(names(select(false, true, &[])).contains(&"tall-500k"));
