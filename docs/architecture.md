@@ -370,7 +370,8 @@ src/
                 from the valid runs), select_objects / select_group / select_by_rule with
                 SelectMode (Replace, Add, Remove; not undo steps)
   demo.rs       demonstration models built through the session: build_mixed_building (template,
-                seismic and wind loads, LRFD and Ω0 combinations, design settings, rounds of
+                seismic and wind loads, LRFD and Ω0 combinations made by the wizard's engine from
+                saved combination settings, design settings, rounds of
                 steel optimisation and load regeneration, design, drift, deflection, review),
                 MixedBuildOptions, MixedBuildReport (`keystone new mixed --complete`)
   seismic.rs    preview_seismic_loads, generate_seismic_loads, remove_seismic_loads

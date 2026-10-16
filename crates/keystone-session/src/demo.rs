@@ -17,8 +17,9 @@
 //! 3. the ASCE 7-22 LRFD combinations from the combination generator
 //!    (with 0.2·SDS·D and ρ) and the seismic combinations with overstrength
 //!    Ω0·QE (12.4.3), each set with its envelope, replacing the template's
-//!    gravity combinations, and one service combination D + L + Lr for the
-//!    deflection check;
+//!    gravity combinations, with the wizard settings saved in the model
+//!    (`combination_settings`), and one service combination D + L + Lr for
+//!    the deflection check;
 //! 4. design settings: AISC 360-16 LRFD on the basic LRFD combinations;
 //!    ACI 318-19 on those and the overstrength combinations (the podium
 //!    columns support the braced frames that stop at level 2, 12.3.3.3;
@@ -40,13 +41,14 @@ use crate::{CommandError, Session};
 use keystone_core::seismic::{Asce7Elf, Asce7PeriodSystem, PeriodSource, RiskCategory, SeismicCode, SeismicLoads};
 use keystone_core::templates::{MixedBuilding, mixed_building, mixed_groups};
 use keystone_core::wind::{Asce7Gust, Asce7Wind, WindCode, WindLoads};
-use keystone_core::{CaseId, ComboType, FrameId, LoadCaseKind, Model, ResultSource, UnitSystem};
+use keystone_core::{CaseId, ComboType, FrameId, Model, ResultSource, UnitSystem};
 use keystone_design::common::member_rows::RowKind;
 use keystone_design::common::serviceability::DeflectionKind;
 use keystone_design::common::serviceability::settings::{DeflectionInputs, DriftInputs};
 use keystone_design::concrete::aci318::ConcreteDesignParams;
 use keystone_design::{OptimizeOptions, SteelDesignParams, optimize_steel, total_steel_weight};
-use keystone_loads::combinations::{self as cg, Action, ActionCategory, Asce7Options};
+use keystone_core::loads::combination_settings::CombinationSettings;
+use keystone_loads::combinations::{self as cg, ActionCategory, Asce7Options};
 use keystone_solver::{AnalysisResults, CaseResult};
 use std::collections::BTreeSet;
 
@@ -252,26 +254,33 @@ fn set_design_sources(s: &mut Session) -> Vec<ResultSource> {
 }
 
 /// Replaces the template's combinations with the ASCE 7-22 LRFD set and a
-/// service combination; returns the number of LRFD combinations.
+/// service combination; returns the number of LRFD combinations. The set is
+/// made by the combination wizard's engine from saved settings
+/// (`Model::combination_settings`: ASCE 7-22 LRFD with 0.2·SDS·D, ρ and the
+/// Ω0 combinations, the seismic cases as alternatives; the gravity cases and
+/// the generated seismic and wind cases included, the response spectrum
+/// cases left out), so the wizard reopens with them and "Regenerate"
+/// reproduces the combinations.
 fn combinations(s: &mut Session) -> Result<usize, CommandError> {
     let m = &s.model;
-    let load_cases: BTreeSet<CaseId> = m.seismic.iter().flat_map(|d| d.cases.iter().copied()).chain(m.wind.iter().flat_map(|w| w.cases.iter().copied())).collect();
+    let generated: BTreeSet<CaseId> = m.seismic.iter().flat_map(|d| d.cases.iter().copied()).chain(m.wind.iter().flat_map(|w| w.cases.iter().copied())).collect();
     let case = |name: &str| m.cases.find(name).ok_or_else(|| CommandError(format!("no case {name}")));
     let (dead, live, roof) = (case("DEAD")?, case("LIVE")?, case("LROOF")?);
-    let mut actions = vec![
-        Action::new("DEAD", ResultSource::Case(dead), ActionCategory::Permanent),
-        Action::new("LIVE", ResultSource::Case(live), ActionCategory::Live),
-        Action::new("LROOF", ResultSource::Case(roof), ActionCategory::RoofLive),
-    ];
-    for &c in &load_cases {
-        let LoadCaseKind::LinearStatic { loads, .. } = &m.cases[c].kind else { continue };
-        let quake = loads.iter().any(|l| m.patterns.get(l.pattern).is_some_and(|p| p.kind == keystone_core::PatternType::Quake));
-        let category = if quake { ActionCategory::Seismic } else { ActionCategory::Wind };
-        actions.push(Action::new(&m.cases[c].name, ResultSource::Case(c), category));
-    }
     let (sds, rho, omega0) = keystone_loads::seismic::combination_hint(m).ok_or_else(|| CommandError("no ASCE 7 seismic definition".into()))?;
-    let opts = Asce7Options { lrfd: true, asd: false, sds, rho, overstrength: Some(omega0), ..Default::default() };
-    let combos = cg::generate_asce7(&actions, &opts);
+    let mut settings = CombinationSettings::asce7_lrfd();
+    settings.asce7 = Asce7Options { lrfd: true, asd: false, sds, rho, overstrength: Some(omega0), ..Default::default() };
+    let mut entries = cg::case_actions(m, &settings);
+    for e in &mut entries {
+        e.include = e.case == dead || e.case == live || e.case == roof || generated.contains(&e.case);
+        if e.case == dead {
+            e.category = ActionCategory::Permanent;
+        } else if e.case == live {
+            e.category = ActionCategory::Live;
+        } else if e.case == roof {
+            e.category = ActionCategory::RoofLive;
+        }
+    }
+    let combos = cg::generate_for(m, &settings, &entries);
     if combos.combos.is_empty() {
         return Err(CommandError(format!("no combinations generated: {}", combos.warnings.join("; "))));
     }
@@ -281,7 +290,7 @@ fn combinations(s: &mut Session) -> Result<usize, CommandError> {
         for id in old {
             m.delete_combo(id);
         }
-        cg::add_to_model(m, &combos, true);
+        cg::apply(m, settings, entries, true);
         let items = [(ResultSource::Case(dead), 1.0), (ResultSource::Case(live), 1.0), (ResultSource::Case(roof), 1.0)];
         m.add_combo("D+L+Lr (service)", ComboType::LinearAdd, &items);
     });
