@@ -36,6 +36,7 @@ fn material(m: &mut Model, e: f64, nu: f64) -> MaterialId {
         fy: 0.0,
         fu: 0.0,
         fc: 0.0,
+        grade: None,
     })
 }
 

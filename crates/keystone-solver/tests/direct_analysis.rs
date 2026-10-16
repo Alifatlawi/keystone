@@ -39,6 +39,7 @@ fn material(m: &mut Model, name: &str, kind: MaterialKind, fy: f64) -> MaterialI
         fy,
         fu: 0.0,
         fc: 0.0,
+        grade: None,
     })
 }
 

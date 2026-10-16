@@ -33,6 +33,7 @@ fn new_model(p: SectionProperties) -> (Model, SectionId) {
         fy: 0.0,
         fu: 0.0,
         fc: 0.0,
+        grade: None,
     });
     let sec = m
         .sections
