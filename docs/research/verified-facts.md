@@ -1,0 +1,332 @@
+# Verified facts behind the plan (research notes)
+
+> Read in primary or official sources on 2026-10-16 (some via Wayback copies of official files). VERIFIED = primary/official source; VERIFIED-D = official distributor or standards-body catalogue; UNVERIFIED = secondary only. This file corrects `future-research.md` where they differ.
+
+## Keystone fact-verification report (16 Oct 2026)
+
+I edited no project files. My working notes and the downloaded primary documents are in `/private/tmp/claude-501/-Users-blg-bc-018-Developer-Keystone/1361b08f-bc57-4abd-8794-3b9d623e347f/scratchpad/verify/`, with the summary in `notes.md`.
+
+Some primary sites block automated fetches: aisc.org, istructe.org pages, mass.gov and the live hbrc.edu.eg. For those I read Wayback Machine copies of the official file, or the official PDF downloaded directly; each case is marked. The Chrome extension was not connected.
+
+**Labels used below**
+- **VERIFIED**: read in a primary or official source.
+- **VERIFIED-D**: read in an official distributor or standards-body catalogue (BSI/NBS, DIN Media, SIS, Accuris), or a catalogue that mirrors CEN data (genorma).
+- **UNVERIFIED**: secondary source or snippet only.
+
+---
+
+### 1. Second-generation Eurocodes: timeline and status
+
+**Timeline (VERIFIED)**
+- **Dates are common to all parts.** The JRC FAQ and 2G page say all second-generation parts have DoP 30 Sep 2027 and DoW 30 Mar 2028. The latest DAV is 30 Mar 2026 for all parts under mandate M/515.
+  - FAQ wording: "All second generation EN Eurocodes will have a Date of publication (DoP) of 30 September 2027".
+  - https://eurocodes.jrc.ec.europa.eu/faq
+  - https://eurocodes.jrc.ec.europa.eu/second-generation-eurocodes
+- **All formal votes are done.** JRC news of 12 Jan 2026 says all M/515 formal votes were completed in Nov 2025, and that CEN/TC 250 set the common DoW in 2020.
+  - https://eurocodes.jrc.ec.europa.eu/news/second-generation-eurocodes-milestones-achieved
+- **Status of individual parts.** I read the two October 2026 tracker images on https://eurocodes.jrc.ec.europa.eu/2nd-generation/road-second-generation-eurocodes-where-are-we
+  - **Formal-vote closing dates:**
+    - EN 1993-1-1: 26 May 2022
+    - EN 1990 packages 1 and 2a: 24 Nov 2022
+    - EN 1992-1-1 and 1-2: 23 May 2023
+    - EN 1993-1-5 and 1-8: 23 Nov 2023
+    - EN 1998-1-1 and EN 1998-5: 24 May 2024
+    - EN 1990-1, EN 1990-2 and EN 1998-1-2: 27 Nov 2025
+  - All of these are shown as "approved after Formal Vote and made available by CEN".
+  - The exceptions:
+    - EN 1992-4 is approved after enquiry only.
+    - EN 1993-1-12 is still before enquiry.
+    - EN 1995-1-3 (outside M/515) has its formal vote on 25 Nov 2026.
+- **Publication status of the parts we use**
+  - EN 1992-1-1:2023. CEN date 22 Nov 2023 (VERIFIED-D). BS EN 1992-1-1:2023 published 30 Nov 2023 (VERIFIED-D, knowledge.bsigroup.com).
+  - EN 1993-1-1:2022. BS EN current (NBS). DIN EN 1993-1-1:2025-04 (VERIFIED-D, dinmedia.de/en/standard/din-en-1993-1-1/351345321).
+  - EN 1990-1:2023+A1:2026. Stage 60.60 on 18 Mar 2026, publication 16 Apr 2026, with prA2 in development (VERIFIED-D, genorma).
+  - EN 1998-1-1:2024. Published Sep/Nov 2024, prA1 at enquiry in 2026 (VERIFIED-D).
+  - EN 1998-1-2:2026. SS-EN 1998-1-2:2026 is valid (VERIFIED-D, sis.se). BSI lists BS EN 1998-1-2:2026 (UNVERIFIED snippet).
+  - **New finding:** amendments are already in the pipeline for EN 1993-1-1:2022/prA1:2026 (DIN draft, 39 pp) and EN 1992-1-1:2023/prA1:2026 (DIN draft, 87 pp) (VERIFIED-D). Expect text changes before or around DoP.
+
+**National annexes**
+- **UK (VERIFIED-D)**
+  - The NA to BS EN 1992-1-1:2023 has been current since 31 Mar 2026 (Accuris CIS 355227). It supersedes the NAs to EN 1992-2 and 1992-3, with PD 6687:2026 as background.
+  - The NA to BS EN 1993-1-1:2022 was released 21 Jul 2026 (13 pp, reseller listing; BSI shop lists it).
+  - BSI's own records say the first generation remains the applicable standard in the UK until it is withdrawn on 30 Mar 2028, "unless the relevant authority or a project specification says otherwise". Mixing generations is allowed only if reliability is not lowered.
+  - https://www.thenbs.com/publicationindex/documents/details?Pub=BSI&DocId=340336
+- **Ireland (VERIFIED, NSAI leaflet).** NSAI publishes the whole 2G suite together on 30 Mar 2027. Irish NAs follow from 30 Sep 2027, and the first generation is withdrawn 30 Mar 2028. Until adoption, the first generation stays applicable.
+  - https://www.nsai.ie/images/uploads/general/2nd_Gen_Eurocodes_leaflet.pdf
+- **Germany (VERIFIED-D)**
+  - DIN EN 1993-1-1/NA:2026-04 is current. It changes the bending–shear interaction and direct load introduction, and references DIN CEN/TS 1993-1-101.
+  - DIN EN 1992-1-1:2025-09 is listed (the German page says current, the English page says pre-order). I found no 2G NA for EC2.
+  - Building-authority adoption needs the full Eurocode-plus-NA package and is decided per federal state (eurocode-online.de). The MVV TB/DIBt status is UNVERIFIED.
+
+### 2. Technical changes for member-design software
+
+**EN 1993-1-1:2022 (VERIFIED)**
+Sources:
+- JRC EN 1993 overview slide deck, 2020: https://eurocodes.jrc.ec.europa.eu/sites/default/files/2022-04/Overview%20of%20the%20evolution%20EN%201993%20and%20parts%20(Issue%201%20dated%2015.10.2020).pdf
+- Accepted manuscript of the Steel Construction 15(4) 2022 paper on the formal-vote text: https://spiral.imperial.ac.uk/bitstreams/14b27732-57f0-4df4-9b6f-262ec643f722/download
+
+Changes:
+- **Interaction formulas.** Only Method 2 (old Annex B) is in the main text, as Eqs 8.88/8.89 with k_ij in Tables 8.7/8.8 and Cm in Table 8.9. Method 1 (old Annex A) moved to CEN/TS 1993-1-101. JRC: "Reducing number of possible options of verifications from 7 to 3".
+- **New normative Annex C.** C.1 covers mono-symmetric I and box sections, with modified k_yy, χ_TF, and Cm without sign change. C.2 covers torsion, with a bimoment term and limits (B_Ed ≤ 30% of resistance; flange inertia ratio 0.2–5).
+- **LTB.** New Ayrton-Perry χ_LT with an imperfection η* = α_LT(λ̄z − 0.2)(λ̄LT/λ̄z)². α_LT is calibrated with (Wz/Wy)^0.5, groups split at h/b = 1.2, and an f_M factor covers moment shape. Every section gets its own curve. The UK stable-length annex (BB.3) is removed.
+- **Analysis flowchart.** Methods M0–M5 plus an equivalent-member route.
+  - α_cr,ns ≥ k0, an NDP with recommended value 25.
+  - α_cr,sw ≥ 10.
+  - Clause renumbering: analysis moves to section 7, verification to section 8.
+- **Classification.**
+  - Internal-element limits are slightly stricter.
+  - The CHS Class 3 bending limit rises from D/(tε²) = 90 to 140.
+  - New effective-property formulas for Class 4 CHS/EHS.
+  - Elliptical hollow sections added.
+- **Class 3.** New elastic-plastic modulus W_ep (Annex B) interpolates linearly between Mpl and Mel.
+- **Buckling curve table** reworked:
+  - S700 included.
+  - Curves given for t_f > 100 mm.
+  - Rolled and welded angles separated.
+  - High-strength steel gets lower weak-axis curves.
+- **Other changes.**
+  - New TF/T buckling formula for members with intermediate restraints.
+  - Net-section factor k replaces 0.9.
+  - Bimoment added to torsion checks.
+  - Recommended γM1 = 1.0.
+  - Annex E gives the partial-factor calibration basis.
+- **Web bearing.** The paper only says concentrated transverse-force rules were "simplified". That this removes the separate web-buckling check is UNVERIFIED.
+
+**EN 1992-1-1:2023 (VERIFIED)**
+Sources:
+- JRC June 2025 workshop slides: https://eurocodes.jrc.ec.europa.eu/sites/default/files/2025-08/2025_2G-Eurocodes-Workshop_EN1992_Final_website.pdf
+- Concrete Centre: https://www.concretecentre.com/Structural-design/Eurocode-2-concrete/2nd-Generation-Eurocode-2.aspx
+- Open-access paper on punching, Archives of Civil Engineering 71(3) 2025: https://ace.il.pw.edu.pl/pdf-207106-128673?filename=EN+1992_1_1_2023+_+a+new.pdf
+
+Changes:
+- **Shear without links.** New closed-form model based on the Critical Shear Crack Theory (CSCT). It captures size effect, axial tension and shear slenderness, uses a_cs = 4d as a simplification, and defines control-section locations.
+  - Formula 8.27, τ_Rd,c = max(0.66/γV·(100ρl·fck·ddg/d)^1/3, τ_Rdc,min), is taken from an open-source library that implements the FprEN text (blueprints.readthedocs.io). The coefficients are not yet checked against the published text.
+- **Punching.**
+  - The control perimeter moves from 2d to 0.5dv.
+  - Effective depths are split into d, dv and dv,out.
+  - ddg = dg + 16 mm.
+  - Slabs and footings are unified.
+  - τ_Rd,c = (0.6/γv)·kpb·(100ρl·fck·ddg/dv)^1/3 ≤ (0.5/γv)·√fck, with γv = 1.4 and kpb ≤ 2.5.
+  - βe = 1 + 1.1·eb/bb ≥ 1.05.
+  - τ_Rd,cs = ηc·τ_Rd,c + ηs·ρsw·fywd.
+  - Double-headed studs are now covered by the code itself.
+  - For square columns, capacity drops 5–30% when dv/c is 0.5–2.
+- **Materials.** A brittleness factor enters fcd. εc2 = 0.20% and εcu = 0.35% for all strengths. The reference age for fck can be 28–91 days.
+- **Ductility.** The slides confirm only a "new formulation for rotation capacity". Ductility-class and strain detail is UNVERIFIED.
+- **Cracking.**
+  - New model with a cover term and kfl factor, and a new Ac,eff without the (h−x)/3 limit.
+  - Simplified approaches move to an informative annex.
+  - New Annex D for restraint cracking.
+- **Other changes.**
+  - Exposure resistance classes.
+  - Slenderness limits account for the live/total load ratio.
+  - Simplified linear-elastic deflection.
+  - New development-length and headed-bar formulas.
+  - Annex A for modifying γM.
+  - New annexes for existing structures, CFRP, SFRC, recycled aggregate, stainless steel and FRP.
+- **Part 1-2.** The isotherm 500 method is deleted.
+- **Copyright.** BSI states its text may not be adapted or commercially exploited without written consent: copyright@bsigroup.com.
+
+### 3. AISC 360-22 vs 360-16, and ACI 318-25 vs 318-19
+
+**AISC 360-22 (VERIFIED: full official 37-page comparison PDF)**
+Source: Wayback copy of https://www.aisc.org/globalassets/product-files-not-searched/publications/standards/2022-to-2016-spec-comparison.pdf
+
+Member-check changes:
+- **B4.1.** Flanges must be continuously connected for Table B4.1b; new round-HSS width/thickness item. **A3.1a:** new Table A3.1 of permitted material grades.
+- **C2.3.** P_ns uses A_e from E7 with Fn = Fy.
+- **D3.** HSS shear-lag cases 5 and 6 are revised. **D5.1:** new factor Cr for pins.
+- **Chapter E.** Fcr is renamed Fn throughout. **New E4(d) and (e)** cover doubly symmetric I-members whose lateral bracing is offset from the shear centre.
+- **Chapter F**
+  - F6.2: the coefficient in Eq. F6-4 changes from 0.69 to 0.70.
+  - F7.2 and F7.3: HSS/box flange and web local buckling equations are reformatted, and F7.3(c) drops the compression-flange local-buckling limit state.
+  - F11: new equation for rounds.
+  - F13.2: web-area ratio limit updated.
+  - F13.5 and B3.3 moment redistribution move to Appendix 8.2.
+- **Chapter G.** New G2.3 covers tension field action in end panels; G2.4 revises the h/tw limit.
+- **Chapter H.** H1.1 changes definitions only, so the interaction equations are unchanged. H3.2 Eq. H3-6 now covers both axes.
+- **Chapter J**
+  - J2.4: new fillet-weld Eq. J2-4 with factor k_ds.
+  - J3: bolt groups A/B/C are renamed 120/150/200, and Group 144 is added.
+  - J10: changes to l_b, Q_f and C_r.
+- **Appendices.** App. 6.3.2a torsional bracing equations are revised. App. 7.3.1(b) adds a new limit. App. 8 is renamed "Approximate Analysis".
+- **New sections.** Composite plate shear walls (I1.6, I2.3, I3.5, I4.4), A4/A5 on design documents and approvals, and B8 on tolerances.
+
+**ACI 318-25**
+- **Release (VERIFIED).** ACI press release of 22 Jan 2025: https://www.concrete.org/newsandevents/news/newsdetail.aspx?f=51745596. The 9 Jul 2025 print date is UNVERIFIED.
+- **Member-check changes (VERIFIED, full StructurePoint PDF dated 24 Feb 2026):** https://www.structurepoint.org/pdfs/ACI-318-25-Code-Revisions-Impact-on-StructurePoint-Software.pdf
+  - **21.2.2.3:** φ is capped between 0.1f′cAg and Pn,bal by linear interpolation from 0.90 down to φcc. This can lower P–M strength, so it affects column interaction diagrams.
+  - **22.5.5.1:** new lower bound on Vc (√f′c·bw·d type; the exact symbol was garbled in extraction), except under net tension. The commentary's "two-thirds depth" shortcut for ρw is gone.
+  - **9.7.7.1(c):** tighter stirrup spacing for perimeter-beam integrity reinforcement over 2h from each support.
+  - **Slabs:** reduced fr for fy > 80 ksi is removed (8.3.3.1); Table 8.3.1.1 cannot be extrapolated beyond 80 ksi; bslab becomes c + 1.5h each side.
+  - **Foundations:** closely spaced piles get a ×2 one-way shear factor and λs = 1 for punching. Plain-concrete deep foundations are permitted. lc = 0 when the soil braces the member, except in SDC D–F.
+- **Development and anchorage (VERIFIED, STRUCTURE magazine, 31 Mar 2025):** https://www.structuremag.org/article/aci-318-25-changes-to-anchorage-and-reinforcing-bar-provisions/
+  - Hooked-bar ld returns to the 318-14 form with a new bar-size factor.
+  - Headed-bar ld is about 17% shorter.
+  - Chapter 17: anchor φ moves to Chapter 21, a new ψa factor, ψcm,N for overturning, three separate interaction equations, and new 25.4.11 bar-group breakout.
+- **Other changes (Informed Infrastructure, ACI staff co-author, May 2026):**
+  - The one-way shear equations revert to 318-14 for cantilever retaining walls, basement walls, pile caps on closely spaced piles and rigid shallow footings.
+  - Effective depth for non-square columns is simplified.
+  - Headed deformed stirrups are added.
+  - Post-installed bars must be qualified to ACI CODE-355.5-24.
+- **Code adoption.**
+  - 2024 IBC references AISC 360-22 and ASCE 7-22: UNVERIFIED (search snippet only; ICC page was 403).
+  - ACI 318-25 in the 2027 IBC: proposal-stage only, UNVERIFIED.
+- **Vendor (VERIFIED).** SAP2000 v27.0.0 release notes (30 Jan 2026) add EN 1992-1-1:2023 and ACI 318-25 concrete frame design.
+
+### 4. Calculation-review expectations (VERIFIED)
+
+**Massachusetts guide, ninth edition**
+Source: 2-page PDF, Wayback copy of https://www.mass.gov/doc/ninth-edition-independent-structural-engineering-review-guide/download
+
+- The review is required under 780 CMR 105.9 and covers the primary structure: frame, floors, roofs, load-bearing walls and foundations.
+- The reviewer has five tasks:
+  1. Check design loads against the code.
+  2. Check design criteria and assumptions.
+  3. Confirm geotechnical recommendations are incorporated.
+  4. Check the structure is "conceptually correct".
+  5. Make independent calculations for a representative fraction of systems, members and details.
+- The SER's calculations are provided "for reference only", and the reviewer is not obligated to check them.
+- The SER must supply a statement of design criteria and assumptions.
+- The reviewer reports deficiencies to the building official; disputes go to the BBRS.
+- Revisions need a supplementary report. Foundation permits can be reviewed conditionally.
+
+**IStructE checking regime, Part 1 and Part 2**
+Sources (PDFs downloaded directly): https://www.istructe.org/sitefiles/handlers/downloadfile.ashx?productid=10876 and productid=10877
+
+- **Checking categories 1–3**, mapped to BS EN 1990 design supervision levels:
+  - Category 1: self-check.
+  - Category 2: independent check from drawings and specifications, not the original calculations, by someone not involved in the design.
+  - Category 3: third-party check by another organisation.
+- **Detailed-design checks on models:**
+  - Independently verify analysis models: inputs (geometry, loads, boundary conditions, combinations) and outputs against simplified models.
+  - Confirm stability under all combinations, including accidental cases and robustness.
+  - Confirm member sizes allow practicable connections.
+  - Check interdisciplinary assumptions, such as soil–structure interaction.
+  - Validate all spreadsheets and calculation tools.
+  - Confirm materials are consistent across calculations, drawings and specifications.
+  - Keep check records.
+
+**IStructE Calculation Model Design & Check Certificate, v1.0**
+Source: https://www.istructe.org/IStructE/media/Public/Resources/Calculation_model_design_and_check_certificate.pdf
+
+- **Design organisation confirms:**
+  - The model was run per IStructE's calculation-models guidance.
+  - The design brief, model document and calculation package meet the acceptance criteria.
+  - The designer self-checked.
+  - The technical manager reviewed.
+- **Checker confirms:**
+  - Data is accurate, complete and appropriate.
+  - Methods are suitable and correctly applied.
+  - Results are consistent with inputs and expectations.
+  - Outputs are clear and aligned.
+- **Tick boxes:**
+  - Category 0–3.
+  - Independence: same person, same team, same organisation, external.
+  - Information given to the checker at the start or after the check, for: brief, drawings, model document, analysis and design (each split into inputs, assumptions, outputs), and details.
+  - Depth: process, spot checks, basic-level, or full detailed checks, per item.
+- The underlying guide ("Calculation models", about 37 pp, May 2026) is UNVERIFIED because the page was blocked.
+
+### 5. Saudi Building Code (VERIFIED from sbc.gov.sa HTML and FAQ)
+
+Sources: https://sbc.gov.sa/En/BC/Pages/BuildingCode/BC.aspx?year=2024 and https://sbc.gov.sa/En/ContactUS/Pages/Faq.aspx
+
+- **Body.** The footer reads "© Saudi Building Code Center 2025".
+- **2024 structural codes:** 201, 301–309, 310 (repair of existing concrete), 311 (GFRP), 312 (precast) and 313-TG.
+- **Mandatory date.** 2024 applies to projects whose permits are issued from Monday 30 Jun 2025.
+- **Editions offered**
+  - Arabic provisions (AR) are free, but the FAQ calls them a partial translation "not as a reference for design".
+  - English Code Requirements (CR) are the binding basis and are paid; English Commentary (CC) is also paid. Prices in SAR:
+
+    | Code | CR (requirements) | CC (commentary) |
+    |---|---|---|
+    | SBC 301 | 450 | 550 |
+    | SBC 304 | 450 | 600 |
+    | SBC 306 | 400 | 500 |
+    | SBC 307 | 400 | 450 |
+
+  - Codes are delivered only through a DRM viewer (view.protectedpdf.com). There are no hard copies.
+  - Payment is by SADAD; buyers outside the Kingdom use payment@sbc.gov.sa.
+  - The English seismic maps govern design (SBC 301).
+- **Software.** The FAQ says the code allows FE analysis and design programs, and there is no list of certified programs. Engineers need a practice licence.
+- **Licensing for vendors.** I found no published policy (the terms-of-use link was a placeholder). Contacts: info@sbc.gov.sa, support@sbc.gov.sa, feedback@sbc.gov.sa, +966 11 2529900.
+- **Vendors**
+  - SCADA Pro's Saudi manual (VERIFIED, PDF dated May 2025) implements SBC 301 seismic (index force, simplified, ELF, modal) and wind. The edition is not stated.
+  - An Autodesk support article is titled as saying SBC 301 is not supported in Robot (content was 403).
+  - CSI, Prota and others: UNVERIFIED; I found no official claims.
+
+### 6. Egyptian codes
+
+The live hbrc.edu.eg site was unreachable, so I used Wayback copies.
+- **IP and access (VERIFIED, Wayback 15 Mar 2026).** HBRC says intellectual-property rights are reserved to it, and full copies are requested from hbrc@hbrc.edu.eg.
+  - https://hbrc.edu.eg/ar/egyptian-code-2
+- **Sales (VERIFIED).** Online sales at https://hbrc.edu.eg/ar/services/code-egypt, with Fawry payment and Egypt Post delivery. The store lists 147 items priced in EGP.
+- **ECP 203 (VERIFIED).** HBRC news of 31 Mar 2026: a 7th update of ECP 203 is in preparation, and the 6th update was issued the previous year (2025).
+  - Archived item: /ar/2022-08-28-09-46-59/blog-ar/907-31-3
+  - "Decision 550/2024 English ECP 203-2020" is UNVERIFIED.
+- **Steel code (VERIFIED secondary press, 14 Sep 2026).** A final draft of the updated Egyptian steel code for buildings was discussed. It merges analysis methods and adds seismic provisions.
+  - https://www.banker.news/152386
+- **ECP 201.** The current edition is UNVERIFIED; secondary sources conflict between 2012 and 2018.
+- **Vendors.** CYPE implements ECS-ASD:2001 in CYPE Connect and StruBIM Steel (VERIFIED: info.cype.com/en/codes/ecs-asd2001). ECP 203 in CSI is UNVERIFIED (third-party claims only).
+
+---
+
+### Corrections to future-research.md
+
+1. **UK national annexes are already out.** UK NAs are not "lagging". The NA to BS EN 1992-1-1:2023 has been effective since 31 Mar 2026, and the NA to BS EN 1993-1-1:2022 since July 2026. Germany has DIN EN 1993-1-1/NA:2026-04. Only Ireland ties NAs to 30 Sep 2027.
+2. **UK applicability.** First-generation codes remain BSI's "applicable standard" until 30 Mar 2028, unless a client or authority says otherwise. Germany needs per-state building-authority adoption.
+3. **Method 1 is not gone.** The old "Annex A/B likely replaced" note was half right: Method 2 is in the main text, and Method 1 survives as CEN/TS 1993-1-101, which the German NA references.
+4. **New amendments.** EN 1992-1-1:2023 and EN 1993-1-1:2022 both have prA1:2026 amendments in progress, which the earlier research did not mention.
+5. **EN 1990 catalogue conflict resolved.** EN 1990-1:2023+A1:2026 is the current text and EN 1990:2023 is superseded. EN 1998-1-1:2024 and EN 1998-1-2:2026 are published.
+6. **AISC E4 item confirmed.** The "compression members with bracing offset from the shear centre" item is real (new E4(d) and (e)). Chapter H interaction equations did not change.
+7. **ACI 318-25 date.** It was released 22 Jan 2025, not first in July. The φ cap in the transition region and the Vc lower bound are the column- and beam-critical changes.
+8. **Massachusetts guide.** The review does not require checking the SER's calculations, which are for reference only. The reviewer makes independent representative calculations.
+9. **IStructE categories.** They are numbered 1–3 (the certificate adds Category 0), not "Category III". Category 2 is an independent check without seeing the calculations.
+10. **SBC Arabic editions.** Free Arabic editions are not usable for design. Keystone must work from the paid English Code Requirements, delivered by DRM viewer only, which complicates in-house encoding. The issuing body is now the Saudi Building Code Center.
+11. **ECP 203 edition.** ECP 203 is past the 2020 base edition: the 6th update came out in 2025 and a 7th is in preparation.
+
+### Recommended roadmap changes
+
+**Code-edition priorities**
+1. **EN 1993-1-1:2022.** Implement Method 2 plus Annex C first. Add CEN/TS 1993-1-101 (Method 1) as an option, mainly for the German market.
+2. **EN 1992-1-1:2023.** Do flexure with ηcc, one-way shear (CSCT) and punching at 0.5dv.
+3. **Timing.** Target a beta in Q1–Q2 2027 and GA before 30 Sep 2027.
+4. **NDP data.** Ship the UK NA data first, since it is available now, then Germany (EC3). Plan Ireland for 30 Sep 2027.
+5. **Amendments.** Treat prA1:2026 for both codes as a tracked change and keep clause numbers data-driven.
+6. **First generation stays.** Keep first-generation editions as the default applicable edition for UK and Irish projects until 30 Mar 2028, controlled by a project-level edition switch.
+7. **US codes.**
+   - AISC 360-22: implement E4(d)/(e), F6/F7/G2.3, and App. 6/7/8.
+   - ACI 318-25: implement the 21.2.2.3 φ cap, the 22.5.5.1 Vc floor, 9.7.7.1(c), and the hooked/headed ld equations.
+   - Run both alongside the 2016/2019 editions.
+8. **EN 1990-1:2023+A1:2026** is the combinations source; build it before the Eurocode member-design releases.
+
+**W1/W2 feature spec (from the IStructE certificate and Massachusetts tasks)**
+- A model document recording brief, basis of design, codes and editions, and acceptance criteria.
+- An exportable record of inputs, assumptions and outputs for both analysis and design.
+- Automated input checks: geometry, loads, boundary conditions, combinations.
+- Equilibrium and reaction sums.
+- A simplified-model comparison (hand-estimate base shear and reactions).
+- A stability check across all combinations, including accidental and robustness cases.
+- A material-consistency report.
+- A checker workspace with:
+  - Category 0–3 selector.
+  - Independence level.
+  - Record of what the checker received and when.
+  - Depth per item (process, spot, basic, full).
+  - Designer, technical-manager and checker sign-offs.
+- A "representative independent calculation" pack for reviewers: selected members and details re-computed transparently.
+- A design-criteria statement generator.
+- Revision and supplementary-report tracking.
+
+**Regional permission steps**
+- **Saudi Arabia.** Email info@sbc.gov.sa (copy feedback@) for written terms on encoding SBC 301/304/306 CR content in commercial software. Buy the English CR documents legitimately first. Do not use Scribd copies.
+- **Egypt.** Email hbrc@hbrc.edu.eg for IP permission for ECP 203/201/205. Wait for the ECP 203 7th update and the new steel code before building, since both are imminent.
+- **UK.** BSI requires written consent to adapt or commercially exploit its text: copyright@bsigroup.com. Implementing equations in our own code is common practice, but reproducing tables and clause text in reports needs a licence.
+
+**Still unverified**
+- 2024 and 2027 IBC referenced editions (ICC page blocked).
+- The exact EN 1992 Formula 8.27 coefficients.
+- EC2 ductility-class details.
+- German MVV TB adoption.
+- Current ECP 201 edition.
+- Any CSI support for SBC or ECP.
