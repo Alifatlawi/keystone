@@ -2,7 +2,7 @@
 
 Keystone will grow from about 70k lines today to several hundred thousand: more analysis types, many design codes, loads by code, reports, an iPad app and a Python API. This document fixes the structure that growth goes into, the rules that keep it healthy, and the steps that move today's code there.
 
-Status (2026-10-16): **restructure complete** (steps 0–8; the CI work of step 9 follows). Done: step 1 (keystone-design by material and code), step 2 (keystone-solver), step 3 (keystone-core by concept; keystone-loads with combinations and notional loads; keystone-library skeleton), step 4 (keystone-io), step 5 (keystone-app split into dialogs, tables, panels, viewport, drawing and design folders), step 6 (keystone-render), step 7 (keystone-session, used by the desktop app, the CLI and the iPad bridge) and step 8 (`data/` with its sourcing rules, the `verification/` runner with expected results; the session gained autosave with crash recovery and the anonymised performance report). The temporary compat re-exports of the old module paths are removed: every crate imports from the new paths. The trees below show the code as it is; "later" marks what is planned but not there yet.
+Status (2026-10-16): **restructure complete** (steps 0–8; the remaining CI work of step 9 continues separately). Done: step 1 (keystone-design by material and code), step 2 (keystone-solver), step 3 (keystone-core by concept; keystone-loads with combinations and notional loads; keystone-library skeleton), step 4 (keystone-io), step 5 (keystone-app split into dialogs, tables, panels, viewport, drawing and design folders), step 6 (keystone-render), step 7 (keystone-session, used by the desktop app, the CLI and the iPad bridge) and step 8 (`data/` with its sourcing rules, the `verification/` runner with expected results; the session gained autosave with crash recovery and the anonymised performance report). The temporary compat re-exports of the old module paths are removed: every crate imports from the new paths. The trees below show the code as it is; "later" marks what is planned but not there yet.
 
 ## 1. Rules
 
@@ -267,7 +267,7 @@ Everything up to keystone-session is "the engine": it builds for Mac, Windows, L
 | 5 | **keystone-app** big files split: `dialogs/`, `tables/schema/`, `panels/navigator/`, `viewport/`, `design/` | agent B (parallel with 1–4; app imports fixed after A's steps) | 0 |
 | 6 | **keystone-render** extracted from the app behind `SceneInput` | agent B | 5 |
 | 7 | **keystone-session** extracted from `State`; desktop, CLI and ffi switched to it | one agent | 4, 6 |
-| 8 | `data/`, `verification/` runner (a cargo test in keystone-session for now, `xtask verify` later), `docs/decisions/` with the first records (deferred to step 9; §6 holds them); README and roadmap updated; with it, session autosave/recovery (U1) and the performance report (U6) | lead (done) | 7 |
+| 8 | `data/`, `verification/` runner (a cargo test in keystone-session for now, `xtask verify` later), `docs/decisions/` with the first records; README and roadmap updated; with it, session autosave/recovery (U1) and the performance report (U6) | lead (done) | 7 |
 | 9 | CI: per-crate caching, the iOS engine build check (macOS, main and manual only), screenshot compare | lead | 8 |
 
 Steps 1–4 run sequentially in one worktree, because each updates imports in the crates above. Step 5 runs in parallel because it only touches app files. Step 7 is the riskiest (it changes how the app holds state), so it comes last, alone.
