@@ -3,29 +3,15 @@
 //! Column `j` stores rows `first[j]..=j` contiguously, so the factorisation's
 //! inner loops are dot products over contiguous slices.
 
+use super::factorization::{Pivot, classify_pivot};
+pub use super::factorization::{ConditionWarning, PivotProblem};
+
 #[derive(Debug, Clone)]
 pub struct Skyline {
     first: Vec<usize>,
     ptr: Vec<usize>,
     data: Vec<f64>,
 }
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum PivotProblem {
-    /// Zero or negative pivot: the structure is a mechanism (or has buckled).
-    NonPositive { equation: usize, pivot: f64 },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ConditionWarning {
-    pub equation: usize,
-    /// log10(original diagonal / pivot): digits of precision lost at this equation.
-    pub digits_lost: f64,
-}
-
-/// Pivots losing more digits than this are treated as a mechanism.
-const UNSTABLE_DIGITS: f64 = 11.0;
-const WARN_DIGITS: f64 = 6.0;
 
 impl Skyline {
     /// `first[j]` is the smallest row index with a non-zero in column `j` (≤ j).
@@ -101,16 +87,10 @@ impl Skyline {
                 self.data[pj + (i - fj)] = l;
                 dj -= g * l;
             }
-            let orig = original[j].abs().max(f64::MIN_POSITIVE);
-            if !(dj > 0.0) {
-                return Err(PivotProblem::NonPositive { equation: j, pivot: dj });
-            }
-            let digits = (orig / dj).log10();
-            if digits >= UNSTABLE_DIGITS {
-                return Err(PivotProblem::NonPositive { equation: j, pivot: dj });
-            }
-            if digits >= WARN_DIGITS {
-                warnings.push(ConditionWarning { equation: j, digits_lost: digits });
+            match classify_pivot(original[j], dj) {
+                Pivot::Mechanism => return Err(PivotProblem::NonPositive { equation: j, pivot: dj }),
+                Pivot::IllConditioned(digits) => warnings.push(ConditionWarning { equation: j, digits_lost: digits }),
+                Pivot::Fine => {}
             }
             self.data[pj + (j - fj)] = dj;
         }

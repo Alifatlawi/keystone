@@ -4,6 +4,7 @@
 
 use clap::Parser;
 use keystone_bench::{RunOptions, bench_record, machine, models, run_spec, select, table};
+use keystone_core::EquationSolver;
 use serde_json::{Map, Value, json};
 use std::io::Write;
 use std::path::PathBuf;
@@ -52,9 +53,29 @@ struct Cli {
     /// Never run the one-case analysis.
     #[arg(long)]
     no_split: bool,
+    /// Equation solver: auto (default), skyline or sparse.
+    #[arg(long, value_name = "SOLVER", default_value = "auto", value_parser = parse_solver)]
+    solver: EquationSolver,
     /// Internal: run one model and print its record.
     #[arg(long, hide = true, value_name = "NAME")]
     child: Option<String>,
+}
+
+fn parse_solver(s: &str) -> Result<EquationSolver, String> {
+    match s {
+        "auto" => Ok(EquationSolver::Auto),
+        "skyline" => Ok(EquationSolver::Skyline),
+        "sparse" => Ok(EquationSolver::Sparse),
+        _ => Err(format!("'{s}': expected auto, skyline or sparse")),
+    }
+}
+
+fn solver_arg(s: EquationSolver) -> &'static str {
+    match s {
+        EquationSolver::Auto => "auto",
+        EquationSolver::Skyline => "skyline",
+        EquationSolver::Sparse => "sparse",
+    }
 }
 
 fn repo_dir() -> PathBuf {
@@ -73,13 +94,14 @@ fn run_options(cli: &Cli) -> RunOptions {
         out_dir: cli.out_dir.clone(),
         keep_file: cli.keep_files,
         split,
+        solver: cli.solver,
     }
 }
 
 fn run_here(name: &str, cli: &Cli) -> Result<Value, String> {
     let spec = models::spec(name).ok_or_else(|| format!("unknown model '{name}'"))?;
-    let (model, timings) = run_spec(spec, &run_options(cli))?;
-    Ok(bench_record(spec, &model, &timings))
+    let (model, timings, solver) = run_spec(spec, &run_options(cli))?;
+    Ok(bench_record(spec, &model, &timings, &solver))
 }
 
 fn run_child(name: &str, cli: &Cli) -> Result<Value, String> {
@@ -98,6 +120,7 @@ fn run_child(name: &str, cli: &Cli) -> Result<Value, String> {
     if cli.no_split {
         cmd.arg("--no-split");
     }
+    cmd.args(["--solver", solver_arg(cli.solver)]);
     let out = cmd
         .stderr(Stdio::inherit())
         .output()

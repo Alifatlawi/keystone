@@ -9,11 +9,13 @@ rust-version.workspace = true
 keystone-core.workspace = true
 nalgebra.workspace = true
 rayon.workspace = true
+faer.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 keystone-loads.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true
