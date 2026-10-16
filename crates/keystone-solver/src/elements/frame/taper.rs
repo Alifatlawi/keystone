@@ -664,6 +664,7 @@ mod tests {
             moment: vec![PointLoad { dir: 2, x: 1.3, p: 5.0e3 }, PointLoad { dir: 1, x: 2.7, p: -3.0e3 }, PointLoad { dir: 0, x: 3.1, p: 2.0e3 }],
             thermal_force: 4.0e4,
             curvature: [1.0e-4, -2.0e-4],
+            curvature_strain: [0.0; 2],
         }
     }
 

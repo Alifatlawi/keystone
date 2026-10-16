@@ -457,6 +457,7 @@ mod tests {
             thermal_force: 0.0,
             moment: vec![PointLoad { dir: 2, x: 2.0, p: 3.0 }, PointLoad { dir: 1, x: 4.4, p: -2.0 }, PointLoad { dir: 0, x: 1.2, p: 0.7 }, PointLoad { dir: 2, x: 0.1, p: 1.1 }, PointLoad { dir: 1, x: 5.8, p: 0.6 }],
             curvature: [1.0e-4, -2.0e-4],
+            curvature_strain: [0.0; 2],
         };
         let (_, f) = e.local_matrices(0.0, &loads);
         for x in [0.0, 0.2, 1.7, 2.5, 3.3, 5.8, 5.95, 6.0] {
