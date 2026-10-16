@@ -175,3 +175,20 @@ fn review_fails_on_a_mechanism() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("failing item"));
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn new_mixed_writes_the_template_and_complete_is_mixed_only() {
+    let dir = temp_dir("new_mixed");
+    let path = dir.join("mixed.ksm");
+    let o = keystone(&["new", "mixed", path.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = keystone(&["check", path.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(text(&o).contains("0 error(s)"), "{}", text(&o));
+    let m = keystone_io::load_model(&path).unwrap();
+    assert_eq!(m.title, "Mixed steel-concrete building");
+    let o = keystone(&["new", "portal", dir.join("p.ksm").to_str().unwrap(), "--complete"]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("mixed template only"));
+    std::fs::remove_dir_all(dir).ok();
+}

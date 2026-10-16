@@ -88,7 +88,8 @@ src/
   check/        mod.rs (Issue, Severity, QuickFix), geometry.rs, connectivity.rs,
                 mesh_quality.rs, definitions.rs, tests.rs
   templates/    mod.rs, one file per template (blank, continuous_beam, portal_frame_2d,
-                pratt_truss_2d, slab_building, space_frame)
+                pratt_truss_2d, slab_building, space_frame, mixed_building: the concrete podium
+                under a braced steel frame, the demo model)
 ```
 **Frame and joint geometry.** `Frame` carries `angle`, an optional `axes_reference` (advanced orientation), an `insertion` (cardinal point, joint offsets, whether the analysis transforms the stiffness) and optional assigned `modifiers`; `Area` optional `modifiers` (`ShellModifiers`); `Joint` optional `local_axes` (angles A, B, C). All are left out of files while default, so older files and their results are unchanged. Joint constraints live in `Model::constraints` with membership in `Joint::constraints` (like `Joint::diaphragm`; edit tools carry it); frames have an optional `line_spring`, areas optional `springs`; also left out of files while unset. `Model::spring_supported_joints` and `has_supports` count line and area springs as supports. `Frame::local_angle` resolves the reference into an angle about local 1 (callers pass it to `local_axes`); `Model::frame_eccentricity` gives the global vectors from the joints to the centroid line and `Model::frame_drawn_line` the line the section is drawn along.
 
@@ -292,6 +293,10 @@ src/
                 (save_selection_rule, delete_selection_rules), evaluate_rule (design conditions
                 from the valid runs), select_objects / select_group / select_by_rule with
                 SelectMode (Replace, Add, Remove; not undo steps)
+  demo.rs       demonstration models built through the session: build_mixed_building (template,
+                seismic and wind loads, LRFD and Ω0 combinations, design settings, rounds of
+                steel optimisation and load regeneration, design, drift, deflection, review),
+                MixedBuildOptions, MixedBuildReport (`keystone new mixed --complete`)
   seismic.rs    preview_seismic_loads, generate_seismic_loads, remove_seismic_loads
   storeys.rs    preview_storeys, set_storeys, generate_storeys; add / change / delete
                 section cuts; section_cut_results, storey_results (with centres of rigidity)
@@ -313,7 +318,8 @@ src/
                 JSON), tests.rs
 tests/          session.rs, recovery.rs, profile.rs, verification.rs (runs verification/*.ksm),
                 seismic.rs, wind.rs, floor_loads.rs, review.rs, groups.rs (rule counts on the
-                verification models)
+                verification models), mixed.rs (the demo building: builder, review, design, drift)
+examples/       mixed_building.rs (writes the finished demo building, verification/mixed.ksm)
 ```
 What the desktop app's `State` held that is not UI, so the desktop, iPad, CLI and Python all share it:
 - the model and its path / dirty flag;

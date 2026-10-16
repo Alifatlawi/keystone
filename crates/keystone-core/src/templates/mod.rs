@@ -6,11 +6,12 @@ use crate::properties::material::Material;
 use crate::model::*;
 use crate::edit::mesh::divide_area;
 use crate::properties::section::{FrameSection, SectionShape};
-use crate::{AreaLoadKind, Diaphragm, ShellKind, ShellSection};
+use crate::{AreaLoadKind, AreaMesh, Diaphragm, MeshMethod, ShellKind, ShellSection};
 use crate::loads::spectrum::{SpectrumFunction, SpectrumKind};
 
 mod blank;
 mod continuous_beam;
+mod mixed_building;
 mod portal_frame_2d;
 mod pratt_truss_2d;
 mod slab_building;
@@ -18,6 +19,7 @@ mod space_frame;
 
 pub use blank::*;
 pub use continuous_beam::*;
+pub use mixed_building::*;
 pub use portal_frame_2d::*;
 pub use pratt_truss_2d::*;
 pub use slab_building::*;
@@ -107,6 +109,8 @@ mod tests {
             pratt_truss_2d(6, 4.0, 4.0),
             space_frame(2, 6.0, 2, 5.0, 3, 3.5),
             slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2),
+            mixed_building(&MixedBuilding::default()),
+            mixed_building(&MixedBuilding { bays_x: 1, bays_y: 1, podium_heights: vec![4.0], steel_storeys: 1, ..Default::default() }),
         ] {
             let errors: Vec<_> = m.validate().into_iter().filter(|i| i.severity == Severity::Error).collect();
             assert!(errors.is_empty(), "{}: {errors:?}", m.title);
@@ -119,6 +123,36 @@ mod tests {
         assert_eq!(m.joints.len(), 3 * 3 * 4);
         // 9 columns x 3 stories + per story (3x2 + 3x2) beams
         assert_eq!(m.frames.len(), 27 + 3 * 12);
+    }
+
+    #[test]
+    fn mixed_building_layout() {
+        let m = mixed_building(&MixedBuilding::default());
+        // 20 column lines x 8 levels, plus per steel floor a mid-span joint on
+        // the 16 girders and on the 4 Y-façade beams with braces.
+        assert_eq!(m.joints.len(), 20 * 8 + 5 * 20);
+        // Columns 20 x 7; podium beams 31 per floor; per steel floor 32 girder
+        // halves, 15 + 4 beams along Y, 12 secondary beams and 16 braces.
+        assert_eq!(m.frames.len(), 140 + 2 * 31 + 5 * (32 + 19 + 12 + 16));
+        assert_eq!((m.areas.len(), m.diaphragms.len(), m.storeys.len()), (84, 7, 7));
+        // Two-storey column tiers (20 x 2), girders (16 x 5) and braced façade beams (4 x 5).
+        assert_eq!(m.member_sets.len(), 40 + 80 + 20);
+        assert_eq!(m.section_lists.len(), 3);
+        let group = |name: &str| m.groups.find(name).map(|g| m.groups[g].objects.frames.len()).unwrap_or(0);
+        assert_eq!(group(mixed_groups::BRACES), 80);
+        assert_eq!(group(mixed_groups::STEEL_COLUMNS), 100);
+        assert_eq!(group(mixed_groups::CONCRETE_COLUMNS) + group(mixed_groups::CONCRETE_BEAMS), 40 + 62);
+        // Every steel frame chooses its section from a list; braces and beams are pin-ended.
+        let steel = m.materials.find("S345").unwrap();
+        for (_, f) in m.frames.iter() {
+            assert_eq!(f.auto_select.is_some(), m.sections[f.section].material == steel);
+        }
+        let z: Vec<f64> = m.storeys.values().map(|s| s.elevation).collect();
+        assert!((z[6] - 26.5).abs() < 1e-9, "{z:?}");
+        assert_eq!(m.options.area_mesh.method, MeshMethod::Auto { size: 1.0 });
+        // Mass from DEAD only.
+        assert!(!m.options.mass_source.element_self_mass);
+        assert_eq!(m.options.mass_source.patterns.len(), 1);
     }
 
     #[test]
