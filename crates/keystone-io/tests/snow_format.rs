@@ -41,7 +41,13 @@ fn snow_definition_and_generated_loads_round_trip() {
     let mut us = m.clone();
     let s = us.snow.as_mut().unwrap();
     s.code = SnowCode::Asce7_22(Asce7Snow { risk_category: 3, w2: 0.4, rain_on_snow: false, ..Default::default() });
-    s.roofs[0].step = Some(RoofStep { at_end: true, h: 2.5, b1: 12.0, mu_s: 0.0 });
+    s.roofs[0].step = Some(RoofStep { at_end: true, h: 2.5, b1: 12.0, mu_s: 0.0, ..Default::default() });
     s.roofs[0].simple_rafters = true;
+    s.roofs[0].step.as_mut().unwrap().upper_roof = Some("R2".into());
+    s.roofs[0].obstructions = vec![
+        Obstruction { kind: ObstructionKind::Parapet(RoofEdge::MaxY), h: 1.1 },
+        Obstruction { kind: ObstructionKind::Projection { from: [1.0, 1.0], to: [2.0, 3.0] }, h: 1.5 },
+    ];
+    s.roofs[1].partial = Some(PartialLoading { along_x: false, supports: vec![2.5, 5.0] });
     assert_eq!(keystone_io::from_str(&keystone_io::to_string(&us).unwrap()).unwrap(), us);
 }

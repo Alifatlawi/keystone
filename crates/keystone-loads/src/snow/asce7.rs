@@ -26,7 +26,7 @@
 //! The equations of Chapter 7 are in US units; inputs and results are SI
 //! and converted here.
 
-use super::profile::{Piece, Profile};
+use super::profile::{Patch, Piece, Profile};
 use super::roof::{RoofGeometry, Shape, Side};
 use super::{SnowPattern, TraceSection, TraceUnit};
 use keystone_core::snow::{Asce7Snow, SnowRoof};
@@ -131,12 +131,35 @@ fn rise(side: &Side) -> f64 {
     side.slope()
 }
 
+/// One arrangement of one roof besides the balanced load (the other roofs
+/// keep their balanced load in it).
+struct Extra {
+    case: String,
+    title: String,
+    clause: String,
+    profile: Profile,
+}
+
+/// The balanced load of a roof and the sloped-roof load ps without the
+/// rain-on-snow surcharge (the base of drifts, sliding and partial loads).
+struct RoofLoads {
+    balanced: Profile,
+    ps: Profile,
+    /// The minimum load of 7.3.3 applies (monoslope, hip and gable roofs below 15°).
+    minimum: bool,
+}
+
+/// Every load value of a profile (pieces and patches), for comparisons.
+fn values(p: &Profile) -> Vec<f64> {
+    p.pieces.iter().flat_map(|x| x.q).chain(p.patches.iter().flat_map(|x| x.q)).collect()
+}
+
 /// Parameters, per-roof traces and the patterns (load arrangements).
 pub fn compute(p: &Asce7Snow, roofs: &[(&SnowRoof, &RoofGeometry)]) -> Result<(TraceSection, Vec<TraceSection>, Vec<SnowPattern>), String> {
     if !(1..=4).contains(&p.risk_category) {
         return Err("The risk category must be I to IV.".into());
     }
-    let needs_w2 = roofs.iter().any(|(r, g)| r.step.is_some() || (p.unbalanced && g.shape == Shape::Duopitch));
+    let needs_w2 = roofs.iter().any(|(r, g)| r.step.is_some() || !r.obstructions.is_empty() || (p.unbalanced && g.shape == Shape::Duopitch));
     if needs_w2 && !(p.w2 > 0.0 && p.w2 <= 1.0) {
         return Err("W2 (Figure 7.6-1) must be between 0 and 1.".into());
     }
@@ -158,6 +181,8 @@ pub fn compute(p: &Asce7Snow, roofs: &[(&SnowRoof, &RoofGeometry)]) -> Result<(T
     if needs_w2 {
         par.input("7.6.1, Fig. 7.6-1", "Winter wind parameter", "W2", p.w2, d);
     }
+    let gamma_si = gamma_pcf * PCF;
+    let gk = gamma_si / 1e3;
     let hd = |lu_m: f64, tr: &mut TraceSection, what: &str| -> f64 {
         let lu_ft = lu_m / FOOT;
         let h_ft = drift_height_ft(pg_psf, lu_ft, p.w2, gamma_pcf);
@@ -170,41 +195,114 @@ pub fn compute(p: &Asce7Snow, roofs: &[(&SnowRoof, &RoofGeometry)]) -> Result<(T
     };
     let ros_applies = p.rain_on_snow && pg > 0.0 && pg <= pm_max;
 
-    struct RoofLoads {
-        balanced: Vec<f64>,
-        low_slope: bool,
-    }
     let mut traces = Vec::new();
-    let mut loads = Vec::new();
+    let mut loads: Vec<RoofLoads> = Vec::new();
     for (roof, g) in roofs {
         let mut tr = TraceSection::new(format!("Roof {}: {}", roof.name, g.shape.label().to_lowercase()));
         let slippery = roof.slippery && !roof.obstructed;
-        let (_, label) = curve(ct, slippery);
+        let (flat_to, label) = curve(ct, slippery);
         tr.note(format!("Slope factor from {label} (7.4.1, 7.4.4)."));
-        let mut balanced = Vec::new();
-        for (k, s) in g.sides.iter().enumerate() {
-            let sym = if g.sides.len() > 1 { format!("θ{}", k + 1) } else { "θ".into() };
-            let theta = tr.input("", &format!("Roof slope, {}", s.name), &sym, s.pitch, d);
-            let c = tr.value("7.4.1, Fig. 7.4-1", &format!("Slope factor, {}", s.name), &format!("Cs({sym})"), "Fig. 7.4-1", &[("θ", theta, d)], cs(theta, ct, slippery), d);
-            let ps = tr.value("7.4, Eq. 7.4-1", &format!("Sloped roof snow load, {}", s.name), &format!("ps({sym})"), "{Cs}·{pf}", &[("Cs", c, d), ("pf", pf, pr)], c * pf, pr);
-            let w_ft = s.width() / FOOT;
-            let ros = ros_applies && theta < w_ft / 50.0;
-            let b = if ros {
-                tr.note(format!("Rain-on-snow (7.10): pg ≤ pm,max and θ = {:.2}° < W/50 = {:.2}° with W = {:.1} ft: 8 psf added to the balanced load.", theta, w_ft / 50.0, w_ft));
-                ps + 8.0 * PSF
-            } else {
-                ps
-            };
-            balanced.push(b);
+        let folded = g.shape == Shape::MultiSpan;
+        if folded {
+            tr.note("Multiple folded plate, sawtooth and barrel vault roofs: Cs = 1.0, no reduction for slope, ps = pf (7.4.3).");
         }
-        let low_slope = g.sides.iter().all(|s| s.pitch < 15.0);
-        loads.push(RoofLoads { balanced, low_slope });
+        // Cs, ps and the balanced load (with rain-on-snow) of one plane slope of horizontal run `w`.
+        let slope_loads = |tr: &mut TraceSection, name: &str, sym: &str, theta: f64, w: f64| -> (f64, f64) {
+            let theta = tr.input("", &format!("Roof slope, {name}"), sym, theta, d);
+            let c = if folded {
+                tr.value("7.4.3", &format!("Slope factor, {name}"), &format!("Cs({sym})"), "1.0", &[], 1.0, d)
+            } else {
+                tr.value("7.4.1, Fig. 7.4-1", &format!("Slope factor, {name}"), &format!("Cs({sym})"), "Fig. 7.4-1", &[("θ", theta, d)], cs(theta, ct, slippery), d)
+            };
+            let ps = tr.value("7.4, Eq. 7.4-1", &format!("Sloped roof snow load, {name}"), &format!("ps({sym})"), "{Cs}·{pf}", &[("Cs", c, d), ("pf", pf, pr)], c * pf, pr);
+            let w_ft = w / FOOT;
+            if ros_applies && theta < w_ft / 50.0 {
+                tr.note(format!("Rain-on-snow (7.10): pg ≤ pm,max and θ = {:.2}° < W/50 = {:.2}° with W = {:.1} ft: 8 psf added to the balanced load.", theta, w_ft / 50.0, w_ft));
+                (ps, ps + 8.0 * PSF)
+            } else {
+                (ps, ps)
+            }
+        };
+        let (balanced, ps) = match g.shape {
+            Shape::Flat | Shape::Monopitch | Shape::Duopitch | Shape::MultiSpan => {
+                let mut b = Vec::new();
+                let mut s = Vec::new();
+                for (k, side) in g.sides.iter().enumerate() {
+                    let sym = if g.sides.len() > 1 { format!("θ{}", k + 1) } else { "θ".into() };
+                    let (ps, bal) = slope_loads(&mut tr, &side.name, &sym, side.pitch, side.width());
+                    b.push(Piece::uniform(side.u, bal, bal / pg, "Cs·pf (+ rain-on-snow)", "7.4, Eq. 7.4-1"));
+                    s.push(Piece::uniform(side.u, ps, ps / pg, "ps", "7.4, Eq. 7.4-1"));
+                }
+                (Profile::new(b), Profile::new(s))
+            }
+            Shape::Hip => {
+                let mut b = Vec::new();
+                let mut s = Vec::new();
+                let h = g.hip.as_ref().unwrap();
+                for (k, f) in g.faces().iter().enumerate() {
+                    // Horizontal run from eave to ridge of the face.
+                    let run = match f.side {
+                        Some(i) => g.sides[i].width(),
+                        None => if k == 2 { h.ridge_v[0] - g.along[0] } else { g.along[1] - h.ridge_v[1] },
+                    };
+                    let (ps, bal) = slope_loads(&mut tr, &f.name, &format!("θ{}", k + 1), f.pitch, run);
+                    let patch = |q: f64, what: &str| Patch { poly: f.poly.clone(), q: [q; 2], at: [g.u[0], g.u[1]], axis: 0, coef: [q / pg; 2], what: what.into(), clause: "7.4, Eq. 7.4-1".into() };
+                    b.push(patch(bal, "Cs·pf (+ rain-on-snow)"));
+                    s.push(patch(ps, "ps"));
+                }
+                (Profile::default().with_patches(b), Profile::default().with_patches(s))
+            }
+            Shape::Curved => {
+                let arc = g.arc.ok_or_else(|| format!("roof '{}': no circle found", roof.name))?;
+                let uc = arc.centre[0];
+                if !(uc > g.u[0] + g.tol && uc < g.u[1] - g.tol) {
+                    return Err(format!("roof '{}': the crown of the curved roof is not inside it; Figure 7.4-2 needs a roof with its crown", roof.name));
+                }
+                let mut pieces = Vec::new();
+                for (k, eave_u) in [g.u[0], g.u[1]].into_iter().enumerate() {
+                    let side_name = if k == 0 { format!("−{} half", g.axis.u_name()) } else { format!("+{} half", g.axis.u_name()) };
+                    let dir = if k == 0 { -1.0 } else { 1.0 };
+                    let eave = tr.value("7.4.2, Fig. 7.4-2", &format!("Slope at the eaves, {side_name}"), &format!("θe{}", k + 1), "", &[], arc.slope_at(eave_u), d);
+                    let case = if eave < 30.0 { 1 } else if eave <= 70.0 { 2 } else { 3 };
+                    tr.note(format!("{side_name}: Figure 7.4-2 Case {case} (slope at the eaves {}).", ["< 30°", "30° to 70°", "> 70°"][case - 1]));
+                    let mut knots: Vec<f64> = vec![0.0, flat_to.min(30.0), 30.0, 70.0, eave].into_iter().filter(|&s| s <= eave + 1e-9).collect();
+                    knots.sort_by(f64::total_cmp);
+                    knots.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+                    let u_at = |s: f64| if s >= eave - 1e-9 { eave_u } else { uc + dir * arc.radius * s.to_radians().sin() };
+                    for w in knots.windows(2) {
+                        let (qa, qb) = (pf * cs(w[0], ct, slippery), pf * cs(w[1], ct, slippery));
+                        let (ua, ub) = (u_at(w[0]), u_at(w[1]));
+                        let (lo, hi, q0, q1) = if ua <= ub { (ua, ub, qa, qb) } else { (ub, ua, qb, qa) };
+                        pieces.push(Piece { u: [lo, hi], q: [q0, q1], coef: [q0 / pg, q1 / pg], what: "pf·Cs(θ) (Fig. 7.4-2)".into(), clause: "7.4.2, Fig. 7.4-2".into() });
+                    }
+                }
+                tr.note("Balanced load (Figure 7.4-2): Cs from the curve of Figure 7.4-1 at the crown, the end of the Cs = 1 part, the 30° and 70° points and the eaves, linear between them; free of snow beyond 70° (7.4.2).");
+                let ps = Profile::new(pieces);
+                let mut bal = ps.clone();
+                let w = 0.5 * (g.u[1] - g.u[0]);
+                let w_ft = w / FOOT;
+                if ros_applies {
+                    let lim = w_ft / 50.0;
+                    let r = arc.range_within(lim);
+                    tr.note(format!("Rain-on-snow (7.10): 8 psf where the slope is below W/50 = {lim:.2}° (W = {w_ft:.1} ft, eave to crown), {} = {:.3}…{:.3} m.", g.axis.u_name(), r[0], r[1]));
+                    bal = bal.with_patches(vec![Patch::rect(r, g.along, 8.0 * PSF, 8.0 * PSF / pg, "rain-on-snow surcharge", "7.10")]);
+                }
+                (bal, ps)
+            }
+        };
+        let low_slope = match g.shape {
+            Shape::Hip => g.faces().iter().all(|f| f.pitch < 15.0),
+            Shape::Curved => false,
+            _ => g.sides.iter().all(|s| s.pitch < 15.0),
+        };
+        let minimum = low_slope && matches!(g.shape, Shape::Flat | Shape::Monopitch | Shape::Duopitch | Shape::Hip);
+        if matches!(g.shape, Shape::MultiSpan | Shape::Curved) {
+            tr.note("The minimum snow load (7.3.3) is for monoslope, hip and gable roofs: not applied to this roof.");
+        }
+        loads.push(RoofLoads { balanced, ps, minimum });
         traces.push(tr);
     }
-    let balanced = |r: usize| {
-        let g = roofs[r].1;
-        Profile::new(g.sides.iter().zip(&loads[r].balanced).map(|(s, &b)| Piece::uniform(s.u, b, b / pg, "Cs·pf (+ rain-on-snow)", "7.4, Eq. 7.4-1")).collect())
-    };
+    let balanced = |r: usize| loads[r].balanced.clone();
     let mut patterns = vec![SnowPattern {
         suffix: String::new(),
         title: "Balanced".into(),
@@ -214,11 +312,11 @@ pub fn compute(p: &Asce7Snow, roofs: &[(&SnowRoof, &RoofGeometry)]) -> Result<(T
 
     // Minimum snow load: a separate uniform case on low-slope roofs.
     if p.minimum {
-        let governs = loads.iter().any(|r| r.low_slope && r.balanced.iter().any(|&b| pm > b));
+        let governs = loads.iter().any(|r| r.minimum && values(&r.balanced).iter().any(|&b| pm > b));
         if governs {
             let profiles = (0..roofs.len())
                 .map(|r| {
-                    if loads[r].low_slope {
+                    if loads[r].minimum {
                         let g = roofs[r].1;
                         Profile::new(vec![Piece::uniform(g.u, pm, pm / pg, "pm = min(pg, pm,max)", "7.3.3")])
                     } else {
@@ -233,10 +331,10 @@ pub fn compute(p: &Asce7Snow, roofs: &[(&SnowRoof, &RoofGeometry)]) -> Result<(T
     }
 
     let named = roofs.len() > 1;
-    let tag = |roof: &SnowRoof, case: &str| if named { format!("-{}-{case}", roof.name) } else { format!("-{case}") };
-    let of_roof = |roof: &SnowRoof| if named { format!(", roof {}", roof.name) } else { String::new() };
     for (r, (roof, g)) in roofs.iter().enumerate() {
+        let mut extras: Vec<Extra> = Vec::new();
         let tr = &mut traces[r];
+        let ps_profile = loads[r].ps.clone();
         // Unbalanced loads on gable roofs.
         if p.unbalanced && g.shape == Shape::Duopitch {
             for (windward, leeward) in [(0usize, 1usize), (1, 0)] {
@@ -248,8 +346,8 @@ pub fn compute(p: &Asce7Snow, roofs: &[(&SnowRoof, &RoofGeometry)]) -> Result<(T
                     continue;
                 }
                 let w = tr.input("7.6.1", &format!("Eave to ridge distance of the windward side ({wind})"), "W", sw.width(), l);
-                let ps_w = loads[r].balanced[windward];
-                let ps_l = loads[r].balanced[leeward];
+                let ps_w = loads[r].balanced.pieces[windward].q[0];
+                let ps_l = loads[r].balanced.pieces[leeward].q[0];
                 let ridge = g.sides[0].u[1];
                 let mut pieces = Vec::new();
                 if w <= 20.0 * FOOT && roof.simple_rafters {
@@ -272,16 +370,98 @@ pub fn compute(p: &Asce7Snow, roofs: &[(&SnowRoof, &RoofGeometry)]) -> Result<(T
                     pieces.push(Piece::uniform(sur_u, ps_l + sur, (ps_l + sur) / pg, "ps + hd·γ/√S", "7.6.1"));
                     pieces.push(Piece::uniform(rest_u, ps_l, ps_l / pg, "ps", "7.6.1"));
                 }
-                let mut profiles: Vec<Profile> = (0..roofs.len()).map(balanced).collect();
-                profiles[r] = Profile::new(pieces);
-                patterns.push(SnowPattern {
-                    suffix: tag(roof, &format!("UB{}", windward + 1)),
-                    title: format!("Unbalanced, {wind}{}", of_roof(roof)),
-                    clause: "7.6.1".into(),
-                    profiles,
-                });
+                extras.push(Extra { case: format!("UB{}", windward + 1), title: format!("Unbalanced, {wind}#"), clause: "7.6.1".into(), profile: Profile::new(pieces) });
             }
         }
+        if p.unbalanced && g.shape == Shape::Hip {
+            tr.note("Unbalanced loads on hipped roofs: 7.6.1 names hip roofs but Figure 7.6-2 and the commentary show gable roofs only; no unbalanced arrangement is generated for this roof — add it by hand.");
+        }
+        // Folded plate, sawtooth and multi-span roofs (7.6.3).
+        if p.unbalanced && g.shape == Shape::MultiSpan {
+            let steepest = g.sides.iter().map(|s| s.pitch).fold(0.0, f64::max);
+            let limit = (0.375f64 / 12.0).atan().to_degrees();
+            if steepest <= limit {
+                tr.note(format!("Unbalanced load (7.6.3): no slope exceeds 3/8 in. on 12 ({limit:.2}°), not required."));
+            } else {
+                let q_ridge = tr.value("7.6.3", "Unbalanced load at the ridges", "pr", "0.5·{pf}", &[("pf", pf, pr)], 0.5 * pf, pr);
+                let q_full = tr.value("7.6.3", "Unbalanced load at the valleys", "pv", "2·{pf}/{Ce}", &[("pf", pf, pr), ("Ce", ce, d)], 2.0 * pf / ce, pr);
+                let mut in_valley = vec![false; g.sides.len()];
+                let mut pieces = Vec::new();
+                for v in &g.valleys {
+                    for (k, side) in v.sides.iter().enumerate() {
+                        let Some(s) = *side else { continue };
+                        in_valley[s] = true;
+                        let side = &g.sides[s];
+                        let rise_m = v.z_ridges[k] - v.z;
+                        let cap = q_ridge + gamma_si * rise_m;
+                        let qv = if cap < q_full {
+                            tr.value("7.6.3", &format!("Valley load limited by the snow above the ridge ({}): {} = {:.3} m", side.name, g.axis.u_name(), v.u), "pv", "{pr} + {γ}·{Δz} (γ in kN/m³)", &[("pr", q_ridge, pr), ("γ", gk, d), ("Δz", rise_m, l)], cap, pr)
+                        } else {
+                            q_full
+                        };
+                        // The valley is at the low end of the slope.
+                        let (q, at_low) = if side.high_at_end { ([qv, q_ridge], true) } else { ([q_ridge, qv], false) };
+                        let _ = at_low;
+                        pieces.push(Piece { u: side.u, q, coef: [q[0] / pg, q[1] / pg], what: "0.5·pf at the ridge to 2·pf/Ce at the valley".into(), clause: "7.6.3, Fig. 7.6-3".into() });
+                    }
+                }
+                for (k, &inv) in in_valley.iter().enumerate() {
+                    if !inv {
+                        let s = &g.sides[k];
+                        pieces.push(Piece::uniform(s.u, pf, pf / pg, "pf (slope to an outer eave, no valley)", "7.6.3"));
+                    }
+                }
+                tr.note("Unbalanced load (7.6.3, Figure 7.6-3): every valley at once, linear from 0.5·pf at the ridge to 2·pf/Ce at the valley, the snow surface above the valley not above the snow at the ridge (depths with γ of Eq. 7.7-1). Slopes that end at an outer eave are no part of a valley and keep pf (the figure shows no load for them). 7.6.3 still cites 7.4.4 for Cs = 1; in ASCE 7-22 that rule is 7.4.3.");
+                extras.push(Extra { case: "UB".into(), title: "Unbalanced, snow in the valleys#".into(), clause: "7.6.3".into(), profile: Profile::new(pieces) });
+            }
+        }
+        // Curved roofs (7.6.2).
+        if p.unbalanced && g.shape == Shape::Curved {
+            let arc = g.arc.unwrap();
+            let uc = arc.centre[0];
+            let crown = g.sides.iter().map(|s| s.z_ridge).fold(f64::NEG_INFINITY, f64::max);
+            for (k, eave_u) in [g.u[1], g.u[0]].into_iter().enumerate() {
+                // Leeward half towards `eave_u`.
+                let dir = if eave_u > uc { 1.0 } else { -1.0 };
+                let half = if dir > 0.0 { format!("+{}", g.axis.u_name()) } else { format!("−{}", g.axis.u_name()) };
+                let eave = arc.slope_at(eave_u);
+                let u_at = |s: f64| if s >= eave - 1e-9 { eave_u } else { uc + dir * arc.radius * s.to_radians().sin() };
+                let z_at = |u: f64| arc.centre[1] + (arc.radius * arc.radius - (u - uc).powi(2)).max(0.0).sqrt();
+                let end_u = if eave > 70.0 { u_at(70.0) } else { eave_u };
+                let secant = ((crown - z_at(end_u)) / (end_u - uc).abs()).atan().to_degrees();
+                let sec = tr.value("7.6.2", &format!("Slope of the line from the eaves (or the 70° point) to the crown, leeward {half} half"), "θsec", "", &[], secant, d);
+                if !(10.0..=60.0).contains(&sec) {
+                    tr.note(format!("Unbalanced load with the leeward {half} half: the line slope {sec:.2}° is below 10° or above 60°, not taken into account (7.6.2)."));
+                    continue;
+                }
+                let slippery = roof.slippery && !roof.obstructed;
+                let cs30 = cs(30.0, ct, slippery);
+                let cse = cs(eave, ct, slippery);
+                let mut knots: Vec<(f64, f64)> = vec![(0.0, 0.5 * pf)];
+                if eave < 30.0 {
+                    knots.push((eave, 2.0 * pf * cse / ce));
+                } else {
+                    knots.push((30.0, 2.0 * pf * cs30 / ce));
+                    if eave <= 70.0 {
+                        knots.push((eave, 2.0 * pf * cse / ce));
+                    } else {
+                        knots.push((70.0, 0.0));
+                    }
+                }
+                let mut pieces = Vec::new();
+                for w in knots.windows(2) {
+                    let (ua, ub) = (u_at(w[0].0), u_at(w[1].0));
+                    let (lo, hi, q0, q1) = if ua <= ub { (ua, ub, w[0].1, w[1].1) } else { (ub, ua, w[1].1, w[0].1) };
+                    pieces.push(Piece { u: [lo, hi], q: [q0, q1], coef: [q0 / pg, q1 / pg], what: "0.5·pf at the crown to 2·pf·Cs/Ce".into(), clause: "7.6.2, Fig. 7.4-2".into() });
+                }
+                tr.note(format!(
+                    "Unbalanced load, leeward {half} half (Figure 7.4-2): 0.5·pf at the crown rising linearly to 2·pf·Cs/Ce ({}), windward half free of snow. The alternate distribution where another roof abuts is not generated.",
+                    if eave < 30.0 { "Cs at the eaves" } else if eave <= 70.0 { "Cs of 30° at the 30° point, Cs at the eaves at the eaves" } else { "Cs of 30° at the 30° point, zero at the 70° point" }
+                ));
+                extras.push(Extra { case: format!("UB{}", k + 1), title: format!("Unbalanced, wind towards {half}#"), clause: "7.6.2".into(), profile: Profile::new(pieces) });
+            }
+        }
+        let flat_base = |what: &str| Profile::new(vec![Piece::uniform(g.u, pf, pf / pg, what.to_string(), "7.4")]);
         // Drifts at a taller part.
         if let Some(st) = &roof.step {
             if g.shape != Shape::Flat {
@@ -292,24 +472,22 @@ pub fn compute(p: &Asce7Snow, roofs: &[(&SnowRoof, &RoofGeometry)]) -> Result<(T
             }
             // The flat lower roof: ps = pf (Cs = 1), without rain-on-snow (7.10).
             let ps = pf;
-            let gamma_si = gamma_pcf * PCF;
-            let gk = gamma_si / 1e3;
             let b2 = g.u[1] - g.u[0];
             let h_step = tr.input("7.7.1", "Height of the step", "h", st.h, l);
             let hb = tr.value("7.7.1", "Height of the balanced snow", "hb", "{ps}/{γ} (γ in kN/m³)", &[("ps", ps, pr), ("γ", gk, d)], ps / gamma_si, l);
             let hc = tr.value("7.7.1", "Clear height above the balanced snow", "hc", "{h} − {hb}", &[("h", h_step, l), ("hb", hb, l)], h_step - hb, l);
+            let (wall, dir) = if st.at_end { (g.u[1], -1.0) } else { (g.u[0], 1.0) };
             if hc / hb < 0.2 {
                 tr.note("hc/hb < 0.2: drift loads are not required (7.7.1).");
             } else {
-                let drift = |name: &str, height: f64, w: f64, tr: &mut TraceSection| -> Option<Vec<Piece>> {
+                let drift = |name: &str, height: f64, w: f64, tr: &mut TraceSection| -> Vec<Piece> {
                     let pd = height * gamma_si;
                     tr.value("7.7.1", &format!("{name} drift load at the wall"), "pd", "{hd}·{γ} (γ in kN/m³)", &[("hd", height, l), ("γ", gk, d)], pd, pr);
+                    let reach = w.min(b2);
                     if w > b2 {
-                        tr.note(format!("{name} drift: w = {w:.3} m exceeds the lower roof ({b2:.3} m); its treatment at the far edge is not confirmed for ASCE 7-22 here, the drift is not generated."));
-                        return None;
+                        tr.note(format!("{name} drift: w = {w:.3} m exceeds the lower roof ({b2:.3} m): the drift tapers linearly to zero at the far end of the lower roof (7.7.1)."));
                     }
-                    let (wall, dir) = if st.at_end { (g.u[1], -1.0) } else { (g.u[0], 1.0) };
-                    let end = wall + dir * w;
+                    let end = wall + dir * reach;
                     let mut pieces = Vec::new();
                     let tri = |a: f64, b: f64, qa: f64, qb: f64| Piece { u: [a, b], q: [qa, qb], coef: [qa / pg, qb / pg], what: "ps + pd (triangle)".into(), clause: "7.7.1".into() };
                     if dir > 0.0 {
@@ -319,7 +497,7 @@ pub fn compute(p: &Asce7Snow, roofs: &[(&SnowRoof, &RoofGeometry)]) -> Result<(T
                         pieces.push(Piece::uniform([g.u[0], end], ps, ps / pg, "ps", "7.7.1"));
                         pieces.push(tri(end, wall, ps, ps + pd));
                     }
-                    Some(pieces)
+                    pieces
                 };
                 // Leeward drift: lu = upper roof length.
                 let mut hl = hd(st.b1, tr, "Leeward drift height, lu = upper roof length");
@@ -337,25 +515,201 @@ pub fn compute(p: &Asce7Snow, roofs: &[(&SnowRoof, &RoofGeometry)]) -> Result<(T
                 // Windward drift: lu = lower roof length, 0.75·hd, w = 8·(0.75·hd).
                 let hw = 0.75 * hd(b2, tr, "Windward drift height (before 0.75), lu = lower roof length");
                 let hw = tr.value("7.7.1", "Windward drift height", "hdw", "0.75·hd", &[], hw, l);
+                let hw = if hw > hc {
+                    tr.note("The windward drift height exceeds hc: it is taken as hc with w = 8·hc, as the ASCE Snow Loads guide for ASCE 7-22 (O'Rourke, Example G8-2) reads 7.7.1 (the text itself is not explicit; ASCE Standards Exchange).");
+                    hc
+                } else {
+                    hw
+                };
                 let ww = tr.value("7.7.1", "Windward drift width", "w", "8·{hdw}", &[("hdw", hw, l)], 8.0 * hw, l);
-                if hw > hc {
-                    tr.note("The windward drift height exceeds hc; ASCE 7-22 does not say whether hc caps it, the full height is used.");
-                }
                 let windward = drift("Windward", hw, ww, tr);
                 for (case, title, pieces) in [("DL", "Leeward drift at the taller part", leeward), ("DW", "Windward drift at the taller part", windward)] {
-                    if let Some(pieces) = pieces {
-                        let mut profiles: Vec<Profile> = (0..roofs.len()).map(balanced).collect();
-                        profiles[r] = Profile::new(pieces);
-                        patterns.push(SnowPattern { suffix: tag(roof, case), title: format!("{title}{}", of_roof(roof)), clause: "7.7.1".into(), profiles });
+                    extras.push(Extra { case: case.into(), title: format!("{title}#"), clause: "7.7.1".into(), profile: Profile::new(pieces) });
+                }
+            }
+            // Sliding snow from the upper roof (7.9).
+            if let Some(up) = &st.upper_roof {
+                let Some((uroof, ug)) = roofs.iter().find(|(x, _)| &x.name == up) else {
+                    return Err(format!("roof '{}': the upper roof '{up}' is not a roof of this definition", roof.name));
+                };
+                match super::en1991_1_3::adjacent_slope(g, st.at_end, ug) {
+                    None => tr.note(format!("Sliding snow (7.9): no slope of '{up}' falls towards the step (its ridge must run along it): none.")),
+                    Some(k) => {
+                        let s = &ug.sides[k];
+                        let slip = uroof.slippery && !uroof.obstructed;
+                        let limit = if slip { (0.25f64 / 12.0).atan().to_degrees() } else { (2.0f64 / 12.0).atan().to_degrees() };
+                        if s.pitch <= limit {
+                            tr.note(format!(
+                                "Sliding snow (7.9): the slope of '{up}' next to the step is {:.2}°, not above {} ({limit:.2}°): none.",
+                                s.pitch,
+                                if slip { "1/4 on 12 (slippery)" } else { "2 on 12 (other surfaces)" }
+                            ));
+                        } else {
+                            let w_up = tr.input("7.9", &format!("Eave to ridge distance of the upper roof '{up}'"), "W", s.width(), l);
+                            let total = tr.value("7.9", "Sliding load per unit length of eave", "Ssl", "0.4·{pf}·{W}", &[("pf", pf, pr), ("W", w_up, l)], 0.4 * pf * w_up, TraceUnit::LineLoad);
+                            let spread = 15.0 * FOOT;
+                            let reach = spread.min(b2);
+                            if b2 < spread {
+                                tr.note(format!("The lower roof ({b2:.3} m) is narrower than 15 ft: the sliding load is reduced proportionally (7.9)."));
+                            }
+                            let q = tr.value("7.9", "Sliding load, uniform over 15 ft from the upper roof eave", "psl", "{Ssl}/15 ft", &[("Ssl", total, TraceUnit::LineLoad)], total / spread, pr);
+                            if uroof.obstructed {
+                                tr.note(format!("'{up}' has snow guards or fences: 7.9 makes no exception for them; the sliding load is generated."));
+                            }
+                            tr.note("Sliding snow (7.9): superimposed on the balanced load (pf of this definition on the upper roof), not combined with drifts, unbalanced, partial or rain-on-snow loads; not reduced for blocking by snow already on the lower roof (on the safe side).");
+                            let end = wall + dir * reach;
+                            let (strip, rest) = if dir > 0.0 { ([wall, end], [end, g.u[1]]) } else { ([end, wall], [g.u[0], end]) };
+                            let profile = Profile::new(vec![
+                                Piece::uniform(strip, ps + q, (ps + q) / pg, "ps + sliding 0.4·pf·W/15 ft", "7.9"),
+                                Piece::uniform(rest, ps, ps / pg, "ps", "7.9"),
+                            ]);
+                            extras.push(Extra { case: "SL".into(), title: format!("Sliding snow from roof {up}#"), clause: "7.9".into(), profile });
+                        }
                     }
                 }
             }
-            if st.mu_s > 0.0 {
-                tr.note("Sliding snow (7.9) is not generated for ASCE 7-22.");
+        }
+        // Drifts at parapets and projections (7.8).
+        if !roof.obstructions.is_empty() {
+            if g.shape != Shape::Flat {
+                return Err(format!("roof '{}': drifts at parapets and projections (7.8) are generated on flat roofs only; the roof is {}", roof.name, g.shape.label().to_lowercase()));
             }
+            let ps = pf;
+            let hb = tr.value("7.7.1", "Height of the balanced snow", "hb", "{ps}/{γ} (γ in kN/m³)", &[("ps", ps, pr), ("γ", gk, d)], ps / gamma_si, l);
+            for (k, ob) in roof.obstructions.iter().enumerate() {
+                if !(ob.h > 0.0) {
+                    return Err(format!("roof '{}': obstruction {} needs a height h > 0", roof.name, k + 1));
+                }
+                let groups = super::drift_faces(g, k, ob).map_err(|e| format!("roof '{}': {e}", roof.name))?;
+                let h = tr.input("7.8", &format!("Height of obstruction {}", k + 1), &format!("h{}", k + 1), ob.h, l);
+                let hc = tr.value("7.1.2", "Clear height from the top of the balanced snow to the top of it", "hc", "{h} − {hb}", &[("h", h, l), ("hb", hb, l)], h - hb, l);
+                if hc / hb < 0.2 {
+                    tr.note(format!("Obstruction {}: hc/hb < 0.2, no drift (7.7.1).", k + 1));
+                    continue;
+                }
+                let projection = matches!(ob.kind, keystone_core::snow::ObstructionKind::Projection { .. });
+                for (tag, title, faces) in groups {
+                    // lu: the roof upwind of a parapet; for a projection the greater of the roof lengths up- and downwind.
+                    let lu_proj = faces.iter().map(|f| f.room).fold(0.0, f64::max);
+                    let mut patches = Vec::new();
+                    for f in &faces {
+                        let side = f.span[1] - f.span[0];
+                        if projection && side < 15.0 * FOOT {
+                            tr.note(format!("{}: the side is {:.3} m, less than 15 ft: no drift (7.8 exception).", f.name, side));
+                            continue;
+                        }
+                        let lu = if projection { lu_proj } else { f.room };
+                        let full = hd(lu, tr, &format!("Drift height with lu = {:.3} m ({})", lu, f.name));
+                        let mut height = tr.value("7.8", "Drift height at the obstruction", "hdw", "0.75·hd", &[], 0.75 * full, l);
+                        if height > hc {
+                            tr.note("The drift height exceeds hc: it is taken as hc with w = 8·hc (ASCE Snow Loads guide for ASCE 7-22, Example G8-2).");
+                            height = hc;
+                        }
+                        let w = tr.value("7.7.1", "Drift width", "w", "8·{hdw}", &[("hdw", height, l)], 8.0 * height, l);
+                        let pd = tr.value("7.7.1", "Drift load at the obstruction", "pd", "{hdw}·{γ} (γ in kN/m³)", &[("hdw", height, l), ("γ", gk, d)], height * gamma_si, pr);
+                        let len = w.min(f.room);
+                        if w > f.room {
+                            tr.note(format!("{}: w = {w:.3} m exceeds the roof beyond it ({:.3} m): the drift tapers linearly to zero at the far end (7.7.1).", f.name, f.room));
+                        }
+                        patches.push(f.patch(len, [pd, 0.0], [pd / pg, 0.0], "drift pd (windward drift method)", "7.8, 7.7.1"));
+                    }
+                    if patches.is_empty() {
+                        continue;
+                    }
+                    extras.push(Extra { case: tag, title: format!("{title}#"), clause: "7.8".into(), profile: flat_base("ps").with_patches(patches) });
+                }
+            }
+            if roof.obstructions.iter().any(|o| matches!(o.kind, keystone_core::snow::ObstructionKind::Projection { .. })) {
+                tr.note("Projections: the drifts at the two faces across one wind direction form one pattern; the exception for a clear gap of 2 ft under the projection (7.8) is not checked; the roof under it keeps its load (on the safe side).");
+            }
+        }
+        // Partial loads on continuous members (7.5).
+        if let Some(pl) = &roof.partial {
+            partial_loads(roof, g, pl, &ps_profile, pg, tr, &mut extras)?;
+        }
+        for x in extras {
+            let mut profiles: Vec<Profile> = (0..roofs.len()).map(balanced).collect();
+            profiles[r] = x.profile;
+            let of_roof = if named { format!(", roof {}", roof.name) } else { String::new() };
+            patterns.push(SnowPattern {
+                suffix: if named { format!("-{}-{}", roof.name, x.case) } else { format!("-{}", x.case) },
+                title: x.title.replace('#', &of_roof),
+                clause: x.clause,
+                profiles,
+            });
         }
     }
     Ok((par, traces, patterns))
+}
+
+/// ASCE 7-22 7.5: the balanced load ps (without rain-on-snow, 7.10; not
+/// pm, 7.3.3) on the spans of continuous members, full or half: Case 1
+/// full on either exterior span and half elsewhere; Case 2 half on either
+/// exterior span and full elsewhere; Case 3 full on any two adjacent spans
+/// and half elsewhere (n − 1). A cantilever counts as a span.
+fn partial_loads(roof: &SnowRoof, g: &RoofGeometry, pl: &keystone_core::snow::PartialLoading, ps: &Profile, pg: f64, tr: &mut TraceSection, extras: &mut Vec<Extra>) -> Result<(), String> {
+    let global = if pl.along_x { 0 } else { 1 };
+    let axis = if global == g.axis.across() { 0 } else { 1 };
+    let name = ["X", "Y"][global];
+    let range = if axis == 0 { g.u } else { g.along };
+    if matches!(g.shape, Shape::Hip) {
+        return Err(format!("roof '{}': partial loads (7.5) on hipped roofs are not generated", roof.name));
+    }
+    if g.shape == Shape::Duopitch && axis == 0 && g.sides.iter().all(|s| (2.38..=30.3).contains(&s.pitch)) {
+        tr.note(format!("Partial loads (7.5): members along {name} span perpendicular to the ridge of a gable roof with slopes between 1/2 on 12 and 7 on 12: not required (the unbalanced loads of 7.6.1 cover them)."));
+        return Ok(());
+    }
+    let mut lines: Vec<f64> = pl.supports.clone();
+    if lines.is_empty() {
+        return Err(format!("roof '{}': partial loads (7.5) need the support lines of the continuous members along {name}: give them, or model the members as frames along {name}", roof.name));
+    }
+    lines.retain(|&x| x > range[0] + g.tol && x < range[1] - g.tol);
+    let mut cuts = vec![range[0]];
+    cuts.extend(lines);
+    cuts.push(range[1]);
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup_by(|a, b| (*a - *b).abs() <= g.tol);
+    let spans: Vec<[f64; 2]> = cuts.windows(2).map(|w| [w[0], w[1]]).collect();
+    let n = spans.len();
+    if n < 2 {
+        tr.note(format!("Partial loads (7.5): one span along {name}, no partial load."));
+        return Ok(());
+    }
+    tr.note(format!(
+        "Partial loads (7.5.1): {n} spans along {name}: {}; full = ps, half = 0.5·ps (rain-on-snow and pm are not combined with partial loads, 7.10, 7.3.3).",
+        spans.iter().map(|s| format!("{:.3}…{:.3} m", s[0], s[1])).collect::<Vec<_>>().join(", ")
+    ));
+    let mut layouts: Vec<(String, String, Vec<bool>)> = Vec::new();
+    let full_only = |k: usize| (0..n).map(|i| i == k).collect::<Vec<bool>>();
+    layouts.push(("P1a".into(), "Partial load, case 1: full on the first span".into(), full_only(0)));
+    layouts.push(("P1b".into(), "Partial load, case 1: full on the last span".into(), full_only(n - 1)));
+    layouts.push(("P2a".into(), "Partial load, case 2: half on the first span".into(), (0..n).map(|i| i != 0).collect()));
+    layouts.push(("P2b".into(), "Partial load, case 2: half on the last span".into(), (0..n).map(|i| i != n - 1).collect()));
+    for k in 0..n - 1 {
+        layouts.push((format!("P3-{}", k + 1), format!("Partial load, case 3: full on spans {} and {}", k + 1, k + 2), (0..n).map(|i| i == k || i == k + 1).collect()));
+    }
+    let mut seen: Vec<Vec<bool>> = Vec::new();
+    for (case, title, full) in layouts {
+        if full.iter().all(|&f| f) || seen.contains(&full) {
+            continue;
+        }
+        seen.push(full.clone());
+        let mut patches = Vec::new();
+        for (span, &f) in spans.iter().zip(&full) {
+            let factor = if f { 1.0 } else { 0.5 };
+            let what = if f { "ps (full)" } else { "0.5·ps (half)" };
+            for piece in &ps.pieces {
+                let (u, v) = if axis == 0 { ([piece.u[0].max(span[0]), piece.u[1].min(span[1])], g.along) } else { (piece.u, *span) };
+                if u[1] - u[0] <= g.tol || v[1] - v[0] <= g.tol {
+                    continue;
+                }
+                let q = [factor * piece.at(u[0]), factor * piece.at(u[1])];
+                patches.push(Patch { poly: vec![[u[0], v[0]], [u[1], v[0]], [u[1], v[1]], [u[0], v[1]]], q, at: u, axis: 0, coef: [q[0] / pg, q[1] / pg], what: what.into(), clause: "7.5.1, Fig. 7.5-1".into() });
+            }
+        }
+        extras.push(Extra { case, title: format!("{title}#"), clause: "7.5".into(), profile: Profile::default().with_patches(patches) });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -176,6 +176,7 @@ pub fn compute(p: &En1991Wind, storeys: &WindStoreys, directions: &[Direction]) 
                 shear: 0.0,
                 minimum: 0.0,
                 torsional_force,
+                envelope_torsion: 0.0,
                 torsion,
             });
         }

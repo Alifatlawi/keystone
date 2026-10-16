@@ -295,7 +295,7 @@ fn en_drift_at_a_taller_part() {
     let sk = 1.0e3;
     let Roof { mut model, mut roof } = build(5.0, [Some(0.0), Some(0.0)], Carrier::Rafters);
     roof.ridge = RidgeAxis::X;
-    roof.step = Some(RoofStep { at_end: false, h: 3.0, b1: 10.0, mu_s: 0.0 });
+    roof.step = Some(RoofStep { at_end: false, h: 3.0, b1: 10.0, mu_s: 0.0, ..Default::default() });
     let def = definition(en(sk), roof.clone());
     let (out, applied) = check_reactions(&mut model, &def);
     assert_eq!(out.patterns.len(), 2);
@@ -330,7 +330,7 @@ fn en_drift_at_a_taller_part() {
     // 3.17; b2 < ls truncates the drift at the end of the lower roof.
     let Roof { model: half, mut roof } = build(5.0, [Some(0.0), None], Carrier::Rafters);
     roof.ridge = RidgeAxis::X;
-    roof.step = Some(RoofStep { at_end: true, h: 3.0, b1: 10.0, mu_s: 0.67 });
+    roof.step = Some(RoofStep { at_end: true, h: 3.0, b1: 10.0, mu_s: 0.67, ..Default::default() });
     let out = snow::compute(&half, &definition(en(850.0), roof)).unwrap();
     let p = &out.patterns[1].profiles[0].pieces;
     assert_eq!(p.len(), 1, "truncated: drift over the whole lower roof");
@@ -471,7 +471,7 @@ fn asce_narrow_gable_unbalanced() {
 fn asce_drifts_at_a_step() {
     let Roof { mut model, mut roof } = build(51.5 * FT / 2.0, [Some(0.0), Some(0.0)], Carrier::Rafters);
     roof.ridge = RidgeAxis::X;
-    roof.step = Some(RoofStep { at_end: false, h: 14.0 * FT, b1: 120.0 * FT, mu_s: 0.0 });
+    roof.step = Some(RoofStep { at_end: false, h: 14.0 * FT, b1: 120.0 * FT, mu_s: 0.0, ..Default::default() });
     let p = Asce7Snow { w2: 0.45, minimum: false, ..asce(39.0, 1.2, 1.19) };
     let (out, applied) = check_reactions(&mut model, &definition(SnowCode::Asce7_22(p), roof));
     let names: Vec<&str> = applied.patterns.iter().map(|&p| model.patterns[p].name.as_str()).collect();

@@ -44,11 +44,15 @@ fn wind_roofs_round_trip_and_stay_out_of_old_files() {
     let frames: Vec<keystone_core::FrameId> = m.frames.iter().map(|(id, _)| id).take(2).collect();
     let w = m.wind.as_mut().unwrap();
     w.roofs = vec![WindRoof { name: "R1".into(), frames, frame_width: 1.5, ridge: RidgeAxis::Y, ..Default::default() }];
-    w.roof_options = RoofOptions { internal: false, cpi: [0.2, -0.3], fit: ZoneFit::Average, parapet: 1.2 };
+    w.roof_options = RoofOptions { internal: false, cpi: [0.2, -0.3], fit: ZoneFit::Average, parapet: 1.2, friction: Some(0.02), ..Default::default() };
     let back = keystone_io::from_str(&keystone_io::to_string(&m).unwrap()).unwrap();
     assert_eq!(back, m);
     // Deleting a roof frame forgets it.
     let gone: std::collections::BTreeSet<_> = [m.wind.as_ref().unwrap().roofs[0].frames[0]].into();
     m.delete_frames(&gone);
     assert_eq!(m.wind.as_ref().unwrap().roofs[0].frames.len(), 1);
+    // The envelope procedure of ASCE 7-22 Chapter 28.
+    let w = m.wind.as_mut().unwrap();
+    w.code = WindCode::Asce7_22(Asce7Wind { procedure: Asce7Procedure::Envelope(Asce7Envelope { roof_angle: 18.4, ridge_along_x: false, torsion: false }), ..Default::default() });
+    assert_eq!(keystone_io::from_str(&keystone_io::to_string(&m).unwrap()).unwrap(), m);
 }

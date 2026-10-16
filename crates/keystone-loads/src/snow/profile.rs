@@ -48,17 +48,95 @@ impl Piece {
     }
 }
 
-/// The load across one roof, pieces in increasing `u`.
+/// A load on part of a roof in plan, added to the profile: a polygon in
+/// roof coordinates (u across the ridge, v along it) with a load that
+/// varies linearly along u or v (drifts at parapets and projections,
+/// partial loads span by span, the slopes of a hipped roof).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Patch {
+    /// Plan polygon in roof coordinates (u, v).
+    pub poly: Vec<[f64; 2]>,
+    /// The load is `q[0]` at coordinate `at[0]` and `q[1]` at `at[1]`
+    /// along `axis` (0 = u, 1 = v), linear in between (Pa per plan area).
+    pub q: [f64; 2],
+    pub at: [f64; 2],
+    pub axis: usize,
+    /// Shape coefficient (or factor on pg) at the two positions, for the results table.
+    pub coef: [f64; 2],
+    pub what: String,
+    pub clause: String,
+}
+
+impl Patch {
+    /// A rectangle [u0, u1] × [v0, v1] with a uniform load.
+    pub fn rect(u: [f64; 2], v: [f64; 2], q: f64, coef: f64, what: impl Into<String>, clause: impl Into<String>) -> Self {
+        Self { poly: vec![[u[0], v[0]], [u[1], v[0]], [u[1], v[1]], [u[0], v[1]]], q: [q, q], at: [u[0], u[1]], axis: 0, coef: [coef, coef], what: what.into(), clause: clause.into() }
+    }
+
+    /// The load at roof coordinates (u, v).
+    pub fn at_point(&self, u: f64, v: f64) -> f64 {
+        let x = if self.axis == 0 { u } else { v };
+        let w = self.at[1] - self.at[0];
+        if w.abs() <= 0.0 {
+            return self.q[0];
+        }
+        self.q[0] + (self.q[1] - self.q[0]) * (x - self.at[0]) / w
+    }
+
+    pub fn is_uniform(&self) -> bool {
+        (self.q[0] - self.q[1]).abs() <= 1e-9 * self.q[0].abs().max(self.q[1].abs()).max(1.0)
+    }
+
+    /// The plan rectangle [u0, u1], [v0, v1] when the polygon is one with sides along u and v.
+    pub fn as_rect(&self) -> Option<([f64; 2], [f64; 2])> {
+        if self.poly.len() != 4 {
+            return None;
+        }
+        let (ul, uh) = self.poly.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), p| (l.min(p[0]), h.max(p[0])));
+        let (vl, vh) = self.poly.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), p| (l.min(p[1]), h.max(p[1])));
+        let corner = |p: &[f64; 2]| (p[0] == ul || p[0] == uh) && (p[1] == vl || p[1] == vh);
+        (self.poly.iter().all(corner) && (keystone_core::polygon::signed_area(&self.poly).abs() - (uh - ul) * (vh - vl)).abs() <= 1e-9 * ((uh - ul) * (vh - vl)).max(1e-12))
+            .then_some(([ul, uh], [vl, vh]))
+    }
+
+    /// ∫ q dA over the polygon.
+    pub fn total(&self) -> f64 {
+        let (a, c) = keystone_core::polygon::area_centroid(&self.poly);
+        a.abs() * self.at_point(c[0], c[1])
+    }
+
+    /// The largest load.
+    pub fn max(&self) -> f64 {
+        self.q[0].max(self.q[1])
+    }
+}
+
+/// The load across one roof, pieces in increasing `u`, and loads on
+/// parts of it in plan.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Profile {
     pub pieces: Vec<Piece>,
+    /// Loads on parts of the roof, added to the pieces.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub patches: Vec<Patch>,
 }
 
 impl Profile {
     pub fn new(mut pieces: Vec<Piece>) -> Self {
         pieces.retain(|p| p.width() > 0.0);
         pieces.sort_by(|a, b| a.u[0].total_cmp(&b.u[0]));
-        Self { pieces }
+        Self { pieces, patches: Vec::new() }
+    }
+
+    /// The profile with loads on parts of the roof added.
+    pub fn with_patches(mut self, patches: Vec<Patch>) -> Self {
+        self.patches.extend(patches.into_iter().filter(|p| keystone_core::polygon::signed_area(&p.poly).abs() > 0.0));
+        self
+    }
+
+    /// Total load on a roof whose plan extends `length` along the ridge (N).
+    pub fn total(&self, length: f64) -> f64 {
+        self.resultant() * length + self.patches.iter().map(Patch::total).sum::<f64>()
     }
 
     /// ∫ q du between `a` and `b` (a ≤ b), exact for the linear pieces.

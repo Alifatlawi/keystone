@@ -25,7 +25,7 @@
 use super::profile;
 use crate::snow::roof::{RoofGeometry, Shape, Side};
 use crate::trace::{TraceSection, TraceUnit};
-use crate::wind::common::roof::{Signed, Zone, locate, side_normal};
+use crate::wind::common::roof::{Signed, Zone, clip, locate, side_normal};
 use crate::wind::common::{WindDirectionResult, WindStoreys};
 use keystone_core::wind::{En1991Wind, RoofOptions};
 
@@ -129,6 +129,8 @@ pub struct Context<'a> {
     /// Parapet height over h for flat roofs.
     pub hp_h: f64,
     flat: bool,
+    /// The roof options (parapet, friction).
+    opts: RoofOptions,
 }
 
 impl<'a> Context<'a> {
@@ -170,7 +172,7 @@ impl<'a> Context<'a> {
             tr.note("e and hp/h use h to the roof level, without the parapet (Figure 7.6 does not say; SCI/SBE MSB03 Appendix A does so). The parapet itself (7.4, Table 7.9) is not loaded.");
         }
         tr.note("Pressures per 5.1/5.2: we = cs·cd·qp(ze)·cpe,10 (cs·cd on the external pressure, 5.5), wi = qp(zi)·cpi with zi = ze (7.2.9(7)); net = we − wi, positive towards the surface. cpe,10 (loaded areas of 10 m² or more) is used for the structure.");
-        Ok(Self { g, storeys, h, ze, qp, hp_h, flat })
+        Ok(Self { g, storeys, h, ze, qp, hp_h, flat, opts: opts.clone() })
     }
 
     /// Internal pressure on the roof for the two cpi values (Pa, positive outward).
@@ -214,7 +216,7 @@ impl<'a> Context<'a> {
                 return None;
             }
             let (u, v) = rect(x, cc);
-            Some(Zone { name: name.into(), u, v, cp, p: q * cp })
+            Some(Zone::rect(name, u, v, cp, q * cp))
         };
         // F at both crosswind edges and G between, e/10 deep, plus what follows.
         let edge = |fv: [f64; 2], gv: f64| -> Vec<Option<Zone>> {
@@ -235,6 +237,8 @@ impl<'a> Context<'a> {
                 z.push(mk("I", [0.5 * e, f64::INFINITY], c, ci));
                 out.push(z.into_iter().flatten().collect());
             }
+        } else if g.shape == Shape::Hip {
+            out = self.hip_zones(dr, sign, e, q, &towards, tr)?;
         } else if g.shape == Shape::Monopitch {
             let s = &g.sides[0];
             let a = s.pitch;
@@ -332,9 +336,246 @@ impl<'a> Context<'a> {
             }
             out.push(z.into_iter().flatten().collect());
         }
+        // Friction on the roof surfaces parallel to the wind (7.5).
+        if let Some(cfr) = self.opts.friction {
+            if let Some(f) = self.friction_zone(dr, sign, cfr, &towards, tr) {
+                for v in &mut out {
+                    v.push(f.clone());
+                }
+            }
+        }
+        if self.opts.parapet > 0.0 && self.flat {
+            self.parapet_pressures(dr, &towards, tr);
+        }
+        Ok(out)
+    }
+
+    /// EN 1991-1-4 7.5: friction cfr·qp(ze) on the roof beyond min(2b, 4h)
+    /// from the upwind edge (Figure 7.22), where the roof is parallel to the
+    /// wind (flat, or wind along the ridge), unless the surfaces parallel to
+    /// the wind are at most 4 × those perpendicular to it (5.3(4)).
+    fn friction_zone(&self, dr: &WindDirectionResult, sign: f64, cfr: f64, towards: &str, tr: &mut TraceSection) -> Option<Zone> {
+        let g = self.g;
+        let d = dr.direction;
+        let l = TraceUnit::Length;
+        let n = TraceUnit::Dimensionless;
+        let normal = d.index() == g.axis.across();
+        if normal && !self.flat {
+            tr.note(format!("{towards}: friction (7.5) acts on surfaces parallel to the wind; the slopes face the wind, none generated."));
+            return None;
+        }
+        let b = self.storeys.crosswind(d);
+        let len = self.storeys.alongwind(d);
+        let hw = self.storeys.height();
+        let roof_area: f64 = g.faces().iter().map(|f| keystone_core::polygon::signed_area(&f.poly).abs() / f.pitch.to_radians().cos()).sum();
+        let apa = tr.value("5.3(4)", &format!("Surfaces parallel to the wind ({towards}): roof and two side walls"), "Apa", "{Aroof} + 2·{h}·{d}", &[("Aroof", roof_area, TraceUnit::Area), ("h", hw, l), ("d", len, l)], roof_area + 2.0 * hw * len, TraceUnit::Area);
+        let ape = tr.value("5.3(4)", "Surfaces perpendicular to the wind: windward and leeward walls", "Ape", "2·{h}·{b}", &[("h", hw, l), ("b", b, l)], 2.0 * hw * b, TraceUnit::Area);
+        if apa <= 4.0 * ape {
+            tr.note(format!("{towards}: Apa ≤ 4·Ape, friction may be disregarded (5.3(4))."));
+            return None;
+        }
+        let start = tr.value("7.5(3), Fig. 7.22", "Friction acts beyond", "xfr", "min(2·{b}, 4·{h})", &[("b", b, l), ("h", self.h, l)], (2.0 * b).min(4.0 * self.h), l);
+        let (w, c) = if normal { (g.u, g.along) } else { (g.along, g.u) };
+        if start >= w[1] - w[0] {
+            tr.note(format!("{towards}: the roof is shorter than min(2b, 4h): no friction area."));
+            return None;
+        }
+        let run = if sign > 0.0 { [w[0] + start, w[1]] } else { [w[0], w[1] - start] };
+        let (u, v) = if normal { (run, c) } else { (c, run) };
+        let t = tr.value("5.3(3), Eq. 5.7", &format!("Friction per area ({towards})"), "cfr·qp", "{cfr}·{qp}", &[("cfr", cfr, n), ("qp", self.qp, TraceUnit::Pressure)], cfr * self.qp, TraceUnit::Pressure);
+        let mut wind = [0.0; 3];
+        wind[d.index()] = sign;
+        Some(Zone { name: "friction".into(), u, v, cp: cfr, p: 0.0, poly: None, friction: t, wind })
+    }
+
+    /// EN 1991-1-4 7.4.1: the net pressures of a parapet (free-standing
+    /// wall with return corners, Table 7.9, ze = h + hp) for its own design.
+    fn parapet_pressures(&self, dr: &WindDirectionResult, towards: &str, tr: &mut TraceSection) {
+        let n = TraceUnit::Dimensionless;
+        let l = TraceUnit::Length;
+        let hp = self.opts.parapet;
+        let phi = self.opts.parapet_solidity.clamp(0.8, 1.0);
+        let len = self.storeys.crosswind(dr.direction);
+        // Table 7.9 with return corners: φ = 1: A 2.1, B 1.8, C 1.4, D 1.2; φ = 0.8: 1.2.
+        let t = (phi - 0.8) / 0.2;
+        let cp = [2.1, 1.8, 1.4, 1.2].map(|c: f64| 1.2 + (c - 1.2) * t);
+        let bounds = [0.0, 0.3 * hp, 2.0 * hp, 4.0 * hp, f64::INFINITY];
+        let mut total = 0.0;
+        let mut parts = Vec::new();
+        for (k, name) in ["A", "B", "C", "D"].iter().enumerate() {
+            let (a, b) = (bounds[k].min(len), bounds[k + 1].min(len));
+            if b <= a {
+                continue;
+            }
+            let w = dr.factor * cp[k] * self.qp;
+            total += w * hp * (b - a);
+            parts.push(format!("{name} ({a:.2}…{b:.2} m) cp,net {:.2}, {:.3} kN/m²", cp[k], w / 1e3));
+        }
+        tr.input("7.4.1, Table 7.9", "Solidity ratio of the parapet", "φ", phi, n);
+        tr.note(format!(
+            "Parapet across the wind ({towards}, 7.4.1, Table 7.9 with return corners, zones from its free end, ze = h + hp): {}; net force on one {:.2} m long parapet from one end {:.2} kN (cs·cd·qp(ze)·cp,net·hp·l). For the parapet's own design; EN 1991-1-4 gives no rule adding it to the storey forces, so it is not applied.",
+            parts.join(", "),
+            len,
+            total / 1e3
+        ));
+        let _ = l;
+    }
+
+    /// EN 1991-1-4 7.2.6 hipped roofs (Figure 7.9, Table 7.5): zones F, G,
+    /// H on the windward slope, L and M on the hip ends (or the main slopes
+    /// for wind along the ridge), K, J and I (N) downwind; cpe,10 by the
+    /// pitch of the windward slope (NOTE 3). Zone K behind the ridge is
+    /// drawn without a dimension; it is taken e/20 wide, as the figure
+    /// draws it and as the published Tedds calculation (Sachpazis 2014)
+    /// gives its area.
+    fn hip_zones(&self, dr: &WindDirectionResult, sign: f64, e: f64, q: f64, towards: &str, tr: &mut TraceSection) -> Result<Vec<Vec<Zone>>, String> {
+        let g = self.g;
+        let h = g.hip.as_ref().ok_or("no hip")?;
+        let plus = sign > 0.0;
+        let normal = dr.direction.index() == g.axis.across();
+        let (u0, u1, v0, v1) = (g.u[0], g.u[1], g.along[0], g.along[1]);
+        // Local frame: x along the wind from the upwind edge, y across it.
+        let to_local = |p: [f64; 2]| -> [f64; 2] {
+            if normal {
+                [if plus { p[0] - u0 } else { u1 - p[0] }, p[1] - v0]
+            } else {
+                [if plus { p[1] - v0 } else { v1 - p[1] }, p[0] - u0]
+            }
+        };
+        let to_roof = |p: [f64; 2]| -> [f64; 2] {
+            if normal {
+                [if plus { u0 + p[0] } else { u1 - p[0] }, v0 + p[1]]
+            } else {
+                [u0 + p[1], if plus { v0 + p[0] } else { v1 - p[0] }]
+            }
+        };
+        let faces = g.faces();
+        let local = |k: usize| -> Vec<[f64; 2]> { faces[k].poly.iter().map(|&p| to_local(p)).collect() };
+        let (depth, width) = if normal { (u1 - u0, v1 - v0) } else { (v1 - v0, u1 - u0) };
+        // Half-plane helpers: keep x ≤ c, x ≥ c, and the side of the line through `p` along `dir` that holds `q`.
+        let below = |poly: &[[f64; 2]], c: f64| clip(poly, 1.0, 0.0, c);
+        let above = |poly: &[[f64; 2]], c: f64| clip(poly, -1.0, 0.0, -c);
+        let y_below = |poly: &[[f64; 2]], c: f64| clip(poly, 0.0, 1.0, c);
+        let y_above = |poly: &[[f64; 2]], c: f64| clip(poly, 0.0, -1.0, -c);
+        let side = |poly: &[[f64; 2]], p: [f64; 2], dir: [f64; 2], q: [f64; 2], keep: bool| {
+            // n = (dir.y, −dir.x); the side of q is where n·(x − p) has q's sign.
+            let nrm = [dir[1], -dir[0]];
+            let s = nrm[0] * (q[0] - p[0]) + nrm[1] * (q[1] - p[1]);
+            let (a, b) = if (s > 0.0) == keep { (-nrm[0], -nrm[1]) } else { (nrm[0], nrm[1]) };
+            clip(poly, a, b, a * p[0] + b * p[1])
+        };
+        let mut named: Vec<(&str, Vec<[f64; 2]>)> = Vec::new();
+        let (windward_face, pitch) = if normal {
+            let wf = if plus { 0 } else { 1 };
+            let lf = 1 - wf;
+            let (wpoly, lpoly) = (local(wf), local(lf));
+            // Ridge in local coordinates.
+            let rx = if plus { h.ridge - u0 } else { u1 - h.ridge };
+            let (r0, r1) = (h.ridge_v[0] - v0, h.ridge_v[1] - v0);
+            let (e10, e4) = (0.1 * e, 0.25 * e);
+            let strip = below(&wpoly, e10);
+            named.push(("F", y_below(&strip, e4)));
+            named.push(("F", y_above(&strip, width - e4)));
+            named.push(("G", y_above(&y_below(&strip, width - e4), e4)));
+            named.push(("H", above(&wpoly, e10)));
+            // Hip ends: L along the windward hip, M the rest.
+            for (k, corner, ridge_end, eave_pt) in [(2usize, [0.0, 0.0], [rx, r0], [e10, 0.0]), (3, [0.0, width], [rx, r1], [e10, width])] {
+                let poly = local(k);
+                let dir = [ridge_end[0] - corner[0], ridge_end[1] - corner[1]];
+                named.push(("L", side(&poly, eave_pt, dir, corner, true)));
+                named.push(("M", side(&poly, eave_pt, dir, corner, false)));
+            }
+            // Leeward slope: K behind the ridge, J along the leeward hips, I the rest.
+            let kx = rx + 0.05 * e;
+            named.push(("K", below(&lpoly, kx)));
+            let rest = above(&lpoly, kx);
+            let j_low = ([depth, 0.0], [rx - depth, r0], [depth, e10]);
+            let j_high = ([depth, width], [rx - depth, r1 - width], [depth, width - e10]);
+            let j0 = side(&rest, j_low.2, j_low.1, j_low.0, true);
+            let not_j0 = side(&rest, j_low.2, j_low.1, j_low.0, false);
+            let j1 = side(&not_j0, j_high.2, j_high.1, j_high.0, true);
+            let i = side(&not_j0, j_high.2, j_high.1, j_high.0, false);
+            named.push(("J", j0));
+            named.push(("J", j1));
+            named.push(("I", i));
+            (wf, faces[wf].pitch)
+        } else {
+            let (up, down) = if plus { (2usize, 3usize) } else { (3, 2) };
+            let (xr0, xr1) = if plus { (h.ridge_v[0] - v0, h.ridge_v[1] - v0) } else { (v1 - h.ridge_v[1], v1 - h.ridge_v[0]) };
+            let ry = h.ridge - u0;
+            let (e10, e4, e2) = (0.1 * e, 0.25 * e, 0.5 * e);
+            let upoly = local(up);
+            let strip = below(&upoly, e10);
+            named.push(("F", y_below(&strip, e4)));
+            named.push(("F", y_above(&strip, width - e4)));
+            named.push(("G", y_above(&y_below(&strip, width - e4), e4)));
+            named.push(("H", above(&upoly, e10)));
+            for (k, corner, eave_pt) in [(0usize, [0.0, 0.0], [e10, 0.0]), (1, [0.0, width], [e10, width])] {
+                let poly = local(k);
+                let dir = [xr0 - corner[0], ry - corner[1]];
+                named.push(("L", side(&poly, eave_pt, dir, corner, true)));
+                let rest = side(&poly, eave_pt, dir, corner, false);
+                named.push(("M", below(&rest, e2)));
+                named.push(("N", above(&rest, e2)));
+            }
+            let dpoly = local(down);
+            let dir0 = [xr1 - depth, ry];
+            let dir1 = [xr1 - depth, ry - width];
+            let j0 = side(&dpoly, [depth, e10], dir0, [depth, 0.0], true);
+            let rest = side(&dpoly, [depth, e10], dir0, [depth, 0.0], false);
+            let j1 = side(&rest, [depth, width - e10], dir1, [depth, width], true);
+            let i = side(&rest, [depth, width - e10], dir1, [depth, width], false);
+            named.push(("J", j0));
+            named.push(("J", j1));
+            named.push(("I", i));
+            (up, faces[up].pitch)
+        };
+        let _ = windward_face;
+        if pitch < 5.0 {
+            return Err("a hipped roof flatter than 5° (Table 7.5 starts at 5°)".into());
+        }
+        let col = |z: &str| ["F", "G", "H", "I", "J", "K", "L", "M", "N"].iter().position(|x| *x == z).unwrap();
+        let cells: Vec<Signed> = HIP.iter().map(|r| at_pitch(r, pitch)).collect();
+        let cases: &[bool] = if two_valued(&cells[..3]) { &[false, true] } else { &[false] };
+        let mut out = Vec::new();
+        for &positive in cases {
+            let vals: Vec<f64> = cells.iter().map(|c| pick(*c, positive)).collect();
+            tr.note(format!(
+                "{towards}: hipped roof, θ = {} (Table 7.5), pitch of the windward slope {pitch:.2}° (NOTE 3){}: F {:.3}, G {:.3}, H {:.3}, I {:.3}, J {:.3}, K {:.3}, L {:.3}, M {:.3}, N {:.3}.",
+                if normal { "0°" } else { "90°" },
+                if cases.len() > 1 { if positive { ", positive values" } else { ", negative values" } } else { "" },
+                vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6], vals[7], vals[8]
+            ));
+            let zones: Vec<Zone> = named
+                .iter()
+                .filter(|(_, p)| p.len() >= 3 && keystone_core::polygon::signed_area(p).abs() > 1e-9 * depth * width)
+                .map(|(name, p)| {
+                    let cp = vals[col(name)];
+                    Zone::polygon(*name, p.iter().map(|&x| to_roof(x)).collect(), cp, q * cp)
+                })
+                .collect();
+            out.push(zones);
+        }
+        if normal {
+            tr.note("Zone K behind the ridge is not dimensioned in Figure 7.9: taken e/20 wide (as drawn; the Tedds calculation of Sachpazis (2014) gives the same areas).");
+        }
         Ok(out)
     }
 }
+
+/// Table 7.5 (recommended values), cpe,10 for F, G, H, I, J, K, L, M, N over
+/// the pitches 5°, 15°, 30°, 45°, 60°, 75°.
+const HIP: [[Cell; 6]; 9] = [
+    [&[-1.7, 0.0], &[-0.9, 0.2], &[-0.5, 0.5], &[-0.0, 0.7], &[0.7], &[0.8]],
+    [&[-1.2, 0.0], &[-0.8, 0.2], &[-0.5, 0.7], &[-0.0, 0.7], &[0.7], &[0.8]],
+    [&[-0.6, 0.0], &[-0.3, 0.2], &[-0.2, 0.4], &[-0.0, 0.6], &[0.7], &[0.8]],
+    [&[-0.3], &[-0.5], &[-0.4], &[-0.3], &[-0.3], &[-0.3]],
+    [&[-0.6], &[-1.0], &[-0.7], &[-0.6], &[-0.6], &[-0.6]],
+    [&[-0.6], &[-1.2], &[-0.5], &[-0.3], &[-0.3], &[-0.3]],
+    [&[-1.2], &[-1.4], &[-1.4], &[-1.3], &[-1.2], &[-1.2]],
+    [&[-0.6], &[-0.6], &[-0.8], &[-0.8], &[-0.4], &[-0.4]],
+    [&[-0.4], &[-0.3], &[-0.2], &[-0.2], &[-0.2], &[-0.2]],
+];
 
 #[cfg(test)]
 mod tests {

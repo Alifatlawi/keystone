@@ -415,10 +415,24 @@ impl WindDialog {
             ui.label("Parapet height hp").on_hover_text(if asce {
                 "27.3.4: pp = qp·Kd·(GCpn), +1.5 windward and −1.0 leeward parapet, added to the top storey (0 = none)"
             } else {
-                "Flat roofs: Table 7.2 values by hp/h and ze = h + hp (7.2.3(3)); the parapet itself (7.4) is not loaded"
+                "Flat roofs: Table 7.2 values by hp/h and ze = h + hp (7.2.3(3)); the parapet's own net pressures (7.4.1, Table 7.9) are listed in the trace"
             });
             widgets::quantity(ui, &mut o.parapet, Quantity::Length, u);
             ui.end_row();
+            if !asce {
+                if o.parapet > 0.0 {
+                    ui.label("Parapet solidity φ").on_hover_text("7.4(1): 1 for a solid parapet, 0.8 with 20 % openings (Table 7.9, linear between)");
+                    ui.add(egui::DragValue::new(&mut o.parapet_solidity).speed(0.01).range(0.8..=1.0).max_decimals(2));
+                    ui.end_row();
+                }
+                ui.label("Friction (7.5)").on_hover_text("Friction on roof surfaces parallel to the wind beyond min(2b, 4h) from the upwind edge, Ffr = cfr·qp·Afr; disregarded where the parallel surfaces are at most 4 × the perpendicular ones (5.3(4)). Shell areas only");
+                ui.horizontal(|ui| {
+                    for (label, v, tip) in [("None", None, "No friction"), ("Smooth 0.01", Some(0.01), "Steel, smooth concrete (Table 7.10)"), ("Rough 0.02", Some(0.02), "Rough concrete, tar-boards"), ("Very rough 0.04", Some(0.04), "Ripples, ribs, folds")] {
+                        ui.selectable_value(&mut o.friction, v, label).on_hover_text(tip);
+                    }
+                });
+                ui.end_row();
+            }
         });
     }
 
@@ -494,16 +508,43 @@ impl WindDialog {
                 }
             }
             let p = &mut self.asce;
-            ui.label("Load cases (Fig. 27.3-8)");
+            ui.label("Procedure").on_hover_text("Chapter 27 directional procedure (any height) or Chapter 28 envelope procedure (low-rise: h ≤ 60 ft and h ≤ the least horizontal dimension)");
             ui.horizontal(|ui| {
-                let tips = ["Full load in each direction", "75 % with ±15 % eccentricity", "75 % in both directions at once", "56.3 % in both directions with eccentricity"];
-                for (k, tip) in tips.iter().enumerate() {
-                    ui.checkbox(&mut p.cases[k], format!("{}", k + 1)).on_hover_text(*tip);
+                let envelope = matches!(p.procedure, Asce7Procedure::Envelope(_));
+                if ui.selectable_label(!envelope, "Directional (Ch. 27)").clicked() {
+                    p.procedure = Asce7Procedure::Directional;
+                }
+                if ui.selectable_label(envelope, "Envelope (Ch. 28)").clicked() && !envelope {
+                    p.procedure = Asce7Procedure::Envelope(Asce7Envelope::default());
                 }
             });
             ui.end_row();
-            ui.label("Minimum load (27.1.5)");
-            ui.checkbox(&mut p.minimum, "16 lb/ft² on the walls, own patterns");
+            if let Asce7Procedure::Envelope(env) = &mut p.procedure {
+                ui.label("Roof angle θ").on_hover_text("Figure 28.3-1: angle of the roof planes, 0 for a flat roof; linear interpolation between the table angles");
+                ui.add(egui::DragValue::new(&mut env.roof_angle).speed(0.5).range(0.0..=45.0).suffix("°").max_decimals(2));
+                ui.end_row();
+                ui.label("Ridge");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut env.ridge_along_x, true, "Along X");
+                    ui.radio_value(&mut env.ridge_along_x, false, "Along Y");
+                });
+                ui.end_row();
+                ui.label("Torsional cases").on_hover_text("Load Cases 3 and 4 (Figure 28.3-2). Not required (28.3.2) for one-storey buildings with h ≤ 30 ft and one- or two-storey light-frame or flexible-diaphragm buildings");
+                ui.checkbox(&mut env.torsion, "Load Cases 3 and 4 (Fig. 28.3-2)");
+                ui.end_row();
+            } else {
+                ui.label("Load cases (Fig. 27.3-8)");
+                ui.horizontal(|ui| {
+                    let tips = ["Full load in each direction", "75 % with ±15 % eccentricity", "75 % in both directions at once", "56.3 % in both directions with eccentricity"];
+                    for (k, tip) in tips.iter().enumerate() {
+                        ui.checkbox(&mut p.cases[k], format!("{}", k + 1)).on_hover_text(*tip);
+                    }
+                });
+                ui.end_row();
+            }
+            let envelope = matches!(p.procedure, Asce7Procedure::Envelope(_));
+            ui.label(if envelope { "Minimum load (28.3.6)" } else { "Minimum load (27.1.5)" });
+            ui.checkbox(&mut p.minimum, if envelope { "16 lb/ft² on the walls, 8 lb/ft² on the roof projection, own patterns" } else { "16 lb/ft² on the walls, own patterns" });
             ui.end_row();
         });
         self.asce.v = v;
@@ -679,6 +720,7 @@ impl WindDialog {
                         ForceSet::Design => "F",
                         ForceSet::Minimum => "Fmin",
                         ForceSet::Torsional => "FT",
+                        ForceSet::EnvelopeTorsional => "F(LC3/4)",
                     };
                     let mut parts: Vec<String> = p.forces.iter().map(|(d, f)| format!("{} {set}{}", sig(*f), d.label())).collect();
                     parts.extend(p.torsion.iter().map(|(d, f)| format!("{} Mt{}", sig(*f), d.label())));

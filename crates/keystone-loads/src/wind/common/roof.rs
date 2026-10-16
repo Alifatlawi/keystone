@@ -32,24 +32,84 @@ use keystone_core::{AreaId, AreaLoadKind, FrameId, FrameLoadKind, LoadAreaId, Lo
 use serde::Serialize;
 
 /// One zone of a roof in a pattern: a plan rectangle in roof coordinates
-/// (`u` across the ridge, `v` along it), the external coefficient and the
-/// net pressure.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// (`u` across the ridge, `v` along it) — or a polygon (the zones of a
+/// hipped roof) — the external coefficient and the net pressure; or a
+/// friction zone with a tangential force per area along the wind.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Zone {
     /// "F", "G", "windward slope", "0 to h/2", …
     pub name: String,
+    /// Plan range (the bounding box of the polygon when there is one).
     pub u: [f64; 2],
     pub v: [f64; 2],
-    /// External pressure coefficient (Cp or cpe,10).
+    /// External pressure coefficient (Cp or cpe,10; cfr for friction).
     pub cp: f64,
     /// Net design pressure, positive towards the surface (Pa).
     pub p: f64,
+    /// Plan polygon in roof coordinates (u, v), when the zone is no rectangle.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poly: Option<Vec<[f64; 2]>>,
+    /// Friction: force per unit area of the surface (Pa) in the global
+    /// horizontal direction `wind` (a unit vector); 0 for a pressure zone.
+    pub friction: f64,
+    pub wind: [f64; 3],
 }
 
 impl Zone {
-    fn contains(&self, u: f64, v: f64, tol: f64) -> bool {
-        u >= self.u[0] - tol && u <= self.u[1] + tol && v >= self.v[0] - tol && v <= self.v[1] + tol
+    /// A rectangular pressure zone.
+    pub fn rect(name: impl Into<String>, u: [f64; 2], v: [f64; 2], cp: f64, p: f64) -> Self {
+        Self { name: name.into(), u, v, cp, p, ..Default::default() }
     }
+
+    /// A pressure zone on a plan polygon (u, v).
+    pub fn polygon(name: impl Into<String>, poly: Vec<[f64; 2]>, cp: f64, p: f64) -> Self {
+        let (ul, uh) = poly.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), q| (l.min(q[0]), h.max(q[0])));
+        let (vl, vh) = poly.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), q| (l.min(q[1]), h.max(q[1])));
+        Self { name: name.into(), u: [ul, uh], v: [vl, vh], cp, p, poly: Some(poly), ..Default::default() }
+    }
+
+    /// The zone's plan polygon (u, v).
+    pub fn outline(&self) -> Vec<[f64; 2]> {
+        match &self.poly {
+            Some(p) => p.clone(),
+            None => vec![[self.u[0], self.v[0]], [self.u[1], self.v[0]], [self.u[1], self.v[1]], [self.u[0], self.v[1]]],
+        }
+    }
+
+    /// Plan area (m²).
+    pub fn area(&self) -> f64 {
+        keystone_core::polygon::signed_area(&self.outline()).abs()
+    }
+
+    pub fn is_friction(&self) -> bool {
+        self.friction != 0.0
+    }
+
+    fn contains(&self, u: f64, v: f64, tol: f64) -> bool {
+        match &self.poly {
+            Some(p) => keystone_core::polygon::inside([u, v], p) || keystone_core::polygon::boundary_distance([u, v], p) <= tol,
+            None => u >= self.u[0] - tol && u <= self.u[1] + tol && v >= self.v[0] - tol && v <= self.v[1] + tol,
+        }
+    }
+}
+
+/// The part of a convex polygon where a·x + b·y ≤ c (Sutherland–Hodgman).
+pub fn clip(poly: &[[f64; 2]], a: f64, b: f64, c: f64) -> Vec<[f64; 2]> {
+    let n = poly.len();
+    let mut out = Vec::new();
+    let f = |p: [f64; 2]| a * p[0] + b * p[1] - c;
+    for k in 0..n {
+        let (p, q) = (poly[k], poly[(k + 1) % n]);
+        let (fp, fq) = (f(p), f(q));
+        if fp <= 0.0 {
+            out.push(p);
+        }
+        if (fp < 0.0 && fq > 0.0) || (fp > 0.0 && fq < 0.0) {
+            let t = fp / (fp - fq);
+            out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
+        }
+    }
+    out
 }
 
 /// The loads of one pattern on the roofs' objects (global components per
@@ -124,13 +184,18 @@ fn overlap(a: [f64; 2], b: [f64; 2]) -> f64 {
 /// The single pressure an area-like object (plan polygon in roof
 /// coordinates) carries, or the place where it has to be divided.
 fn fit_pressure(zones: &[Zone], poly: &[[f64; 2]], fit: ZoneFit, tol: f64) -> Result<f64, (f64, bool, String)> {
+    fit_value(zones, poly, fit, tol, &|z: &Zone| z.p)
+}
+
+/// As [`fit_pressure`] for any value of the zones.
+fn fit_value(zones: &[Zone], poly: &[[f64; 2]], fit: ZoneFit, tol: f64, value: &dyn Fn(&Zone) -> f64) -> Result<f64, (f64, bool, String)> {
     let total = keystone_core::polygon::signed_area(poly).abs();
     let mut parts: Vec<(f64, f64, usize)> = Vec::new();
     for (k, z) in zones.iter().enumerate() {
-        let rect = [[z.u[0], z.v[0]], [z.u[1], z.v[0]], [z.u[1], z.v[1]], [z.u[0], z.v[1]]];
+        let rect = z.outline();
         let (a, _, _) = overlap_moments(poly, &rect, tol);
         if a > 1e-9 * total.max(tol * tol) {
-            parts.push((z.p, a, k));
+            parts.push((value(z), a, k));
         }
     }
     if parts.is_empty() {
@@ -176,6 +241,33 @@ fn fit_pressure(zones: &[Zone], poly: &[[f64; 2]], fit: ZoneFit, tol: f64) -> Re
 /// Puts the zones of one pattern on one roof's objects.
 pub fn place(model: &Model, roof: &WindRoof, g: &RoofGeometry, zones: &[Zone], fit: ZoneFit, out: &mut RoofLoads) -> Result<(), String> {
     let tol = g.tol;
+    let friction: Vec<Zone> = zones.iter().filter(|z| z.is_friction()).cloned().collect();
+    let pressures: Vec<Zone> = zones.iter().filter(|z| !z.is_friction()).cloned().collect();
+    let zones = &pressures[..];
+    if zones.iter().any(|z| z.poly.is_some()) && !roof.frames.is_empty() {
+        return Err("the zones of a hipped roof are not strips across or along the ridge: model the roof with areas or floor load areas, not frames".into());
+    }
+    if !friction.is_empty() && !(roof.frames.is_empty() && roof.load_areas.is_empty()) {
+        return Err("friction (EN 1991-1-4 7.5) is applied to shell areas only: model the roof with areas, or switch friction off".into());
+    }
+    for &a in &roof.areas {
+        if friction.is_empty() {
+            break;
+        }
+        let Some(area) = model.areas.get(a) else { continue };
+        let poly: Vec<[f64; 2]> = model.area_points(a).iter().map(|p| [p[g.axis.across()], p[g.axis.along()]]).collect();
+        let t = fit_value(&friction, &poly, fit, tol, &|z: &Zone| z.friction).map_err(|(c, _, _)| {
+            format!("the friction zone (7.5) begins inside area '{}' at {} m from its edge; divide it there, or choose another option for zones inside an object", area.name, fmt_m(c))
+        })?;
+        if t != 0.0 {
+            let w = friction[0].wind;
+            for (d, f) in COMPONENTS.iter().zip(w.map(|c| t * c)) {
+                if f.abs() > 1e-12 * t.abs() {
+                    out.areas.push((a, AreaLoadKind::Uniform { direction: *d, value: f }));
+                }
+            }
+        }
+    }
     let (a_ix, v_ix) = (g.axis.across(), g.axis.along());
     let names = ["X", "Y"];
     let divide = |what: &str, name: &str, (c, across, zn): (f64, bool, String)| {
@@ -357,7 +449,7 @@ mod tests {
     use super::*;
 
     fn zone(name: &str, u: [f64; 2], v: [f64; 2], p: f64) -> Zone {
-        Zone { name: name.into(), u, v, cp: 0.0, p }
+        Zone::rect(name, u, v, 0.0, p)
     }
 
     #[test]
