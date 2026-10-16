@@ -1,6 +1,6 @@
 [package]
 name = "keystone-loads"
-description = "Keystone load generators by code: load combinations, notional loads, seismic equivalent lateral forces (later wind, snow)"
+description = "Keystone load generators by code: load combinations, notional loads, seismic equivalent lateral forces, wind storey forces (later snow)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

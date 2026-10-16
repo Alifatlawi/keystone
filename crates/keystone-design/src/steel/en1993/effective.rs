@@ -15,6 +15,7 @@
 
 use crate::steel::en1993::classify::epsilon;
 use crate::steel::section::{SteelSection, SteelShape};
+use keystone_core::SectionShape;
 use serde::Serialize;
 
 /// Buckling factor kσ of an internal compression element for the stress ratio
@@ -353,7 +354,7 @@ pub fn effective_properties(sec: &SteelSection) -> Result<EffectiveProperties, S
                 reductions: red,
             })
         }
-        SteelShape::Tube { d, b, tf, tw } => {
+        SteelShape::Tube { d, b, tf, tw, r } => {
             let (c_f, c_w) = sec.tube_flats();
             let rho_f = reduction("flanges (compression)", c_f, tf, eps, true, &mut red);
             let rho_w = reduction("webs (compression)", c_w, tw, eps, true, &mut red);
@@ -365,6 +366,25 @@ pub fn effective_properties(sec: &SteelSection) -> Result<EffectiveProperties, S
             // include the corner squares, and the top/bottom walls between
             // them become the webs. The gross area is unchanged by the swap.
             let weff_z = rhs_weff(b, d, tw, tf, c_w, c_f, eps, "z", &mut red);
+            // The strips above have square corners. With rounded corners the
+            // gross moduli are smaller; the effective-width losses (all in the
+            // flats) are taken off the actual gross values instead.
+            let (weff_y, weff_z) = if r > 0.0 {
+                let square = SectionShape::Tube {
+                    depth: d,
+                    width: b,
+                    flange_thickness: tf,
+                    web_thickness: tw,
+                    corner_radius: 0.0,
+                }
+                .properties();
+                (
+                    sec.props.s33 - (square.s33 - weff_y),
+                    sec.props.s22 - (square.s22 - weff_z),
+                )
+            } else {
+                (weff_y, weff_z)
+            };
             let weff_z = weff_z.min(sec.props.s22);
             Ok(EffectiveProperties {
                 aeff: aeff.min(sec.area()),

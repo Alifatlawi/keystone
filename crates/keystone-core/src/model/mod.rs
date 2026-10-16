@@ -72,6 +72,10 @@ pub struct Model {
     /// generated (see [`crate::loads::seismic`]). Left out of the file when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seismic: Option<crate::loads::seismic::SeismicLoads>,
+    /// Automatic wind loads: the definition and the patterns and cases it
+    /// generated (see [`crate::loads::wind`]). Left out of the file when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<crate::loads::wind::WindLoads>,
     /// Floor load areas: surface loads distributed to the frames on their
     /// edges (see [`crate::loads::LoadArea`]). Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Arena::is_empty")]
@@ -123,6 +127,7 @@ impl Model {
             section_lists: Arena::new(),
             member_sets: Arena::new(),
             seismic: None,
+            wind: None,
             load_areas: Arena::new(),
         }
     }
@@ -293,6 +298,9 @@ impl Model {
         if let Some(s) = &mut self.seismic {
             s.patterns.retain(|&p| p != id);
         }
+        if let Some(w) = &mut self.wind {
+            w.patterns.retain(|&p| p != id);
+        }
         let users: Vec<LoadAreaId> =
             self.load_areas.iter().filter(|(_, a)| a.loads.iter().any(|l| l.pattern == id)).map(|(k, _)| k).collect();
         for k in users {
@@ -314,6 +322,9 @@ impl Model {
         }
         if let Some(s) = &mut self.seismic {
             s.cases.retain(|&c| c != id);
+        }
+        if let Some(w) = &mut self.wind {
+            w.cases.retain(|&c| c != id);
         }
     }
 

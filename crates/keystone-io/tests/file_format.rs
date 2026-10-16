@@ -135,3 +135,34 @@ fn legacy_files_still_load() {
     let rewritten = keystone_io::from_str(&keystone_io::to_string(&model).unwrap()).unwrap();
     assert_eq!(rewritten, model);
 }
+
+#[test]
+fn tube_corner_radius_round_trips() {
+    // Square corners write no `corner_radius` (files stay as before) and old
+    // files without it read as square; a rounded tube keeps its radius.
+    let mut m = Model::new("tubes");
+    let steel = m.materials.insert(Material::steel("S355", 355.0e6, 490.0e6));
+    let tube = |r: f64| SectionShape::Tube {
+        depth: 0.2,
+        width: 0.1,
+        flange_thickness: 0.008,
+        web_thickness: 0.008,
+        corner_radius: r,
+    };
+    let square = m.sections.insert(FrameSection::new("SQ", steel, tube(0.0)));
+    let round = m.sections.insert(FrameSection::new("RD", steel, tube(0.016)));
+    let text = keystone_io::to_string(&m).unwrap();
+    assert_eq!(text.matches("corner_radius").count(), 1, "{text}");
+    let back = keystone_io::from_str(&text).unwrap();
+    assert_eq!(back, m);
+    assert_eq!(back.sections[square].shape, tube(0.0));
+    assert_eq!(back.sections[round].shape, tube(0.016));
+    assert!(back.sections[round].properties().area < back.sections[square].properties().area);
+    // Removing the field from the file gives square corners again.
+    let old = text.replace(",\n              \"corner_radius\": 0.016", "");
+    assert_ne!(old, text);
+    let back = keystone_io::from_str(&old).unwrap();
+    assert_eq!(back.sections[round].shape, tube(0.0));
+    // The reference file has no corner radius, so it is written as before.
+    assert!(!std::fs::read_to_string(FIXTURE_PATH).unwrap().contains("corner_radius"));
+}

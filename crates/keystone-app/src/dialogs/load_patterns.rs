@@ -48,6 +48,9 @@ impl PatternsDialog {
                     if id.is_some_and(|id| state.model.seismic.as_ref().is_some_and(|s| s.is_generated_pattern(id))) {
                         ui.label(RichText::new("generated").small().weak()).on_hover_text("Seismic loads: regenerate them in Define › Seismic loads…");
                     }
+                    if id.is_some_and(|id| state.model.wind.as_ref().is_some_and(|w| w.is_generated_pattern(id))) {
+                        ui.label(RichText::new("generated").small().weak()).on_hover_text("Wind loads: regenerate them in Define › Wind loads…");
+                    }
                     ui.end_row();
                 }
             });

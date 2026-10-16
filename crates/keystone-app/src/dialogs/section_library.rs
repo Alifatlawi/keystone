@@ -614,8 +614,13 @@ fn dimensions(e: &SectionEntry) -> Vec<(&'static str, f64)> {
             ("Back-to-back leg t", web_thickness),
             ("Separation", separation),
         ],
-        SectionShape::Tube { depth, width, flange_thickness, web_thickness } => {
-            vec![("Depth", depth), ("Width", width), ("Flange thickness", flange_thickness), ("Web thickness", web_thickness)]
+        SectionShape::Tube { depth, width, flange_thickness, web_thickness, corner_radius } => {
+            let mut dims =
+                vec![("Depth", depth), ("Width", width), ("Flange thickness", flange_thickness), ("Web thickness", web_thickness)];
+            if corner_radius > 0.0 {
+                dims.push(("Corner radius (outer)", corner_radius));
+            }
+            dims
         }
         SectionShape::Pipe { diameter, thickness } => vec![("Outside diameter", diameter), ("Wall thickness", thickness)],
         SectionShape::Rectangle { depth, width } => vec![("Depth", depth), ("Width", width)],

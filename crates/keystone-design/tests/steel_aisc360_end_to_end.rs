@@ -208,6 +208,7 @@ fn check_model_reports_unsupported_and_skips_non_steel() {
             width: 0.2,
             flange_thickness: 0.004,
             web_thickness: 0.004,
+            corner_radius: 0.0,
         },
     ));
     let j0 = m.add_joint([0.0, 0.0, 3.0]);

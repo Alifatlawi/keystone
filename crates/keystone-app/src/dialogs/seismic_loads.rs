@@ -80,18 +80,21 @@ impl Default for SeismicDialog {
     }
 }
 
-fn fmt_trace(units: &UnitSystem, v: f64, unit: TraceUnit) -> String {
+/// A traced value in display units (shared by the seismic and wind windows).
+pub(crate) fn fmt_trace(units: &UnitSystem, v: f64, unit: TraceUnit) -> String {
     let q = match unit {
         TraceUnit::Length => Some(Quantity::Length),
         TraceUnit::Force => Some(Quantity::Force),
         TraceUnit::Moment => Some(Quantity::Moment),
         TraceUnit::Mass => Some(Quantity::Mass),
-        TraceUnit::Dimensionless | TraceUnit::Time | TraceUnit::Acceleration => None,
+        TraceUnit::Pressure => Some(Quantity::Pressure),
+        TraceUnit::Dimensionless | TraceUnit::Time | TraceUnit::Acceleration | TraceUnit::Velocity => None,
     };
     match (q, unit) {
         (Some(q), _) => format!("{} {}", fmt_num(units.to_display(q, v)), q.label(units)),
         (None, TraceUnit::Time) => format!("{} s", fmt_num(v)),
         (None, TraceUnit::Acceleration) => format!("{} g", fmt_num(v)),
+        (None, TraceUnit::Velocity) => format!("{} m/s", fmt_num(v)),
         _ => fmt_num(v),
     }
 }

@@ -6,7 +6,7 @@ pub mod distribution;
 pub mod irregularity;
 pub mod period;
 pub mod storeys;
-pub mod trace;
+pub use crate::trace;
 
 pub use distribution::StoreyForce;
 pub use storeys::{Direction, Storey, StoreyJoint, Storeys};

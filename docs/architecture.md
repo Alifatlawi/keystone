@@ -60,10 +60,10 @@ src/
   model/        mod.rs (Model), joint.rs, frame.rs, area.rs, grid.rs, options.rs
   properties/   mod.rs, material.rs, section.rs (shapes, properties, outline), shell.rs
   loads/        mod.rs, patterns.rs, joint.rs, frame.rs, area.rs, cases.rs, combos.rs,
-                spectrum.rs, time_function.rs, seismic.rs (seismic load definition saved
-                with the model: inputs and the generated pattern/case ids), load_area.rs
-                (floor load areas: polygon of joints, distribution, loads per pattern;
-                GeneratedBy, the mark on frame and joint loads a generator wrote)
+                spectrum.rs, time_function.rs, seismic.rs and wind.rs (seismic and wind load
+                definitions saved with the model: inputs and the generated pattern/case ids),
+                load_area.rs (floor load areas: polygon of joints, distribution, loads per
+                pattern; GeneratedBy, the mark on frame and joint loads a generator wrote)
   groups/       mod.rs, member_set.rs              later groups.rs, selections.rs
   edit/         mod.rs, move_objects.rs, replicate.rs, divide.rs, merge.rs, extrude.rs,
                 join.rs, delete.rs, mesh.rs, tests.rs
@@ -73,6 +73,8 @@ src/
                 pratt_truss_2d, slab_building, space_frame)
 ```
 Paths: `keystone_core::check::check`, `keystone_core::edit::{divide_frame, mesh::divide_area, …}`, `keystone_core::groups::member_set::create_member_set`, `keystone_core::properties::shell::ShellSection` (the common types are also re-exported at the crate root). The combination generators and notional loads live in `keystone-loads` (they apply codes, not model structure).
+
+**Section properties** (`properties/section.rs`): `SectionShape::properties` computes A, J, I33, I22, shear areas, S and Z from the dimensions: plate shapes as sets of rectangles (plastic neutral axis by bisection), round shapes and rounded tubes in closed form. A rectangular `Tube` has an optional outside `corner_radius` (serde default 0 and not written when 0, so files and results of square tubes are unchanged bit for bit); with a radius the section is the rounded outer rectangle less the rounded inner one (inside radius ro − (tf + tw)/2), A, I, Z exact, S = I/(half depth), J by Bredt on the rounded mid-line, shear areas scaled by the area ratio; this reproduces the AISC HSS tables (ro = 2·tdes) within 1 %. `profile` draws the same outline (arcs split into a quarter of `PROFILE_SEGMENTS`). Design codes take the gross properties from here; plate slenderness uses the code's flat-width rules (B − 3t), not the radius.
 
 ### 2.2 keystone-loads
 
@@ -86,8 +88,15 @@ src/
                 periods and mode shapes; distribution.rs; trace.rs; irregularity.rs: W5
                 indicators), asce7/ (elf.rs, tables.rs), en1998/ (lateral_force.rs, tables.rs)
                 later sbc301/, ecp201/
+  trace.rs      calculation traces (formula, substituted values, clause), shared by seismic and wind
+  wind/         mod.rs (compute, generate), generate.rs (patterns, cases, face-centre resultant
+                and torsion as joint moment or couple), common/ (storeys.rs: levels, tributary
+                walls, loaded widths; mod.rs: storey forces, Fig. 27.3-8 / Fig. 7.1 patterns),
+                asce7/ (tables.rs: Kz, Ke, Cp, GCpi, Table 26.11-1; gust.rs: G, Gf; mwfrs.rs),
+                en1991_1_4/ (tables.rs: Table 4.1, Table 7.1, 7.2.2(3); profile.rs: vb, cr, Iv,
+                qp, Fig. 7.4 reference heights; structural.rs: cs·cd by Annex B; walls.rs:
+                zones D/E, Fig. 7.1 torsion)   later sbc301/, ecp201/
   later:
-  wind/         common.rs, asce7/, en1991_1_4/, …
   snow/         asce7/, en1991_1_3/, …
   area_to_frame/ floor loads to beams: mod.rs (algorithms and decisions), geometry.rs (plane
                 frame, clipping), layout.rs (sides and the stretches frames carry), methods.rs
@@ -110,7 +119,7 @@ src/
 tests/          library.rs (format round trip, every family, search, user folder, AISC converter),
                 aisc_accuracy.rs (ignored: runs on the user's own AISC export, KEYSTONE_AISC_CSV)
 ```
-Tables live in `data/sections/<family>/<source>.csv` with a `#` header naming source, edition, licence and units; only tables whose licence clearly allows redistribution are built in (today Keystone's own solid bars; findings in `data/SOURCES.md`). Users import producer tables they are licensed to use into their section library folder (`KEYSTONE_SECTION_LIBRARY`, else the per-user application-data folder), which `Library::with_dir` loads beside the built-in ones. An entry becomes a `SectionShape` with nominal dimensions (Keystone computes the properties, fillets not modelled) or, on request, a General section with the tabulated values. The desktop's Define > Frame sections > Add from library… (`keystone-app/src/dialogs/section_library.rs`) uses it.
+Tables live in `data/sections/<family>/<source>.csv` with a `#` header naming source, edition, licence and units; only tables whose licence clearly allows redistribution are built in (today Keystone's own solid bars; findings in `data/SOURCES.md`). Users import producer tables they are licensed to use into their section library folder (`KEYSTONE_SECTION_LIBRARY`, else the per-user application-data folder), which `Library::with_dir` loads beside the built-in ones. An entry becomes a `SectionShape` with nominal dimensions (Keystone computes the properties, fillets not modelled; rectangular hollow sections keep their corner radius, AISC HSS with tdes and ro = 2·tdes) or, on request, a General section with the tabulated values. The desktop's Define > Frame sections > Add from library… (`keystone-app/src/dialogs/section_library.rs`) uses it.
 
 ### 2.3 keystone-solver
 
@@ -201,6 +210,7 @@ src/
                 assign_shell_section, remove_unused_joints, add_area, join_frames,
                 create_member_set, dissolve_member_sets, generate_member_sets
   seismic.rs    preview_seismic_loads, generate_seismic_loads, remove_seismic_loads
+  wind.rs       preview_wind_loads, generate_wind_loads, remove_wind_loads
   floor_loads.rs preview_floor_loads, floor_loads_stale, add_load_areas, change_load_areas,
                 delete_load_areas, update_floor_loads, update_floor_loads_if_stale (called by
                 analyze / start_analysis)
@@ -210,7 +220,7 @@ src/
   profile.rs    Timings, Stage, peak_rss_bytes, profile_summary (anonymised performance report),
                 Session::performance_timings / performance_report
 tests/          session.rs, recovery.rs, profile.rs, verification.rs (runs verification/*.ksm),
-                seismic.rs, floor_loads.rs
+                seismic.rs, wind.rs, floor_loads.rs
 ```
 What the desktop app's `State` held that is not UI, so the desktop, iPad, CLI and Python all share it:
 - the model and its path / dirty flag;
@@ -260,7 +270,8 @@ src/
   dialogs/      mod.rs, one file per dialog: about.rs, grid.rs, materials.rs, frame_sections.rs,
                 section_lists.rs, section_library.rs (Add from library…), shell_sections.rs, diaphragms.rs,
                 load_patterns.rs, load_cases.rs, combinations.rs, combo_wizard.rs, notional_loads.rs,
-                seismic_loads.rs, floor_loads.rs (Define › Floor load areas…), spectra.rs,
+                seismic_loads.rs, wind_loads.rs, floor_loads.rs (Define › Floor load areas…),
+                spectra.rs,
                 time_functions.rs, time_history_plot.rs, plots.rs, analysis_options.rs,
                 edit_dialogs.rs, model_check.rs, new_model.rs, history.rs, messages.rs,
                 performance.rs (Tools > Performance report…), recovery.rs (restore prompt)

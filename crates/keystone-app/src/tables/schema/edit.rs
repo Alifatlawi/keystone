@@ -185,7 +185,7 @@ pub fn set_cell(
         Obj::Section(s) => match col {
             1 => s.material = pick(&m.materials, text)?,
             2 => s.shape = reshape(&s.shape, SHAPES[parse_choice(text, &options())?]),
-            3..=6 => {
+            3..=7 => {
                 if text.trim().is_empty() && dims(&s.shape)[col - 3].is_none() {
                     return Ok(());
                 }
