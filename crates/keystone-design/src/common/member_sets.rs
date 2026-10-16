@@ -32,7 +32,7 @@ use crate::common::status::EnvelopeSide;
 use crate::steel::aisc360::check::MemberCheck;
 use crate::steel::en1993::Ec3MemberCheck;
 use crate::steel::en1993::params::{Ec3DesignSettings, Ec3Params};
-use crate::common::settings::{DesignCode, SteelDesignSettings};
+use crate::common::settings::SteelDesignSettings;
 use crate::steel::aisc360::params::SteelDesignParams;
 use crate::common::trace::CheckTrace;
 use keystone_core::{
@@ -596,16 +596,8 @@ pub fn steel_ratio(
     sources: &[ResultSource],
     settings: &SteelDesignSettings,
 ) -> (crate::CheckStatus, f64) {
-    match settings.code {
-        DesignCode::Aisc360_16 => {
-            let c = check_frame_aisc(model, frame, results, sources, settings);
-            (c.status, c.ratio)
-        }
-        DesignCode::En1993_1_1 => {
-            let c = check_frame_ec3(model, frame, results, sources, &settings.ec3);
-            (c.status, c.ratio)
-        }
-    }
+    let checks = (settings.engine().check_frame)(model, frame, results, sources, settings);
+    checks.status_ratio(0).unwrap_or((crate::CheckStatus::NoResults, 0.0))
 }
 
 /// Output stations of a frame for the steel design, as the check sees them:
@@ -632,7 +624,7 @@ pub fn steel_frame_result(
 }
 
 /// The steel check record of a frame at one station of
-/// [`steel_frame_result`], with the code and parameters of `settings`.
+/// [`steel_frame_result`], with the code edition and parameters of `settings`.
 pub fn trace_steel_at(
     model: &Model,
     frame: FrameId,
@@ -642,8 +634,21 @@ pub fn trace_steel_at(
     index: usize,
     settings: &SteelDesignSettings,
 ) -> Option<CheckTrace> {
-    match (set_member_of(model, frame), settings.code) {
-        (Some(Ok(m)), DesignCode::Aisc360_16) => m.trace_aisc_at(
+    (settings.engine().trace_at)(model, frame, results, source, side, index, settings)
+}
+
+/// [`trace_steel_at`] for AISC 360-16.
+pub(crate) fn trace_aisc_steel_at(
+    model: &Model,
+    frame: FrameId,
+    results: &AnalysisResults,
+    source: ResultSource,
+    side: EnvelopeSide,
+    index: usize,
+    settings: &SteelDesignSettings,
+) -> Option<CheckTrace> {
+    match set_member_of(model, frame) {
+        Some(Ok(m)) => m.trace_aisc_at(
             model,
             results,
             source,
@@ -651,15 +656,7 @@ pub fn trace_steel_at(
             index,
             m.params(&settings.overrides, &settings.defaults),
         ),
-        (Some(Ok(m)), DesignCode::En1993_1_1) => m.trace_ec3_at(
-            model,
-            results,
-            source,
-            side,
-            index,
-            m.params(&settings.ec3.overrides, &settings.ec3.defaults),
-        ),
-        (_, DesignCode::Aisc360_16) => crate::steel::aisc360::check::trace_frame_at(
+        _ => crate::steel::aisc360::check::trace_frame_at(
             model,
             frame,
             results,
@@ -668,7 +665,29 @@ pub fn trace_steel_at(
             index,
             settings.params_for(frame),
         ),
-        (_, DesignCode::En1993_1_1) => crate::steel::en1993::check::trace_frame_at(
+    }
+}
+
+/// [`trace_steel_at`] for EN 1993-1-1:2005.
+pub(crate) fn trace_ec3_steel_at(
+    model: &Model,
+    frame: FrameId,
+    results: &AnalysisResults,
+    source: ResultSource,
+    side: EnvelopeSide,
+    index: usize,
+    settings: &SteelDesignSettings,
+) -> Option<CheckTrace> {
+    match set_member_of(model, frame) {
+        Some(Ok(m)) => m.trace_ec3_at(
+            model,
+            results,
+            source,
+            side,
+            index,
+            m.params(&settings.ec3.overrides, &settings.ec3.defaults),
+        ),
+        _ => crate::steel::en1993::check::trace_frame_at(
             model,
             frame,
             results,

@@ -1,0 +1,57 @@
+# Nationally determined parameters (NDPs) of EN 1992-1-1:2004 used by the
+# Keystone concrete design: the values recommended in the NOTEs of the
+# Eurocode itself, for use where no National Annex applies.
+#
+# Embedded into keystone-design at build time (crates/keystone-design/src/common/ndp.rs).
+# The test `recommended_ndps_equal_the_built_in_defaults` requires these values
+# to equal the defaults of `Ec2Ndp` bit for bit. See data/codes/README.md.
+
+[ndp_set]
+edition = "EN 1992-1-1:2004"
+annex = "recommended"
+name = "Recommended values (no National Annex)"
+short = "recommended"
+country = ""
+source = "EN 1992-1-1:2004 (with corrigendum AC:2010): values recommended in the NOTEs to the clauses cited with each value below"
+licence = "Numerical parameter values only, entered by the Keystone project from the cited clauses; no text of the standard is reproduced. The standard is copyright of CEN and its national members."
+revision = 1
+date = "2026-10-16"
+notes = "Only the NDPs the Keystone checks use are listed, plus the xu/d limits of 5.6.3(2), which are code values a project may change."
+
+[values]
+# 2.4.2.4(1), Table 2.1N: partial factors for concrete and reinforcing steel,
+# persistent and transient design situations.
+gamma_c = 1.5
+gamma_s = 1.15
+# 3.1.6(1) and 3.1.6(2): long-term effects on the compressive and tensile strength.
+alpha_cc = 1.0
+alpha_ct = 1.0
+# 6.2.2(1): CRd,c = crd_c/γc and k1 of VRd,c.
+crd_c = 0.18
+k1 = 0.15
+# 6.2.3(2), expression (6.7N): limits of cot θ.
+cot_theta_min = 1.0
+cot_theta_max = 2.5
+# 6.2.2(6), expression (6.6N): ν = nu_coefficient·(1 − fck/250); also ν1 of 6.2.3(3).
+nu_coefficient = 0.6
+# 9.2.2(5), expression (9.5N): ρw,min = rho_w_min·√fck/fyk.
+rho_w_min = 0.08
+# 9.2.1.1(1), expression (9.1N): As,min = max(as_min_fctm·fctm/fyk, as_min_floor)·bt·d.
+as_min_fctm = 0.26
+as_min_floor = 0.0013
+# 9.2.1.1(3): As,max = as_max·Ac.
+as_max = 0.04
+# 9.5.2(2): column As,min = max(col_as_min_axial·NEd/fyd, col_as_min_floor·Ac).
+col_as_min_axial = 0.10
+col_as_min_floor = 0.002
+# 9.5.2(3): column As,max = col_as_max·Ac outside laps.
+col_as_max = 0.04
+# 5.2(5): basic inclination θ0 of the geometric imperfection (1/200).
+theta_0 = 0.005
+# 5.8.3.1(1): factor of the slenderness limit λlim = lambda_lim·A·B·C/√n.
+lambda_lim = 20.0
+# 5.6.3(2): neutral-axis depth limit xu/d, up to C50/60 (xu_d_max) and for
+# C55/67 and above (xu_d_max_high). These are values of the code text, not
+# NDPs; they are kept in this set because a project can change them.
+xu_d_max = 0.45
+xu_d_max_high = 0.35

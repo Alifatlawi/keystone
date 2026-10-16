@@ -2148,6 +2148,7 @@ dependencies = [
  "keystone-solver",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]
