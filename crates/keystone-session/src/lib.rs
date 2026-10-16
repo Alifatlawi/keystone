@@ -19,9 +19,10 @@
 //! Every change to the model goes through the session: [`Session::edit`]
 //! applies a closure as one undoable step with a description, and the named
 //! commands in [`commands`] (delete, assign, join, member sets, …) and the
-//! seismic load commands ([`Session::generate_seismic_loads`]) are built on
-//! it. Undo and redo ([`Session::undo`], [`Session::redo`],
-//! [`Session::jump_to`]) restore snapshots. Each returns a [`Changed`] that
+//! seismic and wind load commands ([`Session::generate_seismic_loads`],
+//! [`Session::generate_wind_loads`]) are built on it. Undo and redo
+//! ([`Session::undo`], [`Session::redo`], [`Session::jump_to`]) restore
+//! snapshots. Each returns a [`Changed`] that
 //! says what happened, so every front end reports, invalidates and marks the
 //! model dirty the same way.
 //!
@@ -36,6 +37,7 @@ pub mod profile;
 pub mod recovery;
 mod seismic;
 mod selection;
+mod wind;
 
 pub use analysis::AnalysisJob;
 pub use commands::{CommandError, CommandResult};
@@ -44,6 +46,7 @@ pub use history::{Changed, HistoryInfo};
 pub use recovery::{Autosave, AutosaveEvent, Recovery, RecoveryCheck};
 pub use seismic::SeismicGenerated;
 pub use selection::Selection;
+pub use wind::WindGenerated;
 
 use keystone_core::{Model, UnitSystem};
 use keystone_design::DesignSettings;
