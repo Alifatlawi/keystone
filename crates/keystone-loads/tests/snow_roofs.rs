@@ -263,3 +263,24 @@ fn refuses_what_it_cannot_load() {
     let e = snow::compute(&model, &definition(en(1.0e3), roof)).unwrap_err();
     assert!(e.contains("nothing to load"), "{e}");
 }
+
+/// The generated arrangements are alternatives in the combinations: no
+/// combination adds two of them, and each one leads somewhere.
+#[test]
+fn arrangements_are_alternatives_in_combinations() {
+    use keystone_core::combination_settings::{CombinationCode, CombinationSettings};
+    use keystone_loads::combinations::{case_actions, generate_for};
+    let Roof { mut model, roof } = build(5.0, [Some(30.0), Some(30.0)], Carrier::Shells);
+    let (_, applied) = snow::generate(&mut model, &definition(en(1.0e3), roof)).unwrap();
+    for code in [CombinationCode::En1990, CombinationCode::Asce7] {
+        let settings = CombinationSettings::new(code);
+        let entries = case_actions(&model, &settings);
+        assert!(entries.iter().filter(|e| applied.cases.contains(&e.case)).all(|e| e.group.as_deref() == Some(snow::SNOW_GROUP)));
+        let generated = generate_for(&model, &settings, &entries);
+        let snow_in = |c: &Combination| c.items.iter().filter(|i| matches!(i.source, ResultSource::Case(k) if applied.cases.contains(&k))).count();
+        assert!(generated.combinations().iter().all(|c| snow_in(c) <= 1));
+        for &case in &applied.cases {
+            assert!(generated.combinations().iter().any(|c| c.items.iter().any(|i| i.source == ResultSource::Case(case))));
+        }
+    }
+}
