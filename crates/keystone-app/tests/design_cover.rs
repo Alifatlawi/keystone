@@ -206,3 +206,46 @@ fn design_cover_preferences_and_overwrites() {
     h.get_by_label("Cover sketch").scroll_to_me();
     shot(&mut h, "design_29_concrete_cover_overwrites");
 }
+
+// ---- EN 1993-1-1 sway imperfections --------------------------------------------------------------
+
+fn open_notional_dialog(h: &mut Harness<'_, KeystoneApp>) {
+    h.get_all_by_label("Define").next().expect("Define menu").click();
+    h.run_steps(2);
+    h.get_by_label("Notional loads…").click();
+    h.run_steps(3);
+}
+
+#[test]
+fn sway_imperfections_from_the_notional_loads_window() {
+    // 2 × 1 bays, one storey of 3.5 m: h = 3.5 m → αh = 2/√3.5 = 1.069 → 1.0;
+    // 3 columns in each row along X (m = 3, αm = 0.8165), 2 along Y (αm = 0.8660).
+    let (m, _) = concrete_frame();
+    let mut h = harness(m, false);
+    h.state_mut().state_mut().design.settings.set_steel_choice(keystone_design::SteelCodeChoice::En1993);
+    open_notional_dialog(&mut h);
+    h.get_by_label("Height h");
+    h.get_by_label("Columns in a row, X");
+    h.get_by_label("Generate").click();
+    h.run_steps(3);
+    let s = h.state().state();
+    let p = s.model.patterns.find("IMP-DEAD-X").expect("X pattern");
+    let phi_x = s.model.patterns[p].notional.unwrap().ratio;
+    assert!((phi_x - 0.5f64.sqrt() * (1.0 + 1.0 / 3.0f64).sqrt() / 200.0).abs() < 1e-12, "{phi_x}");
+    let p = s.model.patterns.find("IMP-DEAD-Y").expect("Y pattern");
+    let phi_y = s.model.patterns[p].notional.unwrap().ratio;
+    assert!((phi_y - (0.75f64).sqrt() / 200.0).abs() < 1e-12, "{phi_y}");
+    assert!(s.status.starts_with("Sway imperfections"), "{}", s.status);
+}
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn design_sway_imperfections_window() {
+    let (m, _) = concrete_frame();
+    let mut h = harness(m, true);
+    h.state_mut().state_mut().design.settings.set_steel_choice(keystone_design::SteelCodeChoice::En1993);
+    open_notional_dialog(&mut h);
+    h.get_by_label("Preview totals").click();
+    h.run_steps(3);
+    shot(&mut h, "design_30_sway_imperfections");
+}
