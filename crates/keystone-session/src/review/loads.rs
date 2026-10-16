@@ -269,7 +269,9 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
         for frame in model.frames.values() {
             let (Some(section), Some((pi, pj))) = (model.sections.get(frame.section), endpoints(model, frame)) else { continue };
             let Some(material) = model.materials.get(section.material) else { continue };
-            let w = material.unit_weight * section.properties().area * section.modifiers.weight * sw * norm(sub(pj, pi));
+            // The section's modifiers times the frame's own, as the analysis takes them.
+            let weight = frame.effective_modifiers(&section.modifiers).weight;
+            let w = material.unit_weight * section.properties().area * weight * sw * norm(sub(pj, pi));
             let mid = [(pi[0] + pj[0]) / 2.0, (pi[1] + pj[1]) / 2.0, (pi[2] + pj[2]) / 2.0];
             r.force_at(mid, [0.0, 0.0, -w]);
         }
@@ -278,7 +280,9 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
             let Some(material) = model.materials.get(section.material) else { continue };
             let Some(points) = corners(model, &area.joints) else { continue };
             let (a, c) = net_polygon(model, id, &points);
-            r.force_at(c, [0.0, 0.0, -material.unit_weight * section.thickness * a * sw]);
+            // The area's weight modifier, as the analysis applies it to every element.
+            let weight = area.modifiers.as_ref().map_or(1.0, |m| m.weight);
+            r.force_at(c, [0.0, 0.0, -material.unit_weight * section.thickness * weight * a * sw]);
         }
     }
     if let Some(n) = pattern.notional {
