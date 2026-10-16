@@ -1,120 +1,19 @@
 //! Anonymised performance summaries, benchmark records and the human table.
+//!
+//! [`profile_summary`] and [`derived_ms`] live in `keystone_session::profile`,
+//! so the desktop app's Tools > Performance report… gives the same summary
+//! for a user's model as the suite records for its benchmark models.
 
-use crate::measure::{Timings, mb};
+use crate::measure::Timings;
 use crate::models::Spec;
-use crate::run::frames_of;
-use keystone_core::{LoadCaseKind, MaterialKind, Model};
+use crate::run::SolverInfo;
+use keystone_core::Model;
+pub use keystone_session::profile::{derived_ms, profile_summary};
 use serde_json::{Map, Value, json};
 
-fn round(x: f64, digits: i32) -> f64 {
-    let s = 10f64.powi(digits);
-    (x * s).round() / s
-}
-
-/// Differences between the analysis runs that isolate the stages in between
-/// (see [`crate::run`]); a stage is left out when one of its runs is missing.
-pub fn derived_ms(t: &Timings) -> Map<String, Value> {
-    let mut out = Map::new();
-    let mut put = |key: &str, a: &str, b: &str| {
-        if let (Some(a), Some(b)) = (t.ms(a), t.ms(b)) {
-            out.insert(key.into(), json!(round((a - b).max(0.0), 2)));
-        }
-    };
-    // DOF map, element properties and frame splitting (prepare less the model check).
-    put("dofmap_elements", "prepare", "validate");
-    // Stiffness assembly, ordering, factorisation and one solve with recovery.
-    put("assemble_factor", "static_1", "prepare");
-    // The remaining static solves, recovery and the combinations.
-    put("solves_recovery_combos", "static_all", "static_1");
-    // Mass assembly and the eigen solution (modal less a one-case static run).
-    put("eigen", "modal", "static_1");
-    // Without the one-case run: assembly, factorisation and every static solve.
-    if t.ms("static_1").is_none() {
-        put("assemble_factor_solves", "static_all", "prepare");
-        put("eigen_and_factor", "modal", "prepare");
-    }
-    out
-}
-
-/// Anonymised performance profile of a model: counts and timings only, never
-/// names, coordinates, section sizes or loads, so a user can send it without
-/// sharing the model. This is the basis of the "performance report" export
-/// (roadmap item U6); `bench/README.md` describes how the app can produce it.
-pub fn profile_summary(model: &Model, timings: &Timings) -> Value {
-    let cases = |f: fn(&LoadCaseKind) -> bool| model.cases.values().filter(|c| f(&c.kind)).count();
-    let counts = json!({
-        "joints": model.joints.len(),
-        "restrained_joints": model.joints.values().filter(|j| j.restraint.iter().any(|&r| r)).count(),
-        "frames": model.frames.len(),
-        "frames_steel": frames_of(model, MaterialKind::Steel),
-        "frames_concrete": frames_of(model, MaterialKind::Concrete),
-        "areas": model.areas.len(),
-        "diaphragms": model.diaphragms.len(),
-        "materials": model.materials.len(),
-        "frame_sections": model.sections.len(),
-        "shell_sections": model.shell_sections.len(),
-        "load_patterns": model.patterns.len(),
-        "load_cases": {
-            "static": cases(|k| matches!(k, LoadCaseKind::LinearStatic { .. })),
-            "modal": cases(|k| matches!(k, LoadCaseKind::Modal { .. })),
-            "response_spectrum": cases(|k| matches!(k, LoadCaseKind::ResponseSpectrum { .. })),
-            "time_history": cases(|k| matches!(k, LoadCaseKind::LinearTimeHistory { .. })),
-        },
-        "combinations": model.combos.len(),
-        "joint_loads": model.joint_loads.len(),
-        "frame_loads": model.frame_loads.len(),
-        "area_loads": model.area_loads.len(),
-        "active_dofs": model.options.active_dofs.iter().filter(|&&d| d).count(),
-        "p_delta": model.options.p_delta.is_some(),
-        "auto_mesh_frames": model.options.auto_mesh_frames,
-    });
-    let skyline_mb = timings.profile.map(|p| round(mb(p as u64 * 8), 1));
-    let column_height = match (timings.profile, timings.equations) {
-        (Some(p), Some(n)) if n > 0 => Some(round(p as f64 / n as f64, 1)),
-        _ => None,
-    };
-    let stages: Map<String, Value> = timings
-        .stages
-        .iter()
-        .map(|s| (s.name.to_string(), json!(round(s.ms, 2))))
-        .collect();
-    let memory: Map<String, Value> = timings
-        .stages
-        .iter()
-        .filter_map(|s| Some((s.name.to_string(), json!(round(mb(s.peak_rss_after?), 1)))))
-        .collect();
-    json!({
-        "report": "keystone-performance-report",
-        "version": 1,
-        "program_version": env!("CARGO_PKG_VERSION"),
-        "platform": {
-            "os": std::env::consts::OS,
-            "arch": std::env::consts::ARCH,
-            "cores": crate::machine::cores(),
-        },
-        "model": counts,
-        "analysis": {
-            "equations": timings.equations,
-            "profile": timings.profile,
-            "skyline_mb": skyline_mb,
-            "solver": timings.solver,
-            "factor_entries": timings.factor_entries,
-            "factor_mb": timings.factor_entries.map(|p| round(mb(p as u64 * 8), 1)),
-            "mean_column_height": column_height,
-            "frame_elements": timings.frame_elements,
-            "modes": timings.modes,
-        },
-        "design_members": timings.design_members,
-        "stages_ms": stages,
-        "derived_ms": derived_ms(timings),
-        "peak_rss_after_mb": if memory.is_empty() { Value::Null } else { Value::Object(memory) },
-        "peak_rss_mb": timings.peak_rss().map(|b| round(mb(b), 1)),
-        "file_mb": timings.file_bytes.map(|b| round(mb(b), 2)),
-    })
-}
-
-/// One benchmark result line: the model's name and target plus its profile summary.
-pub fn bench_record(spec: &Spec, model: &Model, timings: &Timings) -> Value {
+/// One benchmark result line: the model's name and target plus its profile
+/// summary, with the equation solver and its factor size added to `analysis`.
+pub fn bench_record(spec: &Spec, model: &Model, timings: &Timings, solver: &SolverInfo) -> Value {
     let mut out = Map::new();
     out.insert("name".into(), json!(spec.name));
     out.insert("description".into(), json!(spec.describe()));
@@ -128,6 +27,12 @@ pub fn bench_record(spec: &Spec, model: &Model, timings: &Timings) -> Value {
                 out.insert(k, v);
             }
         }
+    }
+    if let Some(Value::Object(a)) = out.get_mut("analysis") {
+        a.insert("solver".into(), json!(solver.solver));
+        a.insert("factor_entries".into(), json!(solver.factor_entries));
+        let mb = solver.factor_entries.map(|p| (p as f64 * 8.0 / (1024.0 * 1024.0) * 10.0).round() / 10.0);
+        a.insert("factor_mb".into(), json!(mb));
     }
     out.insert(
         "build".into(),

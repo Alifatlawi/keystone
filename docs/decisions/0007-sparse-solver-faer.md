@@ -1,4 +1,4 @@
-# 0006 Sparse direct solver from the faer crate; the skyline stays as the reference
+# 0007 Sparse direct solver from the faer crate; the skyline stays as the reference
 
 **Context.** The skyline LDLᵀ was over 99 % of static analysis time at 100k equations (88 s for a 3D frame, 222 s for a meshed slab building), single-threaded, with 1.2–1.8 GB of profile. Phase 8's slab meshing will make such models common (roadmap P2). Options: write our own supernodal or multifrontal LDLᵀ with a fill-reducing ordering, bind a C/Fortran library (CHOLMOD, MUMPS, PARDISO), or use a pure-Rust crate.
 

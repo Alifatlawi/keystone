@@ -190,19 +190,21 @@ entries (about 9 GB, a process peak of about 15 GB) and each factorisation would
 
 ## Performance report (U6)
 
-`keystone_bench::profile_summary(&Model, &Timings) -> serde_json::Value` produces the
-anonymised profile behind the planned "performance report": counts (joints, frames by
-material, areas, diaphragms, sections, patterns, cases by type, combinations, loads, options),
-analysis size (equations, profile, frame elements, modes), time per stage, peak memory and the
-platform (OS, architecture, cores). It never contains names, coordinates, section sizes or load
-values, so a user can send it without sharing the model; a test checks that no model names
-appear in it.
+`keystone_session::profile::profile_summary(&Model, &Timings) -> serde_json::Value` (re-exported
+as `keystone_bench::profile_summary`) produces the anonymised profile of the performance report:
+counts (joints, frames by material, areas, diaphragms, sections, patterns, cases by type,
+combinations, loads, options), analysis size (equations, profile, frame elements, modes), time
+per stage, peak memory and the platform (OS, architecture, cores). It never contains names,
+coordinates, section sizes or load values, so a user can send it without sharing the model;
+tests in this crate and in `keystone-session` check that no model names appear in it.
 
-How the app can export it later:
-1. Move `Timings` and `profile_summary` into `keystone-session` (or a small module the session
-   uses) once the restructure creates it; the bench crate then re-uses them.
-2. The session's analysis and design jobs fill a `Timings` as they run (the same stage names),
-   from the solver's stage hook described above once it exists.
-3. A "Help > Performance report…" command writes the JSON (with the program version) to a file
-   the user chooses, shows it before saving, and offers to copy it; nothing is sent
-   automatically.
+`Timings`, `Stage`, `peak_rss_bytes` and `profile_summary` live in `keystone-session`'s `profile`
+module; the suite re-uses them, so its records and the app's report have the same fields.
+
+In the desktop app, **Tools > Performance report…** shows the summary of the open model, filled
+by `Session::performance_report()` from the last analysis (stage `analysis`, the solver's own
+time, with equations, profile, frame elements, modes, P-Delta iterations and the number of
+warnings) and the design runs still valid (`design_steel`, `design_concrete`, members designed),
+plus the process's peak memory so far. The window can copy the JSON or save it to a file; nothing
+is sent automatically. Once the solver exposes its stages separately (see above), the session's
+jobs can fill the same stage names as the suite.

@@ -4,10 +4,12 @@
 //! equations ([`models`]), runs each through model check, analysis, design and
 //! `.ksm` save/load ([`run`]), and reports wall time per stage and peak memory
 //! ([`measure`], [`report`]). [`report::profile_summary`] is the anonymised
-//! profile behind the planned "performance report" (roadmap item U6).
+//! profile of the "performance report" (roadmap item U6); it lives in
+//! `keystone_session::profile`, shared with the desktop app.
 //!
-//! Only the public crate-root APIs of the engine crates are used, so internal
-//! reorganisations of those crates do not affect the suite.
+//! Only the public crate-root APIs of the engine crates (and the session's
+//! `profile` module) are used, so internal reorganisations of those crates do
+//! not affect the suite.
 
 pub mod machine;
 pub mod measure;
@@ -18,7 +20,7 @@ pub mod run;
 pub use measure::{Stage, Timings, peak_rss_bytes};
 pub use models::{Kind, SPECS, Spec, generate, nominal_equations};
 pub use report::{bench_record, profile_summary, table};
-pub use run::{RunOptions, run_model, run_spec};
+pub use run::{RunOptions, SolverInfo, run_model, run_spec};
 
 /// The models a run covers: `quick` keeps the CI set (1k and 10k models), and
 /// large models need `large` unless a filter names them exactly. A non-empty
