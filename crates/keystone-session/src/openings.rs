@@ -80,7 +80,22 @@ pub fn polygon_problem(model: &Model, points: &[[f64; 3]]) -> Option<String> {
     if points.len() < 3 {
         return Some("it needs at least 3 corners".into());
     }
-    let Some(plane) = PolygonPlane::of_polygon(points) else { return Some("the corners are on one line".into()) };
+    let Some(plane) = PolygonPlane::of_polygon(points) else {
+        // No mean normal: on one line, or a symmetric bow tie.
+        let d = |p: [f64; 3], q: [f64; 3]| [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+        let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        let a = d(points[0], points[1]);
+        let n = points[2..].iter().map(|&p| cross(a, d(points[0], p))).find(|n| n.iter().map(|x| x * x).sum::<f64>().sqrt() > tol * tol);
+        return Some(match n {
+            Some(n) => {
+                let l = n.iter().map(|x| x * x).sum::<f64>().sqrt();
+                let plane = PolygonPlane::with_normal(points[0], n.map(|x| x / l));
+                let poly: Vec<P2> = points.iter().map(|p| plane.to2(*p)).collect();
+                if is_simple(&poly, tol) { "it has no area".into() } else { "its edges cross or touch each other".into() }
+            }
+            None => "the corners are on one line".into(),
+        });
+    };
     let size = points.iter().flat_map(|a| points.iter().map(move |b| keystone_core::distance(*a, *b))).fold(0.0, f64::max);
     let off = points.iter().map(|p| plane.height(*p).abs()).fold(0.0, f64::max);
     if off > tol.max(1e-6 * size) {

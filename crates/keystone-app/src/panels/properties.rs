@@ -131,7 +131,7 @@ pub(crate) struct AreaSummary {
 
 impl AreaSummary {
     pub(crate) fn new(model: &Model, areas: &[(AreaId, &Area)]) -> Self {
-        let value = |a: &(AreaId, &Area)| polygon_area(&model.area_points(a.0));
+        let value = |a: &(AreaId, &Area)| model.area_size(a.0);
         Self {
             n: areas.len(),
             section: Shared::of(areas, |a| a.1.section),

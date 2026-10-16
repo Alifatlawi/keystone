@@ -178,6 +178,17 @@ impl Model {
         Some(NetArea { gross, openings, centroid })
     }
 
+    /// The area of area `id` as displayed: the polygon's area, less the
+    /// openings that cut it.
+    pub fn area_size(&self, id: AreaId) -> f64 {
+        if !self.openings.is_empty() {
+            if let Some(net) = self.area_net(id).filter(|n| n.openings > 0.0) {
+                return net.net();
+            }
+        }
+        crate::model::polygon_area(&self.area_points(id))
+    }
+
     /// Problems with the openings (for [`Model::validate`]).
     pub(crate) fn opening_problems(&self) -> Vec<String> {
         let mut out = Vec::new();
