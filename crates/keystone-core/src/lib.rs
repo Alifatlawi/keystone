@@ -19,6 +19,7 @@
 
 pub mod check;
 pub mod edit;
+pub mod geometry;
 pub mod groups;
 pub mod ids;
 pub mod loads;
