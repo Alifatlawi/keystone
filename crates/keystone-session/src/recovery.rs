@@ -428,8 +428,8 @@ impl Session {
         self.autosave.written = None;
     }
 
-    /// Bookkeeping of a save to `path` (the session's path before the save
-    /// was `old_path`): the recovery files of both are deleted.
+    /// Bookkeeping after a save: the recovery file of the new path and `old`
+    /// (the recovery file before the save) are deleted.
     pub(crate) fn recovery_after_save(&mut self, old: Option<PathBuf>) {
         if self.autosave.enabled {
             self.delete_recovery_file(old);
