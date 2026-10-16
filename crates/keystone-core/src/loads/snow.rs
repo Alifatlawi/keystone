@@ -28,6 +28,9 @@ pub struct En1991Snow {
     pub ce: f64,
     /// Thermal coefficient Ct (5.2(8)), 1.0 unless justified.
     pub ct: f64,
+    /// μ1(0°) of Table 5.2 as amended by A1:2015 (monopitch and flat roofs;
+    /// nationally determined, recommended 0.8, at least 0.8).
+    pub mu1_0: f64,
     /// Altitude of the site above sea level (m): above 1000 m the snow
     /// combination factors of EN 1990 Table A1.1 are the higher ones.
     pub altitude: f64,
@@ -37,7 +40,7 @@ pub struct En1991Snow {
 
 impl Default for En1991Snow {
     fn default() -> Self {
-        Self { sk: 1000.0, ce: 1.0, ct: 1.0, altitude: 0.0, nordic: false }
+        Self { sk: 1000.0, ce: 1.0, ct: 1.0, mu1_0: 0.8, altitude: 0.0, nordic: false }
     }
 }
 
@@ -53,21 +56,30 @@ impl En1991Snow {
 #[serde(default)]
 pub struct Asce7Snow {
     /// Ground snow load pg (Pa) for the risk category, from the ASCE Hazard
-    /// Tool (7.2); no maps are built in.
+    /// Tool (7.2); strength level, no importance factor. No maps are built in.
     pub pg: f64,
+    /// Risk category I to IV (1–4): the cap pm,max of the minimum snow
+    /// load (Table 7.3-4) and the rain-on-snow trigger (7.10).
+    pub risk_category: u8,
     /// Exposure factor Ce (Table 7.3-1).
     pub ce: f64,
-    /// Thermal factor Ct (Table 7.3-2).
+    /// Thermal factor Ct (Tables 7.3-2 and 7.3-3).
     pub ct: f64,
-    /// Generate the minimum snow load of 7.3.4 as its own pattern where it applies.
+    /// Winter wind parameter W2 (Figure 7.6-1, from the ASCE Hazard Tool):
+    /// the share of time the wind is above 10 mph from October to April,
+    /// for the drift height of Eq. 7.6-1.
+    pub w2: f64,
+    /// Generate the minimum snow load of 7.3.3 as its own pattern where it applies.
     pub minimum: bool,
     /// Generate the unbalanced loads of 7.6.1 for gable roofs.
     pub unbalanced: bool,
+    /// Add the rain-on-snow surcharge of 7.10 to the balanced load where it applies.
+    pub rain_on_snow: bool,
 }
 
 impl Default for Asce7Snow {
     fn default() -> Self {
-        Self { pg: 1200.0, ce: 1.0, ct: 1.0, minimum: true, unbalanced: true }
+        Self { pg: 1500.0, risk_category: 2, ce: 1.0, ct: 1.0, w2: 0.5, minimum: true, unbalanced: true, rain_on_snow: true }
     }
 }
 
@@ -131,8 +143,40 @@ pub struct SnowRoof {
     /// ASCE 7-22 7.4: the slippery-surface curve does not apply).
     pub obstructed: bool,
     /// Unobstructed slippery surface (metal, slate, glass, membranes with
-    /// smooth surfaces; ASCE 7-22 7.4): the slippery-surface curve of Figure 7.4-1.
+    /// smooth surfaces; ASCE 7-22 7.4): the slippery-surface curves of
+    /// Figure 7.4-1(b), (c) (for Ct above 1.1).
     pub slippery: bool,
+    /// ASCE 7-22 7.6.1: simply supported prismatic members span from ridge
+    /// to eave (with W ≤ 20 ft the unbalanced load is pg on the leeward side only).
+    pub simple_rafters: bool,
+    /// The roof abuts a taller construction work along one eave (drift at
+    /// an abrupt change of height). Not written when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<RoofStep>,
+}
+
+/// A lower roof abutting a taller part (EN 1991-1-3 5.3.6, ASCE 7-22 7.7).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoofStep {
+    /// The taller part is at the high end of the coordinate across the
+    /// ridge (+X or +Y edge); otherwise at the low end.
+    pub at_end: bool,
+    /// Height difference h from the lower roof to the top of the taller part (m).
+    pub h: f64,
+    /// Plan width b1 of the upper roof across the step (m); ASCE 7-22: the
+    /// upper roof length lu for the leeward drift.
+    pub b1: f64,
+    /// Shape coefficient μs of snow sliding off the upper roof at the
+    /// step: 0 when the upper roof's pitch is 15° or less (5.3.6(1));
+    /// otherwise from 50 % of the upper slope's total load, an input.
+    pub mu_s: f64,
+}
+
+impl Default for RoofStep {
+    fn default() -> Self {
+        Self { at_end: false, h: 3.0, b1: 10.0, mu_s: 0.0 }
+    }
 }
 
 impl Default for SnowRoof {
@@ -146,6 +190,8 @@ impl Default for SnowRoof {
             ridge: RidgeAxis::Auto,
             obstructed: false,
             slippery: false,
+            simple_rafters: false,
+            step: None,
         }
     }
 }
@@ -212,6 +258,7 @@ mod tests {
         let f = m.frames.first_id().unwrap();
         s.roofs[0].frames = vec![f];
         s.roofs[0].frame_width = 4.5;
+        s.roofs[0].step = Some(RoofStep { at_end: true, ..Default::default() });
         s.patterns = vec![p];
         s.cases = vec![c];
         m.snow = Some(s);

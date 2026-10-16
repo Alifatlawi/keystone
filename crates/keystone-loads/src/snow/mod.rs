@@ -131,7 +131,7 @@ pub fn compute(model: &Model, def: &SnowLoads) -> Result<SnowOutcome, String> {
             if !(p.sk > 0.0 && p.ce > 0.0 && p.ct > 0.0) {
                 return Err("sk, Ce and Ct must be positive.".into());
             }
-            en1991_1_3::compute(p, &pairs)
+            en1991_1_3::compute(p, &pairs)?
         }
         SnowCode::Asce7_22(p) => {
             if !(p.pg > 0.0 && p.ce > 0.0 && p.ct > 0.0) {

@@ -45,6 +45,7 @@ pub(crate) mod select_by;
 pub(crate) mod selection_rules;
 mod seismic_loads;
 mod shell_sections;
+mod snow_loads;
 pub(crate) mod storey_plot;
 pub(crate) mod storeys;
 mod spectra;
@@ -68,6 +69,7 @@ pub use new_model::*;
 pub use notional_loads::*;
 pub(crate) use plots::*;
 pub use seismic_loads::*;
+pub use snow_loads::*;
 pub use wind_loads::*;
 pub use shell_sections::*;
 pub use spectra::*;
@@ -89,6 +91,7 @@ pub struct Dialogs {
     pub notional: NotionalDialog,
     pub seismic: SeismicDialog,
     pub wind: WindDialog,
+    pub snow: SnowDialog,
     pub floor_loads: FloorLoadsDialog,
     pub options: OptionsDialog,
     pub area_mesh: AreaMeshDialog,
@@ -145,6 +148,7 @@ impl Dialogs {
         self.notional.show(ctx, state);
         self.seismic.show(ctx, state);
         self.wind.show(ctx, state);
+        self.snow.show(ctx, state);
         self.floor_loads.show(ctx, state);
         self.options.show(ctx, state);
         self.area_mesh.show(ctx, state);
