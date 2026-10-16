@@ -58,7 +58,9 @@ src/
   lib.rs
   ids.rs, pvec.rs, units.rs
   model/        mod.rs (Model), joint.rs, frame.rs, area.rs, area_mesh.rs (AreaMesh, MeshMethod:
-                analysis-time meshing settings per area and as the model default), grid.rs, options.rs
+                analysis-time meshing settings per area and as the model default), grid.rs, options.rs,
+                axes.rs (frame and joint local axes, AxesReference, CardinalPoint, InsertionPoint,
+                frame_eccentricity: the geometry solver, renderer and edit tools share)
   properties/   mod.rs, material.rs, section.rs (shapes, properties, outline), shell.rs
   loads/        mod.rs, patterns.rs, joint.rs, frame.rs, area.rs, cases.rs, combos.rs,
                 spectrum.rs, time_function.rs, seismic.rs and wind.rs (seismic and wind load
@@ -69,12 +71,17 @@ src/
                 through deletes, merges, splits), rules.rs (SelectionRule, Condition, RuleContext;
                 and/or/not evaluation, label wildcards) + rules/tests.rs
   edit/         mod.rs, move_objects.rs, replicate.rs, divide.rs, merge.rs, extrude.rs,
-                join.rs, delete.rs, mesh.rs, tests.rs
+                join.rs, delete.rs, mesh.rs, connect.rs (disconnect / connect joints),
+                area_edge.rs (add point to area edge), align.rs, trim.rs (trim / extend to a target),
+                labels.rs (change labels by pattern), quick_draw.rs (grid segments and cells,
+                frames, braces, secondary beams, areas), tests.rs, tools_tests.rs
   check/        mod.rs (Issue, Severity, QuickFix), geometry.rs, connectivity.rs,
                 mesh_quality.rs, definitions.rs, tests.rs
   templates/    mod.rs, one file per template (blank, continuous_beam, portal_frame_2d,
                 pratt_truss_2d, slab_building, space_frame)
 ```
+**Frame and joint geometry.** `Frame` carries `angle`, an optional `axes_reference` (advanced orientation), an `insertion` (cardinal point, joint offsets, whether the analysis transforms the stiffness) and optional assigned `modifiers`; `Area` optional `modifiers` (`ShellModifiers`); `Joint` optional `local_axes` (angles A, B, C). All are left out of files while default, so older files and their results are unchanged. `Frame::local_angle` resolves the reference into an angle about local 1 (callers pass it to `local_axes`); `Model::frame_eccentricity` gives the global vectors from the joints to the centroid line and `Model::frame_drawn_line` the line the section is drawn along.
+
 Paths: `keystone_core::check::check`, `keystone_core::edit::{divide_frame, mesh::divide_area, …}`, `keystone_core::groups::member_set::create_member_set`, `keystone_core::groups::{Group, ObjectSet, SelectionRule, Condition}`, `keystone_core::properties::shell::ShellSection` (the common types are also re-exported at the crate root). The combination generators and notional loads live in `keystone-loads` (they apply codes, not model structure).
 
 **Automatic names (P3).** `Arena::next_numeric_name` ("1", "2", … for joints, frames and areas: one more than the largest purely numeric name) is constant time: the arena keeps the largest numeric value and how many items carry it, updated by `insert`, `remove` and `get_mut` (the item handed out is remembered with its old value and settled at the next operation, since it may be renamed through the reference), and rebuilt by one scan after `iter_mut`, `retain`, or when the last item with the largest value is removed or renamed down. It is not serialised (files are unchanged) and is rebuilt on first use after loading. The changing operations of `Arena` therefore require `T: Named`. Names are exactly those of the former full scan (randomised edit sequences compared in `ids.rs` tests); building a 500k-equation model went from 117 s to 27 ms.
@@ -146,6 +153,8 @@ src/
   results/      mod.rs, static_result.rs, modal.rs, envelopes.rs, mesh.rs (AnalysisMesh, MeshedArea,
                 MeshNodeId, ElementQuality, QualityBand, MeshedAreaResult)
 ```
+**Eccentric frames and rotated joints.** An eccentric frame (insertion point other than the centroid, or joint offsets) is an element on its centroid line whose `FrameElement::transformation` includes rigid links to the joints (translation rows get −R·[r]×), so every user of the transformation (stiffness, fixed-end forces, end forces, reactions, P-Delta, modes, time history) connects it eccentrically and end/section forces are those of the centroid axis; pieces of a frame split by the analysis-time mesh get the links interpolated along it. A joint with local axes gets equations for its local DOFs; each global DOF map is the combination u_g = Σ R[l][g]·u_l (at most three terms, like diaphragm slaves), its springs enter as Rᵀ·diag(k)·R, imposed displacements are local, and its reactions are projected onto the supported local directions and reported in global axes. Area modifiers scale the shell's constitutive matrices (`ShellElement::apply_modifiers`), on every element of a meshed area. Models without these assignments take the old code paths, bit for bit.
+
 Public: `elements`, `linalg`, `results` (also glob re-exported at the root) and `analyze`, `analysis_mesh`, `gravity_joint_loads`, `joint_masses`, `pattern_joint_forces`, `AnalysisError`. `analysis` and `assembly` are private. Frame local axes are `keystone_solver::elements::frame::local_axes`; shell axes and resultant labels are in `keystone_solver::elements::shell`.
 
 **Analysis-time meshing.** Two kinds, both leaving the model's objects whole and reporting results per object. *Frames* (`frame_mesh.rs`): a frame is split into pieces at joints lying on it that something else uses; results are stations along the object. *Areas* (`area_mesh/`): an area whose mesh setting (`Area::mesh`, else `AnalysisOptions::area_mesh`; "none" by default) is not "none" is divided into shell elements:
@@ -230,6 +239,10 @@ src/
   commands.rs   named commands: delete_selection, assign_restraint, assign_frame_section,
                 assign_shell_section, remove_unused_joints, add_area, join_frames,
                 create_member_set, dissolve_member_sets, generate_member_sets
+  modelling.rs  assign_insertion_point, assign_frame_modifiers, assign_area_modifiers,
+                assign_frame_axes, assign_joint_axes; disconnect_joints, connect_joints,
+                add_points_to_area_edges, align_joints, trim_extend_frames, change_labels
+                (LabelTargets); quick_draw_frame / _braces / _secondary_beams / _area
   groups.rs     group commands (create_group, rename_group, set_group_color, delete_groups,
                 add_to_group, remove_from_group, add/remove_selection…), saved selections
                 (save_selection_rule, delete_selection_rules), evaluate_rule (design conditions
@@ -303,7 +316,8 @@ src/
                 info_popup.rs
   viewport/     mod.rs, camera.rs, input.rs, overlays.rs, labels.rs, colors.rs, diagrams.rs,
                 grid.rs, results.rs, load_areas.rs (floor load areas, tributary map, cell picking),
-                line_select.rs (Select › Intersecting line),
+                line_select.rs (Select › Intersecting line), quick_draw.rs (Draw › Quick draw:
+                grid segment or cell under the pointer, preview, apply),
                 mesh.rs (Display › Analysis mesh by quality, contours and deformed shape on the mesh)
   panels/       mod.rs, navigator/ (mod.rs, tree.rs (incl. the "Groups and selections" folder,
                 shown when the model has any), data.rs, display.rs, objects.rs, views.rs (groups
@@ -314,7 +328,9 @@ src/
                 seismic_loads.rs, wind_loads.rs, floor_loads.rs (Define › Floor load areas…),
                 spectra.rs,
                 time_functions.rs, time_history_plot.rs, plots.rs, analysis_options.rs,
-                area_mesh.rs (Assign › Area mesh…),
+                area_mesh.rs (Assign › Area mesh…), modelling.rs (Assign › Insertion point,
+                Property modifiers, Frame / Joint local axes; Edit › Align joints, Trim/extend,
+                Change labels),
                 edit_dialogs.rs, model_check.rs, model_review.rs (Analyze > Model review…),
                 new_model.rs, history.rs, messages.rs,
                 performance.rs (Tools > Performance report…), recovery.rs (restore prompt),

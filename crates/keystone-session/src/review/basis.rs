@@ -263,6 +263,18 @@ pub(super) fn build(session: &Session) -> DesignBasis {
     if offsets > 0 {
         lines.push(format!("{offsets} frame(s) with rigid end offsets"));
     }
+    let eccentric = model.frames.values().filter(|f| f.insertion.is_eccentric() && f.insertion.transform_stiffness).count();
+    if eccentric > 0 {
+        lines.push(format!("{eccentric} frame(s) connected eccentrically (insertion point or joint offsets, rigid links)"));
+    }
+    let modified = model.frames.values().filter(|f| f.modifiers.is_some()).count() + model.areas.values().filter(|a| a.modifiers.is_some()).count();
+    if modified > 0 {
+        lines.push(format!("{modified} frame(s) and area(s) with assigned property modifiers"));
+    }
+    let rotated = model.joints.values().filter(|j| j.rotation().is_some()).count();
+    if rotated > 0 {
+        lines.push(format!("{rotated} joint(s) with local axes (supports and springs along them)"));
+    }
     if ctx.floor_area > 0.0 {
         lines.push(format!("Floor area {} on {} level(s)", quantity(u, Quantity::Area, ctx.floor_area), ctx.floor_levels));
     }
