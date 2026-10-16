@@ -227,6 +227,9 @@ fn steel_section(
     if material.kind != MaterialKind::Steel {
         return Err(format!("material '{}' is not steel", material.name));
     }
+    if section.is_tapered() {
+        return Err(crate::common::tapered_refusal(section, "steel code check"));
+    }
     SteelSection::new(&section.shape, material)
 }
 
@@ -271,7 +274,7 @@ pub fn direct_analysis_pns(model: &Model) -> BTreeMap<FrameId, f64> {
     let mut by_section: BTreeMap<keystone_core::SectionId, Option<f64>> = BTreeMap::new();
     for (id, frame) in model.frames.iter() {
         let pns = *by_section.entry(frame.section).or_insert_with(|| {
-            let section = model.sections.get(frame.section)?;
+            let section = model.sections.get(frame.section).filter(|s| !s.is_tapered())?;
             let material = model.materials.get(section.material).filter(|m| m.kind == MaterialKind::Steel)?;
             let sec = SteelSection::new(&section.shape, material).ok()?;
             slender_pns(&sec, &sec.classify())
