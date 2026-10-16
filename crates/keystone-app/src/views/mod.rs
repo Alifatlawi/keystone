@@ -51,6 +51,12 @@ impl ObjectSet {
     fn from_selection(sel: &Selection) -> Self {
         Self { joints: sel.joints.clone(), frames: sel.frames.clone(), areas: sel.areas.clone() }
     }
+
+    /// The joints, frames (member sets as their frames) and areas of a group
+    /// or rule result (floor load areas have no partial view).
+    pub fn from_objects(model: &Model, o: &keystone_core::groups::ObjectSet) -> Self {
+        Self { joints: o.joints.clone(), frames: o.frames_with_sets(model), areas: o.areas.clone() }
+    }
 }
 
 impl Visibility {
@@ -126,6 +132,30 @@ impl Visibility {
 
     /// Hides the selected objects, and joints left without a visible frame or area.
     pub fn hide_selection(&mut self, model: &Model, sel: &Selection) {
+        self.hide(model, &ObjectSet::from_selection(sel));
+    }
+
+    /// Shows `set` again (with the joints of its frames and areas), keeping
+    /// the other hidden objects hidden.
+    pub fn reveal(&mut self, model: &Model, set: &ObjectSet) {
+        if self.is_empty() {
+            return;
+        }
+        let mut joints = set.joints.clone();
+        for f in set.frames.iter().filter_map(|&f| model.frames.get(f)) {
+            joints.extend([f.joint_i, f.joint_j]);
+        }
+        for a in set.areas.iter().filter_map(|&a| model.areas.get(a)) {
+            joints.extend(a.joints.iter().copied());
+        }
+        self.joints.retain(|j| !joints.contains(j));
+        self.frames.retain(|f| !set.frames.contains(f));
+        self.areas.retain(|a| !set.areas.contains(a));
+        self.touch();
+    }
+
+    /// Hides `set`, and joints left without a visible frame or area.
+    pub fn hide(&mut self, model: &Model, sel: &ObjectSet) {
         self.frames.extend(sel.frames.iter().copied());
         self.areas.extend(sel.areas.iter().copied());
         self.joints.extend(sel.joints.iter().copied());

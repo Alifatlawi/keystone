@@ -166,6 +166,19 @@ fn click_item(app: &mut KeystoneApp, nav: &mut Navigator, index: usize, item: It
         Item::Pattern(id) => {
             s.display.loads = if s.display.loads == Some(id) { None } else { Some(id) };
         }
+        Item::Group(_) | Item::SavedSelection(_) => {
+            let mode = if modifiers.command || modifiers.ctrl { keystone_session::SelectMode::Add } else { keystone_session::SelectMode::Replace };
+            let (objects, what) = match item {
+                Item::Group(id) => (s.model.group_objects(id), format!("group {}", s.model.groups.name_of(id))),
+                Item::SavedSelection(id) => (s.session.saved_selection_objects(id), format!("saved selection {}", s.model.selection_rules.name_of(id))),
+                _ => unreachable!(),
+            };
+            crate::dialogs::groups::select(s, &objects, mode, &what);
+            if nav.follow {
+                let sel = s.selection.clone();
+                zoom_to(s, &sel);
+            }
+        }
         Item::MemberSet(id) => {
             if !modifiers.command && !modifiers.ctrl {
                 s.selection.clear();
@@ -194,6 +207,14 @@ pub fn run(app: &mut KeystoneApp, nav: &mut Navigator, cmd: MenuCommand, entry: 
             Entry::Item(Item::MemberSet(_)) | Entry::Node(Node::Class(Class::MemberSets)) => {
                 app.table_editor.open = true;
                 app.table_editor.set_table(crate::tables::schema::TableId::MemberSets);
+            }
+            Entry::Item(item @ Item::Group(id)) => {
+                app.dialogs.groups.open_at(Some(id));
+                nav.current = Some(item);
+            }
+            Entry::Item(item @ Item::SavedSelection(id)) => {
+                app.dialogs.rules.load(&app.state, id);
+                nav.current = Some(item);
             }
             Entry::Item(item) if item.define_item().is_some() => {
                 app.dialogs.edit_item(&app.state, item.define_item().expect("define item"));
@@ -267,6 +288,8 @@ fn new_object(app: &mut KeystoneApp, entry: Entry) {
             Some(Class::TimeFunctions) => d.time_functions.open(),
             Some(Class::SteelDesign) => crate::design::windows::open_preferences(&mut app.state, crate::design::DesignKind::Steel),
             Some(Class::ConcreteDesign) => crate::design::windows::open_preferences(&mut app.state, crate::design::DesignKind::Concrete),
+            Some(Class::Groups) => app.dialogs.groups.open_at(None),
+            Some(Class::SavedSelections) => app.dialogs.rules.open_new(&app.state),
             Some(Class::MemberSets | Class::DesignOverwrites | Class::DesignUnsupported) | None => {}
         },
     }

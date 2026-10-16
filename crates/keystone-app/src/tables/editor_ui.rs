@@ -170,6 +170,29 @@ impl TableEditor {
             {
                 self.view_dirty = true;
             }
+            let m = &state.session.model;
+            if !m.groups.is_empty() || !m.selection_rules.is_empty() || self.object_filter.is_some() {
+                let current = self.object_filter.and_then(|f| f.label(m)).unwrap_or_else(|| "All objects".into());
+                let mut chosen = None;
+                egui::ComboBox::from_id_salt("table_object_filter")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(self.object_filter.is_none(), "All objects").clicked() {
+                            chosen = Some(None);
+                        }
+                        let options = m.groups.ids().map(ObjectFilter::Group).chain(m.selection_rules.ids().map(ObjectFilter::Saved));
+                        for f in options {
+                            if ui.selectable_label(self.object_filter == Some(f), f.label(m).unwrap_or_default()).clicked() {
+                                chosen = Some(Some(f));
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Show only rows about the objects of a group or a saved rule-based selection");
+                if let Some(f) = chosen {
+                    self.object_filter = f;
+                }
+            }
             if let TableId::Result(r) = t {
                 if r.per_source() {
                     let shown = crate::layout::commands::first_source(state).map(|s| state.model.source_name(s).to_string()).unwrap_or_default();

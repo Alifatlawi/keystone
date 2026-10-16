@@ -9,6 +9,8 @@ use crate::app::{KeystoneApp, Pending};
 use crate::design::{self, DesignKind};
 use crate::state::{DisplayMode, ResultView, State, Tool, ViewPlane};
 use eframe::egui::{Context, Key, KeyboardShortcut, Modifiers};
+use crate::dialogs::select_by::SelectBy;
+use keystone_core::groups::ObjectKind;
 use keystone_core::{ResultSource, restraint};
 
 /// Identifies a command; the discriminant indexes [`COMMANDS`].
@@ -113,6 +115,16 @@ pub enum Cmd {
     SelectByShellSection,
     SelectSupports,
     SelectGroup,
+    SelectRule,
+    SelectCoordinates,
+    SelectPlane,
+    SelectLabel,
+    SelectProperty,
+    SelectIntersecting,
+    SelectAllJoints,
+    SelectAllFrames,
+    SelectAllAreas,
+    SelectAllLoadAreas,
     // Assign
     SupportFixed,
     SupportPinned,
@@ -414,6 +426,13 @@ fn generate_member_sets(app: &mut KeystoneApp, _: &Context) {
     app.state.apply(r);
 }
 
+/// Select › All of type: every object of `kind` (replacing the selection).
+fn select_all_of(app: &mut KeystoneApp, kind: ObjectKind) {
+    let rule = keystone_core::groups::SelectionRule::all_of(&[kind]);
+    let objects = app.state.session.evaluate_rule(&rule);
+    crate::dialogs::groups::select(&mut app.state, &objects, keystone_session::SelectMode::Replace, &kind.label().to_lowercase());
+}
+
 fn open_table(app: &mut KeystoneApp, table: crate::tables::schema::TableId) {
     app.table_editor.open = true;
     app.table_editor.set_table(table);
@@ -538,7 +557,7 @@ pub static COMMANDS: &[Command] = &[
     c(FloorLoadAreas, "Floor load areas…", "Floor loads carried to the beams around each area (one-way, two-way or tributary), for floors modelled without shells").run(|a, _| a.dialogs.floor_loads.open()),
     c(Spectra, "Response spectrum functions…", "Define response spectrum functions").short("Response spectra").icon(Icon::Spectrum).run(|a, _| a.dialogs.spectra.open = true),
     c(TimeFunctions, "Time functions…", "Define time functions and ground motion records").run(|a, _| a.dialogs.time_functions.open()),
-    planned(Groups, "Groups…"),
+    c(Groups, "Groups…", "Named groups of objects: create from the selection, rename, colour, select, show or hide").run(|a, _| a.dialogs.groups.open_at(None)),
     planned(SectionCuts, "Section cuts…"),
     c(Parameters, "Parameters…", "Named numbers usable in numeric fields, e.g. span/2 + 0.3").run(|a, _| a.aids.parameters = true),
     // ---- Draw ----
@@ -597,7 +616,24 @@ pub static COMMANDS: &[Command] = &[
         s.selection.clear();
         s.selection.joints = s.model.joints.iter().filter(|(_, j)| j.is_supported()).map(|(id, _)| id).collect();
     }),
-    planned(SelectGroup, "By group…"),
+    c(SelectGroup, "By group…", "Select the objects of one or more groups").run(|a, _| a.dialogs.select_by.open_at(&a.state, SelectBy::Group)),
+    c(SelectRule, "Rule-based selection…", "Select, show or filter by a rule: object kinds and conditions on properties, geometry, groups, loads and design, joined by and/or; save it with the model").run(|a, _| a.dialogs.rules.open_new(&a.state)),
+    c(SelectCoordinates, "By coordinate range / 3D box…", "Select the objects inside a box of X, Y and Z ranges").run(|a, _| a.dialogs.select_by.open_at(&a.state, SelectBy::Coordinates)),
+    c(SelectPlane, "In plane…", "Select the objects lying in a plane: through three selected joints, the work plane or the view plane").run(|a, _| a.dialogs.select_by.open_at(&a.state, SelectBy::Plane)),
+    c(SelectLabel, "By label…", "Select objects by name, with wildcards (* and ?)").run(|a, _| a.dialogs.select_by.open_at(&a.state, SelectBy::Label)),
+    c(SelectProperty, "By property…", "Select frames by frame section, areas by shell section, or both by material").run(|a, _| a.dialogs.select_by.open_at(&a.state, SelectBy::Property)),
+    c(SelectIntersecting, "Intersecting line", "Drag a line in a model window: the frames and areas it crosses are selected").check(|a| a.state.select_line).run(|a, _| {
+        let on = !a.state.select_line;
+        a.set_tool(Tool::Select);
+        a.state.select_line = on;
+        if on {
+            a.state.status = "Drag a line across the frames and areas to select (Shift or Ctrl adds)".into();
+        }
+    }),
+    c(SelectAllJoints, "All joints", "Select every joint").run(|a, _| select_all_of(a, ObjectKind::Joint)),
+    c(SelectAllFrames, "All frames", "Select every frame").run(|a, _| select_all_of(a, ObjectKind::Frame)),
+    c(SelectAllAreas, "All areas", "Select every area").run(|a, _| select_all_of(a, ObjectKind::Area)),
+    c(SelectAllLoadAreas, "All floor load areas", "Select every floor load area").run(|a, _| select_all_of(a, ObjectKind::LoadArea)),
     // ---- Assign ----
     c(SupportFixed, "Fixed support", "Restrain all six degrees of freedom of the selected joints").short("Fixed support").icon(Icon::SupportFixed).when(has_joints_selected).run(|a, _| restrain(a, restraint::FIXED, "fixed supports")),
     c(SupportPinned, "Pinned support", "Restrain the translations of the selected joints").short("Pinned support").icon(Icon::SupportPinned).when(has_joints_selected).run(|a, _| restrain(a, restraint::PINNED, "pinned supports")),

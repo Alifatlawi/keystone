@@ -321,10 +321,19 @@ mod tests {
     fn collapsed_tree_lists_categories_and_classes_with_counts() {
         let m = slab();
         let rows = build_tree(&m, &Navigator::default().expanded, "");
-        let classes: usize = Category::ALL.iter().map(|c| c.classes().len()).sum();
-        assert_eq!(rows.len(), Category::ALL.len() + classes);
+        let shown: Vec<Category> = Category::ALL.into_iter().filter(|c| c.is_shown(&m)).collect();
+        assert!(!shown.contains(&Category::Organisation), "no groups or saved selections: no folder");
+        let classes: usize = shown.iter().map(|c| c.classes().len()).sum();
+        assert_eq!(rows.len(), shown.len() + classes);
         let frames = rows.iter().find(|r| r.entry == Entry::Node(Node::Class(Class::Frames))).unwrap();
         assert_eq!(frames.count as usize, m.frames.len());
+        // A group brings the "Groups and selections" folder.
+        let mut m = m;
+        m.add_group("G1", &Default::default());
+        let rows2 = build_tree(&m, &Navigator::default().expanded, "");
+        assert_eq!(rows2.len(), rows.len() + 3);
+        let groups = rows2.iter().find(|r| r.entry == Entry::Node(Node::Class(Class::Groups))).unwrap();
+        assert_eq!(groups.count, 1);
     }
 
     #[test]

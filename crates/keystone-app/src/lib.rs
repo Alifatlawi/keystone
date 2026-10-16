@@ -15,3 +15,6 @@ pub mod views;
 mod widgets;
 
 pub use app::KeystoneApp;
+pub use dialogs::groups::GroupsDialog;
+pub use dialogs::select_by::{Property, SelectBy, SelectByDialog};
+pub use dialogs::selection_rules::RulesDialog;
