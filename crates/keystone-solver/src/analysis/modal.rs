@@ -1,0 +1,189 @@
+//! Modal analysis of the prepared model: mass assembly and eigenmodes.
+
+use crate::elements::frame::Vec12;
+use crate::error::AnalysisError;
+use crate::linalg::eigen::subspace_iteration;
+use crate::results::*;
+use crate::assembly::Owner;
+use super::prepared::Prepared;
+use super::linear_static::StiffnessState;
+use keystone_core::*;
+use nalgebra::DVector;
+
+impl<'a> Prepared<'a> {
+    /// Lumped mass per joint DOF (global axes).
+    pub(crate) fn joint_masses(&self, warnings: &mut Vec<String>) -> Vec<[f64; 6]> {
+        let src = &self.model.options.mass_source;
+        let nj = self.joint_ids.len();
+        let mut joint_mass = vec![[0.0; 6]; nj];
+        if src.element_self_mass {
+            for (e, el) in self.elements.iter().enumerate() {
+                let half = 0.5 * el.props.mass_per_length * el.length;
+                for &j in &self.element_joints[e] {
+                    for d in 0..3 {
+                        joint_mass[j][d] += half;
+                    }
+                }
+            }
+            for (s, shell) in self.shells.iter().enumerate() {
+                let share = shell.mass_per_area * shell.area / shell.nodes as f64;
+                for &j in &self.shell_joints[s] {
+                    for d in 0..3 {
+                        joint_mass[j][d] += share;
+                    }
+                }
+            }
+        }
+        if src.joint_mass {
+            for (j, &jid) in self.joint_ids.iter().enumerate() {
+                for d in 0..6 {
+                    joint_mass[j][d] += self.model.joints[jid].mass[d];
+                }
+            }
+        }
+        if !src.patterns.is_empty() {
+            // Gravity loads → equivalent joint loads → mass = downward force / g.
+            let loads = self.case_loads(&src.patterns, warnings, "mass source");
+            let mut fz = vec![0.0; nj];
+            for (j, l) in loads.joint.iter().enumerate() {
+                fz[j] += l[2];
+            }
+            for (e, el) in self.elements.iter().enumerate() {
+                if loads.elements[e].is_empty() {
+                    continue;
+                }
+                let (_, f0) = el.local_matrices(0.0, &loads.elements[e]);
+                let fg = -(el.transformation().transpose() * f0);
+                for (n, &j) in self.element_joints[e].iter().enumerate() {
+                    fz[j] += fg[6 * n + 2];
+                }
+            }
+            for (s, shell) in self.shells.iter().enumerate() {
+                if loads.shells[s].is_empty() {
+                    continue;
+                }
+                let (_, f0) = shell.local_matrices(&loads.shells[s]);
+                let fg = -(shell.transformation().transpose() * f0);
+                for (n, &j) in self.shell_joints[s].iter().enumerate() {
+                    fz[j] += fg[6 * n + 2];
+                }
+            }
+            for j in 0..nj {
+                if fz[j] < 0.0 {
+                    for d in 0..3 {
+                        joint_mass[j][d] += -fz[j] / GRAVITY;
+                    }
+                }
+            }
+        }
+        joint_mass
+    }
+
+    /// Lumped mass per equation. Diaphragm masters sit at the centre of mass, so
+    /// the transformed mass matrix is diagonal.
+    pub(crate) fn mass_vector(&self, warnings: &mut Vec<String>) -> Vec<f64> {
+        let joint_mass = self.joint_masses(warnings);
+        let mut m = vec![0.0; self.neq];
+        for (j, masses) in joint_mass.iter().enumerate() {
+            for d in 0..6 {
+                for (p, c) in self.dof[j][d].terms() {
+                    m[p] += c * c * masses[d];
+                }
+            }
+        }
+        m
+    }
+
+    pub(crate) fn modal(&self, state: &StiffnessState, modes: usize, warnings: &mut Vec<String>, case: &str) -> Result<ModalResult, AnalysisError> {
+        let mass = self.mass_vector(warnings);
+        if mass.iter().all(|&m| m == 0.0) {
+            warnings.push(format!("modal case '{case}': the model has no mass; no modes computed"));
+        }
+        let sol = subspace_iteration(&state.matrix, &state.diag, &mass, modes)
+            .map_err(|e| AnalysisError::Modal(format!("case '{case}': {e}")))?;
+        if sol.eigenvalues.len() < modes {
+            warnings.push(format!(
+                "modal case '{case}': only {} modes exist (number of mass DOFs)",
+                sol.eigenvalues.len()
+            ));
+        }
+
+        let influence = self.influence();
+        let mut total_mass = [0.0; 6];
+        for d in 0..6 {
+            total_mass[d] = influence[d].iter().zip(&mass).map(|(r, m)| r * r * m).sum();
+        }
+
+        let empty = self.empty_loads();
+        let mut cumulative = [0.0; 6];
+        let mut out = Vec::with_capacity(sol.eigenvalues.len());
+        for (lambda, phi) in sol.eigenvalues.iter().zip(&sol.vectors) {
+            let omega = lambda.max(0.0).sqrt();
+            let mut gamma = [0.0; 6];
+            let mut ratio = [0.0; 6];
+            for d in 0..6 {
+                gamma[d] = phi.iter().zip(&mass).zip(&influence[d]).map(|((p, m), r)| p * m * r).sum();
+                ratio[d] = if total_mass[d] > 0.0 { gamma[d] * gamma[d] / total_mass[d] } else { 0.0 };
+                cumulative[d] += ratio[d];
+            }
+            let displacements: Vec<[f64; 6]> = (0..self.joint_ids.len())
+                .map(|j| std::array::from_fn(|d| self.dof[j][d].value(phi)))
+                .collect();
+            let end_forces: Vec<Vec12> = self
+                .elements
+                .iter()
+                .enumerate()
+                .map(|(e, el)| el.local_matrices(state.axial[e], &empty.elements[e]).0 * self.local_displacements(e, &displacements))
+                .collect();
+            let shell_forces: Vec<DVector<f64>> = self
+                .shells
+                .iter()
+                .enumerate()
+                .map(|(s, sh)| sh.local_matrices(&empty.shells[s]).0 * self.shell_local_displacements(s, &displacements))
+                .collect();
+            let shape = self.recover(&displacements, &end_forces, &shell_forces, &empty);
+            out.push(Mode {
+                period: if omega > 0.0 { 2.0 * std::f64::consts::PI / omega } else { f64::INFINITY },
+                frequency: omega / (2.0 * std::f64::consts::PI),
+                circular_frequency: omega,
+                eigenvalue: *lambda,
+                participation_factor: gamma,
+                mass_ratio: ratio,
+                cumulative_ratio: cumulative,
+                shape,
+            });
+        }
+        Ok(ModalResult { modes: out, total_mass })
+    }
+
+    /// Rigid-body influence vectors per equation (unit translation / rotation
+    /// about the origin) for [UX, UY, UZ, RX, RY, RZ].
+    pub(crate) fn influence(&self) -> Vec<Vec<f64>> {
+        (0..6)
+            .map(|dir| {
+                self.owners
+                    .iter()
+                    .map(|owner| {
+                        let (d, [x, y, z]) = match *owner {
+                            Owner::Joint(j, d) => (d, self.positions[j]),
+                            Owner::Master(m, d) => (d, self.masters[m].position),
+                        };
+                        match (dir, d) {
+                            (0..=2, _) if d == dir => 1.0,
+                            (3, 1) => -z,
+                            (3, 2) => y,
+                            (3, 3) => 1.0,
+                            (4, 0) => z,
+                            (4, 2) => -x,
+                            (4, 4) => 1.0,
+                            (5, 0) => -y,
+                            (5, 1) => x,
+                            (5, 5) => 1.0,
+                            _ => 0.0,
+                        }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}

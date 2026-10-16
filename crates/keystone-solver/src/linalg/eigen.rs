@@ -6,7 +6,7 @@
 //! ratios of many orders of magnitude (axially rigid members, for example) are
 //! handled without forming an ill-conditioned projected mass matrix.
 
-use crate::skyline::Skyline;
+use crate::linalg::skyline::Skyline;
 use nalgebra::{DMatrix, SymmetricEigen};
 use rayon::prelude::*;
 
