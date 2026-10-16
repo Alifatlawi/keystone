@@ -3,8 +3,10 @@
 //!
 //! * [`tables`]: Kz, Ke, Cp, GCpi and the exposure constants;
 //! * [`gust`]: the gust-effect factor of flexible buildings (26.11.5);
-//! * [`mwfrs`]: velocity pressures, wall pressures and storey forces.
+//! * [`mwfrs`]: velocity pressures, wall pressures and storey forces;
+//! * [`envelope`]: the envelope procedure of Chapter 28 for low-rise buildings.
 
+pub mod envelope;
 pub mod gust;
 pub mod mwfrs;
 pub mod roof;

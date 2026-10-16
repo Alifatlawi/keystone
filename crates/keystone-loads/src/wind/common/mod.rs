@@ -43,8 +43,14 @@ pub struct WindStoreyForce {
     pub torsional_force: f64,
     /// Torsional moment of the storey for a pattern factor of 1 (N·m):
     /// F·0.15·B for ASCE 7 (Figure 27.3-8 multiplies it by 0.75 or 0.563),
-    /// the moment of the Figure 7.1 distribution about the face centre for EN 1991-1-4.
+    /// the moment of the Figure 7.1 distribution about the face centre for EN 1991-1-4;
+    /// for the ASCE 7-22 envelope procedure the moment of the end zones of
+    /// Load Case 1 or 2 with the windward corner at the + side.
     pub torsion: f64,
+    /// ASCE 7-22 envelope procedure: the torsional moment of Load Case 3 or
+    /// 4 (Figure 28.3-2) with the windward corner at the + side (N·m); its
+    /// storey force is `torsional_force`.
+    pub envelope_torsion: f64,
 }
 
 /// The storey forces for wind along one direction.
@@ -84,6 +90,9 @@ pub enum ForceSet {
     Minimum,
     /// The forces of the torsional pressure distribution (EN 1991-1-4 Figure 7.1).
     Torsional,
+    /// The torsional load cases 3 and 4 of the ASCE 7-22 envelope procedure
+    /// (Figure 28.3-2): `torsional_force` with `envelope_torsion`.
+    EnvelopeTorsional,
 }
 
 /// One generated pattern: factors on the storey forces of each direction
@@ -219,6 +228,38 @@ pub fn asce7_patterns(directions: &[Direction], cases: [bool; 4], minimum: bool)
     if minimum {
         for &d in directions {
             let mut p = WindPattern::new(format!("min{}", d.label()), "Minimum design wind load (27.1.5)", &[(d, 1.0)], &[]);
+            p.set = ForceSet::Minimum;
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// The ASCE 7-22 envelope procedure patterns (Chapter 28): for each
+/// direction the wind in both senses with the windward corner at either end
+/// (the end zones' moment with both signs), Load Case 1 or 2; the torsional
+/// Load Cases 3 or 4 likewise; the minimum load of 28.3.6.
+pub fn asce7_envelope_patterns(directions: &[Direction], torsion: bool, minimum: bool) -> Vec<WindPattern> {
+    let mut out = Vec::new();
+    let sets: &[(ForceSet, &str, &str)] = if torsion {
+        &[(ForceSet::Design, "", "Load case 1/2 (Fig. 28.3-1)"), (ForceSet::EnvelopeTorsional, "T", "Torsional load case 3/4 (Fig. 28.3-2)")]
+    } else {
+        &[(ForceSet::Design, "", "Load case 1/2 (Fig. 28.3-1)")]
+    };
+    for &(set, tag, case) in sets {
+        for &d in directions {
+            for (w, ws) in [("", 1.0), ("-", -1.0)] {
+                for (c, cs) in [("a", 1.0), ("b", -1.0)] {
+                    let mut p = WindPattern::new(format!("{w}{}{tag}{c}", d.label()), format!("{case}, end zones at the {} end", if c == "a" { "+" } else { "−" }), &[(d, ws)], &[(d, ws * cs)]);
+                    p.set = set;
+                    out.push(p);
+                }
+            }
+        }
+    }
+    if minimum {
+        for &d in directions {
+            let mut p = WindPattern::new(format!("min{}", d.label()), "Minimum design wind load (28.3.6)", &[(d, 1.0)], &[]);
             p.set = ForceSet::Minimum;
             out.push(p);
         }

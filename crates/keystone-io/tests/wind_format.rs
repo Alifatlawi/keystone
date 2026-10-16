@@ -44,7 +44,7 @@ fn wind_roofs_round_trip_and_stay_out_of_old_files() {
     let frames: Vec<keystone_core::FrameId> = m.frames.iter().map(|(id, _)| id).take(2).collect();
     let w = m.wind.as_mut().unwrap();
     w.roofs = vec![WindRoof { name: "R1".into(), frames, frame_width: 1.5, ridge: RidgeAxis::Y, ..Default::default() }];
-    w.roof_options = RoofOptions { internal: false, cpi: [0.2, -0.3], fit: ZoneFit::Average, parapet: 1.2 };
+    w.roof_options = RoofOptions { internal: false, cpi: [0.2, -0.3], fit: ZoneFit::Average, parapet: 1.2, friction: Some(0.02), ..Default::default() };
     let back = keystone_io::from_str(&keystone_io::to_string(&m).unwrap()).unwrap();
     assert_eq!(back, m);
     // Deleting a roof frame forgets it.

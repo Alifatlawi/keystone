@@ -158,6 +158,7 @@ pub fn compute(p: &Asce7Wind, storeys: &WindStoreys, directions: &[Direction], p
                 shear: 0.0,
                 minimum,
                 torsional_force: f,
+                envelope_torsion: 0.0,
                 torsion: f * 0.15 * width,
             });
         }

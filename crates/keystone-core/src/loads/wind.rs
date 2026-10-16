@@ -97,6 +97,41 @@ pub struct Asce7Wind {
     pub cases: [bool; 4],
     /// Also generate the minimum design wind load of 27.1.5 as its own patterns.
     pub minimum: bool,
+    /// The procedure for the MWFRS: the directional procedure of Chapter 27
+    /// (default) or the envelope procedure of Chapter 28 for low-rise buildings.
+    pub procedure: Asce7Procedure,
+}
+
+/// ASCE 7-22 procedure for the MWFRS.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub enum Asce7Procedure {
+    /// Chapter 27, Part 1 (any height).
+    #[default]
+    Directional,
+    /// Chapter 28, Part 1: low-rise buildings (h ≤ 60 ft and h ≤ the least
+    /// horizontal dimension), GCpf of Figures 28.3-1 and 28.3-2.
+    Envelope(Asce7Envelope),
+}
+
+/// Inputs of the envelope procedure (Chapter 28) besides the site.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Asce7Envelope {
+    /// Roof angle θ (degrees), 0 for a flat roof.
+    pub roof_angle: f64,
+    /// The ridge runs along global X (else along Y); for θ = 0 it does not matter.
+    pub ridge_along_x: bool,
+    /// Generate the torsional load cases 3 and 4 (Figure 28.3-2); 28.3.2
+    /// exempts one-storey buildings with h ≤ 30 ft, one- and two-storey
+    /// light-frame buildings and one- and two-storey buildings with flexible
+    /// diaphragms.
+    pub torsion: bool,
+}
+
+impl Default for Asce7Envelope {
+    fn default() -> Self {
+        Self { roof_angle: 0.0, ridge_along_x: true, torsion: true }
+    }
 }
 
 impl Default for Asce7Wind {
@@ -112,6 +147,7 @@ impl Default for Asce7Wind {
             gust: Asce7Gust::Rigid,
             cases: [true; 4],
             minimum: true,
+            procedure: Asce7Procedure::Directional,
         }
     }
 }
@@ -295,13 +331,21 @@ pub struct RoofOptions {
     pub cpi: [f64; 2],
     pub fit: ZoneFit,
     /// Parapet height above the roof hp (m), 0 for none: ASCE 7-22 27.3.4
-    /// parapet forces on the top storey; EN 1991-1-4 Table 7.2 hp/h for flat roofs.
+    /// parapet forces on the top storey; EN 1991-1-4 Table 7.2 hp/h for flat
+    /// roofs and the parapet's own net pressures (7.4.1, Table 7.9).
     pub parapet: f64,
+    /// EN 1991-1-4 7.4: solidity ratio φ of the parapet (1 solid, 0.8 with
+    /// 20 % openings; linear between).
+    pub parapet_solidity: f64,
+    /// EN 1991-1-4 7.5, Table 7.10: friction coefficient cfr of the roof
+    /// (0.01 smooth, 0.02 rough, 0.04 very rough) for friction on the roof
+    /// surfaces parallel to the wind; `None` for no friction.
+    pub friction: Option<f64>,
 }
 
 impl Default for RoofOptions {
     fn default() -> Self {
-        Self { internal: true, cpi: [0.2, -0.3], fit: ZoneFit::Divide, parapet: 0.0 }
+        Self { internal: true, cpi: [0.2, -0.3], fit: ZoneFit::Divide, parapet: 0.0, parapet_solidity: 1.0, friction: None }
     }
 }
 

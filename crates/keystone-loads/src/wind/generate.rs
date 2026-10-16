@@ -50,7 +50,7 @@ pub fn storey_loads(outcome: &WindOutcome, pattern: &WindPattern) -> Vec<StoreyL
             let v = match pattern.set {
                 ForceSet::Design => f.force,
                 ForceSet::Minimum => f.minimum,
-                ForceSet::Torsional => f.torsional_force,
+                ForceSet::Torsional | ForceSet::EnvelopeTorsional => f.torsional_force,
             };
             out[f.storey].force[d.index()] += factor * v;
         }
@@ -58,7 +58,7 @@ pub fn storey_loads(outcome: &WindOutcome, pattern: &WindPattern) -> Vec<StoreyL
     for &(d, factor) in &pattern.torsion {
         let Some(r) = outcome.direction(d) else { continue };
         for f in &r.forces {
-            out[f.storey].torsion += factor * f.torsion;
+            out[f.storey].torsion += factor * if pattern.set == ForceSet::EnvelopeTorsional { f.envelope_torsion } else { f.torsion };
         }
     }
     out

@@ -121,8 +121,19 @@ pub fn compute(model: &Model, def: &WindLoads) -> Result<WindOutcome, String> {
             if !(def.roof_options.parapet >= 0.0) {
                 return Err("The parapet height must not be negative.".into());
             }
-            let (g, r) = asce7::mwfrs::compute(p, &storeys, &dirs, def.roof_options.parapet);
-            (g, r, common::asce7_patterns(&dirs, p.cases, p.minimum))
+            match &p.procedure {
+                Asce7Procedure::Directional => {
+                    let (g, r) = asce7::mwfrs::compute(p, &storeys, &dirs, def.roof_options.parapet);
+                    (g, r, common::asce7_patterns(&dirs, p.cases, p.minimum))
+                }
+                Asce7Procedure::Envelope(env) => {
+                    if !def.roofs.is_empty() {
+                        return Err("Roof pressures are not generated with the envelope procedure (Chapter 28) here: remove the roofs, or use the directional procedure for them. The storey forces include the roof's horizontal part from the roof angle.".into());
+                    }
+                    let (g, r) = asce7::envelope::compute(p, env, &storeys, &dirs, def.roof_options.parapet)?;
+                    (g, r, common::asce7_envelope_patterns(&dirs, env.torsion, p.minimum))
+                }
+            }
         }
         WindCode::En1991_1_4(p) => {
             if !(p.vb0 > 0.0 && p.cdir > 0.0 && p.cseason > 0.0 && p.co > 0.0 && p.rho > 0.0 && p.ki > 0.0) {
@@ -202,13 +213,17 @@ fn roof_pressures(
             return Err(format!("Roof '{}': the tributary width of the frames must be positive.", r.name));
         }
         let g = common::roof::geometry(model, r)?;
-        if !matches!(g.shape, Shape::Flat | Shape::Monopitch | Shape::Duopitch) {
-            return Err(format!(
-                "Roof '{}': {} roofs have no roof pressures in {} here (flat, monopitch and duopitch roofs only)",
-                r.name,
-                g.shape.label().to_lowercase(),
-                def.code.label()
-            ));
+        let supported = matches!((&def.code, g.shape), (_, Shape::Flat | Shape::Monopitch | Shape::Duopitch) | (WindCode::En1991_1_4(_), Shape::Hip));
+        if !supported {
+            let why = match (&def.code, g.shape) {
+                (WindCode::En1991_1_4(_), Shape::MultiSpan) => {
+                    "7.2.7 derives multispan roofs from the single spans with the factors of Figure 7.10, but which unit is a span in configurations c and d, where zones F, G, J lie for wind along the ridges, and how the factors apply there are not stated, and no published example applying them was found; not generated — divide the roof into its spans as separate roofs and apply the factors by hand"
+                }
+                (WindCode::En1991_1_4(_), _) => "vaulted roofs (7.2.8) are not generated",
+                (WindCode::Asce7_22(_), Shape::Hip) => "Figure 27.3-1 gives no hip-roof coefficients for the directional procedure; use the envelope procedure (Chapter 28) for low-rise buildings",
+                _ => "Figure 27.3-1 covers flat, monopitch and gable roofs (curved roofs: Figure 27.3-3 is not built in)",
+            };
+            return Err(format!("Roof '{}': {} roof: {why}.", r.name, g.shape.label().to_lowercase()));
         }
         let mut tr = TraceSection::new(format!("Roof '{}': roof pressures", r.name));
         let mut per: [[Variants; 2]; 2] = Default::default();
@@ -261,7 +276,7 @@ fn roof_pressures(
                 -1 => internal[ri][1],
                 _ => 0.0,
             };
-            let net: Vec<Zone> = zones.iter().map(|z| Zone { p: z.p - pi, ..z.clone() }).collect();
+            let net: Vec<Zone> = zones.iter().map(|z| if z.is_friction() { z.clone() } else { Zone { p: z.p - pi, ..z.clone() } }).collect();
             common::roof::place(model, r, &ro.geometry, &net, opts.fit, &mut out).map_err(|e| format!("{}{}: roof '{}': {e}", def.prefix, pat.suffix, r.name))?;
             ro.zones.push(net);
         }

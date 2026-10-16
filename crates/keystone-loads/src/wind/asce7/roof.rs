@@ -198,7 +198,7 @@ impl<'a> Context<'a> {
         tr.value("27.3-1", &format!("External roof pressure per unit Cp ({towards})"), "qh·Kd·G", "{qh}·{Kd}·{G}", &[("qh", self.qh, TraceUnit::Pressure), ("Kd", self.p.kd, n), ("G", dr.factor, n)], q, TraceUnit::Pressure);
         let normal_to_ridge = d.index() == g.axis.across();
         let steep: Vec<bool> = g.sides.iter().map(|s| s.pitch >= 10.0).collect();
-        let zone = |name: String, u: [f64; 2], v: [f64; 2], cp: f64| Zone { name, u, v, cp, p: q * cp };
+        let zone = |name: String, u: [f64; 2], v: [f64; 2], cp: f64| Zone::rect(name, u, v, cp, q * cp);
         let mut out: Vec<Vec<Zone>> = Vec::new();
         if normal_to_ridge && steep.iter().all(|&s| s) && g.shape != Shape::Flat {
             // Slopes facing the wind are windward.
