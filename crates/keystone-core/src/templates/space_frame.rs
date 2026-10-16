@@ -37,7 +37,6 @@ pub fn space_frame(nx: usize, dx: f64, ny: usize, dy: f64, stories: usize, dz: f
             }
         }
     }
-    add_gravity_combos(&mut m, &d);
     add_spectrum_cases(&mut m);
     m
 }

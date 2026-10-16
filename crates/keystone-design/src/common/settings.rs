@@ -504,7 +504,9 @@ mod tests {
 
     #[test]
     fn automatic_sources_prefer_combinations() {
-        let m = templates::portal_frame_2d(1, 6.0, 1, 3.0);
+        let mut m = templates::portal_frame_2d(1, 6.0, 1, 3.0);
+        // The fixed combinations of the templates before T-E (see legacy_test_combinations).
+        templates::legacy_test_combinations(&mut m);
         let s = DesignSettings::default();
         let auto = s.steel_sources(&m);
         assert_eq!(auto.len(), m.combos.len());

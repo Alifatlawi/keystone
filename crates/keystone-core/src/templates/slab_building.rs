@@ -60,7 +60,6 @@ pub fn slab_building(nx: usize, dx: f64, ny: usize, dy: f64, stories: usize, dz:
             }
         }
     }
-    add_gravity_combos(&mut m, &d);
     add_spectrum_cases(&mut m);
     m
 }

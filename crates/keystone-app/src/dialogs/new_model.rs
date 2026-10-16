@@ -115,7 +115,7 @@ impl NewModelDialog {
                     ui.end_row();
                 }
             });
-            ui.label(RichText::new("Templates include default steel sections, DEAD/LIVE patterns, a modal case and basic combinations.").small().weak());
+            ui.label(RichText::new("Templates include default steel sections, DEAD/LIVE patterns, a modal case and the ASCE 7-22 strength combinations (Define › Combination wizard…).").small().weak());
             if ui.button("Create").clicked() {
                 let l = |v: f64| u.from_display(Quantity::Length, v);
                 let model = match self.kind {
@@ -128,7 +128,9 @@ impl NewModelDialog {
                     TemplateKind::Building => Some(templates::space_frame(self.bays, l(self.bay_width), self.bays_y, l(self.bay_width_y), self.stories, l(self.story_height))),
                     TemplateKind::Blank => Some(templates::blank(self.bays, l(self.bay_width), self.bays_y, l(self.bay_width_y), self.stories, l(self.story_height))),
                 };
-                if let Some(mut m) = model {
+                if let Some(m) = model {
+                    // The template's code combinations (ASCE 7-22 LRFD) from the combination wizard.
+                    let mut m = keystone_loads::combinations::with_code_combinations(m);
                     m.display_units = u;
                     created = Some(m);
                 }

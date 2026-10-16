@@ -35,6 +35,5 @@ pub fn pratt_truss_2d(panels: usize, panel_length: f64, height: f64) -> Model {
         m.add_joint_load(d.dead, j, [0.0, 0.0, -20.0e3, 0.0, 0.0, 0.0]);
         m.add_joint_load(d.live, j, [0.0, 0.0, -30.0e3, 0.0, 0.0, 0.0]);
     }
-    add_gravity_combos(&mut m, &d);
     m
 }

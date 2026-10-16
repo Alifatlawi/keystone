@@ -58,7 +58,7 @@ pub struct KeystoneApp {
 
 impl KeystoneApp {
     pub fn new(path: Option<PathBuf>) -> Self {
-        let mut state = State::new(templates::portal_frame_2d(3, 6.0, 4, 3.5));
+        let mut state = State::new(keystone_loads::combinations::with_code_combinations(templates::portal_frame_2d(3, 6.0, 4, 3.5)));
         let windows = Windows::new(&mut state);
         let mut app = Self {
             state,

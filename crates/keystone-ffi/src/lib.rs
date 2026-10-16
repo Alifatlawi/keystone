@@ -139,14 +139,14 @@ pub fn model_from_template(name: String) -> Result<Arc<KeystoneModel>, EngineErr
 
 /// The template models of the command line `keystone new <template>`.
 pub fn template(name: &str) -> Option<Model> {
-    Some(match name {
+    Some(keystone_session::with_code_combinations(match name {
         "beam" => templates::continuous_beam(&[6.0, 8.0, 6.0]),
         "portal" => templates::portal_frame_2d(3, 6.0, 4, 3.5),
         "truss" => templates::pratt_truss_2d(8, 3.0, 3.0),
         "slab" => templates::slab_building(3, 6.0, 2, 5.0, 3, 3.5, 4),
         "building" => templates::space_frame(3, 6.0, 3, 6.0, 5, 3.5),
         _ => return None,
-    })
+    }))
 }
 
 impl KeystoneModel {

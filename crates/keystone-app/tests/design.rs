@@ -50,6 +50,8 @@ fn harness(m: Model) -> Harness<'static, KeystoneApp> {
 /// general section (not supported).
 fn steel_building() -> Model {
     let mut m = templates::space_frame(3, 6.0, 2, 5.0, 3, 3.5);
+    // The fixed combinations of the templates before T-E (see legacy_test_combinations).
+    templates::legacy_test_combinations(&mut m);
     let steel = m.materials.find("STEEL").unwrap();
     let light = m.sections.insert(FrameSection::new(
         "W-LIGHT",
@@ -89,6 +91,8 @@ fn steel_building() -> Model {
 /// The slab building with concrete columns and beams.
 fn concrete_building() -> Model {
     let mut m = templates::slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2);
+    // The fixed combinations of the templates before T-E (see legacy_test_combinations).
+    templates::legacy_test_combinations(&mut m);
     let conc = m.materials.find("CONC").unwrap();
     for (name, shape) in [("COL", SectionShape::Rectangle { depth: 0.45, width: 0.45 }), ("BEAM", SectionShape::Rectangle { depth: 0.55, width: 0.3 })] {
         let id = m.sections.find(name).unwrap();
@@ -831,7 +835,10 @@ fn concrete_columns_have_interaction_diagrams() {
 
 /// The steel building doubled in each direction: many members to label.
 fn dense_steel_building() -> Model {
-    templates::space_frame(6, 5.0, 4, 5.0, 6, 3.5)
+    let mut m = templates::space_frame(6, 5.0, 4, 5.0, 6, 3.5);
+    // The fixed combinations of the templates before T-E (see legacy_test_combinations).
+    templates::legacy_test_combinations(&mut m);
+    m
 }
 
 #[test]

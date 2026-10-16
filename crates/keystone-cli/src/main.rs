@@ -100,6 +100,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 Template::Slab => templates::slab_building(3, 6.0, 2, 5.0, 3, 3.5, 4),
                 Template::Building => templates::space_frame(3, 6.0, 3, 6.0, 5, 3.5),
             };
+            let model = keystone_session::with_code_combinations(model);
             keystone_io::save_model(&output, &model).map_err(|e| e.to_string())?;
             println!("wrote {}", output.display());
             Ok(())

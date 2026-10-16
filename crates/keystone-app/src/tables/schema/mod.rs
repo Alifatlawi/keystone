@@ -187,7 +187,9 @@ mod tests {
 
     #[test]
     fn combination_items() {
-        let m = templates::space_frame(1, 6.0, 1, 5.0, 1, 3.5);
+        let mut m = templates::space_frame(1, 6.0, 1, 5.0, 1, 3.5);
+        // The fixed combinations of the templates before T-E (see legacy_test_combinations).
+        templates::legacy_test_combinations(&mut m);
         let ctx = Ctx::new(&m);
         let (id, _) = m.combos.iter().next().unwrap();
         let key = RowKey::Combo(id);

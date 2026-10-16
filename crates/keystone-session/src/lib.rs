@@ -73,6 +73,9 @@ pub use review::{DesignBasis, ModelReview, ReviewItem, ReviewOptions};
 pub use seismic::SeismicGenerated;
 pub use selection::Selection;
 pub use wind::WindGenerated;
+/// New models from templates get their code combinations here (see
+/// `keystone_core::templates`).
+pub use keystone_loads::combinations::with_code_combinations;
 
 use keystone_core::{Model, UnitSystem};
 use keystone_design::DesignSettings;
