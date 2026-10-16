@@ -1,0 +1,4 @@
+# Model files and fixtures are compared byte for byte: keep LF line endings on every platform.
+*.ksm text eol=lf
+*.json text eol=lf
+*.csv text eol=lf
