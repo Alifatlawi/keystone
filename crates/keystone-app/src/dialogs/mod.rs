@@ -26,6 +26,7 @@ mod notional_loads;
 pub(crate) mod performance;
 mod plots;
 pub(crate) mod recovery;
+pub(crate) mod section_library;
 pub(crate) mod section_lists;
 mod shell_sections;
 mod spectra;

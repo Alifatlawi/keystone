@@ -15,6 +15,7 @@ keystone-solver.workspace = true
 keystone-io.workspace = true
 keystone-design.workspace = true
 keystone-loads.workspace = true
+keystone-library.workspace = true
 keystone-render.workspace = true
 keystone-session.workspace = true
 eframe.workspace = true

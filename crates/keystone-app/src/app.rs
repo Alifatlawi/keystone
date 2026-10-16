@@ -211,6 +211,12 @@ impl KeystoneApp {
         self.info.menu.is_some()
     }
 
+    /// Opens the section library's import window on a table text, as
+    /// "Import table…" does after the file dialog.
+    pub fn import_section_table(&mut self, file_name: &str, text: &str) {
+        self.dialogs.sections.library.import_text(file_name, text);
+    }
+
     fn open_path(&mut self, path: PathBuf) {
         match keystone_io::load_document(&path) {
             Ok(doc) => {

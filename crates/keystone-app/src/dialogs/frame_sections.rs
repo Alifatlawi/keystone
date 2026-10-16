@@ -43,6 +43,8 @@ pub struct SectionsDialog {
     pub(crate) selected: Option<SectionId>,
     pub(crate) draft: Option<FrameSection>,
     import: Option<SectionImport>,
+    /// The "Add from library…" window.
+    pub library: super::section_library::SectionLibraryWindow,
 }
 
 /// State of the "Import from CSV" window.
@@ -116,6 +118,8 @@ fn shape_fields(ui: &mut Ui, shape: &mut SectionShape, u: &UnitSystem) {
 
 impl SectionsDialog {
     pub(crate) fn show(&mut self, ctx: &Context, state: &mut State) {
+        // The library window stays open when Frame sections is closed.
+        self.library.show(ctx, state);
         if !self.open {
             return;
         }
@@ -149,6 +153,9 @@ impl SectionsDialog {
                         } else {
                             state.status = "Define a material first".into();
                         }
+                    }
+                    if ui.button("Add from library…").clicked() {
+                        self.library.open(state);
                     }
                     if ui.button("Import from CSV...").clicked() {
                         self.start_import(state);
