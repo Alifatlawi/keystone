@@ -234,7 +234,7 @@ pub(crate) fn design_model_with(
         .collect();
     frames
         .par_iter()
-        .map(|&id| design_frame_with(model, id, results, combos, settings.params_for(id), &settings.ec2, traces))
+        .map(|&id| crate::common::progress::member(|| design_frame_with(model, id, results, combos, settings.params_for(id), &settings.ec2, traces)))
         .collect()
 }
 

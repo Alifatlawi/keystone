@@ -175,6 +175,10 @@ pub fn update(state: &mut State, ctx: &egui::Context) {
         }
         DesignPoll::Running => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
         DesignPoll::Stopped => state.status = "The design stopped unexpectedly".into(),
+        DesignPoll::Cancelled { kind } => {
+            let kept = if state.session.valid_run(kind).is_some() { "the previous results are kept" } else { "no results" };
+            state.status = format!("{} cancelled: {kept}", kind.title());
+        }
         DesignPoll::Idle => {}
     }
     display::update_colors(state);

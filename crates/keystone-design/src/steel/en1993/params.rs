@@ -90,6 +90,12 @@ pub struct Ec3Params {
     /// Equivalent uniform moment factor C1 for Mcr; `None` derives it from the
     /// moment diagram of each segment.
     pub c1: Option<f64>,
+    /// Equivalent uniform moment factors [Cmy, Cmz, CmLT] of Table B.3 for
+    /// the interaction (6.61), (6.62); `None` derives them from the moment
+    /// diagrams. Envelope designs set them to the largest factors of the
+    /// combinations (see `common::envelope`). Not written when `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cm: Option<[f64; 3]>,
     /// Net over gross area, Anet/A, for the ultimate resistance of the net section (6.2.3).
     pub net_area_ratio: f64,
 }
@@ -113,6 +119,7 @@ impl Default for Ec3Params {
             unbraced_length_ratio_minor: 1.0,
             unbraced_length_ratio_ltb: 1.0,
             c1: None,
+            cm: None,
             net_area_ratio: 1.0,
         }
     }
@@ -157,6 +164,11 @@ impl Ec3Params {
         nonneg(self.unbraced_length_ratio_ltb, "LTB unbraced length ratio")?;
         if let Some(c1) = self.c1 {
             positive(c1, "C1")?;
+        }
+        if let Some(cm) = self.cm {
+            for c in cm {
+                positive(c, "Cm")?;
+            }
         }
         if !(self.net_area_ratio > 0.0 && self.net_area_ratio <= 1.0) {
             return Err("net area ratio Anet/A must be in (0, 1]".into());

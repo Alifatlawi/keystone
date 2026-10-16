@@ -4,6 +4,14 @@
 //!
 //! A run is valid while the analysis results it used are: it records the
 //! session's `results_rev` and [`Session::valid_run`] compares it.
+//!
+//! A background run reports how many members it has designed
+//! ([`Session::design_progress`]) and can be cancelled
+//! ([`Session::cancel_design`]); a cancelled run is dropped and the previous
+//! run of that kind stays as it was. With [`DesignMode::Envelope`] in the
+//! settings a run designs from the envelope of its combinations
+//! ([`keystone_design::common::envelope`]) and keeps the envelope it used
+//! ([`DesignRun::envelope`]).
 
 use crate::{Session, next_revision};
 use keystone_core::{FrameId, MaterialKind, Model, ResultSource};
@@ -11,10 +19,14 @@ use keystone_design::common::member_rows::{MemberRow, concrete_rows, steel_code_
 use keystone_design::common::serviceability::settings::{DeflectionInputs, DriftInputs, run_deflection_check, run_drift_check};
 use keystone_design::common::serviceability::{DriftCheck, MemberDeflection};
 use keystone_design::common::trace::CheckTrace;
-use keystone_design::{CheckStatus, CodeProfile, ConcreteResults, DesignSettings, SteelCheckResults, Traces};
+use keystone_design::{
+    Cancelled, CheckStatus, CodeProfile, ConcreteResults, DesignMode, DesignProgress, DesignSettings, EnvelopeBasis, EnvelopeValues,
+    SteelCheckResults, Traces,
+};
 use keystone_solver::AnalysisResults;
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -91,6 +103,9 @@ pub struct DesignRun {
     index: HashMap<FrameId, usize>,
     pub elapsed_ms: f64,
     traces: Traces,
+    /// The envelope an envelope-mode run designed from (its `sources` are the
+    /// envelope combinations of this basis, not of the session's model).
+    pub envelope: Option<Arc<EnvelopeBasis>>,
 }
 
 impl DesignRun {
@@ -111,13 +126,36 @@ impl DesignRun {
             DesignKind::Steel => settings.steel_label(),
             DesignKind::Concrete => settings.concrete_label(),
         };
-        Self { kind, results_rev, settings, sources, code, standard, output, rows, index, elapsed_ms, traces: Traces::Keep }
+        Self { kind, results_rev, settings, sources, code, standard, output, rows, index, elapsed_ms, traces: Traces::Keep, envelope: None }
     }
 
     /// Marks the output as made without calculation records ([`Traces::Skip`]).
     pub fn without_traces(mut self) -> Self {
         self.traces = Traces::Skip;
         self
+    }
+
+    /// The model and results the run designed from: the envelope's for an
+    /// envelope-mode run, otherwise `model` and `results` (the session's).
+    /// Check sheets, traces and combination names of the run use these.
+    pub fn basis<'a>(&'a self, model: &'a Model, results: &'a AnalysisResults) -> (&'a Model, &'a AnalysisResults) {
+        match &self.envelope {
+            Some(e) => (&e.model, &e.results),
+            None => (model, results),
+        }
+    }
+
+    /// Name of a result source of the run ("Envelope 2" in envelope mode).
+    pub fn source_name<'a>(&'a self, model: &'a Model, source: ResultSource) -> &'a str {
+        match &self.envelope {
+            Some(e) => e.model.source_name(source),
+            None => model.source_name(source),
+        }
+    }
+
+    /// How the run treated its combinations.
+    pub fn mode(&self) -> DesignMode {
+        if self.envelope.is_some() { DesignMode::Envelope } else { DesignMode::Enumeration }
     }
 
     pub fn row(&self, frame: FrameId) -> Option<&MemberRow> {
@@ -137,6 +175,7 @@ impl DesignRun {
         if self.traces.keep() {
             return None;
         }
+        let (model, results) = self.basis(model, results);
         let again = match self.kind {
             DesignKind::Steel => {
                 RunOutput::Steel(keystone_design::check_steel_frame(model, frame, results, &self.sources, &self.settings.steel))
@@ -181,15 +220,36 @@ impl DesignRun {
 /// 50 kB per member.
 pub fn run_design(kind: DesignKind, model: &Model, results: &AnalysisResults, results_rev: u64, settings: &DesignSettings) -> DesignRun {
     let t0 = Instant::now();
-    let (sources, code, output, rows) = match kind {
+    let user_sources = match kind {
+        DesignKind::Steel => settings.steel_sources(model),
+        DesignKind::Concrete => settings.concrete_sources(model),
+    };
+    // Envelope mode designs from four envelope combinations of the user's
+    // ones, kept with the run (its model and results); EN 1993-1-1 also
+    // takes the moment factors of the user's combinations.
+    let envelope = (settings.mode == DesignMode::Envelope).then(|| {
+        let values = match kind {
+            DesignKind::Steel => EnvelopeValues::Magnitudes,
+            DesignKind::Concrete => EnvelopeValues::Signed,
+        };
+        Arc::new(keystone_design::envelope_basis(model, results, &user_sources, values))
+    });
+    let run_settings = match (&envelope, kind) {
+        (Some(_), DesignKind::Steel) => Cow::Owned(keystone_design::common::envelope::steel_settings(model, results, &user_sources, settings)),
+        _ => Cow::Borrowed(settings),
+    };
+    let settings = run_settings.as_ref();
+    let (model, results, sources) = match &envelope {
+        Some(e) => (&e.model, &e.results, e.sources.clone()),
+        None => (model, results, user_sources),
+    };
+    let (code, output, rows) = match kind {
         DesignKind::Steel => {
-            let sources = settings.steel_sources(model);
             let checks = keystone_design::check_steel_model_with(model, results, &sources, &settings.steel, Traces::Skip);
             let rows = steel_rows(&checks);
-            (sources, steel_code_label(settings), RunOutput::Steel(checks), rows)
+            (steel_code_label(settings), RunOutput::Steel(checks), rows)
         }
         DesignKind::Concrete => {
-            let sources = settings.concrete_sources(model);
             let designs = keystone_design::design_concrete_model_with(
                 model,
                 results,
@@ -199,10 +259,51 @@ pub fn run_design(kind: DesignKind, model: &Model, results: &AnalysisResults, re
                 Traces::Skip,
             );
             let rows = concrete_rows(&designs, settings);
-            (sources, settings.concrete_code.label().to_string(), RunOutput::Concrete(designs), rows)
+            (settings.concrete_code.label().to_string(), RunOutput::Concrete(designs), rows)
         }
     };
-    DesignRun::new(kind, results_rev, settings.clone(), sources, code, output, rows, t0.elapsed().as_secs_f64() * 1e3).without_traces()
+    let mut run = DesignRun::new(kind, results_rev, settings.clone(), sources, code, output, rows, t0.elapsed().as_secs_f64() * 1e3)
+        .without_traces();
+    run.envelope = envelope;
+    run
+}
+
+/// [`run_design`] reporting to `progress` (members designed of the members
+/// of `kind`), stopped with `Err(Cancelled)` when it is cancelled.
+pub fn run_design_with_progress(
+    kind: DesignKind,
+    model: &Model,
+    results: &AnalysisResults,
+    results_rev: u64,
+    settings: &DesignSettings,
+    progress: Arc<DesignProgress>,
+) -> Result<DesignRun, Cancelled> {
+    progress.set_total(member_count(model, kind));
+    keystone_design::common::progress::run_with(progress, || run_design(kind, model, results, results_rev, settings))
+}
+
+/// Members designed so far by the running design.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DesignProgressInfo {
+    pub kind: DesignKind,
+    pub done: usize,
+    pub total: usize,
+    pub elapsed: Duration,
+    /// Cancel was asked for; the run stops before its next member.
+    pub cancelling: bool,
+}
+
+impl DesignProgressInfo {
+    /// Done over total, between 0 and 1.
+    pub fn fraction(&self) -> f32 {
+        if self.total == 0 { 0.0 } else { (self.done as f32 / self.total as f32).min(1.0) }
+    }
+
+    /// "Steel frame design: 120 of 480 members" (with "cancelling" once asked).
+    pub fn describe(&self) -> String {
+        let what = if self.cancelling { "cancelling" } else { "designing" };
+        format!("{}: {what}, {} of {} members", self.kind.title(), self.done, self.total)
+    }
 }
 
 /// Number of frames whose material is designed by `kind`.
@@ -276,6 +377,8 @@ pub enum DesignPoll {
     Finished { kind: DesignKind, elapsed: Duration },
     /// The worker stopped without a result.
     Stopped,
+    /// The run of `kind` was cancelled; the previous run of that kind is kept.
+    Cancelled { kind: DesignKind },
 }
 
 /// Why a serviceability check was not run.
@@ -290,8 +393,9 @@ pub enum ServiceError {
 
 struct DesignJob {
     kind: DesignKind,
-    rx: Receiver<DesignRun>,
+    rx: Receiver<Result<DesignRun, Cancelled>>,
     started: Instant,
+    progress: Arc<DesignProgress>,
 }
 
 /// Design settings, runs, the running job and serviceability results.
@@ -417,14 +521,40 @@ impl Session {
         let settings = self.design.settings.clone();
         let rev = self.results_rev;
         let (tx, rx) = channel();
+        let progress = Arc::new(DesignProgress::new(members));
+        let for_run = progress.clone();
         std::thread::spawn(move || {
-            let run = run_design(kind, &model, &results, rev, &settings);
+            let run = run_design_with_progress(kind, &model, &results, rev, &settings, for_run);
             let _ = tx.send(run);
             notify();
         });
         self.design.queued = None;
-        self.design.job = Some(DesignJob { kind, rx, started: Instant::now() });
+        self.design.job = Some(DesignJob { kind, rx, started: Instant::now(), progress });
         DesignStart::Started { members }
+    }
+
+    /// Progress of the running design (`None` when none runs).
+    pub fn design_progress(&self) -> Option<DesignProgressInfo> {
+        let job = self.design.job.as_ref()?;
+        Some(DesignProgressInfo {
+            kind: job.kind,
+            done: job.progress.done(),
+            total: job.progress.total(),
+            elapsed: job.started.elapsed(),
+            cancelling: job.progress.is_cancelled(),
+        })
+    }
+
+    /// Cancels the running design (it stops before its next member and
+    /// [`Session::poll_design`] reports [`DesignPoll::Cancelled`]) or the
+    /// design waiting for an analysis. The previous run of that kind is
+    /// kept. Returns the kind of design cancelled.
+    pub fn cancel_design(&mut self) -> Option<DesignKind> {
+        if let Some(job) = &self.design.job {
+            job.progress.cancel();
+            return Some(job.kind);
+        }
+        self.design.queued.take()
     }
 
     /// The design waiting for the analysis, once that has finished with
@@ -447,12 +577,18 @@ impl Session {
     pub fn poll_design(&mut self) -> DesignPoll {
         let Some(job) = &self.design.job else { return DesignPoll::Idle };
         match job.rx.try_recv() {
-            Ok(run) => {
+            // A run that finished after cancel was asked for is dropped too.
+            Ok(Ok(run)) if !job.progress.is_cancelled() => {
                 let (kind, elapsed) = (job.kind, job.started.elapsed());
                 self.design.job = None;
                 *self.design.slot(kind) = Some(run);
                 self.design.rev = next_revision();
                 DesignPoll::Finished { kind, elapsed }
+            }
+            Ok(_) => {
+                let kind = job.kind;
+                self.design.job = None;
+                DesignPoll::Cancelled { kind }
             }
             Err(TryRecvError::Empty) => DesignPoll::Running,
             Err(TryRecvError::Disconnected) => {

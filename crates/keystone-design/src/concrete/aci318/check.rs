@@ -357,7 +357,10 @@ pub(crate) fn design_model_with(
         })
         .map(|(id, _)| id)
         .collect();
-    frames.par_iter().map(|&id| design_frame_with(model, id, results, combos, settings.params_for(id), traces)).collect()
+    frames
+        .par_iter()
+        .map(|&id| crate::common::progress::member(|| design_frame_with(model, id, results, combos, settings.params_for(id), traces)))
+        .collect()
 }
 
 pub(crate) fn keep_larger<T>(slot: &mut Option<Governed<T>>, new: Governed<T>, key: impl Fn(&T) -> f64) {

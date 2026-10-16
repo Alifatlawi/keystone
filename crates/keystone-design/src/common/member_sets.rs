@@ -524,17 +524,19 @@ fn design_frames<C: SetCheck>(
     frames
         .par_iter()
         .map(|&f| {
-            let Some(set) = index.get(&f) else {
-                return single(f);
-            };
-            match &sets[set] {
-                Ok((m, c)) => m.for_frame(model, c, f),
-                Err(reason) => {
-                    let mut c = single(f);
-                    c.notes_mut().push(fallback_note(model, f, reason));
-                    c
+            crate::common::progress::member(|| {
+                let Some(set) = index.get(&f) else {
+                    return single(f);
+                };
+                match &sets[set] {
+                    Ok((m, c)) => m.for_frame(model, c, f),
+                    Err(reason) => {
+                        let mut c = single(f);
+                        c.notes_mut().push(fallback_note(model, f, reason));
+                        c
+                    }
                 }
-            }
+            })
         })
         .collect()
 }
