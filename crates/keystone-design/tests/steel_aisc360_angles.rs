@@ -24,12 +24,12 @@ const LRFD: DesignMethod = DesignMethod::Lrfd;
 
 /// L 100×100×10.
 fn l100() -> SteelSection {
-    section(SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01 })
+    section(SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01, root_radius: 0.0 })
 }
 
 /// Tee 200 deep, flange 200×16, stem `tw`.
 fn tee(tw: f64) -> SteelSection {
-    section(SectionShape::Tee { depth: 0.2, flange_width: 0.2, flange_thickness: 0.016, web_thickness: tw })
+    section(SectionShape::Tee { depth: 0.2, flange_width: 0.2, flange_thickness: 0.016, web_thickness: tw, root_radius: 0.0 })
 }
 
 /// 2L 100×100×10 with a 10 mm gap.
@@ -40,6 +40,7 @@ fn double_angle() -> SteelSection {
         flange_thickness: 0.01,
         web_thickness: 0.01,
         separation: 0.01,
+        root_radius: 0.0,
     })
 }
 
@@ -76,7 +77,7 @@ fn angle_classification() {
     assert_close(c.flexure_33[0].lambda_p.unwrap(), 13.0017, 1e-5, "λp leg");
     assert_eq!(c.flexure_33_class(), ElementClass::Compact);
     // A thinner angle, L 100×100×6: b/t = 16.7 > 10.83 → slender (E7).
-    let thin = section(SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.006, web_thickness: 0.006 });
+    let thin = section(SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.006, web_thickness: 0.006, root_radius: 0.0 });
     assert!(thin.classify().has_slender_compression_element());
 }
 
@@ -260,12 +261,12 @@ fn angle_brace_and_tee_beam_end_to_end() {
     let angle = m.sections.insert(FrameSection::new(
         "L100",
         steel,
-        SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01 },
+        SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01, root_radius: 0.0 },
     ));
     let teesec = m.sections.insert(FrameSection::new(
         "T200",
         steel,
-        SectionShape::Tee { depth: 0.2, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.008 },
+        SectionShape::Tee { depth: 0.2, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.008, root_radius: 0.0 },
     ));
     // Brace along X with pinned ends and 100 kN compression.
     let a = m.add_joint([0.0, 0.0, 0.0]);
@@ -318,7 +319,7 @@ fn direct_analysis_uses_k_equal_one() {
     let sec = m.sections.insert(FrameSection::new(
         "W",
         steel,
-        SectionShape::ISection { depth: 0.3, flange_width: 0.2, flange_thickness: 0.015, web_thickness: 0.01 },
+        SectionShape::ISection { depth: 0.3, flange_width: 0.2, flange_thickness: 0.015, web_thickness: 0.01, root_radius: 0.0 },
     ));
     let a = m.add_joint([0.0, 0.0, 0.0]);
     let b = m.add_joint([0.0, 0.0, 4.0]);

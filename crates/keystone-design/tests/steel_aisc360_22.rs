@@ -66,7 +66,7 @@ fn text(s: &TraceSection) -> String {
 
 /// The 450 mm test beam: d = 450, bf = 200, tf = 16, tw = 9.5 mm.
 fn beam() -> SteelSection {
-    section(SectionShape::ISection { depth: 0.45, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.0095 })
+    section(SectionShape::ISection { depth: 0.45, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.0095, root_radius: 0.0 })
 }
 
 // ---------------------------------------------------------------------------
@@ -78,12 +78,12 @@ fn chapter_e_values_are_unchanged_and_the_stress_is_called_fn() {
     // E3/E4/E7 have the same equations in both editions: identical strengths
     // for every shape family, flexural and torsional modes.
     let shapes = [
-        SectionShape::ISection { depth: 0.45, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.0095 },
-        SectionShape::Channel { depth: 0.2, flange_width: 0.075, flange_thickness: 0.011, web_thickness: 0.008 },
+        SectionShape::ISection { depth: 0.45, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.0095, root_radius: 0.0 },
+        SectionShape::Channel { depth: 0.2, flange_width: 0.075, flange_thickness: 0.011, web_thickness: 0.008, root_radius: 0.0 },
         SectionShape::Tube { depth: 0.3, width: 0.2, flange_thickness: 0.004, web_thickness: 0.004, corner_radius: 0.008 },
         SectionShape::Pipe { diameter: 0.2, thickness: 0.003 },
-        SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.006, web_thickness: 0.006 },
-        SectionShape::Tee { depth: 0.15, flange_width: 0.15, flange_thickness: 0.01, web_thickness: 0.006 },
+        SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.006, web_thickness: 0.006, root_radius: 0.0 },
+        SectionShape::Tee { depth: 0.15, flange_width: 0.15, flange_thickness: 0.01, web_thickness: 0.006, root_radius: 0.0 },
     ];
     for shape in shapes {
         let s = section(shape.clone());
@@ -165,7 +165,7 @@ fn e4e_major_axis_bracing_offset_and_e4f_scope() {
     // I, need an elastic buckling analysis: not supported.
     let both = BracingOffset { ya: 0.225, xa: 0.1 };
     assert!(a22::compression_braced(&s, &c, 6.0, 1.0, 6.0, LRFD, both).unwrap_err().contains("E4(f)"));
-    let channel = section(SectionShape::Channel { depth: 0.2, flange_width: 0.075, flange_thickness: 0.011, web_thickness: 0.008 });
+    let channel = section(SectionShape::Channel { depth: 0.2, flange_width: 0.075, flange_thickness: 0.011, web_thickness: 0.008, root_radius: 0.0 });
     let cc = channel.classify();
     assert!(a22::compression_braced(&channel, &cc, 3.0, 1.0, 3.0, LRFD, xa).unwrap_err().contains("E4(f)"));
     // Closed sections are not prone to torsional buckling: the offset is not used.
@@ -188,7 +188,7 @@ fn c2_3_cross_section_strength_of_a_slender_element_section() {
     let s = beam();
     assert_close(cross_section_strength(&s, &s.classify()).unwrap(), 3_389_958.9, 1e-6, "Pns");
     // A nonslender section: Pns = Fy·Ag.
-    let col = section(SectionShape::ISection { depth: 0.3, flange_width: 0.3, flange_thickness: 0.019, web_thickness: 0.011 });
+    let col = section(SectionShape::ISection { depth: 0.3, flange_width: 0.3, flange_thickness: 0.019, web_thickness: 0.011, root_radius: 0.0 });
     assert_close(cross_section_strength(&col, &col.classify()).unwrap(), 345e6 * col.area(), 1e-12, "Pns = FyAg");
 }
 
@@ -204,7 +204,7 @@ fn f6_4_coefficient_is_0_70() {
     // Z22 = 2·tf·bf²/4 + (d − 2tf)·tw²/4 = 6.42556e-4 m³ → Mn,Y = Fy·Z22 = 221 682 N·m
     // 360-22: Fcr = 0.70·E/λf² = 224.0 MPa → Mn = 224e6·4.26692e-4 = 95 579 N·m (F6-3)
     // 360-16: Fcr = 0.69·E/λf² = 220.8 MPa → Mn = 94 214 N·m (1.45 % lower)
-    let s = section(SectionShape::ISection { depth: 0.3, flange_width: 0.4, flange_thickness: 0.008, web_thickness: 0.006 });
+    let s = section(SectionShape::ISection { depth: 0.3, flange_width: 0.4, flange_thickness: 0.008, web_thickness: 0.006, root_radius: 0.0 });
     let c = s.classify();
     assert_close(s.props.s22, 4.26692e-4, 1e-5, "S22");
     let f22 = a22::flexure(&s, &c, BendingAxis::Axis22, 0.0, 1.0, LRFD).unwrap();
@@ -319,15 +319,15 @@ fn f7_4_and_f11_follow_the_2022_equation_numbers() {
 fn unchanged_clauses_give_the_same_numbers() {
     // F2 to F5, F8 to F10, G and the unchanged parts of F6/F7: identical values.
     let shapes = [
-        SectionShape::ISection { depth: 0.45, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.0095 },
-        SectionShape::ISection { depth: 0.3, flange_width: 0.3, flange_thickness: 0.010, web_thickness: 0.006 },
-        SectionShape::Channel { depth: 0.2, flange_width: 0.075, flange_thickness: 0.011, web_thickness: 0.008 },
+        SectionShape::ISection { depth: 0.45, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.0095, root_radius: 0.0 },
+        SectionShape::ISection { depth: 0.3, flange_width: 0.3, flange_thickness: 0.010, web_thickness: 0.006, root_radius: 0.0 },
+        SectionShape::Channel { depth: 0.2, flange_width: 0.075, flange_thickness: 0.011, web_thickness: 0.008, root_radius: 0.0 },
         // Compact walls: b/t = (300 − 36)/12 = 22 < 26.97 (F7-2 and F7-6 do not apply).
         SectionShape::Tube { depth: 0.3, width: 0.3, flange_thickness: 0.012, web_thickness: 0.012, corner_radius: 0.024 },
         SectionShape::Pipe { diameter: 0.3, thickness: 0.004 },
-        SectionShape::Angle { depth: 0.1, width: 0.075, flange_thickness: 0.008, web_thickness: 0.008 },
-        SectionShape::Tee { depth: 0.15, flange_width: 0.15, flange_thickness: 0.01, web_thickness: 0.008 },
-        SectionShape::DoubleAngle { depth: 0.1, width: 0.1, flange_thickness: 0.008, web_thickness: 0.008, separation: 0.01 },
+        SectionShape::Angle { depth: 0.1, width: 0.075, flange_thickness: 0.008, web_thickness: 0.008, root_radius: 0.0 },
+        SectionShape::Tee { depth: 0.15, flange_width: 0.15, flange_thickness: 0.01, web_thickness: 0.008, root_radius: 0.0 },
+        SectionShape::DoubleAngle { depth: 0.1, width: 0.1, flange_thickness: 0.008, web_thickness: 0.008, separation: 0.01, root_radius: 0.0 },
     ];
     for shape in shapes {
         let s = section(shape.clone());
@@ -401,7 +401,7 @@ const KIP: f64 = 4_448.221_615_26;
 /// A, Ix, Iy, Sx, Zx, J, with E = 29 000 ksi, G = 11 200 ksi and Fy = 50 ksi.
 #[allow(clippy::too_many_arguments)]
 fn w_shape(d: f64, bf: f64, tf: f64, tw: f64, a: f64, ix: f64, iy: f64, sx: f64, zx: f64, j: f64) -> SteelSection {
-    let shape = SectionShape::ISection { depth: d * IN, flange_width: bf * IN, flange_thickness: tf * IN, web_thickness: tw * IN };
+    let shape = SectionShape::ISection { depth: d * IN, flange_width: bf * IN, flange_thickness: tf * IN, web_thickness: tw * IN, root_radius: 0.0 };
     let mut s = SteelSection::new(&shape, &Material::steel("A992", 50.0 * KSI, 65.0 * KSI)).unwrap();
     s.e = 29_000.0 * KSI;
     s.g = 11_200.0 * KSI;

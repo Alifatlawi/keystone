@@ -56,12 +56,12 @@ fn steel_building() -> Model {
     let light = m.sections.insert(FrameSection::new(
         "W-LIGHT",
         steel,
-        SectionShape::ISection { depth: 0.25, flange_width: 0.125, flange_thickness: 0.009, web_thickness: 0.006 },
+        SectionShape::ISection { depth: 0.25, flange_width: 0.125, flange_thickness: 0.009, web_thickness: 0.006, root_radius: 0.0 },
     ));
     let angle = m.sections.insert(FrameSection::new(
         "L-100",
         steel,
-        SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01 },
+        SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01, root_radius: 0.0 },
     ));
     let pipe = m.sections.find("PIPE").unwrap();
     let roof: Vec<FrameId> = m
@@ -357,12 +357,12 @@ fn angle_truss() -> Model {
     let mut m = Model::new("Angles and tees");
     let steel = m.materials.insert(Material::steel("S355", 355.0e6, 490.0e6));
     let sec = |m: &mut Model, name: &str, shape| m.sections.insert(FrameSection::new(name, steel, shape));
-    let tee = sec(&mut m, "T-200", SectionShape::Tee { depth: 0.2, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.010 });
-    let l = sec(&mut m, "L-90", SectionShape::Angle { depth: 0.09, width: 0.09, flange_thickness: 0.008, web_thickness: 0.008 });
+    let tee = sec(&mut m, "T-200", SectionShape::Tee { depth: 0.2, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.010, root_radius: 0.0 });
+    let l = sec(&mut m, "L-90", SectionShape::Angle { depth: 0.09, width: 0.09, flange_thickness: 0.008, web_thickness: 0.008, root_radius: 0.0 });
     let two_l = sec(
         &mut m,
         "2L-100",
-        SectionShape::DoubleAngle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01, separation: 0.01 },
+        SectionShape::DoubleAngle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01, separation: 0.01, root_radius: 0.0 },
     );
     let n = 6;
     let (span, h) = (3.0, 2.0);

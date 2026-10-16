@@ -116,6 +116,16 @@ The standard series are lists of chosen sizes, not formulas: no licence-free for
 IPE, HE, W or hollow-section series, so none is generated. Users can still enter any dimensions
 (Define > Frame sections) or import a table.
 
+Names that state the whole geometry (`RHS 200x100x8`, `SHS 100x6`, `CHS 168.3x8`, `Rect 300x600`,
+`FL 100x10`, `RD 20`, `L 100x10`) are turned into shapes by the Frame sections Name field
+(`keystone_library::sections::names`) for whatever size is typed: no list of sizes is shipped. The
+only values added are the nominal corner radius rules of hollow sections (EN 10219-2 cold-formed
+2t / 2.5t / 3t by thickness, AISC 2t), stated as rules, not tables; angles get no root radius. A
+producer name ("IPE 240") with no table installed is not guessed: the window says a table is needed
+and opens the "Get section tables" panel (links to the AISC download page and a producer catalogue,
+the importers and a blank template with Keystone's columns, `format::TEMPLATE`, whose two example
+rows are invented).
+
 ## Open questions for the owner
 
 1. **AISC:** ask AISC (publications / permissions) for written permission to embed the Shapes Database v16.0 in Keystone, with

@@ -2,7 +2,14 @@
 //! section tables, preview dimensions and properties, add several sections in
 //! one undoable step; Import table… converts a table the user is licensed to
 //! use into their section library folder.
+//!
+//! While no table of the user's is installed, the window opens with a "Get
+//! section tables" panel: why producer tables are not built in (their
+//! licences), and the ways to add one (AISC Shapes Database export, any CSV
+//! with Keystone columns, a blank template), with the library folder, which
+//! can be changed and is remembered.
 
+use super::section_drawing::{dim, dim_unit};
 use super::*;
 use egui_extras::{Column, TableBuilder};
 use keystone_core::units::LengthUnit;
@@ -12,21 +19,15 @@ use keystone_library::{EntryRef, Library, MassUnit, PropertySource, Query, Secti
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-/// Unit for section dimensions in lists: mm with SI model units, in otherwise.
-fn dim_unit(u: &UnitSystem) -> LengthUnit {
-    match u.length {
-        LengthUnit::In | LengthUnit::Ft => LengthUnit::In,
-        _ => LengthUnit::Mm,
-    }
-}
-
 fn mass_unit(u: &UnitSystem) -> MassUnit {
     if dim_unit(u) == LengthUnit::In { MassUnit::LbPerFt } else { MassUnit::KgPerM }
 }
 
-fn dim(v: f64, u: &UnitSystem) -> String {
-    fmt_num(v / dim_unit(u).to_si())
-}
+/// Where the AISC Shapes Database is published (free download, for the user's own use).
+pub(crate) const AISC_URL: &str =
+    "https://www.aisc.org/publications/steel-construction-manual-resources/16th-ed-steel-construction-manual/aisc-shapes-database-v16.0/";
+/// A European producer's catalogue (its terms of use apply).
+pub(crate) const ARCELORMITTAL_URL: &str = "https://sections.arcelormittal.com/products_and_solutions/Product_catalogues/EN";
 
 /// What a file chosen with "Import table…" turned out to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +97,8 @@ pub struct SectionLibraryWindow {
     material: Option<MaterialId>,
     source: PropertySource,
     import: Option<TableImport>,
+    /// Show the "Get section tables" panel even when tables are installed.
+    show_get_tables: bool,
 }
 
 impl Default for SectionLibraryWindow {
@@ -114,6 +117,7 @@ impl Default for SectionLibraryWindow {
             material: None,
             source: PropertySource::Dimensions,
             import: None,
+            show_get_tables: false,
         }
     }
 }
@@ -127,6 +131,20 @@ impl SectionLibraryWindow {
         if self.material.is_none_or(|id| !m.contains(id)) {
             self.material = m.iter().find(|(_, x)| x.kind == MaterialKind::Steel).map(|(id, _)| id).or(m.first_id());
         }
+    }
+
+    /// Opens the window on its "Get section tables" panel.
+    pub(crate) fn open_get_tables(&mut self, state: &State) {
+        self.open(state);
+        self.show_get_tables = true;
+    }
+
+    /// The built-in and user tables, loading them the first time.
+    pub(crate) fn loaded(&mut self) -> &Library {
+        if self.library.is_none() {
+            self.reload();
+        }
+        self.library.as_ref().expect("loaded")
     }
 
     fn reload(&mut self) {
@@ -167,7 +185,14 @@ impl SectionLibraryWindow {
         let mut open = true;
         let mut add = false;
         let mut start_import = false;
+        let mut action = None;
         crate::util::dialog(ctx, "Add sections from library").open(&mut open).default_width(900.0).show(ctx, |ui| {
+            let has_tables = self.library.as_ref().is_some_and(Library::has_user_tables);
+            let panel = !has_tables || self.show_get_tables;
+            if panel {
+                action = get_tables_panel(ui, self.dir.as_deref(), has_tables);
+                ui.add_space(6.0);
+            }
             self.filters(ui, &u);
             ui.separator();
             let lib = self.library.as_ref().expect("loaded");
@@ -199,7 +224,7 @@ impl SectionLibraryWindow {
                 ui.label("Properties");
                 ui.horizontal(|ui| {
                     ui.radio_value(&mut self.source, PropertySource::Dimensions, "From dimensions (Keystone computes)")
-                        .on_hover_text("The shape with its nominal dimensions; fillets are not modelled. Steel design needs this.");
+                        .on_hover_text("The shape with its nominal dimensions (root fillets included when the table gives r). Steel design needs this.");
                     ui.radio_value(&mut self.source, PropertySource::Tabulated, "Tabulated (General section)").on_hover_text(
                         "The table's A, I, J, S and Z (computed values where the table lists none). Design checks that need plate dimensions cannot run on it.",
                     );
@@ -215,15 +240,14 @@ impl SectionLibraryWindow {
                 if ui.button("Import table…").on_hover_text("Add a section table you are licensed to use to your library folder").clicked() {
                     start_import = true;
                 }
-                if let Some(d) = &self.dir {
+                if ui.selectable_label(self.show_get_tables, "Get section tables…").on_hover_text("Where to get section tables, and the blank template").clicked() {
+                    self.show_get_tables = !self.show_get_tables;
+                }
+                if let (Some(d), false) = (&self.dir, panel) {
                     ui.weak(format!("Library folder: {}", d.display()));
                 }
             });
             let lib = self.library.as_ref().expect("loaded");
-            ui.weak(
-                "Producer tables (AISC, European, regional) are not built in: import a copy you are licensed to use. \
-                 Keystone's built-in table is its own solid bars.",
-            );
             if !lib.warnings.is_empty() {
                 egui::CollapsingHeader::new(format!("Problems reading tables ({})", lib.warnings.len())).show(ui, |ui| {
                     for w in &lib.warnings {
@@ -237,6 +261,24 @@ impl SectionLibraryWindow {
         }
         if start_import {
             self.start_import(state);
+        }
+        match action {
+            Some(GetTables::Import) => self.start_import(state),
+            Some(GetTables::Template) => self.save_template(state),
+            Some(GetTables::ChooseFolder) => {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    self.set_folder(Some(&dir), state);
+                }
+            }
+            Some(GetTables::DefaultFolder) => self.set_folder(None, state),
+            Some(GetTables::OpenFolder) => {
+                if let Some(d) = &self.dir {
+                    let _ = std::fs::create_dir_all(d);
+                    open_in_file_browser(d);
+                }
+            }
+            Some(GetTables::Hide) => self.show_get_tables = false,
+            None => {}
         }
         self.open = open;
         self.show_import(ctx, state);
@@ -417,6 +459,37 @@ impl SectionLibraryWindow {
         }
     }
 
+    /// Saves the blank table template where the user chooses (the library
+    /// folder by default).
+    fn save_template(&mut self, state: &mut State) {
+        let mut dialog = rfd::FileDialog::new().add_filter("CSV table", &["csv"]).set_file_name("my-sections.csv");
+        if let Some(d) = &self.dir {
+            let _ = std::fs::create_dir_all(d);
+            dialog = dialog.set_directory(d);
+        }
+        let Some(path) = dialog.save_file() else { return };
+        state.status = match std::fs::write(&path, format::TEMPLATE) {
+            Ok(()) => format!("Template saved to {}: fill it in, keep it in the library folder", path.display()),
+            Err(e) => format!("Could not save {}: {e}", path.display()),
+        };
+        self.reload();
+    }
+
+    /// Uses `dir` as the section library folder from now on (`None`: the
+    /// default folder), remembering the choice.
+    pub(crate) fn set_folder(&mut self, dir: Option<&std::path::Path>, state: &mut State) {
+        match library::remember_user_library_dir(dir) {
+            Ok(()) => {
+                self.reload();
+                state.status = match &self.dir {
+                    Some(d) => format!("Section library folder: {}", d.display()),
+                    None => "No section library folder".into(),
+                };
+            }
+            Err(e) => state.status = format!("Could not remember the folder: {e}"),
+        }
+    }
+
     /// Opens the import window on a table text (the file dialog's result, or a test's).
     pub fn import_text(&mut self, file_name: &str, text: &str) {
         self.import = Some(TableImport::new(file_name.to_string(), text.to_string()));
@@ -501,6 +574,7 @@ impl SectionLibraryWindow {
                         state.status = format!("Saved {} sections to {}", table.entries.len(), path.display());
                         open = false;
                         self.import = None;
+                        self.show_get_tables = false;
                         self.reload();
                     }
                     Err(e) => state.status = format!("Could not save the table: {e}"),
@@ -528,9 +602,15 @@ fn preview(ui: &mut Ui, lib: &Library, r: EntryRef, u: &UnitSystem) {
                 ui.monospace(format!("{} {}", dim(v, u), dim_unit(u).label()));
                 ui.end_row();
             }
-            if let Some(r) = e.root_radius {
+            let r = e.shape.root_radius();
+            if r > 0.0 {
                 ui.label("Root radius r");
                 ui.monospace(format!("{} {}", dim(r, u), dim_unit(u).label()));
+                ui.end_row();
+            } else if let Some(r) = e.root_radius {
+                ui.label("Root radius r");
+                ui.monospace(format!("{} {}", dim(r, u), dim_unit(u).label()))
+                    .on_hover_text("Not modelled: with sloped flanges the mean flange thickness is used without fillets");
                 ui.end_row();
             }
             ui.label("Mass");
@@ -539,13 +619,14 @@ fn preview(ui: &mut Ui, lib: &Library, r: EntryRef, u: &UnitSystem) {
             ui.monospace(if e.mass.is_some() { format!("{m} {}", mu.label()) } else { format!("≈{m} {} (A × 7850)", mu.label()) });
             ui.end_row();
         });
-        outline(ui, &e.shape);
+        super::section_drawing::section_drawing(ui, &e.shape, egui::vec2(150.0, 150.0), u, false);
     });
     if e.sloped_flanges {
         ui.weak("Sloped flanges: tf is the mean thickness; minor-axis properties computed with it are high.");
     }
     let p = e.properties();
     let checks = compare::compare(e);
+    let pu = super::section_drawing::PropertyUnits::new(u);
     egui::Grid::new("lib_props").num_columns(4).striped(true).show(ui, |ui| {
         ui.strong("");
         ui.strong("Computed");
@@ -553,24 +634,24 @@ fn preview(ui: &mut Ui, lib: &Library, r: EntryRef, u: &UnitSystem) {
         ui.strong("Diff.");
         ui.end_row();
         for (prop, label, v, q) in [
-            (compare::Prop::Area, "A", p.area, Quantity::Area),
-            (compare::Prop::I33, "I33", p.i33, Quantity::Inertia),
-            (compare::Prop::I22, "I22", p.i22, Quantity::Inertia),
-            (compare::Prop::J, "J", p.torsion, Quantity::Inertia),
-            (compare::Prop::S33, "S33", p.s33, Quantity::SectionModulus),
-            (compare::Prop::S22, "S22", p.s22, Quantity::SectionModulus),
-            (compare::Prop::Z33, "Z33", p.z33, Quantity::SectionModulus),
-            (compare::Prop::Z22, "Z22", p.z22, Quantity::SectionModulus),
+            (compare::Prop::Area, "A", p.area, 2),
+            (compare::Prop::I33, "I33", p.i33, 4),
+            (compare::Prop::I22, "I22", p.i22, 4),
+            (compare::Prop::J, "J", p.torsion, 4),
+            (compare::Prop::S33, "S33", p.s33, 3),
+            (compare::Prop::S22, "S22", p.s22, 3),
+            (compare::Prop::Z33, "Z33", p.z33, 3),
+            (compare::Prop::Z22, "Z22", p.z22, 3),
         ] {
             ui.label(label);
-            ui.monospace(format!("{} {}", fmt_num(u.to_display(q, v)), q.label(u)));
+            ui.monospace(pu.show(v, q));
             match checks.iter().find(|c| c.prop == prop) {
                 Some(c) => {
-                    ui.monospace(fmt_num(u.to_display(q, c.tabulated)));
+                    ui.monospace(fmt_num(c.tabulated / pu.unit(q).1));
                     let text = format!("{:+.1} %", 100.0 * c.difference());
                     if c.significant() {
                         ui.colored_label(ui.visuals().warn_fg_color, text).on_hover_text(format!(
-                            "Differs by more than {:.0} % (fillets, sloped flanges or corner radii not modelled): consider the tabulated properties",
+                            "Differs by more than {:.0} % (sloped flanges, toe radii, or fillets and corner radii the table gives no radius for): consider the tabulated properties",
                             100.0 * SIGNIFICANT
                         ));
                     } else {
@@ -593,21 +674,21 @@ fn preview(ui: &mut Ui, lib: &Library, r: EntryRef, u: &UnitSystem) {
 /// Named nominal dimensions of an entry's shape.
 fn dimensions(e: &SectionEntry) -> Vec<(&'static str, f64)> {
     match e.shape {
-        SectionShape::ISection { depth, flange_width, flange_thickness, web_thickness }
-        | SectionShape::Channel { depth, flange_width, flange_thickness, web_thickness }
-        | SectionShape::Tee { depth, flange_width, flange_thickness, web_thickness } => vec![
+        SectionShape::ISection { depth, flange_width, flange_thickness, web_thickness, .. }
+        | SectionShape::Channel { depth, flange_width, flange_thickness, web_thickness, .. }
+        | SectionShape::Tee { depth, flange_width, flange_thickness, web_thickness, .. } => vec![
             ("Depth d", depth),
             ("Flange width bf", flange_width),
             ("Flange thickness tf", flange_thickness),
             ("Web thickness tw", web_thickness),
         ],
-        SectionShape::Angle { depth, width, flange_thickness, web_thickness } => vec![
+        SectionShape::Angle { depth, width, flange_thickness, web_thickness, .. } => vec![
             ("Vertical leg", depth),
             ("Horizontal leg", width),
             ("Horizontal leg t", flange_thickness),
             ("Vertical leg t", web_thickness),
         ],
-        SectionShape::DoubleAngle { depth, width, flange_thickness, web_thickness, separation } => vec![
+        SectionShape::DoubleAngle { depth, width, flange_thickness, web_thickness, separation, .. } => vec![
             ("Back-to-back leg", depth),
             ("Outstanding leg", width),
             ("Outstanding leg t", flange_thickness),
@@ -622,6 +703,28 @@ fn dimensions(e: &SectionEntry) -> Vec<(&'static str, f64)> {
             }
             dims
         }
+        SectionShape::DoubleChannel { depth, flange_width, flange_thickness, web_thickness, separation, .. } => vec![
+            ("Depth d", depth),
+            ("Flange width bf", flange_width),
+            ("Flange thickness tf", flange_thickness),
+            ("Web thickness tw", web_thickness),
+            ("Gap", separation),
+        ],
+        SectionShape::AsymmetricI {
+            depth,
+            top_flange_width,
+            top_flange_thickness,
+            bottom_flange_width,
+            bottom_flange_thickness,
+            web_thickness,
+        } => vec![
+            ("Depth d", depth),
+            ("Top flange", top_flange_width),
+            ("Top flange t", top_flange_thickness),
+            ("Bottom flange", bottom_flange_width),
+            ("Bottom flange t", bottom_flange_thickness),
+            ("Web thickness tw", web_thickness),
+        ],
         SectionShape::Pipe { diameter, thickness } => vec![("Outside diameter", diameter), ("Wall thickness", thickness)],
         SectionShape::Rectangle { depth, width } => vec![("Depth", depth), ("Width", width)],
         SectionShape::Circle { diameter } => vec![("Diameter", diameter)],
@@ -629,24 +732,96 @@ fn dimensions(e: &SectionEntry) -> Vec<(&'static str, f64)> {
     }
 }
 
-/// The section outline, local 2 up and local 3 to the right, scaled to fit.
-fn outline(ui: &mut Ui, shape: &SectionShape) {
-    let size = egui::vec2(120.0, 120.0);
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let prof = shape.profile();
-    let (lo, hi) = prof.bounds();
-    let extent = (hi[0] - lo[0]).max(hi[1] - lo[1]);
-    if extent <= 0.0 {
-        return;
-    }
-    let scale = (size.x - 12.0) / extent as f32;
-    let c = rect.center();
-    let to_screen = |p: [f64; 2]| egui::pos2(c.x + (p[1] as f32) * scale, c.y - (p[0] as f32) * scale);
-    let stroke = egui::Stroke::new(1.5, ui.visuals().strong_text_color());
-    let painter = ui.painter_at(rect);
-    painter.rect_stroke(rect, 2.0, ui.visuals().widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
-    for l in &prof.loops {
-        let pts: Vec<egui::Pos2> = l.iter().map(|&p| to_screen(p)).collect();
-        painter.add(egui::Shape::closed_line(pts, stroke));
-    }
+/// What the "Get section tables" panel asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GetTables {
+    Import,
+    Template,
+    ChooseFolder,
+    DefaultFolder,
+    OpenFolder,
+    Hide,
+}
+
+/// The first-run panel: why there are no producer tables, how to add one.
+fn get_tables_panel(ui: &mut Ui, dir: Option<&std::path::Path>, has_tables: bool) -> Option<GetTables> {
+    let mut action = None;
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Get section tables").strong().size(15.0));
+            if has_tables && ui.small_button("Hide").clicked() {
+                action = Some(GetTables::Hide);
+            }
+        });
+        ui.label(
+            "Keystone includes only its own solid bars. Producer and standard tables (AISC shapes, European IPE, HE, UPN, \
+             hollow sections, regional tables) are published under terms that do not let a program redistribute them, so you \
+             add the tables you are licensed to use. They stay in your section library folder on this computer.",
+        );
+        ui.add_space(4.0);
+        egui::Grid::new("get_tables").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            if ui.button("Import AISC Shapes Database…").clicked() {
+                action = Some(GetTables::Import);
+            }
+            ui.vertical(|ui| {
+                ui.label(
+                    "Download aisc-shapes-database-v16.0.xlsx from aisc.org (free, for your own use), save the \
+                     \"Database v16.0\" sheet as CSV (UTF-8) and choose it. W, M, S, HP, C, MC, WT, L, 2L, HSS and pipes are read.",
+                );
+                ui.hyperlink_to("AISC Shapes Database v16.0 (aisc.org)", AISC_URL);
+            });
+            ui.end_row();
+            if ui.button("Import a table (CSV)…").clicked() {
+                action = Some(GetTables::Import);
+            }
+            ui.label(
+                "A Keystone table, or any CSV with Keystone's columns, for example typed from a producer's catalogue you \
+                 are licensed to use. The import asks for its source, licence and units.",
+            );
+            ui.end_row();
+            if ui.button("Save a blank template…").clicked() {
+                action = Some(GetTables::Template);
+            }
+            ui.vertical(|ui| {
+                ui.label("A CSV with every column explained, to fill in from your catalogue (h, b, tf, tw, r of each section).");
+                ui.hyperlink_to("European profiles: e.g. ArcelorMittal Sections and Merchant Bars (check its terms of use)", ARCELORMITTAL_URL);
+            });
+            ui.end_row();
+        });
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            match dir {
+                Some(d) => ui.label(format!("Library folder: {}", d.display())),
+                None => ui.label("No library folder (set HOME / APPDATA, or KEYSTONE_SECTION_LIBRARY)"),
+            };
+            let from_env = library::library_dir_from_environment();
+            if ui.add_enabled(!from_env, egui::Button::new("Change…").small()).on_disabled_hover_text("Set by KEYSTONE_SECTION_LIBRARY").clicked() {
+                action = Some(GetTables::ChooseFolder);
+            }
+            if ui.add_enabled(!from_env, egui::Button::new("Use default").small()).clicked() {
+                action = Some(GetTables::DefaultFolder);
+            }
+            if dir.is_some() && ui.small_button("Open folder").clicked() {
+                action = Some(GetTables::OpenFolder);
+            }
+        });
+        ui.weak(
+            "Without a table you can still type, in Frame sections › Name, shapes their name defines: \
+             RHS 200x100x8, SHS 100x6, CHS 168.3x8, Rect 300x600, FL 100x10, RD 20.",
+        );
+    });
+    action
+}
+
+/// Shows a folder in the system's file browser.
+fn open_in_file_browser(dir: &std::path::Path) {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(program).arg(dir).spawn();
 }

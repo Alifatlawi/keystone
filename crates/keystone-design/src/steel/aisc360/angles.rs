@@ -1382,7 +1382,7 @@ mod tests {
     use keystone_core::{Material, SectionShape};
 
     fn angle(d: f64, b: f64, t: f64) -> SteelSection {
-        let shape = SectionShape::Angle { depth: d, width: b, flange_thickness: t, web_thickness: t };
+        let shape = SectionShape::Angle { depth: d, width: b, flange_thickness: t, web_thickness: t, root_radius: 0.0 };
         SteelSection::new(&shape, &Material::steel("S", 345e6, 450e6)).unwrap()
     }
 

@@ -128,6 +128,8 @@ Paths: `keystone_core::check::check`, `keystone_core::edit::{divide_frame, mesh:
 
 **Section properties** (`properties/section.rs`): `SectionShape::properties` computes A, J, I33, I22, shear areas, S and Z from the dimensions: plate shapes as sets of rectangles (plastic neutral axis by bisection), round shapes and rounded tubes in closed form. A rectangular `Tube` has an optional outside `corner_radius` (serde default 0 and not written when 0, so files and results of square tubes are unchanged bit for bit); with a radius the section is the rounded outer rectangle less the rounded inner one (inside radius ro − (tf + tw)/2), A, I, Z exact, S = I/(half depth), J by Bredt on the rounded mid-line, shear areas scaled by the area ratio; this reproduces the AISC HSS tables (ro = 2·tdes) within 1 %. `profile` draws the same outline (arcs split into a quarter of `PROFILE_SEGMENTS`). Design codes take the gross properties from here; plate slenderness uses the code's flat-width rules (B − 3t), not the radius.
 
+Rolled shapes (`ISection`, `Channel`, `Tee`, `Angle`, `DoubleAngle`, `DoubleChannel`) have a `root_radius` (serde default 0, not written when 0). With r > 0 the fillets (`Fillet`: an r × r square less a quarter disc, area (1 − π/4)·r², centroid 0.2234·r from the corner, ∫u² = (1 − 5π/16)·r⁴, closed-form area and first moment up to a cut for the plastic neutral axis) join the rectangles in `PartSet`, so A, I, S and Z are exact for the filleted outline; J uses `fillet_torsion` (T junctions: El Darwish and Johnston, AISC Design Guide 9; L junctions: Roark), shear areas stay those of the plates. With r = 0 the old `RectSet` path and plate J formulas run unchanged (bit-identical, tested against a copy of the old code). `profile` replaces the re-entrant corners by fillet arcs (`round_corners`). Measured on the AISC Shapes Database v16.0 (r = kdes − tf): W shapes A, I, S, Z within 1.5 %, J within 1.2 % (plates only: J −19 % worst). `AsymmetricI` (welded, unequal flanges; mono-symmetric shear centre) and `DoubleChannel` (back to back, with a gap) are plate shapes like the others; steel design rejects them for now (`SteelShape::from_shape`). `Model::section_usage` gives the members, total length and nominal mass (A·ρ·L) of a section.
+
 ### 2.2 keystone-loads
 
 ```
@@ -179,18 +181,22 @@ src/
   lib.rs
   sections/     mod.rs (ShapeKind, SectionEntry, Tabulated, TableMeta, SectionTable, PropertySource),
                 format.rs (Keystone table format: parse / write), csv.rs, aisc.rs (AISC Shapes Database
-                CSV export → table), library.rs (BUILT_IN tables via include_str!, Library, Query,
-                user_library_dir, save_table), compare.rs (computed vs tabulated, expected per family)
+                CSV export → table; r = kdes − tf for W, HP, WT), library.rs (BUILT_IN tables via
+                include_str!, Library, Query, Suggestion and Library::suggest (type-ahead),
+                user_library_dir with the remembered folder choice, save_table), names.rs
+                (parametric names: RHS/SHS/CHS/Rect/FL/SQ/RD/L, producer series prefixes),
+                compare.rs (computed vs tabulated, expected per family, with fillets)
   materials/    mod.rs (GradeKind, Status, RowUnits, GradeEntry, MaterialLibrary::built_in, Query,
                 changes, reset_to_library, StarterSet, apply_starter_set), parse.rs (material table
                 format, joins thickness ranges to their grades)
   later:        rebar sizes, user material library folder
-tests/          library.rs (format round trip, every family, search, user folder, AISC converter),
+tests/          library.rs (format round trip, every family, search, user folder, AISC converter,
+                parametric names, type-ahead, template, folder choice),
                 materials.rs (every row parses, EN 1992 Table 3.1 and ACI Ec against their formulas,
                 thickness lookup, search, change tracking, starter sets),
                 aisc_accuracy.rs (ignored: runs on the user's own AISC export, KEYSTONE_AISC_CSV)
 ```
-Tables live in `data/sections/<family>/<source>.csv` with a `#` header naming source, edition, licence and units; only tables whose licence clearly allows redistribution are built in (today Keystone's own solid bars; findings in `data/SOURCES.md`). Users import producer tables they are licensed to use into their section library folder (`KEYSTONE_SECTION_LIBRARY`, else the per-user application-data folder), which `Library::with_dir` loads beside the built-in ones. An entry becomes a `SectionShape` with nominal dimensions (Keystone computes the properties, fillets not modelled; rectangular hollow sections keep their corner radius, AISC HSS with tdes and ro = 2·tdes) or, on request, a General section with the tabulated values. The desktop's Define > Frame sections > Add from library… (`keystone-app/src/dialogs/section_library.rs`) uses it.
+Tables live in `data/sections/<family>/<source>.csv` with a `#` header naming source, edition, licence and units; only tables whose licence clearly allows redistribution are built in (today Keystone's own solid bars; findings in `data/SOURCES.md`). Users import producer tables they are licensed to use into their section library folder (`KEYSTONE_SECTION_LIBRARY`, else the per-user application-data folder), which `Library::with_dir` loads beside the built-in ones. An entry becomes a `SectionShape` with nominal dimensions (Keystone computes the properties, with the root fillets when the table gives `r` for parallel-flange shapes, AISC W, HP and WT with r = kdes − tf; rectangular hollow sections keep their corner radius, AISC HSS with tdes and ro = 2·tdes) or, on request, a General section with the tabulated values. `format::TEMPLATE` is a blank table with every column explained. `Library::suggest` is the Name field's type-ahead: entries whose name matches (exact name first), and the parametric shape of a name that defines its geometry (`names::parse_parametric`, dimensions in mm or in; hollow sections get the EN 10219 cold-formed corner radius, 2·t in inches), never a producer table's dimensions. The desktop's Define > Frame sections (`keystone-app/src/dialogs/frame_sections.rs`: type-ahead, drawing, properties, used by) and Add from library… (`section_library.rs`: first-run "Get section tables" panel, import, folder choice) use it.
 
 Material grades live in `data/materials/*.csv` (format in its README: per-row standard, edition, source, units and status). A `GradeEntry` carries a ready `Material` whose optional `grade: MaterialGrade` (in keystone-core) holds the library id and the code data that go beyond the elastic constants (cube strength, fctm, εcu, rebar k/εuk/class, fy,max, thickness ranges). The analysis reads only the plain fields, so grade data never change results by themselves; files without grades are read and written exactly as before. The EN 1993-1-1 check (`steel/en1993/check.rs`, `thickness_strengths`) takes fy/fu of the thickest element from the ranges when the material still has the grade's values. Front ends: Define > Materials (`dialogs/materials.rs`) and its Add from library… window (`dialogs/material_library.rs`); File > New model applies a `StarterSet` to the template.
 
@@ -440,8 +446,10 @@ src/
                 cuts) folders and floor load areas, seismic and wind loads under Load definitions,
                 each shown when the model has any), data.rs, display.rs, objects.rs, views.rs (groups
                 and saved selections as visibilities), results.rs, commands.rs), properties.rs, inspector.rs, floor_loads.rs (load area rows)
-  dialogs/      mod.rs, one file per dialog: about.rs, grid.rs, materials.rs (+ material_library.rs), frame_sections.rs,
-                section_lists.rs, section_library.rs (Add from library…), shell_sections.rs, diaphragms.rs,
+  dialogs/      mod.rs, one file per dialog: about.rs, grid.rs, materials.rs (+ material_library.rs), frame_sections.rs
+                (Name type-ahead, drawing, properties in mm/cm units, used by), section_drawing.rs (section
+                drawn to scale with dimensions and callouts; dimension and property units), section_lists.rs,
+                section_library.rs (Add from library…, Get section tables panel), shell_sections.rs, diaphragms.rs,
                 load_patterns.rs, load_cases.rs, combinations.rs, combo_wizard.rs, notional_loads.rs,
                 seismic_loads.rs, wind_loads.rs, floor_loads.rs (Define › Floor load areas…),
                 loads.rs (Assign › Joint / Frame / Area loads…: load sketch, pattern, add / replace /

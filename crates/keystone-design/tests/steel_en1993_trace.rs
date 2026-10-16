@@ -299,6 +299,7 @@ fn simple_beam() -> (Model, ResultSource) {
         flange_width: 0.2,
         flange_thickness: 0.016,
         web_thickness: 0.0095,
+        root_radius: 0.0,
     };
     let dead = m.patterns.find("DEAD").unwrap();
     m.patterns[dead].self_weight = 0.0;
@@ -625,6 +626,7 @@ fn column_and_beam_column_traces() {
             flange_width: 0.15,
             flange_thickness: 0.010,
             web_thickness: 0.009,
+            root_radius: 0.0,
         },
     ));
     let base = m.add_joint([0.0, 0.0, 0.0]);
@@ -676,6 +678,7 @@ fn column_and_beam_column_traces() {
         flange_width: 0.15,
         flange_thickness: 0.010,
         web_thickness: 0.009,
+        root_radius: 0.0,
     };
     let dead = m.patterns.find("DEAD").unwrap();
     m.patterns[dead].self_weight = 0.0;
@@ -800,6 +803,7 @@ fn traces_are_consistent_for_every_shape_and_branch() {
         flange_width: 0.30,
         flange_thickness: tf,
         web_thickness: 0.011,
+        root_radius: 0.0,
     };
     let ltb_half = Ec3Params {
         unbraced_length_ratio_ltb: 0.5,
@@ -912,6 +916,7 @@ fn traces_are_consistent_for_every_shape_and_branch() {
                 flange_width: 0.075,
                 flange_thickness: 0.0115,
                 web_thickness: 0.0085,
+                root_radius: 0.0,
             },
             275.0,
             Ec3Params::default(),
@@ -1031,6 +1036,7 @@ fn unsupported_members_have_no_trace() {
             width: 0.1,
             flange_thickness: 0.01,
             web_thickness: 0.01,
+            root_radius: 0.0,
         },
     ));
     let frame = m.frames.first_id().unwrap();

@@ -47,6 +47,7 @@ pub(crate) fn dims(s: &SectionShape) -> [Option<f64>; 5] {
             width,
             flange_thickness,
             web_thickness,
+            ..
         }
         | SectionShape::DoubleAngle {
             depth,
@@ -66,22 +67,52 @@ pub(crate) fn dims(s: &SectionShape) -> [Option<f64>; 5] {
             flange_width,
             flange_thickness,
             web_thickness,
+            ..
         }
         | SectionShape::Channel {
             depth,
             flange_width,
             flange_thickness,
             web_thickness,
+            ..
         }
         | SectionShape::Tee {
             depth,
             flange_width,
             flange_thickness,
             web_thickness,
+            ..
         } => [
             Some(depth),
             Some(flange_width),
             Some(flange_thickness),
+            Some(web_thickness),
+            None,
+        ],
+        SectionShape::DoubleChannel {
+            depth,
+            flange_width,
+            flange_thickness,
+            web_thickness,
+            ..
+        } => [
+            Some(depth),
+            Some(flange_width),
+            Some(flange_thickness),
+            Some(web_thickness),
+            None,
+        ],
+        SectionShape::AsymmetricI {
+            depth,
+            top_flange_width,
+            top_flange_thickness,
+            bottom_flange_width,
+            web_thickness,
+            ..
+        } => [
+            Some(depth),
+            Some(top_flange_width.max(bottom_flange_width)),
+            Some(top_flange_thickness),
             Some(web_thickness),
             None,
         ],
@@ -103,6 +134,8 @@ pub(crate) fn set_dim(s: &mut SectionShape, k: usize, v: f64) -> Result<(), Stri
             | SectionShape::DoubleAngle { depth, .. }
             | SectionShape::ISection { depth, .. }
             | SectionShape::Channel { depth, .. }
+            | SectionShape::DoubleChannel { depth, .. }
+            | SectionShape::AsymmetricI { depth, .. }
             | SectionShape::Tee { depth, .. },
             0,
         ) => Some(depth),
@@ -115,6 +148,7 @@ pub(crate) fn set_dim(s: &mut SectionShape, k: usize, v: f64) -> Result<(), Stri
         (
             SectionShape::ISection { flange_width, .. }
             | SectionShape::Channel { flange_width, .. }
+            | SectionShape::DoubleChannel { flange_width, .. }
             | SectionShape::Tee { flange_width, .. },
             1,
         ) => Some(flange_width),
@@ -134,6 +168,9 @@ pub(crate) fn set_dim(s: &mut SectionShape, k: usize, v: f64) -> Result<(), Stri
             | SectionShape::Channel {
                 flange_thickness, ..
             }
+            | SectionShape::DoubleChannel {
+                flange_thickness, ..
+            }
             | SectionShape::Tee {
                 flange_thickness, ..
             },
@@ -145,6 +182,8 @@ pub(crate) fn set_dim(s: &mut SectionShape, k: usize, v: f64) -> Result<(), Stri
             | SectionShape::DoubleAngle { web_thickness, .. }
             | SectionShape::ISection { web_thickness, .. }
             | SectionShape::Channel { web_thickness, .. }
+            | SectionShape::DoubleChannel { web_thickness, .. }
+            | SectionShape::AsymmetricI { web_thickness, .. }
             | SectionShape::Tee { web_thickness, .. },
             3,
         ) => Some(web_thickness),
@@ -188,18 +227,21 @@ pub(crate) fn reshape(old: &SectionShape, label: &str) -> SectionShape {
             flange_width: b,
             flange_thickness: tf,
             web_thickness: tw,
+            root_radius: 0.0,
         },
         "Tee" => SectionShape::Tee {
             depth: d,
             flange_width: b,
             flange_thickness: tf,
             web_thickness: tw,
+            root_radius: 0.0,
         },
         "Angle" => SectionShape::Angle {
             depth: d,
             width: b,
             flange_thickness: tf,
             web_thickness: tw,
+            root_radius: 0.0,
         },
         "Double angle" => SectionShape::DoubleAngle {
             depth: d,
@@ -207,6 +249,7 @@ pub(crate) fn reshape(old: &SectionShape, label: &str) -> SectionShape {
             flange_thickness: tf,
             web_thickness: tw,
             separation: 0.01,
+            root_radius: 0.0,
         },
         "General" => SectionShape::General(old.properties()),
         _ => SectionShape::ISection {
@@ -214,6 +257,7 @@ pub(crate) fn reshape(old: &SectionShape, label: &str) -> SectionShape {
             flange_width: b,
             flange_thickness: tf,
             web_thickness: tw,
+            root_radius: 0.0,
         },
     }
 }

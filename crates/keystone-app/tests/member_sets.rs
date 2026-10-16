@@ -295,7 +295,7 @@ fn optimisable() -> Model {
         .map(|k| {
             let s = 0.7 + 0.15 * k as f64;
             let [d, b, tf, tw] = [0.40, 0.18, 0.0135, 0.0086].map(|v| v * s);
-            let shape = SectionShape::ISection { depth: d, flange_width: b, flange_thickness: tf, web_thickness: tw };
+            let shape = SectionShape::ISection { depth: d, flange_width: b, flange_thickness: tf, web_thickness: tw, root_radius: 0.0 };
             m.sections.insert(FrameSection::new(format!("IPE{:.0}", d * 1000.0), steel, shape))
         })
         .collect();

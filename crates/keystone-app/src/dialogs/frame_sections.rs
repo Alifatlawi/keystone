@@ -1,22 +1,85 @@
 //! Define › Frame sections window and the CSV section import.
+//!
+//! The Name field is a type-ahead (as RFEM's): typing "W18X50", "IPE 240"
+//! or "SHS 100x6" lists the matching entries of the installed section tables
+//! and, for names that define their geometry ("RHS 200x100x8", "Rect
+//! 300x600"), the parametric shape; choosing one fills the shape. The right
+//! side shows the section drawn to scale with its dimensions, its properties
+//! in readable units (mm, cm², cm⁴ or in, in², in⁴) and where it is used.
 
+use super::section_drawing::{self, PropertyUnits, dim_unit};
 use super::*;
+use keystone_library::sections::names::producer_series;
+use keystone_library::{Library, Suggestion};
 
-const SHAPE_KINDS: [&str; 10] =
-    ["I / Wide Flange", "Channel", "Tee", "Angle", "Double angle", "Tube", "Pipe", "Rectangle", "Circle", "General"];
+const SHAPE_KINDS: [&str; 12] = [
+    "I / Wide Flange",
+    "Asymmetric I",
+    "Channel",
+    "Double channel",
+    "Tee",
+    "Angle",
+    "Double angle",
+    "Tube",
+    "Pipe",
+    "Rectangle",
+    "Circle",
+    "General",
+];
 
 fn default_shape(kind: &str) -> SectionShape {
     match kind {
-        "I / Wide Flange" => SectionShape::ISection { depth: 0.3, flange_width: 0.15, flange_thickness: 0.0107, web_thickness: 0.0071 },
-        "Channel" => SectionShape::Channel { depth: 0.2, flange_width: 0.075, flange_thickness: 0.0115, web_thickness: 0.0085 },
-        "Tee" => SectionShape::Tee { depth: 0.15, flange_width: 0.15, flange_thickness: 0.012, web_thickness: 0.008 },
-        "Angle" => SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01 },
+        "I / Wide Flange" => SectionShape::ISection {
+            depth: 0.3,
+            flange_width: 0.15,
+            flange_thickness: 0.0107,
+            web_thickness: 0.0071,
+            root_radius: 0.0,
+        },
+        "Asymmetric I" => SectionShape::AsymmetricI {
+            depth: 0.6,
+            top_flange_width: 0.25,
+            top_flange_thickness: 0.02,
+            bottom_flange_width: 0.3,
+            bottom_flange_thickness: 0.025,
+            web_thickness: 0.01,
+        },
+        "Channel" => SectionShape::Channel {
+            depth: 0.2,
+            flange_width: 0.075,
+            flange_thickness: 0.0115,
+            web_thickness: 0.0085,
+            root_radius: 0.0,
+        },
+        "Double channel" => SectionShape::DoubleChannel {
+            depth: 0.2,
+            flange_width: 0.075,
+            flange_thickness: 0.0115,
+            web_thickness: 0.0085,
+            separation: 0.01,
+            root_radius: 0.0,
+        },
+        "Tee" => SectionShape::Tee {
+            depth: 0.15,
+            flange_width: 0.15,
+            flange_thickness: 0.012,
+            web_thickness: 0.008,
+            root_radius: 0.0,
+        },
+        "Angle" => SectionShape::Angle {
+            depth: 0.1,
+            width: 0.1,
+            flange_thickness: 0.01,
+            web_thickness: 0.01,
+            root_radius: 0.0,
+        },
         "Double angle" => SectionShape::DoubleAngle {
             depth: 0.1,
             width: 0.1,
             flange_thickness: 0.01,
             web_thickness: 0.01,
             separation: 0.01,
+            root_radius: 0.0,
         },
         "Tube" => SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.008, web_thickness: 0.008, corner_radius: 0.0 },
         "Pipe" => SectionShape::Pipe { diameter: 0.168, thickness: 0.007 },
@@ -37,12 +100,76 @@ fn default_shape(kind: &str) -> SectionShape {
     }
 }
 
+/// Type-ahead state of the Name field.
+#[derive(Default)]
+struct TypeAhead {
+    open: bool,
+    suggestions: Vec<Suggestion>,
+    /// Shown when nothing matches (what is missing, what can be typed).
+    hint: Option<Hint>,
+    /// Where the list was drawn last frame (to keep it while it is clicked).
+    rect: Option<egui::Rect>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Hint {
+    /// A producer series no installed table has.
+    NoTable { series: &'static str, what: &'static str, any_tables: bool },
+    /// Neither a table entry nor a parametric name.
+    Nothing,
+}
+
+/// How many suggestions the Name field lists.
+const SUGGESTIONS: usize = 8;
+
+/// Names Keystone builds without a table (shown as examples).
+const PARAMETRIC_EXAMPLES: &str = "RHS 200x100x8, SHS 100x6, CHS 168.3x8, Rect 300x600, FL 100x10, SQ 50, RD 20, L 100x10";
+
+impl TypeAhead {
+    fn refresh(&mut self, text: &str, lib: &Library, unit: keystone_core::units::LengthUnit) {
+        self.suggestions = lib.suggest(text, unit, SUGGESTIONS);
+        self.hint = if !self.suggestions.is_empty() || text.trim().is_empty() {
+            None
+        } else if let Some((series, what)) = producer_series(text) {
+            Some(Hint::NoTable { series, what, any_tables: lib.has_user_tables() })
+        } else {
+            Some(Hint::Nothing)
+        };
+        self.open = !text.trim().is_empty();
+    }
+}
+
+/// The name and the detail line a suggestion is listed with.
+fn suggestion_label(s: &Suggestion, lib: &Library, u: &UnitSystem) -> (String, String) {
+    match s {
+        Suggestion::Entry(r) => {
+            let e = lib.entry(*r);
+            let (d, b) = e.shape.outline();
+            let du = dim_unit(u).label();
+            (
+                e.name.clone(),
+                format!(
+                    "{} · {} × {} {du} · {}",
+                    e.kind().label(),
+                    section_drawing::dim(d, u),
+                    section_drawing::dim(b, u),
+                    lib.tables[r.table].meta.display_name()
+                ),
+            )
+        }
+        Suggestion::Parametric(p) => {
+            (p.name.clone(), format!("parametric {} · {}", p.shape.kind_label().to_lowercase(), p.note))
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct SectionsDialog {
     pub open: bool,
     pub(crate) selected: Option<SectionId>,
     pub(crate) draft: Option<FrameSection>,
     import: Option<SectionImport>,
+    typeahead: TypeAhead,
     /// The "Add from library…" window.
     pub library: super::section_library::SectionLibraryWindow,
 }
@@ -64,50 +191,96 @@ impl SectionImport {
     }
 }
 
+/// A section dimension (SI, m) edited in mm or in.
+fn dim_row(ui: &mut Ui, label: &str, value_si: &mut f64, u: &UnitSystem) -> egui::Response {
+    ui.label(label);
+    let unit = dim_unit(u);
+    let mut v = *value_si / unit.to_si();
+    let speed = (v.abs() * 0.01).max(0.01);
+    let r = widgets::formula_value(ui, &mut v, unit.label(), speed);
+    if r.changed() {
+        *value_si = v * unit.to_si();
+    }
+    ui.end_row();
+    r
+}
+
+fn root_radius_row(ui: &mut Ui, r: &mut f64, u: &UnitSystem) {
+    dim_row(ui, "Root radius r", r, u).on_hover_text(
+        "Radius of the fillets between web and flanges (rolled sections; from the producer's table). \
+         0 = plates only. The fillets are included in A, I, S, Z and J.",
+    );
+}
+
 fn shape_fields(ui: &mut Ui, shape: &mut SectionShape, u: &UnitSystem) {
-    let l = Quantity::Length;
     match shape {
         SectionShape::Rectangle { depth, width } => {
-            widgets::quantity_row(ui, "Depth (t3)", depth, l, u);
-            widgets::quantity_row(ui, "Width (t2)", width, l, u);
+            dim_row(ui, "Depth h (along 2)", depth, u);
+            dim_row(ui, "Width b (along 3)", width, u);
         }
         SectionShape::Circle { diameter } => {
-            widgets::quantity_row(ui, "Diameter", diameter, l, u);
+            dim_row(ui, "Diameter", diameter, u);
         }
         SectionShape::Pipe { diameter, thickness } => {
-            widgets::quantity_row(ui, "Outside diameter", diameter, l, u);
-            widgets::quantity_row(ui, "Wall thickness", thickness, l, u);
+            dim_row(ui, "Outside diameter", diameter, u);
+            dim_row(ui, "Wall thickness", thickness, u);
         }
         SectionShape::Tube { depth, width, flange_thickness, web_thickness, corner_radius } => {
-            widgets::quantity_row(ui, "Depth", depth, l, u);
-            widgets::quantity_row(ui, "Width", width, l, u);
-            widgets::quantity_row(ui, "Flange thickness", flange_thickness, l, u);
-            widgets::quantity_row(ui, "Web thickness", web_thickness, l, u);
-            widgets::quantity_row(ui, "Corner radius (outer)", corner_radius, l, u).on_hover_text(
-                "Outside corner radius; 0 = square corners. Cold-formed and AISC tubes: about 2× the wall \
-                 thickness. The inside radius is this less the wall thickness.",
+            dim_row(ui, "Depth h", depth, u);
+            dim_row(ui, "Width b", width, u);
+            dim_row(ui, "Flange thickness", flange_thickness, u);
+            dim_row(ui, "Web thickness", web_thickness, u);
+            dim_row(ui, "Corner radius (outer)", corner_radius, u).on_hover_text(
+                "Outside corner radius; 0 = square corners. EN 10219 cold-formed: 2t (t ≤ 6 mm), 2.5t (≤ 10 mm), 3t; \
+                 EN 10210 hot-finished about 1.5t; AISC HSS 2t. The inside radius is this less the wall thickness.",
             );
         }
-        SectionShape::ISection { depth, flange_width, flange_thickness, web_thickness }
-        | SectionShape::Channel { depth, flange_width, flange_thickness, web_thickness }
-        | SectionShape::Tee { depth, flange_width, flange_thickness, web_thickness } => {
-            widgets::quantity_row(ui, "Depth", depth, l, u);
-            widgets::quantity_row(ui, "Flange width", flange_width, l, u);
-            widgets::quantity_row(ui, "Flange thickness", flange_thickness, l, u);
-            widgets::quantity_row(ui, "Web thickness", web_thickness, l, u);
+        SectionShape::ISection { depth, flange_width, flange_thickness, web_thickness, root_radius }
+        | SectionShape::Channel { depth, flange_width, flange_thickness, web_thickness, root_radius }
+        | SectionShape::Tee { depth, flange_width, flange_thickness, web_thickness, root_radius } => {
+            dim_row(ui, "Depth h", depth, u);
+            dim_row(ui, "Flange width b", flange_width, u);
+            dim_row(ui, "Flange thickness tf", flange_thickness, u);
+            dim_row(ui, "Web thickness tw", web_thickness, u);
+            root_radius_row(ui, root_radius, u);
         }
-        SectionShape::Angle { depth, width, flange_thickness, web_thickness } => {
-            widgets::quantity_row(ui, "Vertical leg", depth, l, u);
-            widgets::quantity_row(ui, "Horizontal leg", width, l, u);
-            widgets::quantity_row(ui, "Horizontal leg thickness", flange_thickness, l, u);
-            widgets::quantity_row(ui, "Vertical leg thickness", web_thickness, l, u);
+        SectionShape::DoubleChannel { depth, flange_width, flange_thickness, web_thickness, separation, root_radius } => {
+            dim_row(ui, "Depth h", depth, u);
+            dim_row(ui, "Flange width b (each)", flange_width, u);
+            dim_row(ui, "Flange thickness tf", flange_thickness, u);
+            dim_row(ui, "Web thickness tw", web_thickness, u);
+            dim_row(ui, "Gap between webs", separation, u);
+            root_radius_row(ui, root_radius, u);
         }
-        SectionShape::DoubleAngle { depth, width, flange_thickness, web_thickness, separation } => {
-            widgets::quantity_row(ui, "Back-to-back leg", depth, l, u);
-            widgets::quantity_row(ui, "Outstanding leg", width, l, u);
-            widgets::quantity_row(ui, "Outstanding leg thickness", flange_thickness, l, u);
-            widgets::quantity_row(ui, "Back-to-back leg thickness", web_thickness, l, u);
-            widgets::quantity_row(ui, "Separation", separation, l, u);
+        SectionShape::AsymmetricI {
+            depth,
+            top_flange_width,
+            top_flange_thickness,
+            bottom_flange_width,
+            bottom_flange_thickness,
+            web_thickness,
+        } => {
+            dim_row(ui, "Depth h", depth, u);
+            dim_row(ui, "Top flange width", top_flange_width, u);
+            dim_row(ui, "Top flange thickness", top_flange_thickness, u);
+            dim_row(ui, "Bottom flange width", bottom_flange_width, u);
+            dim_row(ui, "Bottom flange thickness", bottom_flange_thickness, u);
+            dim_row(ui, "Web thickness tw", web_thickness, u);
+        }
+        SectionShape::Angle { depth, width, flange_thickness, web_thickness, root_radius } => {
+            dim_row(ui, "Vertical leg", depth, u);
+            dim_row(ui, "Horizontal leg", width, u);
+            dim_row(ui, "Horizontal leg thickness", flange_thickness, u);
+            dim_row(ui, "Vertical leg thickness", web_thickness, u);
+            root_radius_row(ui, root_radius, u);
+        }
+        SectionShape::DoubleAngle { depth, width, flange_thickness, web_thickness, separation, root_radius } => {
+            dim_row(ui, "Back-to-back leg", depth, u);
+            dim_row(ui, "Outstanding leg", width, u);
+            dim_row(ui, "Outstanding leg thickness", flange_thickness, u);
+            dim_row(ui, "Back-to-back leg thickness", web_thickness, u);
+            dim_row(ui, "Separation", separation, u);
+            root_radius_row(ui, root_radius, u);
         }
         SectionShape::General(p) => {
             widgets::quantity_row(ui, "Area", &mut p.area, Quantity::Area, u);
@@ -118,6 +291,58 @@ fn shape_fields(ui: &mut Ui, shape: &mut SectionShape, u: &UnitSystem) {
             widgets::quantity_row(ui, "Shear area As3", &mut p.as3, Quantity::Area, u);
         }
     }
+}
+
+/// The property table: Keystone's 2/3 names with the Eurocode symbols.
+fn properties_grid(ui: &mut Ui, p: &SectionProperties, mass_per_m: f64, u: &UnitSystem) {
+    let pu = PropertyUnits::new(u);
+    let gyration = |i: f64| if p.area > 0.0 { (i / p.area).sqrt() } else { 0.0 };
+    let rows: [(&str, &str, String); 13] = [
+        ("A", "area", pu.show(p.area, 2)),
+        ("m", "mass per length (A × density)", pu.mass(mass_per_m)),
+        ("As2 (Avz)", "shear area along 2", pu.show(p.as2, 2)),
+        ("As3 (Avy)", "shear area along 3", pu.show(p.as3, 2)),
+        ("I33 (Iy)", "second moment of area, major axis", pu.show(p.i33, 4)),
+        ("I22 (Iz)", "second moment of area, minor axis", pu.show(p.i22, 4)),
+        ("S33 (Wel,y)", "elastic section modulus", pu.show(p.s33, 3)),
+        ("S22 (Wel,z)", "elastic section modulus", pu.show(p.s22, 3)),
+        ("Z33 (Wpl,y)", "plastic section modulus", pu.show(p.z33, 3)),
+        ("Z22 (Wpl,z)", "plastic section modulus", pu.show(p.z22, 3)),
+        ("r33 (iy)", "radius of gyration", pu.show(gyration(p.i33), 1)),
+        ("r22 (iz)", "radius of gyration", pu.show(gyration(p.i22), 1)),
+        ("J (It)", "St. Venant torsion constant", pu.show(p.torsion, 4)),
+    ];
+    egui::Grid::new("sec_props").num_columns(4).striped(true).spacing([10.0, 3.0]).show(ui, |ui| {
+        for pair in rows.chunks(2) {
+            for (sym, what, value) in pair {
+                ui.label(*sym).on_hover_text(*what);
+                ui.monospace(value);
+            }
+            ui.end_row();
+        }
+    });
+}
+
+/// "Used by 12 members · total length 48 m · total mass 1.82 t".
+fn usage_text(usage: &SectionUsage, u: &UnitSystem) -> String {
+    if usage.members == 0 {
+        return "Not used by any member".into();
+    }
+    let us = PropertyUnits::new(u).us;
+    let (len, unit) = if us { (usage.length / 0.3048, "ft") } else { (usage.length, "m") };
+    let mass = if us {
+        format!("{} lb", fmt_num(usage.mass / 0.453_592_37))
+    } else if usage.mass >= 1000.0 {
+        format!("{} t", fmt_num(usage.mass / 1000.0))
+    } else {
+        format!("{} kg", fmt_num(usage.mass))
+    };
+    format!(
+        "Used by {} member{} · total length {} {unit} · total mass {mass}",
+        usage.members,
+        if usage.members == 1 { "" } else { "s" },
+        fmt_num(len)
+    )
 }
 
 impl SectionsDialog {
@@ -133,67 +358,32 @@ impl SectionsDialog {
         }
         let u = state.units();
         let mut open = true;
-        crate::util::dialog(ctx, "Frame sections").open(&mut open).default_size([640.0, 460.0]).show(ctx, |ui| {
+        let mut name_field: Option<egui::Response> = None;
+        crate::util::dialog(ctx, "Frame sections").open(&mut open).default_size([1000.0, 620.0]).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(160.0);
-                    egui::ScrollArea::vertical().id_salt("sec_list").max_height(300.0).show(ui, |ui| {
-                        for (id, s) in state.model.sections.iter() {
-                            if ui.selectable_label(self.selected == Some(id), &s.name).clicked() {
-                                self.selected = Some(id);
-                                self.draft = Some(s.clone());
-                            }
-                        }
-                    });
-                    ui.separator();
-                    if ui.button("Add section").clicked() {
-                        if let Some(mat) = state.model.materials.first_id() {
-                            let s = FrameSection::new(state.model.sections.unique_name("FSEC"), mat, default_shape("I / Wide Flange"));
-                            let draft = s.clone();
-                            let mut new_id = None;
-                            state.edit("Added section", |m| new_id = Some(m.sections.insert(s)));
-                            self.selected = new_id;
-                            self.draft = Some(draft);
-                        } else {
-                            state.status = "Define a material first".into();
-                        }
-                    }
-                    if ui.button("Add from library…").clicked() {
-                        self.library.open(state);
-                    }
-                    if ui.button("Import from CSV...").clicked() {
-                        self.start_import(state);
-                    }
-                    if let Some(id) = self.selected {
-                        if ui.button("Copy").clicked() {
-                            let mut s = state.model.sections[id].clone();
-                            s.name = state.model.sections.unique_name(&s.name);
-                            let draft = s.clone();
-                            let mut new_id = None;
-                            state.edit("Copied section", |m| new_id = Some(m.sections.insert(s)));
-                            self.selected = new_id;
-                            self.draft = Some(draft);
-                        }
-                        if ui.button("Delete").clicked() {
-                            if state.model.section_in_use(id) {
-                                state.status = "Section is assigned to frames and cannot be deleted".into();
-                            } else {
-                                state.edit("Deleted section", |m| m.delete_section(id));
-                                self.selected = None;
-                                self.draft = None;
-                            }
-                        }
-                    }
-                });
+                self.list_and_buttons(ui, state);
                 ui.separator();
+                let Some(d) = &mut self.draft else {
+                    ui.label("Select a section.");
+                    return;
+                };
+                let mut valid = Ok(());
                 ui.vertical(|ui| {
-                    let Some(d) = &mut self.draft else {
-                        ui.label("Select a section.");
-                        return;
-                    };
+                    ui.set_width(330.0);
                     egui::Grid::new("sec_edit").num_columns(2).show(ui, |ui| {
-                        ui.label("Name");
-                        ui.text_edit_singleline(&mut d.name);
+                        let label = ui.label("Name");
+                        let r = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut d.name)
+                                    .hint_text("e.g. IPE 240, W18X50, RHS 200x100x8")
+                                    .desired_width(190.0),
+                            )
+                            .labelled_by(label.id)
+                            .on_hover_text("Type a section name: matching sections of your tables, or a shape built from the name (RHS 200x100x8, Rect 300x600), are listed");
+                        if r.changed() {
+                            self.typeahead.refresh(&d.name, self.library.loaded(), dim_unit(&u));
+                        }
+                        name_field = Some(r);
                         ui.end_row();
                         ui.label("Material");
                         let mut mat = Some(d.material);
@@ -214,6 +404,7 @@ impl SectionsDialog {
                         ui.end_row();
                         shape_fields(ui, &mut d.shape, &u);
                     });
+                    ui.weak(format!("Dimensions in {}.", dim_unit(&u).label()));
                     egui::CollapsingHeader::new("Property modifiers").show(ui, |ui| {
                         egui::Grid::new("mods").num_columns(2).show(ui, |ui| {
                             let m = &mut d.modifiers;
@@ -233,51 +424,201 @@ impl SectionsDialog {
                             }
                         });
                     });
-                    match d.shape.validate() {
-                        Err(e) => {
-                            ui.colored_label(ui.visuals().error_fg_color, e);
-                        }
-                        Ok(()) => {
-                            let p = d.properties();
-                            ui.label(RichText::new("Section properties").strong());
-                            egui::Grid::new("sec_props").num_columns(4).striped(true).show(ui, |ui| {
-                                let cell = |ui: &mut Ui, name: &str, v: f64, q: Quantity| {
-                                    ui.label(name);
-                                    ui.monospace(format!("{} {}", fmt_num(u.to_display(q, v)), q.label(&u)));
-                                };
-                                cell(ui, "A", p.area, Quantity::Area);
-                                cell(ui, "J", p.torsion, Quantity::Inertia);
-                                ui.end_row();
-                                cell(ui, "I33", p.i33, Quantity::Inertia);
-                                cell(ui, "I22", p.i22, Quantity::Inertia);
-                                ui.end_row();
-                                cell(ui, "As2", p.as2, Quantity::Area);
-                                cell(ui, "As3", p.as3, Quantity::Area);
-                                ui.end_row();
-                                cell(ui, "S33", p.s33, Quantity::SectionModulus);
-                                cell(ui, "S22", p.s22, Quantity::SectionModulus);
-                                ui.end_row();
-                                cell(ui, "Z33", p.z33, Quantity::SectionModulus);
-                                cell(ui, "Z22", p.z22, Quantity::SectionModulus);
-                                ui.end_row();
-                            });
-                            if ui.button("Apply").clicked() {
-                                if let Some(id) = self.selected {
-                                    let sec = d.clone();
-                                    if state.model.sections.find(&sec.name).is_some_and(|o| o != id) {
-                                        state.status = format!("A section named '{}' already exists", sec.name);
-                                    } else {
-                                        state.edit("Edited section", |m| m.sections[id] = sec);
-                                    }
+                    valid = d.shape.validate();
+                    if let Err(e) = &valid {
+                        ui.colored_label(ui.visuals().error_fg_color, e);
+                    }
+                    let pending = self.selected.is_some_and(|id| state.model.sections.get(id) != Some(&*d));
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(valid.is_ok(), egui::Button::new("Apply")).clicked() {
+                            if let Some(id) = self.selected {
+                                let sec = d.clone();
+                                if state.model.sections.find(&sec.name).is_some_and(|o| o != id) {
+                                    state.status = format!("A section named '{}' already exists", sec.name);
+                                } else {
+                                    state.edit("Edited section", |m| m.sections[id] = sec);
                                 }
                             }
                         }
+                        if pending {
+                            ui.weak("Changes not applied yet");
+                        }
+                    });
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    section_drawing::section_drawing(ui, &d.shape, egui::vec2(400.0, 300.0), &u, true);
+                    if valid.is_ok() {
+                        let p = d.properties();
+                        let density = state.model.materials.get(d.material).map_or(0.0, |m| m.unit_mass);
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Section properties").strong());
+                        properties_grid(ui, &p, p.area * density, &u);
+                    }
+                    if let Some(id) = self.selected {
+                        ui.add_space(4.0);
+                        ui.label(usage_text(&state.model.section_usage(id), &u)).on_hover_text(
+                            "Frames assigned this section (as applied, not the draft); mass = A × density × length",
+                        );
                     }
                 });
             });
         });
+        if let Some(r) = name_field {
+            self.typeahead_list(ctx, &r, state, &u);
+        }
         self.open = open;
         self.show_import(ctx, state);
+    }
+
+    fn list_and_buttons(&mut self, ui: &mut Ui, state: &mut State) {
+        ui.vertical(|ui| {
+            ui.set_width(160.0);
+            egui::ScrollArea::vertical().id_salt("sec_list").max_height(360.0).show(ui, |ui| {
+                for (id, s) in state.model.sections.iter() {
+                    if ui.selectable_label(self.selected == Some(id), &s.name).clicked() {
+                        self.selected = Some(id);
+                        self.draft = Some(s.clone());
+                        self.typeahead.open = false;
+                    }
+                }
+            });
+            ui.separator();
+            if ui
+                .button("Add section")
+                .on_hover_text("A new section; type its name (IPE 240, W18X50, RHS 200x100x8…) to fill the shape")
+                .clicked()
+            {
+                if let Some(mat) = state.model.materials.first_id() {
+                    let s = FrameSection::new(state.model.sections.unique_name("FSEC"), mat, default_shape("I / Wide Flange"));
+                    let draft = s.clone();
+                    let mut new_id = None;
+                    state.edit("Added section", |m| new_id = Some(m.sections.insert(s)));
+                    self.selected = new_id;
+                    self.draft = Some(draft);
+                } else {
+                    state.status = "Define a material first".into();
+                }
+            }
+            if ui.button("Add from library…").clicked() {
+                self.library.open(state);
+            }
+            if ui.button("Import from CSV...").clicked() {
+                self.start_import(state);
+            }
+            if let Some(id) = self.selected {
+                if ui.button("Copy").clicked() {
+                    let mut s = state.model.sections[id].clone();
+                    s.name = state.model.sections.unique_name(&s.name);
+                    let draft = s.clone();
+                    let mut new_id = None;
+                    state.edit("Copied section", |m| new_id = Some(m.sections.insert(s)));
+                    self.selected = new_id;
+                    self.draft = Some(draft);
+                }
+                if ui.button("Delete").clicked() {
+                    if state.model.section_in_use(id) {
+                        state.status = "Section is assigned to frames and cannot be deleted".into();
+                    } else {
+                        state.edit("Deleted section", |m| m.delete_section(id));
+                        self.selected = None;
+                        self.draft = None;
+                    }
+                }
+            }
+        });
+    }
+
+    /// The type-ahead list below the Name field (`name`): click a line, or
+    /// press Enter for the first one; Escape or leaving the field closes it.
+    fn typeahead_list(&mut self, ctx: &Context, name: &egui::Response, state: &mut State, u: &UnitSystem) {
+        if !self.typeahead.open || self.draft.is_none() {
+            return;
+        }
+        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let enter = name.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        let over_list = self.typeahead.rect.is_some_and(|lr| ctx.pointer_hover_pos().is_some_and(|p| lr.contains(p)));
+        if escape || (name.lost_focus() && !over_list && !enter) {
+            self.typeahead.open = false;
+            return;
+        }
+        if enter {
+            match self.typeahead.suggestions.first().cloned() {
+                Some(s) => self.apply_suggestion(&s, state),
+                None => self.typeahead.open = false,
+            }
+            return;
+        }
+        let mut chosen = None;
+        let mut get_tables = false;
+        let lib = self.library.loaded();
+        let ta = &self.typeahead;
+        let area = egui::Area::new(egui::Id::unique("sec_name_typeahead"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(name.rect.left_bottom() + egui::vec2(0.0, 2.0))
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(560.0);
+                    for s in &ta.suggestions {
+                        let (label, detail) = suggestion_label(s, lib, u);
+                        ui.horizontal(|ui| {
+                            if ui.selectable_label(false, RichText::new(label).strong()).clicked() {
+                                chosen = Some(s.clone());
+                            }
+                            ui.weak(detail);
+                        });
+                    }
+                    match &ta.hint {
+                        Some(Hint::NoTable { series, what, any_tables }) => {
+                            ui.label(format!(
+                                "{series}: {what}. Its dimensions come from a producer's table, which Keystone does not include."
+                            ));
+                            ui.label(if *any_tables {
+                                "None of your installed tables has this name."
+                            } else {
+                                "No producer table is installed yet."
+                            });
+                            if ui.button("Get section tables…").clicked() {
+                                get_tables = true;
+                            }
+                        }
+                        Some(Hint::Nothing) => {
+                            ui.weak("No section in your tables has this name, and Keystone cannot build a shape from it.");
+                        }
+                        None => {}
+                    }
+                    ui.weak(format!("Shapes built from the name alone: {PARAMETRIC_EXAMPLES}"));
+                });
+            });
+        self.typeahead.rect = Some(area.response.rect);
+        if let Some(s) = chosen {
+            self.apply_suggestion(&s, state);
+        }
+        if get_tables {
+            self.typeahead.open = false;
+            self.library.open_get_tables(state);
+        }
+    }
+
+    /// Fills the draft from a type-ahead suggestion (name and shape; the
+    /// material and modifiers stay). Apply commits it.
+    fn apply_suggestion(&mut self, s: &Suggestion, state: &mut State) {
+        let lib = self.library.loaded();
+        let Some(d) = &mut self.draft else { return };
+        match s {
+            Suggestion::Entry(r) => {
+                let e = lib.entry(*r);
+                d.name = e.name.clone();
+                d.shape = e.shape.clone();
+                state.status = format!("{} from {}: press Apply to keep it", e.name, lib.tables[r.table].meta.display_name());
+            }
+            Suggestion::Parametric(p) => {
+                d.name = p.name.clone();
+                d.shape = p.shape.clone();
+                state.status = format!("{}: {}. Press Apply to keep it", p.name, p.note);
+            }
+        }
+        self.typeahead.open = false;
     }
 
     pub fn start_import(&mut self, state: &mut State) {

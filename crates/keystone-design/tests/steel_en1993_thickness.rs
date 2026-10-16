@@ -32,7 +32,7 @@ fn check(material: Material, tf: f64) -> Ec3MemberCheck {
     m.materials[steel] = material;
     let beam = m.sections.find("BEAM").unwrap();
     m.sections[beam].shape =
-        SectionShape::ISection { depth: 0.50, flange_width: 0.30, flange_thickness: tf, web_thickness: 0.020 };
+        SectionShape::ISection { depth: 0.50, flange_width: 0.30, flange_thickness: tf, web_thickness: 0.020, root_radius: 0.0 };
     let dead = m.patterns.find("DEAD").unwrap();
     m.patterns[dead].self_weight = 0.0;
     m.frame_loads.clear();

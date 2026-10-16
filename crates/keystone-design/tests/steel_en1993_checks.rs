@@ -21,6 +21,7 @@ fn i_section(d: f64, bf: f64, tf: f64, tw: f64, fy: f64, fu: f64) -> SteelSectio
         flange_width: bf,
         flange_thickness: tf,
         web_thickness: tw,
+        root_radius: 0.0,
     };
     SteelSection::new(&shape, &steel(fy, fu)).unwrap()
 }
@@ -592,6 +593,7 @@ fn class4_bending_effective_modulus_is_below_elastic() {
             flange_width: 0.1,
             flange_thickness: 0.01,
             web_thickness: 0.004,
+            root_radius: 0.0,
         },
         &steel(355.0, 490.0),
     )

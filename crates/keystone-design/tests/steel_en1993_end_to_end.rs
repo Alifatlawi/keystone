@@ -35,6 +35,7 @@ fn simple_beam() -> (Model, ResultSource) {
         flange_width: 0.2,
         flange_thickness: 0.016,
         web_thickness: 0.0095,
+        root_radius: 0.0,
     };
     let dead = m.patterns.find("DEAD").unwrap();
     m.patterns[dead].self_weight = 0.0;
@@ -110,6 +111,7 @@ fn pinned_column_governed_by_minor_axis_buckling() {
             flange_width: 0.15,
             flange_thickness: 0.010,
             web_thickness: 0.009,
+            root_radius: 0.0,
         },
     ));
     let base = m.add_joint([0.0, 0.0, 0.0]);
@@ -160,6 +162,7 @@ fn unsupported_cases_are_reported_not_passed() {
             width: 0.1,
             flange_thickness: 0.01,
             web_thickness: 0.01,
+            root_radius: 0.0,
         },
     ));
     // Slender web needing a shear buckling check: hw/tw = 592/4 = 148 > 72ε = 58.6.
@@ -201,6 +204,7 @@ fn unsupported_cases_are_reported_not_passed() {
             flange_width: 0.09,
             flange_thickness: 0.012,
             web_thickness: 0.006, // web c/t = 276/6 = 46 > 42ε
+            root_radius: 0.0,
         },
     ));
     let base = m.add_joint([0.0, 0.0, 0.0]);
@@ -276,6 +280,7 @@ fn beam_column_uses_annex_b_through_the_driver() {
         flange_width: 0.15,
         flange_thickness: 0.010,
         web_thickness: 0.009,
+        root_radius: 0.0,
     };
     let dead = m.patterns.find("DEAD").unwrap();
     m.patterns[dead].self_weight = 0.0;

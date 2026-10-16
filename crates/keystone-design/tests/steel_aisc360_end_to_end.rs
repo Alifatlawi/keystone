@@ -23,6 +23,7 @@ fn simple_beam() -> (Model, ResultSource) {
         flange_width: 0.2,
         flange_thickness: 0.016,
         web_thickness: 0.0095,
+        root_radius: 0.0,
     };
     let dead = m.patterns.find("DEAD").unwrap();
     m.patterns[dead].self_weight = 0.0;

@@ -327,9 +327,9 @@ fn build_row(header: &Header, row: &[String], ty: &str, preset: ColumnPreset, sc
             let (depth, flange_width, flange_thickness, web_thickness) =
                 (need(F::D, "d")?, need(F::Bf, "bf")?, need(F::Tf, "tf")?, need(F::Tw, "tw")?);
             match kind {
-                Kind::I => SectionShape::ISection { depth, flange_width, flange_thickness, web_thickness },
-                Kind::Channel => SectionShape::Channel { depth, flange_width, flange_thickness, web_thickness },
-                _ => SectionShape::Tee { depth, flange_width, flange_thickness, web_thickness },
+                Kind::I => SectionShape::ISection { depth, flange_width, flange_thickness, web_thickness, root_radius: 0.0 },
+                Kind::Channel => SectionShape::Channel { depth, flange_width, flange_thickness, web_thickness, root_radius: 0.0 },
+                _ => SectionShape::Tee { depth, flange_width, flange_thickness, web_thickness, root_radius: 0.0 },
             }
         }
         Kind::Angle => {
@@ -339,6 +339,7 @@ fn build_row(header: &Header, row: &[String], ty: &str, preset: ColumnPreset, sc
                 width: need(F::Bf, "second leg")?,
                 flange_thickness: t,
                 web_thickness: t,
+                root_radius: 0.0,
             }
         }
         Kind::Tube => {
