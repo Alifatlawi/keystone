@@ -514,7 +514,7 @@ pub fn optimize_steel_with_progress(
     let mut last: Option<AnalysisResults> = None;
 
     for iteration in 1..=max_iterations {
-        let results = keystone_solver::analyze(&current)
+        let results = keystone_solver::analyze_with(&current, &settings.analysis_inputs(&current))
             .map_err(|e| format!("analysis failed in iteration {iteration}: {e}"))?;
         let max_ratio = all
             .ratios(&current, &results, combos, settings)
@@ -608,7 +608,7 @@ pub fn optimize_steel_with_progress(
     let results = match last {
         Some(r) => r,
         None => {
-            keystone_solver::analyze(&current).map_err(|e| format!("final analysis failed: {e}"))?
+            keystone_solver::analyze_with(&current, &settings.analysis_inputs(&current)).map_err(|e| format!("final analysis failed: {e}"))?
         }
     };
     let mut outcomes = Vec::new();

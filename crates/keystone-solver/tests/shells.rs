@@ -311,3 +311,97 @@ fn divided_slab_on_edge_beams_stays_connected() {
     assert_close(s.base_reaction[2], 5.0e3 * 30.0, 1e-9, "slab load reaches the supports");
     assert_eq!(r.stats.frame_elements, 4 * 6 + 4);
 }
+
+/// A 6 m × 5 m shell slab (4 × 4 elements) on four corner columns, loaded
+/// in torsion about Z: by a couple of horizontal forces at two edge joints
+/// and by a joint moment Mz at a slab joint (the drilling DOF), each with
+/// and without a floor diaphragm. The drilling stiffness must leave every
+/// element in equilibrium: the base reactions balance the applied torque to
+/// round-off (with the former uncoupled drilling penalty part of the torque
+/// went to ground through the drilling springs: 0.3 % of the couple with a
+/// diaphragm, all of a moment on a slab joint without one).
+#[test]
+fn shell_slab_in_torsion_is_in_equilibrium() {
+    let (nx, ny, a, b, h) = (4, 4, 6.0, 5.0, 3.0);
+    for diaphragm in [false, true] {
+        for by_moment in [false, true] {
+            let mut m = Model::new("torsion");
+            let mat = m.materials.insert(Material::concrete("C", 30e6));
+            let col = m.sections.insert(FrameSection::new("COL", mat, SectionShape::Rectangle { depth: 0.4, width: 0.4 }));
+            let slab = m.shell_sections.insert(ShellSection::new("SLAB", mat, ShellKind::Shell, 0.2));
+            let d = m.diaphragms.insert(Diaphragm { name: "D1".into() });
+            let grid: Vec<Vec<JointId>> = (0..=nx)
+                .map(|i| (0..=ny).map(|j| m.add_joint([a * i as f64 / nx as f64, b * j as f64 / ny as f64, h])).collect())
+                .collect();
+            for i in 0..nx {
+                for j in 0..ny {
+                    m.add_area(vec![grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]], slab);
+                }
+            }
+            if diaphragm {
+                for row in &grid {
+                    for &j in row {
+                        m.joints[j].diaphragm = Some(d);
+                    }
+                }
+            }
+            for (i, j) in [(0, 0), (nx, 0), (nx, ny), (0, ny)] {
+                let base = m.add_joint([a * i as f64 / nx as f64, b * j as f64 / ny as f64, 0.0]);
+                m.joints[base].restraint = restraint::FIXED;
+                m.add_frame(base, grid[i][j], col);
+            }
+            let (pat, case) = m.add_pattern_with_case("T", PatternType::Other, 0.0);
+            let torque = 100e3;
+            if by_moment {
+                m.add_joint_load(pat, grid[1][2], [0.0, 0.0, 0.0, 0.0, 0.0, torque]);
+            } else {
+                // ±F in Y at the two ends of the middle line: a couple F·a about Z.
+                let f = torque / a;
+                m.add_joint_load(pat, grid[0][ny / 2], [0.0, -f, 0.0, 0.0, 0.0, 0.0]);
+                m.add_joint_load(pat, grid[nx][ny / 2], [0.0, f, 0.0, 0.0, 0.0, 0.0]);
+            }
+            let r = analyze(&m).unwrap();
+            let s = static_result(&r, case);
+            let what = format!("diaphragm {diaphragm}, by moment {by_moment}: base Mz");
+            assert!(s.base_reaction[..3].iter().all(|f| f.abs() < 1e-9 * torque), "{what}: forces {:?}", s.base_reaction);
+            assert_close(-s.base_reaction[5], torque, 1e-9, &what);
+        }
+    }
+}
+
+/// A beam framing into the edge of a shell wall in the wall's plane, with a
+/// moment at its free end: the moment reaches the wall through the coupled
+/// drilling stiffness and the wall's base carries it (with the uncoupled
+/// drilling penalty all of it went to ground at the wall joint and the base
+/// moment was zero). The connection is flexible (a drilling stiffness is a
+/// numerical device, not a moment connection): the beam's end turns far more
+/// than the wall.
+#[test]
+fn moment_about_a_shell_normal_reaches_the_supports() {
+    let (lw, hw, n) = (4.0, 3.0, 4);
+    let mut m = Model::new("beam into wall");
+    let conc = material(&mut m, 3.0e10, 0.2);
+    let steel = material(&mut m, 2.0e11, 0.3);
+    let wall = m.shell_sections.insert(ShellSection::new("W", conc, ShellKind::Shell, 0.2));
+    let beam = m.sections.insert(FrameSection::new("B", steel, SectionShape::Rectangle { depth: 0.4, width: 0.2 }));
+    let grid: Vec<Vec<JointId>> = (0..=n)
+        .map(|i| (0..=n).map(|k| m.add_joint([lw * i as f64 / n as f64, 0.0, hw * k as f64 / n as f64])).collect())
+        .collect();
+    for i in 0..n {
+        for k in 0..n {
+            m.add_area(vec![grid[i][k], grid[i + 1][k], grid[i + 1][k + 1], grid[i][k + 1]], wall);
+        }
+    }
+    for row in &grid {
+        m.joints[row[0]].restraint = restraint::FIXED;
+    }
+    let tip = m.add_joint([lw + 3.0, 0.0, hw / 2.0]);
+    m.add_frame(grid[n][n / 2], tip, beam);
+    let (pat, case) = m.add_pattern_with_case("M", PatternType::Other, 0.0);
+    let moment = 10e3;
+    m.add_joint_load(pat, tip, [0.0, 0.0, 0.0, 0.0, moment, 0.0]);
+    let r = analyze(&m).unwrap();
+    let s = static_result(&r, case);
+    assert_close(-s.base_reaction[4], moment, 1e-9, "base My");
+    assert!(s.base_reaction[..3].iter().all(|f| f.abs() < 1e-9 * moment), "{:?}", s.base_reaction);
+}

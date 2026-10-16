@@ -9,10 +9,35 @@ use keystone_core::*;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+/// Inputs of an analysis that come from outside the model (from the
+/// design code a front end has selected).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AnalysisInputs {
+    /// Axial yield strength Pns (N) of steel frames for τb of the direct
+    /// analysis method, replacing Fy·Ag: AISC 360 C2.3 takes Fy·Ae for
+    /// slender-element sections (Ae of E7 at Fn = Fy), which the design
+    /// crate computes (`keystone_design::steel::aisc360::direct_analysis_pns`).
+    pub pns: BTreeMap<FrameId, f64>,
+}
+
 /// Runs every load case and combination in the model.
 pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
+    analyze_with(model, &AnalysisInputs::default())
+}
+
+/// [`analyze`] with inputs from outside the model.
+pub fn analyze_with(model: &Model, inputs: &AnalysisInputs) -> Result<AnalysisResults, AnalysisError> {
     let start = Instant::now();
-    let prepared = Prepared::new(model)?;
+    let mut prepared = Prepared::new(model)?;
+    if !inputs.pns.is_empty() {
+        for (e, steel) in prepared.element_steel.iter_mut().enumerate() {
+            let frame = prepared.frame_ids[prepared.element_frame[e]];
+            if let (Some(pns), Some(own)) = (inputs.pns.get(&frame), steel.as_mut()) {
+                *own = *pns;
+            }
+        }
+    }
+    let prepared = prepared;
     let mut warnings = prepared.warnings.clone();
     let mut stats = AnalysisStats {
         joints: prepared.joint_ids.len(),

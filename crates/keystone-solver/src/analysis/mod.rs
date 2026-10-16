@@ -25,5 +25,5 @@ pub mod spectrum;
 mod time_history;
 
 pub(crate) use prepared::Prepared;
-pub use driver::{analysis_mesh, analyze, gravity_joint_loads, joint_masses, pattern_joint_forces};
+pub use driver::{AnalysisInputs, analysis_mesh, analyze, analyze_with, gravity_joint_loads, joint_masses, pattern_joint_forces};
 pub use rigidity::{DiaphragmRigidity, centres_of_rigidity};

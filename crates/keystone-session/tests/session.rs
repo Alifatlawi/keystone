@@ -230,3 +230,56 @@ fn session_workspace_is_saved_with_the_model() {
     assert!(!plain.to_document_string().unwrap().contains("workspace"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The session's analysis takes Pns = Fy·Ae of slender-element sections for
+/// τb (AISC 360 C2.3) from the steel design settings, on the calling thread
+/// and in the background; with EN 1993-1-1 selected it takes Fy·Ag.
+#[test]
+fn analysis_takes_the_direct_analysis_pns_of_the_steel_code() {
+    use keystone_core::*;
+    let mut m = Model::new("slender column");
+    m.options.active_dofs = AnalysisOptions::PLANE_FRAME_XZ;
+    let steel = m.materials.insert(Material::steel("S345", 345.0e6, 450.0e6));
+    let shape = SectionShape::ISection { depth: 0.45, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.0095, root_radius: 0.0 };
+    let sec = m.sections.insert(FrameSection::new("W450", steel, shape));
+    let joints: Vec<_> = (0..=4).map(|k| m.add_joint([0.0, 0.0, k as f64])).collect();
+    m.joints[joints[0]].restraint = restraint::FIXED;
+    for w in joints.windows(2) {
+        m.add_frame(w[0], w[1], sec);
+    }
+    let gravity = m.add_pattern("GRAV", PatternType::Dead, 0.0);
+    m.add_joint_load(gravity, joints[4], [0.0, 0.0, -2.5e6, 0.0, 0.0, 0.0]);
+    let (lateral, case) = m.add_pattern_with_case("LAT", PatternType::Wind, 0.0);
+    m.add_joint_load(lateral, joints[4], [1.0e4, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    m.options.p_delta = Some(PDeltaOptions {
+        loads: vec![PatternFactor { pattern: gravity, factor: 1.0 }],
+        direct_analysis: Some(DirectAnalysis { tau_b: TauB::Iterate, asd: false }),
+        ..Default::default()
+    });
+    if let LoadCaseKind::LinearStatic { use_pdelta, .. } = &mut m.cases[case].kind {
+        *use_pdelta = true;
+    }
+    let drift = |r: &keystone_solver::AnalysisResults| match &r.cases[&case] {
+        keystone_solver::CaseResult::Static(s) => s.displacements[&joints[4]][0],
+        _ => unreachable!(),
+    };
+    let inputs = keystone_solver::AnalysisInputs { pns: keystone_design::steel::aisc360::check::direct_analysis_pns(&m) };
+    assert_eq!(inputs.pns.len(), 4);
+    let with_ae = drift(&keystone_solver::analyze_with(&m, &inputs).unwrap());
+    let with_ag = drift(&keystone_solver::analyze(&m).unwrap());
+    assert!(with_ae > 1.05 * with_ag, "{with_ae} vs {with_ag}");
+    let mut s = Session::new(m);
+    assert_eq!(drift(&s.analyze().unwrap()), with_ae);
+    assert!(s.start_analysis(|| {}));
+    let t0 = Instant::now();
+    let r = loop {
+        if let Some(r) = s.poll_analysis() {
+            break r.unwrap();
+        }
+        assert!(t0.elapsed() < Duration::from_secs(60));
+        std::thread::yield_now();
+    };
+    assert_eq!(drift(&r), with_ae);
+    s.design.settings.steel.code = keystone_design::DesignCode::En1993_1_1;
+    assert_eq!(drift(&s.analyze().unwrap()), with_ag);
+}

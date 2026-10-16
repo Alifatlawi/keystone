@@ -11,7 +11,7 @@
 //! checks that the file is up to date.
 
 use keystone_core::templates::{MixedBuilding, mixed_groups};
-use keystone_core::{LoadCaseKind, PatternType};
+use keystone_core::{LoadCaseKind, PatternType, ResultSource};
 use keystone_design::CheckStatus;
 use keystone_session::Session;
 use keystone_session::demo::{MixedBuildOptions, build_mixed_building};
@@ -43,6 +43,38 @@ fn builder_finishes_a_small_mixed_building() {
     assert_eq!(m.patterns.values().filter(|p| p.kind == PatternType::Quake).count(), 4);
     assert!(m.combos.values().any(|c| c.name == "LRFD ENVELOPE"));
     assert!(m.combos.find("1.4D").is_none(), "the template's combinations are replaced");
+    // The combination wizard's settings are saved: the wizard reopens with
+    // them, and regenerating from them gives the same combinations (the
+    // service combination is not a generated one and stays).
+    let cs = m.combination_settings.as_ref().expect("combination settings saved");
+    assert_eq!(cs.code, keystone_core::loads::combination_settings::CombinationCode::Asce7);
+    assert!(cs.asce7.lrfd && !cs.asce7.asd && cs.asce7.overstrength == Some(2.0) && cs.asce7.sds == 0.8);
+    assert_eq!(cs.generated.len(), m.combos.len() - 1);
+    let rsx = m.cases.find("RSX").unwrap();
+    assert!(cs.actions.iter().any(|a| a.case == rsx && !a.include), "response spectrum cases left out");
+    let mut again = m.clone();
+    keystone_loads::combinations::regenerate(&mut again).unwrap();
+    let combos = |m: &keystone_core::Model| {
+        let mut v: Vec<_> = m
+            .combos
+            .values()
+            .map(|c| {
+                let items: Vec<(String, f64)> = c
+                    .items
+                    .iter()
+                    .map(|i| match i.source {
+                        ResultSource::Case(id) => (m.cases.name_of(id).to_string(), i.factor),
+                        ResultSource::Combo(id) => (format!("combo {}", m.combos.name_of(id)), i.factor),
+                    })
+                    .collect();
+                (c.name.clone(), c.kind, items)
+            })
+            .collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    };
+    assert_eq!(combos(&again), combos(m));
+    assert!(again.combos.find("D+L+Lr (service)").is_some());
     assert_eq!(s.design.settings.steel_combos.as_ref().unwrap().len(), r.combinations);
     assert!(s.design.settings.service.drift.as_ref().is_some_and(|d| d.seismic && d.cd == 5.0));
     // The modal case and the response spectrum cases stay.

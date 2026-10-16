@@ -612,10 +612,11 @@ pub(crate) fn compression_with(
     })
 }
 
-/// AISC 360-22 C2.3 cross-section compressive strength Pns used for τb:
+/// AISC 360 C2.3 cross-section compressive strength Pns used for τb:
 /// Fy·Ag for nonslender-element sections and Fy·Ae for slender-element
 /// sections, with Ae from E7 evaluated at Fn = Fy (the 2022 edition states
-/// the Fn = Fy; 360-16 left the stress of Ae open).
+/// the Fn = Fy; 360-16 defines Pns = Fy·Ae too but leaves the stress of Ae
+/// open, and is evaluated the same way).
 pub fn cross_section_strength(sec: &SteelSection, class: &Classification) -> Result<f64, String> {
     let ae = if class.has_slender_compression_element() {
         effective_area(sec, class, sec.fy, &mut Tr::off_in(crate::steel::aisc360::edition::Spec::V22))?

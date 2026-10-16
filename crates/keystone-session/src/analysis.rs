@@ -23,9 +23,12 @@ impl Session {
 
     /// Analyses the model on the calling thread and keeps the results.
     /// Stale floor loads are regenerated first (an undo step of its own).
+    /// The steel design settings supply what the analysis takes from the
+    /// code (`SteelDesignSettings::analysis_inputs`: Pns of AISC 360 C2.3).
     pub fn analyze(&mut self) -> Result<Arc<AnalysisResults>, AnalysisError> {
         self.update_floor_loads_if_stale();
-        let results = match keystone_solver::analyze(&self.model) {
+        let inputs = self.design.settings.steel.analysis_inputs(&self.model);
+        let results = match keystone_solver::analyze_with(&self.model, &inputs) {
             Ok(r) => Arc::new(r),
             Err(e) => {
                 self.analysis_error = Some((self.model_rev, e.clone()));
@@ -59,9 +62,10 @@ impl Session {
         }
         self.update_floor_loads_if_stale();
         let model = self.model.clone();
+        let inputs = self.design.settings.steel.analysis_inputs(&model);
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let result = keystone_solver::analyze(&model);
+            let result = keystone_solver::analyze_with(&model, &inputs);
             let _ = tx.send(result);
             notify();
         });

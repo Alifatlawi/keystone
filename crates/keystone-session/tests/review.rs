@@ -368,3 +368,40 @@ fn a_new_model_keeps_its_own_display_units() {
     s.replace_model(m, None);
     assert_eq!(s.model.display_units, other);
 }
+
+/// The review's self weight takes the weight modifiers the analysis takes:
+/// the area's own (0.5 here) and the frame's times its section's.
+#[test]
+fn self_weight_follows_area_and_frame_weight_modifiers() {
+    let mut m = templates::slab_building(1, 6.0, 1, 5.0, 1, 3.5, 2);
+    for p in m.patterns.ids().collect::<Vec<_>>() {
+        m.patterns[p].self_weight = 0.0;
+    }
+    m.add_pattern_with_case("SW", PatternType::Dead, 1.0);
+    for a in m.areas.ids().collect::<Vec<_>>() {
+        m.areas[a].modifiers = Some(ShellModifiers { weight: 0.5, ..ShellModifiers::ONE });
+    }
+    let frames: Vec<FrameId> = m.frames.ids().collect();
+    // A beam (both ends at the floor level).
+    let beam = *frames.iter().find(|&&f| m.joints[m.frames[f].joint_i].position[2] > 0.0 && m.joints[m.frames[f].joint_j].position[2] > 0.0).unwrap();
+    m.frames[beam].modifiers = Some(PropertyModifiers { weight: 0.25, ..PropertyModifiers::ONE });
+    // By hand: half the slab weight, a quarter of the beam's.
+    let mut expected = 0.0;
+    for (id, a) in m.areas.iter() {
+        let s = &m.shell_sections[a.section];
+        expected += 0.5 * m.materials[s.material].unit_weight * s.thickness * m.area_size(id);
+    }
+    for &f in &frames {
+        let s = &m.sections[m.frames[f].section];
+        let k = if f == beam { 0.25 } else { 1.0 };
+        expected += k * m.materials[s.material].unit_weight * s.properties().area * s.modifiers.weight * m.frame_length(f);
+    }
+    let mut s = Session::new(m);
+    let r = s.analyze_and_review();
+    let eq = item(&r, "equilibrium.case.SW");
+    let value = |label: &str| eq.values.iter().find(|v| v.label == label).unwrap().value;
+    assert_eq!(eq.status, Status::Pass, "{}", eq.message);
+    assert!(value("Relative error") < 1e-10, "{}", eq.message);
+    assert!((value("Applied Fz") + expected).abs() < 1e-9 * expected, "{} vs {expected}", value("Applied Fz"));
+    assert!((value("Reaction Fz") - expected).abs() < 1e-9 * expected, "{} vs {expected}", value("Reaction Fz"));
+}

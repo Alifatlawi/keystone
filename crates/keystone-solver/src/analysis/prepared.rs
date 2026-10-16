@@ -77,8 +77,8 @@ pub(crate) struct Prepared<'a> {
     /// Output stations per frame object.
     pub(crate) stations: Vec<ObjectStations>,
     /// Per analysis element: its frame object (index into `frame_ids`) and,
-    /// for steel members, the axial yield strength Pns = Fy·Ag used for τb
-    /// of the direct analysis method.
+    /// for steel members, the axial yield strength Pns used for τb of the
+    /// direct analysis method (Fy·Ag, or the value of `AnalysisInputs::pns`).
     pub(crate) element_frame: Vec<usize>,
     pub(crate) element_steel: Vec<Option<f64>>,
     /// Area springs lumped to nodes: (node, 3×3 translational stiffness in

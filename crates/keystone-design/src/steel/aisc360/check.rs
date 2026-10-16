@@ -26,6 +26,7 @@ use rayon::prelude::*;
 use keystone_core::{FrameId, MaterialKind, Model, ResultSource};
 use keystone_solver::{AnalysisResults, FrameResult};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 use TraceUnit as U;
 
@@ -241,24 +242,61 @@ pub fn check_frame(
     check_frame_with(model, frame_id, results, combos, params, Traces::Keep, Spec::V16)
 }
 
-/// The C2.3 note of AISC 360-22 for a slender-element section designed with
-/// the direct analysis method and an iterated τb: the analysis takes
-/// Pns = Fy·Ag, 360-22 defines Pns = Fy·Ae (E7 at Fn = Fy).
-fn pns_note(model: &Model, sec: &SteelSection, class: &Classification) -> Option<String> {
-    let dam = model.options.direct_analysis()?;
-    if dam.tau_b != keystone_core::TauB::Iterate || !class.has_slender_compression_element() {
+/// C2.3 Pns of one steel section for τb of the direct analysis method:
+/// `Some(Fy·Ae)` for a slender-element section whose Ae is below Ag, `None`
+/// where Pns = Fy·Ag (what the analysis takes by itself) or the section is
+/// not one the AISC 360 checks support. Both editions define
+/// Pns = Fy·Ag for nonslender-element and Fy·Ae for slender-element
+/// sections with Ae of Section E7 (360-16 C2.3(b)); 360-22 states that Ae is
+/// evaluated at Fn = Fy, which is taken for 360-16 too (the cross-section
+/// strength, independent of member buckling).
+fn slender_pns(sec: &SteelSection, class: &Classification) -> Option<f64> {
+    if !class.has_slender_compression_element() {
         return None;
     }
     let pns = cross_section_strength(sec, class).ok()?;
-    let gross = sec.fy * sec.area();
-    (pns < gross * (1.0 - 1e-6)).then(|| {
-        format!(
-            "C2.3: Pns = Fy·Ae = {:.1} kN for this slender-element section (Ae of E7 at Fn = Fy); the \
-             analysis used Fy·Ag = {:.1} kN for τb, which reduces the stiffness less",
-            pns / 1e3,
-            gross / 1e3
-        )
-    })
+    (pns < sec.fy * sec.area() * (1.0 - 1e-6)).then_some(pns)
+}
+
+/// The axial yield strengths Pns the analysis takes for τb (AISC 360 C2.3,
+/// see [`slender_pns`]) for the steel frames with slender-element sections,
+/// to pass as `keystone_solver::AnalysisInputs::pns`. Empty unless the model
+/// uses the direct analysis method with an iterated τb.
+pub fn direct_analysis_pns(model: &Model) -> BTreeMap<FrameId, f64> {
+    let mut out = BTreeMap::new();
+    let Some(dam) = model.options.direct_analysis() else { return out };
+    if dam.tau_b != keystone_core::TauB::Iterate {
+        return out;
+    }
+    let mut by_section: BTreeMap<keystone_core::SectionId, Option<f64>> = BTreeMap::new();
+    for (id, frame) in model.frames.iter() {
+        let pns = *by_section.entry(frame.section).or_insert_with(|| {
+            let section = model.sections.get(frame.section)?;
+            let material = model.materials.get(section.material).filter(|m| m.kind == MaterialKind::Steel)?;
+            let sec = SteelSection::new(&section.shape, material).ok()?;
+            slender_pns(&sec, &sec.classify())
+        });
+        if let Some(pns) = pns {
+            out.insert(id, pns);
+        }
+    }
+    out
+}
+
+/// The C2.3 note for a slender-element section designed with the direct
+/// analysis method and an iterated τb: Pns = Fy·Ae (E7 at Fn = Fy).
+fn pns_note(model: &Model, sec: &SteelSection, class: &Classification) -> Option<String> {
+    let dam = model.options.direct_analysis()?;
+    if dam.tau_b != keystone_core::TauB::Iterate {
+        return None;
+    }
+    let pns = slender_pns(sec, class)?;
+    Some(format!(
+        "C2.3: Pns = Fy·Ae = {:.1} kN for this slender-element section (Ae of E7 at Fn = Fy; Fy·Ag = {:.1} kN), \
+         the value the analysis takes for τb",
+        pns / 1e3,
+        sec.fy * sec.area() / 1e3
+    ))
 }
 
 /// [`check_frame`] to the edition `spec`, building the calculation record of
@@ -286,9 +324,7 @@ pub(crate) fn check_frame_with(
     if model.options.direct_analysis().is_some() {
         out.notes.push("direct analysis method: K = 1 for flexural buckling (C3)".into());
     }
-    if spec.is_22() {
-        out.notes.extend(pns_note(model, &sec, &class));
-    }
+    out.notes.extend(pns_note(model, &sec, &class));
 
     // Member-level strengths that do not depend on the station.
     let member = angle_member(params, length);
@@ -607,10 +643,8 @@ fn trace_point(
                  imperfections are in the analysis, so K = 1 for flexural buckling (C3)."
                     .into()
             });
-            if spec.is_22() {
-                if let Some(n) = pns_note(model, sec, &class) {
-                    tr.note(|| format!("{n}."));
-                }
+            if let Some(n) = pns_note(model, sec, &class) {
+                tr.note(|| format!("{n}."));
             }
         }
         tr.value(
