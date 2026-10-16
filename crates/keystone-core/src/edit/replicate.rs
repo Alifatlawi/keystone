@@ -190,12 +190,21 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
             }
             out.joints.insert(id);
             if opts.copy_joint_assignments {
+                // Copies join welds only: a copy in the original's body,
+                // equal, … constraint would tie the copies to the original.
+                let welds: Vec<ConstraintId> = src
+                    .constraints
+                    .iter()
+                    .copied()
+                    .filter(|&c| model.constraints.get(c).is_some_and(|c| matches!(c.kind, crate::model::ConstraintKind::Weld { .. })))
+                    .collect();
                 let j = &mut model.joints[id];
                 if existing.is_none() {
                     j.restraint = src.restraint;
                     j.spring = src.spring;
                     j.mass = src.mass;
                     j.diaphragm = src.diaphragm;
+                    j.constraints = welds;
                     // Joint local axes are copied for translations only (a
                     // rotated copy would need its angles transformed).
                     if xf.is_translation() {
@@ -212,6 +221,11 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
                         }
                     }
                     j.diaphragm = j.diaphragm.or(src.diaphragm);
+                    for c in welds {
+                        if !j.constraints.contains(&c) {
+                            j.constraints.push(c);
+                        }
+                    }
                 }
             }
             if opts.copy_loads && existing.is_none() {
@@ -248,6 +262,7 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
             f.releases = src.releases;
             f.offsets = src.offsets;
             f.modifiers = src.modifiers;
+            f.line_spring = src.line_spring;
             f.insertion = src.insertion;
             if !src.insertion.local {
                 f.insertion.offset_i = xf.vector(src.insertion.offset_i);
@@ -288,6 +303,7 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
             }
             let na = model.add_area(joints, src.section);
             model.areas[na].modifiers = src.modifiers;
+            model.areas[na].springs = src.springs;
             out.areas.insert(na);
             if opts.copy_loads {
                 let al: Vec<_> = model.area_loads.iter().filter(|l| l.area == aid).cloned().collect();

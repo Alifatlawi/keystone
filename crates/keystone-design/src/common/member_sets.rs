@@ -115,6 +115,7 @@ impl SetMember {
             insertion: first.insertion,
             modifiers: first.modifiers,
             axes_reference: first.axes_reference,
+            line_spring: first.line_spring,
         });
         let axes = |m: &Model, f: FrameId| {
             let (a, b) = m.frame_endpoints(f);
@@ -222,6 +223,7 @@ impl SetMember {
                 frames,
                 areas: BTreeMap::new(),
                 generated_reactions: BTreeMap::new(),
+                constraint_forces: BTreeMap::new(),
                 base_reaction: [0.0; 6],
             }
         };

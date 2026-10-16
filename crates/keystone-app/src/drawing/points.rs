@@ -51,18 +51,49 @@ pub fn place_point(state: &mut State, p: [f64; 3]) {
                 None => state.status = "Floor load area corners are joints: snap to a joint".into(),
             }
         }
-        Tool::DrawArea => {
+        Tool::DrawOpening if state.opening_rect => match state.area_draft.first() {
+            None => state.area_draft.push(p),
+            Some(&a) if crate::util::same_point(a, p, tol) => {}
+            Some(&a) => match rectangle_corners(a, p, tol) {
+                Some(corners) => {
+                    state.area_draft.clear();
+                    state.add_opening(&corners);
+                }
+                None => state.status = "Opening: the two corners must differ in two directions".into(),
+            },
+        },
+        Tool::DrawArea | Tool::DrawOpening => {
+            // Any number of corners; Enter, right-click or the first corner finishes.
             let draft = &state.area_draft;
             if draft.len() >= 3 && crate::util::same_point(draft[0], p, tol) {
                 state.finish_area();
             } else if !draft.iter().any(|q| crate::util::same_point(*q, p, tol)) {
                 state.area_draft.push(p);
-                if state.area_draft.len() == 4 {
-                    state.finish_area();
-                }
             }
         }
     }
+}
+
+/// The corners of the rectangle with opposite corners `a` and `b`, in the
+/// plane of the two coordinate axes along which they differ most (a plan
+/// rectangle in a plan view, a wall opening in an elevation). `None` when
+/// they differ along fewer than two axes.
+pub fn rectangle_corners(a: [f64; 3], b: [f64; 3], tol: f64) -> Option<Vec<[f64; 3]>> {
+    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let mut axes = [0usize, 1, 2];
+    axes.sort_by(|&x, &y| d[y].abs().total_cmp(&d[x].abs()));
+    let (u, v) = (axes[0].min(axes[1]), axes[0].max(axes[1]));
+    if d[u].abs() <= tol || d[v].abs() <= tol {
+        return None;
+    }
+    let mut c1 = a;
+    c1[u] = b[u];
+    let mut c3 = a;
+    c3[v] = b[v];
+    let mut c2 = a;
+    c2[u] = b[u];
+    c2[v] = b[v];
+    Some(vec![a, c1, c2, c3])
 }
 
 fn pick_point(state: &mut State, p: [f64; 3]) {

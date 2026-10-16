@@ -69,6 +69,13 @@ pub fn top(ui: &mut Ui, app: &mut KeystoneApp) {
                 crate::widgets::pick(ui, "draw_section", &mut s.active_section, &s.session.model.sections);
             });
         }
+        if s.tool == Tool::DrawOpening {
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut s.opening_rect, false, "Polygon");
+                ui.radio_value(&mut s.opening_rect, true, "Rectangle");
+            });
+        }
         if s.tool == Tool::DrawArea {
             ui.separator();
             if s.model.shell_sections.is_empty() {

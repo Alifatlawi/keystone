@@ -312,6 +312,27 @@ fn drawing_on_similar_and_all_floors() {
 }
 
 #[test]
+fn openings_follow_their_storey() {
+    let mut m = building(3);
+    let opening_at = |m: &mut Model, z: f64| {
+        let js: Vec<JointId> = [[2.0, 2.0], [4.0, 2.0], [4.0, 3.0], [2.0, 3.0]].iter().map(|p| m.add_joint([p[0], p[1], z])).collect();
+        m.add_opening(js)
+    };
+    let low = opening_at(&mut m, 3.5);
+    let high = opening_at(&mut m, 10.5);
+    let mid = opening_at(&mut m, 7.0);
+    // Inserting above Level 1 moves the upper openings up; the one on Level 1 stays.
+    let mut i = m.clone();
+    insert_storeys(&mut i, 1, &[3.0], &["New".into()], InsertMode::KeepHeights, None).unwrap();
+    let z = |m: &Model, o: OpeningId| m.joints[m.openings[o].joints[0]].position[2];
+    assert!(close(z(&i, low), 3.5) && close(z(&i, mid), 10.0) && close(z(&i, high), 13.5));
+    // Deleting storey 2 deletes the opening of its floor and brings the top one down.
+    delete_storey(&mut m, 1, false).unwrap();
+    assert!(!m.openings.contains(mid));
+    assert!(close(z(&m, low), 3.5) && close(z(&m, high), 7.0));
+}
+
+#[test]
 fn level_lines_are_added() {
     let mut m = building(2);
     m.grid.z = vec![0.0];

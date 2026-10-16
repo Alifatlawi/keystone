@@ -2,7 +2,7 @@ use super::*;
 use crate::loads::{FrameLoadKind, LoadDirection, PatternType};
 use crate::properties::material::Material;
 use crate::properties::section::{FrameSection, SectionShape};
-use crate::{ShellKind, ShellSection};
+use crate::{JointConstraint, LineSpring, ShellKind, ShellSection};
 use crate::templates;
 
 struct Fx {
@@ -283,6 +283,7 @@ fn fast_frame(m: &mut Model, i: JointId, j: JointId, section: SectionId) {
         insertion: Default::default(),
         modifiers: None,
         axes_reference: None,
+        line_spring: None,
     });
 }
 
@@ -324,4 +325,45 @@ fn grid_check_of_50k_frames_is_fast() {
     println!("model check of {} frames, {} joints: {secs:.3} s", f.m.frames.len(), f.m.joints.len());
     assert!(issues.iter().all(|i| i.severity == Severity::Info), "{:?}", &issues[..issues.len().min(3)]);
     assert!(secs < 3.0, "took {secs} s");
+}
+
+#[test]
+fn joint_constraints_connect_and_line_springs_support() {
+    // A joint tied to the beam's tip only by a body constraint is connected;
+    // a beam resting on line springs alone is supported.
+    let mut f = fx();
+    let (_, tip, fr) = beam(&mut f);
+    let loose = f.m.add_joint([5.0, 0.0, 0.0]);
+    let c = f.m.constraints.insert(JointConstraint { name: "B1".into(), kind: ConstraintKind::Body { dofs: [true; 6] } });
+    f.m.joints[tip].constraints.push(c);
+    f.m.joints[loose].constraints.push(c);
+    assert_eq!(count(&run(&f.m), IssueKind::UnconnectedJoints), 0);
+    assert_eq!(count(&run(&f.m), IssueKind::JointConstraint), 0);
+    for j in f.m.joints.ids().collect::<Vec<_>>() {
+        f.m.joints[j].restraint = [false; 6];
+    }
+    assert_eq!(count(&run(&f.m), IssueKind::NoSupports), 1);
+    f.m.frames[fr].line_spring = Some(LineSpring { stiffness: [1.0e6, 1.0e6, 1.0e6], global: false });
+    let issues = run(&f.m);
+    assert_eq!(count(&issues, IssueKind::NoSupports) + count(&issues, IssueKind::UnsupportedPart), 0, "{issues:?}");
+}
+
+#[test]
+fn welded_joints_are_not_reported_as_coincident() {
+    let mut f = fx();
+    let (_, tip, _) = beam(&mut f);
+    let twin = f.m.add_joint([4.0, 0.0, 0.0]);
+    let top = f.m.add_joint([4.0, 0.0, 3.0]);
+    f.m.add_frame(twin, top, f.sec);
+    assert_eq!(count(&run(&f.m), IssueKind::CoincidentJoints), 1);
+    let w = f.m.constraints.insert(JointConstraint { name: "W".into(), kind: ConstraintKind::Weld { dofs: [true; 6], tolerance: 0.01 } });
+    f.m.joints[tip].constraints.push(w);
+    f.m.joints[twin].constraints.push(w);
+    let issues = run(&f.m);
+    assert_eq!(count(&issues, IssueKind::CoincidentJoints), 0, "{issues:?}");
+    assert_eq!(count(&issues, IssueKind::UnsupportedPart), 0, "{issues:?}");
+    // A constraint with one joint ties nothing.
+    let lone = f.m.constraints.insert(JointConstraint { name: "E".into(), kind: ConstraintKind::Equal { dofs: [true; 6] } });
+    f.m.joints[tip].constraints.push(lone);
+    assert_eq!(count(&run(&f.m), IssueKind::JointConstraint), 1);
 }

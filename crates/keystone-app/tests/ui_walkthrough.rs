@@ -226,7 +226,8 @@ fn ui_shells() {
     h.hover_at(egui::pos2(705.0, 465.0));
     shot(&mut h, "37_draw_area_tool");
 
-    // Draw a real area with four clicks on the corners of the first slab panel.
+    // Draw a real area with four clicks on the corners of the first slab panel
+    // (the tool takes any number of corners; Enter finishes).
     h.state_mut().state_mut().area_draft.clear();
     let before = h.state().state().model.areas.len();
     for (x, y) in [(0.0, 0.0), (1.5, 0.0), (1.5, 1.25), (0.0, 1.25)] {
@@ -239,6 +240,8 @@ fn ui_shells() {
             h.step();
         }
     }
+    h.key_press(egui::Key::Enter);
+    h.step();
     assert_eq!(h.state().state().model.areas.len(), before + 1, "area tool did not create an area");
     h.remove_cursor();
     h.get_by_label("Select").click();

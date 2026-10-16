@@ -329,6 +329,7 @@ pub fn insert_storeys(
     let up_areas: Vec<AreaId> = model.areas.iter().filter(|(_, a)| above(model, &a.joints)).map(|(id, _)| id).collect();
     let up_load_areas: Vec<LoadAreaId> =
         model.load_areas.iter().filter(|(_, a)| above(model, &a.joints)).map(|(id, _)| id).collect();
+    let up_openings: Vec<OpeningId> = model.openings.iter().filter(|(_, o)| above(model, &o.joints)).map(|(id, _)| id).collect();
     let on_level = |m: &Model, j: JointId| (z(m, j) - at).abs() <= tol;
     let mut users_below: BTreeSet<JointId> = BTreeSet::new();
     let mut users_above: BTreeSet<JointId> = BTreeSet::new();
@@ -343,6 +344,10 @@ pub fn insert_storeys(
     for (id, a) in model.load_areas.iter() {
         let set = if up_load_areas.contains(&id) { &mut users_above } else { &mut users_below };
         set.extend(a.joints.iter().copied());
+    }
+    for (id, o) in model.openings.iter() {
+        let set = if up_openings.contains(&id) { &mut users_above } else { &mut users_below };
+        set.extend(o.joints.iter().copied());
     }
     let mut moved: BTreeSet<JointId> = model.joints.iter().filter(|(_, j)| j.position[2] > at + tol).map(|(id, _)| id).collect();
     let mut split: BTreeMap<JointId, JointId> = BTreeMap::new();
@@ -379,6 +384,14 @@ pub fn insert_storeys(
     for id in up_load_areas {
         let a = &mut model.load_areas[id];
         for j in a.joints.iter_mut() {
+            if let Some(&n) = split.get(j) {
+                *j = n;
+            }
+        }
+    }
+    for id in up_openings {
+        let o = &mut model.openings[id];
+        for j in o.joints.iter_mut() {
             if let Some(&n) = split.get(j) {
                 *j = n;
             }
@@ -456,12 +469,20 @@ pub fn delete_storey(model: &mut Model, k: usize, keep_objects: bool) -> Result<
         .map(|(id, _)| id)
         .collect();
     model.delete_load_areas(&floor_loads);
+    let floor_openings: BTreeSet<OpeningId> = model
+        .openings
+        .iter()
+        .filter(|(_, o)| o.joints.iter().all(|&j| in_storey(model.joints[j].position[2])))
+        .map(|(id, _)| id)
+        .collect();
+    model.delete_openings(&floor_openings);
     let used: BTreeSet<JointId> = model
         .frames
         .values()
         .flat_map(|f| [f.joint_i, f.joint_j])
         .chain(model.areas.values().flat_map(|a| a.joints.iter().copied()))
         .chain(model.load_areas.values().flat_map(|a| a.joints.iter().copied()))
+        .chain(model.openings.values().flat_map(|o| o.joints.iter().copied()))
         .collect();
     let orphans: BTreeSet<JointId> =
         model.joints.iter().filter(|(id, j)| in_storey(j.position[2]) && !used.contains(id)).map(|(id, _)| id).collect();

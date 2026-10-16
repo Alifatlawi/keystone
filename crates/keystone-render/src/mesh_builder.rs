@@ -759,11 +759,32 @@ pub fn build_scene_meshed(model: &Model, origin: DVec3, style: &SceneStyle, mesh
             }
             continue;
         }
-        if !(3..=4).contains(&n) || !style.areas {
+        if n < 3 || !style.areas {
             continue;
         }
         let Some(section) = model.shell_sections.get(a.section) else { continue };
         let Some(points) = a.joints.iter().map(|&j| pos(j)).collect::<Option<Vec<_>>>() else { continue };
+        if n > 4 || (!model.openings.is_empty() && !model.area_openings(id).is_empty()) {
+            // A polygon area or an area with openings: triangles of the area
+            // less its openings.
+            let color = area_color(model, id, style.colors).unwrap_or_else(|| shell_color(a.section));
+            let corner_idx: Vec<u32> = a.joints.iter().map(|j| joint_index[j]).collect();
+            for t in area_triangles(model, id) {
+                let mut inst = AreaInstance { p: [[0.0; 3]; 4], thickness: section.thickness as f32, color, object: id.0, joint_idx: [0; 4], _pad: 0 };
+                for k in 0..4 {
+                    let v = DVec3::from_array(t[k.min(2)]);
+                    inst.p[k] = (v - origin).as_vec3().to_array();
+                    let near = (0..n).min_by(|&x, &y| points[x].distance_squared(v).total_cmp(&points[y].distance_squared(v))).unwrap_or(0);
+                    inst.joint_idx[k] = corner_idx[near];
+                }
+                if inst.normal() == Vec3::ZERO {
+                    continue;
+                }
+                area_instances.push(inst);
+                area_elements.push(NO_ELEMENT);
+            }
+            continue;
+        }
         let mut inst = AreaInstance {
             p: [[0.0; 3]; 4],
             thickness: section.thickness as f32,
@@ -785,6 +806,41 @@ pub fn build_scene_meshed(model: &Model, origin: DVec3, style: &SceneStyle, mesh
     }
 
     SceneMeshes { origin, batches, frame_instances, slab: slab_prototype(), area_instances, joints, area_elements, generated }
+}
+
+/// Triangles (corner positions, counter-clockwise seen from the area's
+/// normal) covering area `id` less the openings that cut it; any simple
+/// polygon, concave too. Empty for a degenerate area.
+pub fn area_triangles(model: &Model, id: AreaId) -> Vec<[[f64; 3]; 3]> {
+    let Some(a) = model.areas.get(id) else { return Vec::new() };
+    let Some(points) = a.joints.iter().map(|&j| model.joints.get(j).map(|x| x.position)).collect::<Option<Vec<_>>>() else {
+        return Vec::new();
+    };
+    let Some(plane) = keystone_core::polygon::PolygonPlane::of_polygon(&points) else { return Vec::new() };
+    let outer: Vec<[f64; 2]> = points.iter().map(|&p| plane.to2(p)).collect();
+    let cutters: Vec<Vec<[f64; 2]>> = model
+        .area_openings(id)
+        .into_iter()
+        .filter_map(|(o, _)| model.opening_points(o))
+        .map(|pts| pts.iter().map(|&p| plane.to2(p)).collect())
+        .collect();
+    let tol = model.merge_tolerance();
+    let regions = if cutters.is_empty() {
+        vec![keystone_solver::polygons::Region { outer, holes: Vec::new() }]
+    } else {
+        keystone_solver::polygons::difference(&outer, &cutters, tol)
+    };
+    // Corners map back to their joints' positions (exact for warped quads).
+    let to3 = |q: [f64; 2]| -> [f64; 3] {
+        match points.iter().find(|&&p| {
+            let r = plane.to2(p);
+            (r[0] - q[0]).abs() <= tol && (r[1] - q[1]).abs() <= tol
+        }) {
+            Some(&p) => p,
+            None => plane.to3(q),
+        }
+    };
+    regions.iter().flat_map(keystone_solver::polygons::triangulate).map(|t| t.map(to3)).collect()
 }
 
 // ---- results -------------------------------------------------------------------
@@ -1044,6 +1100,33 @@ mod tests {
         assert_eq!(tri.p[3], tri.p[2]);
         assert_eq!(tri.joint_idx[3], tri.joint_idx[2]);
         assert_eq!(scene.joints[tri.joint_idx[1] as usize], js[1]);
+    }
+
+    #[test]
+    fn polygon_areas_and_openings_are_drawn_as_triangles_of_what_remains() {
+        let mut m = Model::new("slab");
+        let mat = m.materials.insert(Material::concrete("C", 30e6));
+        let ss = m.shell_sections.insert(ShellSection::new("S", mat, ShellKind::Shell, 0.2));
+        let l = [[0.0, 0.0, 3.0], [4.0, 0.0, 3.0], [4.0, 2.0, 3.0], [2.0, 2.0, 3.0], [2.0, 4.0, 3.0], [0.0, 4.0, 3.0]];
+        let js: Vec<JointId> = l.iter().map(|&p| m.add_joint(p)).collect();
+        let a = m.add_area(js, ss);
+        let area_of = |t: &[[f64; 3]; 3]| 0.5 * (DVec3::from(t[1]) - DVec3::from(t[0])).cross(DVec3::from(t[2]) - DVec3::from(t[0])).z;
+        let total: f64 = area_triangles(&m, a).iter().map(area_of).sum();
+        assert!((total - 12.0).abs() < 1e-9, "{total}");
+        let o: Vec<JointId> = [[0.5, 0.5, 3.0], [1.5, 0.5, 3.0], [1.5, 1.5, 3.0], [0.5, 1.5, 3.0]].iter().map(|&p| m.add_joint(p)).collect();
+        m.add_opening(o);
+        let tris = area_triangles(&m, a);
+        assert!(tris.iter().all(|t| area_of(t) > 0.0), "counter-clockwise from +3");
+        assert!((tris.iter().map(area_of).sum::<f64>() - 11.0).abs() < 1e-9);
+        let scene = build_scene(&m, DVec3::ZERO);
+        assert_eq!(scene.area_instances.len(), tris.len());
+        assert!(scene.area_instances.iter().all(|i| i.p[3] == i.p[2] && (i.normal() - Vec3::Z).length() < 1e-6));
+        // Picking: the opening is empty.
+        let pick = crate::picking::PickScene::from_model(&m);
+        let down = |x: f64, y: f64| crate::Ray { origin: DVec3::new(x, y, 10.0), dir: DVec3::NEG_Z };
+        assert!(pick.ray_pick(&down(1.0, 1.0), crate::picking::PickMode::Solid).is_none());
+        assert!(pick.ray_pick(&down(3.0, 1.0), crate::picking::PickMode::Solid).is_some());
+        assert!(pick.ray_pick(&down(3.0, 3.0), crate::picking::PickMode::Solid).is_none(), "outside the L");
     }
 
     #[test]

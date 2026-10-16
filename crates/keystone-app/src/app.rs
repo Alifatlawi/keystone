@@ -403,7 +403,7 @@ impl KeystoneApp {
         if !flying && pressed(Modifiers::NONE, Key::Backspace) {
             self.state.delete_selection();
         }
-        if self.state.tool == Tool::DrawArea && self.state.area_draft.len() >= 3 && pressed(Modifiers::NONE, Key::Enter) {
+        if self.state.drafting_polygon() && self.state.area_draft.len() >= 3 && pressed(Modifiers::NONE, Key::Enter) {
             self.state.finish_area();
         }
         if self.state.tool == Tool::DrawLoadArea && self.state.floor.draft.len() >= 3 && pressed(Modifiers::NONE, Key::Enter) {

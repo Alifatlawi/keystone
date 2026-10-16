@@ -37,12 +37,21 @@
 //!
 //! Frames along meshed edges are split at the new joints by the frame
 //! meshing ([`super::frame_mesh`]), so beams and slabs are connected.
-//! Openings are not modelled yet.
+//!
+//! **Openings** ([`keystone_core::Opening`]) are holes: the edges of every
+//! opening cutting an area are lines of that area (clipped to it), and the
+//! area is cut into the faces of the plane graph of its edges and lines
+//! ([`planar`]); faces inside an opening are dropped, lines that do not
+//! bound a face become constraints of the face they lie in, and the
+//! outlines of pieces lying inside a face are its holes. Faces with holes
+//! are meshed by the general mesher (the holes' edges constrained, no
+//! element inside). Areas without openings are cut as before.
 
 pub(crate) mod cdt;
 mod divide;
 pub(crate) mod geometry;
 mod mapped;
+pub(crate) mod planar;
 mod regions;
 mod unstructured;
 
@@ -118,6 +127,8 @@ struct AreaWork {
     lines: Vec<Vec<usize>>,
     /// Required interior points (pool ids).
     interior: Vec<usize>,
+    /// Openings cutting the area, as polygons in its plane.
+    openings: Vec<Vec<P2>>,
 }
 
 /// One region (cell) of a meshed area.
@@ -128,6 +139,8 @@ struct Region {
     boundary: Vec<usize>,
     constraints: Vec<Vec<usize>>,
     interior: Vec<usize>,
+    /// Holes (openings, or pieces of other lines enclosed by the region), pool ids.
+    holes: Vec<Vec<usize>>,
     /// Indices into `boundary` of the four corners when mapped meshing applies.
     mapped: Option<[usize; 4]>,
 }
@@ -160,6 +173,8 @@ fn used_joints(model: &Model, index: &HashMap<JointId, usize>) -> Vec<bool> {
     }
     model.joint_loads.iter().for_each(|l| mark(l.joint));
     model.joint_displacements.iter().for_each(|l| mark(l.joint));
+    // Corners of openings become mesh nodes of the areas they cut.
+    model.openings.values().flat_map(|o| o.joints.iter()).for_each(|&j| mark(j));
     used
 }
 
@@ -217,7 +232,15 @@ pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> R
             let k = index[j];
             pool.add(positions[k], Some(k), Some(positions[k]))
         }).collect();
-        let mut work = AreaWork { id, mesh, plane, corners, poly, corners3, warped, lines: Vec::new(), interior: Vec::new() };
+        let openings: Vec<Vec<P2>> = model
+            .area_openings(id)
+            .into_iter()
+            .filter_map(|(o, _)| model.openings[o].joints.iter().map(|j| index.get(j).map(|&k| plane.to2(positions[k]))).collect())
+            .collect();
+        if warped && !openings.is_empty() {
+            return Err(err(&area.name, format!("an area with openings must be plane (a corner is {off:.3} m out of plane)")));
+        }
+        let mut work = AreaWork { id, mesh, plane, corners, poly, corners3, warped, lines: Vec::new(), interior: Vec::new(), openings };
         if !warped {
             collect_features(model, &mut work, &index, positions, &joints_grid, &mut pool, tol);
         } else {
@@ -257,7 +280,11 @@ pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> R
     let mut regions: Vec<Region> = Vec::new();
     for (wi, w) in works.iter().enumerate() {
         let boundary = boundary_loop(w, &pool, &pool_grid, tol);
-        let mut cells = cut_regions(wi, w, boundary, &pool, tol);
+        let mut cells = if w.openings.is_empty() {
+            cut_regions(wi, w, boundary, &pool, tol)
+        } else {
+            cut_regions_with_openings(wi, w, &boundary, &pool, tol).map_err(|e| err(&model.areas[w.id].name, e))?
+        };
         regions.append(&mut cells);
     }
 

@@ -6,6 +6,7 @@
 use super::geometry::*;
 use super::layout::{Layout, Stretch};
 use super::methods::{self, Piece, SideLoads};
+use super::openings;
 use keystone_core::{
     Distribution, FrameId, FrameLoad, FrameLoadKind, GeneratedBy, JointId, JointLoad, LoadArea, LoadAreaId, LoadDirection, Model,
 };
@@ -82,13 +83,26 @@ pub fn distribute(model: &Model, area: &LoadArea) -> Result<AreaDistribution, St
         warnings.push("the area is concave; two-way needs a convex cell, so it is distributed by tributary areas".into());
         method = Distribution::Tributary;
     }
+    let excluded = openings::excluded(model, &layout);
+    let two_way = |layout: &Layout| {
+        let mut loads = methods::two_way(layout);
+        if !excluded.triangles.is_empty() {
+            let faces: Vec<Vec<V2>> = (0..layout.sides.len()).map(|k| methods::bisector_face(layout, k)).collect();
+            subtract(&mut loads, openings::two_way_minus(layout, &faces, &excluded), layout);
+        }
+        loads
+    };
     let side_loads: SideLoads = match method {
         Distribution::OneWay { angle } => {
             let (s, c) = angle.to_radians().sin_cos();
-            methods::one_way(&layout, [c, s])
+            let mut loads = methods::one_way(&layout, [c, s]);
+            if !excluded.triangles.is_empty() {
+                subtract(&mut loads, openings::one_way_minus(&layout, [c, s], &excluded), &layout);
+            }
+            loads
         }
-        Distribution::TwoWay => methods::two_way(&layout),
-        Distribution::Tributary if layout.convex && all_supported => methods::two_way(&layout),
+        Distribution::TwoWay => two_way(&layout),
+        Distribution::Tributary if layout.convex && all_supported => two_way(&layout),
         Distribution::Tributary => {
             let sites: Vec<(usize, usize)> = layout
                 .sides
@@ -98,9 +112,18 @@ pub fn distribute(model: &Model, area: &LoadArea) -> Result<AreaDistribution, St
                 .filter(|&(_, _, has)| has || !any_supported)
                 .map(|(k, i, _)| (k, i))
                 .collect();
-            methods::tributary(&layout, &sites)
+            methods::tributary(&layout, &sites, &excluded.triangles)
         }
     };
+    if !excluded.triangles.is_empty() {
+        warnings.push(format!(
+            "opening(s) {} cover {:.3} m² ({:.1} % of the area): only the remaining {:.3} m² are distributed",
+            excluded.names.join(", "),
+            excluded.area,
+            100.0 * excluded.area / layout.area,
+            layout.area - excluded.area
+        ));
+    }
     if !any_supported {
         warnings.push("no frame lies along its sides: all of its load goes to the corner joints".into());
     }
@@ -156,6 +179,18 @@ pub fn distribute(model: &Model, area: &LoadArea) -> Result<AreaDistribution, St
     warnings.extend(shells_overlapping(model, &layout));
     let frame_lengths = frames.keys().map(|&f| (f, model.frame_length(f))).collect();
     Ok(AreaDistribution { layout, method, frames, joints, regions, warnings, frame_lengths })
+}
+
+/// Adds the (negative) pieces of `minus` to `loads` and sums each side's
+/// pieces into one piecewise linear load.
+fn subtract(loads: &mut SideLoads, minus: SideLoads, layout: &Layout) {
+    for (k, extra) in minus.pieces.into_iter().enumerate() {
+        if extra.is_empty() {
+            continue;
+        }
+        loads.pieces[k].extend(extra);
+        loads.pieces[k] = openings::normalize(&loads.pieces[k], layout.sides[k].length);
+    }
 }
 
 /// Lever rule: the load of a stretch without a frame as forces at its end

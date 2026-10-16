@@ -255,6 +255,22 @@ pub(super) fn build(session: &Session) -> DesignBasis {
         let members = model.joints.values().filter(|j| j.diaphragm.is_some()).count();
         lines.push(format!("{} rigid floor diaphragm(s) constraining UX, UY and RZ of {members} joint(s)", model.diaphragms.len()));
     }
+    if !model.constraints.is_empty() {
+        let kinds: Vec<String> = model
+            .constraints
+            .iter()
+            .map(|(id, c)| format!("{} ({}, {} joints)", c.name, c.kind.describe(), model.constraint_joints(id).len()))
+            .collect();
+        lines.push(format!("{} joint constraint(s): {}", model.constraints.len(), kinds.join("; ")));
+    }
+    let line_springs = model.frames.values().filter(|f| f.line_spring.is_some_and(|s| !s.is_zero())).count();
+    if line_springs > 0 {
+        lines.push(format!("{line_springs} frame(s) on line springs (elastic foundation per unit length)"));
+    }
+    let area_springs = model.areas.values().filter(|a| a.springs.is_some_and(|s| !s.is_zero())).count();
+    if area_springs > 0 {
+        lines.push(format!("{area_springs} area(s) on area springs (elastic foundation per unit area)"));
+    }
     let released = model.frames.values().filter(|f| f.releases.i.iter().chain(&f.releases.j).any(|&r| r)).count();
     if released > 0 {
         lines.push(format!("{released} frame(s) with end releases"));
@@ -468,6 +484,12 @@ pub(super) fn build(session: &Session) -> DesignBasis {
     }
     if !model.diaphragms.is_empty() {
         lines.push("Floors with a diaphragm are rigid in their plane.".into());
+    }
+    if !model.constraints.is_empty() {
+        lines.push("Joint constraints are rigid in the degrees of freedom they constrain; a restrained DOF of a constrained joint keeps its restraint and leaves the constraint.".into());
+    }
+    if model.frames.values().any(|f| f.line_spring.is_some()) || model.areas.values().any(|a| a.springs.is_some()) {
+        lines.push("Line and area springs are linear (Winkler) foundations acting in tension and compression; compression-only soil is not modelled.".into());
     }
     if !model.areas.is_empty() {
         lines.push("Shells are flat four-node (or three-node) elements; warped areas use their mean plane.".into());

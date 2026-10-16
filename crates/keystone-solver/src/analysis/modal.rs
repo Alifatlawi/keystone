@@ -150,7 +150,7 @@ impl<'a> Prepared<'a> {
                 .enumerate()
                 .map(|(s, sh)| sh.local_matrices(&empty.shells[s]).0 * self.shell_local_displacements(s, &displacements))
                 .collect();
-            let shape = self.recover(&displacements, &end_forces, &shell_forces, &empty);
+            let shape = self.recover(&displacements, &end_forces, &shell_forces, &empty, &state.axial);
             out.push(Mode {
                 period: if omega > 0.0 { 2.0 * std::f64::consts::PI / omega } else { f64::INFINITY },
                 frequency: omega / (2.0 * std::f64::consts::PI),
@@ -173,9 +173,9 @@ impl<'a> Prepared<'a> {
                 self.owners
                     .iter()
                     .map(|owner| {
-                        let (d, [x, y, z], rot) = match *owner {
-                            Owner::Joint(j, d) => (d, self.positions[j], self.joint_rot[j].as_ref()),
-                            Owner::Master(m, d) => (d, self.masters[m].position, None),
+                        let (d, [x, y, z], rot): (usize, [f64; 3], Option<nalgebra::Matrix3<f64>>) = match *owner {
+                            Owner::Joint(j, d) => (d, self.positions[j], self.joint_rot[j]),
+                            Owner::Master(m, d) => (d, self.masters[m].position, self.masters[m].local.flatten()),
                         };
                         let rigid = |d: usize| match (dir, d) {
                             (0..=2, _) if d == dir => 1.0,

@@ -97,3 +97,54 @@ pub(super) fn load_definitions(model: &Model, out: &mut Vec<ModelIssue>) {
         }
     }
 }
+
+/// Joint constraints that tie nothing (fewer than two joints, a weld with no
+/// joints within its tolerance) and joints the analysis leaves out of them
+/// (joints with local axes in constraints other than Local, restrained
+/// constrained DOFs).
+pub(super) fn joint_constraints(model: &Model, out: &mut Vec<ModelIssue>) {
+    for (id, c) in model.constraints.iter() {
+        let joints = model.constraint_joints(id);
+        let objects: Vec<ObjectRef> = joints.iter().map(|&j| ObjectRef::Joint(j)).collect();
+        if joints.len() < 2 {
+            let msg = format!("Joint constraint {} has {} joint(s) and ties nothing", c.name, joints.len());
+            push(out, Severity::Warning, IssueKind::JointConstraint, msg, objects, None);
+            continue;
+        }
+        if let ConstraintKind::Weld { tolerance, .. } = c.kind {
+            let close = joints.iter().enumerate().any(|(n, &a)| {
+                joints[n + 1..].iter().any(|&b| distance(model.joints[a].position, model.joints[b].position) <= tolerance)
+            });
+            if !close {
+                let msg = format!("Weld {}: no two of its joints lie within {} m of each other; nothing is welded", c.name, tolerance);
+                push(out, Severity::Warning, IssueKind::JointConstraint, msg, objects, None);
+                continue;
+            }
+        }
+        if !matches!(c.kind, ConstraintKind::Local { .. }) {
+            let rotated: Vec<ObjectRef> = joints.iter().filter(|&&j| model.joints[j].rotation().is_some()).map(|&j| ObjectRef::Joint(j)).collect();
+            if !rotated.is_empty() {
+                let msg = format!(
+                    "{} joint(s) of constraint {} have local axes and are left out of it (only Local constraints follow joint local axes)",
+                    rotated.len(),
+                    c.name
+                );
+                push(out, Severity::Warning, IssueKind::JointConstraint, msg, rotated, None);
+            }
+        }
+        let dofs = c.kind.constrained();
+        let restrained: Vec<ObjectRef> = joints
+            .iter()
+            .filter(|&&j| (0..6).any(|d| dofs[d] && model.joints[j].restraint[d]))
+            .map(|&j| ObjectRef::Joint(j))
+            .collect();
+        if !restrained.is_empty() {
+            let msg = format!(
+                "{} joint(s) of constraint {} are restrained in a constrained DOF; the restraint governs and that DOF leaves the constraint",
+                restrained.len(),
+                c.name
+            );
+            push(out, Severity::Info, IssueKind::JointConstraint, msg, restrained, None);
+        }
+    }
+}
