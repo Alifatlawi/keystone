@@ -18,7 +18,13 @@ use crate::AreaLoadKind;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod mesh;
+pub mod quick_draw;
+mod align;
+mod area_edge;
+mod connect;
 mod delete;
+mod labels;
+mod trim;
 mod divide;
 mod extrude;
 mod join;
@@ -26,7 +32,12 @@ mod merge;
 mod move_objects;
 mod replicate;
 
+pub use align::*;
+pub use area_edge::*;
+pub use connect::*;
 pub use delete::*;
+pub use labels::*;
+pub use trim::*;
 pub use divide::*;
 pub use extrude::*;
 pub use join::*;
@@ -156,3 +167,6 @@ fn angle_for_e2(pi: V3, pj: V3, e2: V3) -> Option<f64> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tools_tests;

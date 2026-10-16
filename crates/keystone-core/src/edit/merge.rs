@@ -9,7 +9,13 @@ use super::*;
 /// become degenerate are deleted. Duplicate frames between the same joints are
 /// left alone. Returns the number of joints removed.
 pub fn merge_joints(model: &mut Model, tolerance: f64) -> usize {
-    let list: Vec<(JointId, V3)> = model.joints.iter().map(|(id, j)| (id, j.position)).collect();
+    merge_joints_in(model, tolerance, None)
+}
+
+/// [`merge_joints`] restricted to the joints of `only` (all joints when `None`).
+pub fn merge_joints_in(model: &mut Model, tolerance: f64, only: Option<&BTreeSet<JointId>>) -> usize {
+    let list: Vec<(JointId, V3)> =
+        model.joints.iter().filter(|(id, _)| only.is_none_or(|s| s.contains(id))).map(|(id, j)| (id, j.position)).collect();
     let n = list.len();
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| list[a].1[0].total_cmp(&list[b].1[0]));
@@ -50,6 +56,7 @@ pub fn merge_joints(model: &mut Model, tolerance: f64) -> usize {
             k.mass[i] += d.mass[i];
         }
         k.diaphragm = k.diaphragm.or(d.diaphragm);
+        k.local_axes = k.local_axes.or(d.local_axes);
     }
     let re = |j: JointId| remap.get(&j).copied().unwrap_or(j);
     for (_, f) in model.frames.iter_mut() {
