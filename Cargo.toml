@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/keystone-core", "crates/keystone-solver", "crates/keystone-io", "crates/keystone-cli", "crates/keystone-app", "crates/keystone-design", "crates/keystone-ffi"]
+members = ["crates/keystone-core", "crates/keystone-solver", "crates/keystone-io", "crates/keystone-cli", "crates/keystone-app", "crates/keystone-design", "crates/keystone-ffi", "crates/keystone-bench"]
 
 [workspace.package]
 version = "0.1.0"
