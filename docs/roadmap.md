@@ -176,13 +176,13 @@ Reorganise the code for growth without changing behaviour; full plan in [`archit
 These run alongside the phases; each item names the phase it should land in.
 
 ### Performance and algorithms
-Rust gives C++-class speed and safe parallelism, but speed comes from algorithms. Since P2 the analysis factorises with a sparse supernodal LDLᵀ (the `faer` crate, AMD ordering, multithreaded) from 1,000 equations and keeps the skyline LDLᵀ (reverse Cuthill-McKee) as the reference and for small models; a 100k-equation static analysis takes 1–2.5 s instead of 1.5–4 minutes. Factorisations are reused across load cases, and element matrices are computed in parallel.
+Rust gives C++-class speed and safe parallelism, but speed comes from algorithms. Since P2 the analysis factorises with a sparse supernodal LDLᵀ (the `faer` crate, AMD ordering, multithreaded) from 1,000 equations and keeps the skyline LDLᵀ (reverse Cuthill-McKee) as the reference and for small models; a 100k-equation static analysis takes 1–2.5 s instead of 1.5–4 minutes. Factorisations are reused across load cases; element matrices, the sparse assembly and member design run in parallel (P3), with results bit-identical to one thread.
 
 | Step | Work | When |
 |---|---|---|
 | **P1** ✅ | **Benchmark suite:** generated models of about 1k, 10k, 100k and 500k equations (frames, meshed slabs, a tall building); time per stage (assembly, ordering, factorisation, solves, eigen, recovery, design) and peak memory; run on every push and kept as a history | Restructure |
 | **P2** ✅ | **Sparse direct solver:** supernodal LDLᵀ from the `faer` crate (pinned, decision 0007), approximate minimum degree ordering, parallel factorisation, behind a `Factorization` interface used by every analysis; skyline kept as the reference and for systems under 1,000 equations (analysis option to force either). Same answers to round-off, checked by running every solver test and the verification models with both. Open: nested dissection ordering (less fill for large 3D frames), a stage-timing hook for the benchmarks | Phase 8, before analysis-time slab meshing multiplies model sizes |
-| **P3** | **Parallel assembly** into the sparse matrix; parallel stress recovery and output stations; parallel design checks and combinations | Phase 8 |
+| **P3** | **Parallel assembly** into the sparse matrix; parallel stress recovery and output stations; parallel design checks and combinations. *Done (Phase 8):* parallel sparse scatter by column blocks (each entry gets its additions in element order: bit-identical to one thread); steel, concrete and member-set design and the optimiser's selection in parallel, results in frame order and bit-identical to member-by-member; design runs keep no calculation records (rebuilt per member on demand), so design no longer doubles peak memory; automatic object names in constant time (model building was quadratic); the performance report shows the equation solver and factor size, and Analysis options offers the solver choice. Open: parallel stress recovery, output stations and combinations | Phase 8 |
 | **P4** | **Eigen solver:** shift-invert block Lanczos (or LOBPCG) on the sparse factorisation instead of subspace iteration for many modes; Ritz vectors (Phase 10); static-correction modes | Phase 10 |
 | **P5** | **Nonlinear solution:** Newton-Raphson with line search, arc-length for snap-through, event-to-event for hinges, reuse of the symbolic factorisation between iterations; fast nonlinear analysis (FNA) in modal coordinates | Phase 10 |
 | **P6** | **Very large models:** preconditioned iterative solver (PCG with incomplete Cholesky or algebraic multigrid) as an option above about 1M equations; memory-lean results (lazy recovery, compact storage, streaming time histories) | Phase 13 |
@@ -201,7 +201,7 @@ Rust gives C++-class speed and safe parallelism, but speed comes from algorithms
 | slab-100k | 100,884 | **222 s** | – | 22 s | 3.0 GB |
 
 - The skyline factorisation is over 99 % of static time at 100k equations and runs on one core: 10× the equations costs 180–200× the time, and its storage grows about 40× (1.2–1.8 GB). A 500k-equation building would need about 9 GB and 18 minutes per factorisation, so **P2 is needed before Phase 8's slab meshing** makes such models common.
-- Found by P1 and to fix early in Phase 8: model building is quadratic (automatic object naming scans all existing names; 5.2 s to build a 100k model), steel design nearly doubles peak memory on the largest frame (U4/U5), and concrete design runs on one core at about 5 ms per member (P3).
+- Found by P1 and to fix early in Phase 8: model building is quadratic (automatic object naming scans all existing names; 5.2 s to build a 100k model), steel design nearly doubles peak memory on the largest frame (U4/U5), and concrete design runs on one core at about 5 ms per member (P3). All three fixed by P3 (below).
 
 **After P2 (2026-10-16, commit 20d7b4e, same machine; another build was running, so times are a little high):**
 
@@ -217,6 +217,22 @@ Rust gives C++-class speed and safe parallelism, but speed comes from algorithms
 - At 100k equations the static analysis is 35 times faster for the frame and 240 times for the slab building; the numeric factorisation is 1.65 s and 0.25 s of it, the ordering and symbolic analysis 0.1 s, assembly 0.03–0.12 s. The 500k tall building now runs (static in under 5 s); its 2 minutes of model building and 1 minute of concrete design are the remaining slow parts (the quadratic naming and single-threaded design noted above).
 - Fill is low for the slab buildings (diaphragm floors, shells) but high for the 3D frame (AMD gives 87M factor entries against 157M for the skyline); a nested dissection ordering would reduce it, and `faer` accepts one (`SymmetricOrdering::Custom`).
 - Peak memory is now dominated by results (every case and combination stored in full, U4) and steel design, not by the solver.
+
+**After P3 (2026-10-16, commit 86503c9, same machine; other agents' builds were running, so times are a little noisy). Before: the P3 starting point (commit 98ebce5) run the same day:**
+
+| Model | Build | Static analysis | Design | Peak memory |
+|---|---|---|---|---|
+| frame-1k | 0.20 ms (was 0.53 ms) | 10 ms (9 ms) | 10 ms (27 ms) | 24 MB (45 MB) |
+| frame-10k | 0.36 ms (45 ms) | 0.12 s (0.13 s) | 20 ms (0.29 s) | 202 MB (426 MB) |
+| slab-10k | 0.64 ms (46 ms) | 77 ms (89 ms) | 0.35 s (3.98 s) | 130 MB (164 MB) |
+| frame-100k | 3 ms (5.5 s) | 2.55 s (2.79 s) | **0.16 s** (3.09 s) | **2.95 GB** (5.03 GB) |
+| slab-100k | 6 ms (4.6 s) | 0.82 s (0.95 s) | **1.7 s** (20.8 s) | 1.00 GB (1.09 GB) |
+| tall-500k | **27 ms** (117 s) | 4.28 s (5.01 s) | **5.4 s** (61.6 s) | 4.82 GB (5.59 GB) |
+
+- Model building is linear again: 117 s to 27 ms for the 500k building (automatic names kept by the arena instead of a scan of every name per object).
+- Design runs on all cores and keeps no calculation records (about 50 kB per member; the check sheet rebuilds the one it shows): steel design of frame-100k (48,314 members) 3.1 s to 0.16 s, and it adds nothing to peak memory (2.35 GB before); concrete design 12 times faster (slab-100k 20.8 s to 1.7 s, tall-500k 62 s to 5.4 s). frame-100k's peak (2.95 GB) is now set by the modal stage.
+- Stiffness assembly with element matrices: 31 to 13 ms at 100k equations, 0.77 to 0.27 s at 500k (part of the static time above).
+- Every change is bit-identical: names against the former algorithm on random edit sequences, design JSON of every member against member-by-member runs (each code), the assembled matrix bit for bit against the one-thread scatter, and the baseline check exact (tests, CLI outputs; screenshots except the Analysis options dialog with its new solver control).
 
 Targets, to be fixed once P1 gives baselines: a 100k-equation linear static model solved in seconds on a laptop; the interface never blocks during analysis or design; memory within an iPad's limits for typical buildings.
 
@@ -288,7 +304,7 @@ From research on calculation submissions, plan checking and day-to-day practice.
 | **U2** | **Specific error messages:** every analysis, design and import error names the objects involved, the likely cause and a fix (select them, open the dialog); instability messages show the mechanism | Phase 8, then every phase |
 | **U3** | **Fast onboarding:** guided first model, example models per typical job, searchable command palette, in-app help per dialog, consistent tool placement | Phase 9 |
 | **U4** | **Results that scale:** keep base case results and compute combinations and envelopes on demand with a cache, instead of storing full results per combination; never write results into the model file unless asked | Phase 8 (with P2/P3) |
-| **U5** | **Design with hundreds of combinations:** real progress, cancel, enumeration and envelope modes without losing deflection results; parallel per member | Phase 8 |
+| **U5** | **Design with hundreds of combinations:** real progress, cancel, enumeration and envelope modes without losing deflection results; parallel per member. *Progress (P3):* members are designed in parallel (bit-identical results) and runs keep no per-member calculation records, so a 48,000-member steel design takes 0.16 s and no extra memory. Open: progress and cancel for design runs (today a run reports only when it has finished), enumeration and envelope modes | Phase 8 |
 | **U6** ✅ | **Performance report:** an exportable, anonymised profile (model size, timings per stage) users can send without sharing the model. Done: Tools > Performance report… (counts, equations, timings of the last analysis and design, peak memory; copy as JSON or save), built by `keystone_session::profile`, which the benchmark suite shares | Restructure (with P1) |
 | **U7** | **Show loads for every combination type** in the graphic view | Phase 9 |
 | **U8** | **Import with a report:** every import (CSV, DXF, IFC, `.s2k`/`.e2k`) lists what transferred, what was skipped and why, with repair suggestions; no silent failures | Phase 9 |

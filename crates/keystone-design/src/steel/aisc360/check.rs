@@ -16,7 +16,9 @@ use crate::steel::aisc360::{
     TensionStrength, Tr, compression_with, flexure, flexure_for, flexure_with, shear, shear_with,
     tension_with,
 };
+use crate::common::dispatch::Traces;
 use crate::common::trace::{CheckTrace, TraceUnit};
+use rayon::prelude::*;
 use keystone_core::{FrameId, MaterialKind, Model, ResultSource};
 use keystone_solver::{AnalysisResults, FrameResult};
 use serde::Serialize;
@@ -226,6 +228,18 @@ pub fn check_frame(
     combos: &[ResultSource],
     params: &SteelDesignParams,
 ) -> MemberCheck {
+    check_frame_with(model, frame_id, results, combos, params, Traces::Keep)
+}
+
+/// [`check_frame`], building the calculation record of the governing point or not.
+pub(crate) fn check_frame_with(
+    model: &Model,
+    frame_id: FrameId,
+    results: &AnalysisResults,
+    combos: &[ResultSource],
+    params: &SteelDesignParams,
+    traces: Traces,
+) -> MemberCheck {
     let mut out = MemberCheck::empty(model, frame_id, params.method);
     let sec = match steel_section(model, frame_id, params) {
         Ok(s) => s,
@@ -361,7 +375,7 @@ pub fn check_frame(
             ));
         }
     }
-    out.trace = frame_result(results, point.source, point.side, frame_id).and_then(|(fr, env)| {
+    out.trace = frame_result(results, point.source, point.side, frame_id).filter(|_| traces.keep()).and_then(|(fr, env)| {
         trace_point(
             model,
             frame_id,
@@ -764,14 +778,15 @@ fn trace_point(
 
 /// Checks every frame whose section material is steel. Shapes outside the
 /// implemented scope (general sections) are returned with a `NotSupported`
-/// status rather than skipped silently.
+/// status rather than skipped silently. Frames are checked in parallel; the
+/// results are in frame order.
 pub fn check_model(
     model: &Model,
     results: &AnalysisResults,
     combos: &[ResultSource],
     settings: &SteelDesignSettings,
 ) -> Vec<MemberCheck> {
-    model
+    let frames: Vec<FrameId> = model
         .frames
         .iter()
         .filter(|(_, f)| {
@@ -781,8 +796,9 @@ pub fn check_model(
                 .and_then(|s| model.materials.get(s.material))
                 .is_some_and(|m| m.kind == MaterialKind::Steel)
         })
-        .map(|(id, _)| check_frame(model, id, results, combos, settings.params_for(id)))
-        .collect()
+        .map(|(id, _)| id)
+        .collect();
+    frames.par_iter().map(|&id| check_frame(model, id, results, combos, settings.params_for(id))).collect()
 }
 
 #[cfg(test)]

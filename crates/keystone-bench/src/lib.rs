@@ -20,7 +20,7 @@ pub mod run;
 pub use measure::{Stage, Timings, peak_rss_bytes};
 pub use models::{Kind, SPECS, Spec, generate, nominal_equations};
 pub use report::{bench_record, profile_summary, table};
-pub use run::{RunOptions, SolverInfo, run_model, run_spec};
+pub use run::{RunOptions, run_model, run_spec};
 
 /// The models a run covers: `quick` keeps the CI set (1k and 10k models), and
 /// large models need `large` unless a filter names them exactly. A non-empty

@@ -186,9 +186,11 @@ pub(crate) fn run_member(kind: DesignKind, model: &Model, results: &AnalysisResu
 }
 
 /// The detailed trace of a member, or a summary built from its check results.
-pub(crate) fn trace_of(model: &Model, run: &DesignRun, frame: FrameId) -> Option<(CheckTrace, bool)> {
-    if let Some(t) = run.trace(frame) {
-        return Some((t.clone(), true));
+/// `results` are those the run used (a run without kept records rebuilds the
+/// record of the member from them).
+pub(crate) fn trace_of(model: &Model, results: Option<&AnalysisResults>, run: &DesignRun, frame: FrameId) -> Option<(CheckTrace, bool)> {
+    if let Some(t) = results.and_then(|r| run.trace(model, r, frame)) {
+        return Some((t.into_owned(), true));
     }
     let k = run.rows.iter().position(|r| r.frame == frame)?;
     let t = match &run.output {
@@ -204,7 +206,7 @@ pub(crate) fn trace_of(model: &Model, run: &DesignRun, frame: FrameId) -> Option
 /// whether it is the engine's detailed trace (otherwise a summary).
 pub fn record(state: &State, frame: FrameId) -> Option<(CheckTrace, bool)> {
     let (run, _) = row_of(state, frame)?;
-    trace_of(&state.model, run, frame)
+    trace_of(&state.model, state.results.as_deref(), run, frame)
 }
 
 /// Summary rows of a member.
@@ -437,26 +439,35 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
         }
         return;
     }
-    let (rows, status, trace) = match source {
-        None => {
-            let Some(run) = valid_run(state, kind) else { return };
-            let h = header(state, run, &base_row);
-            (h.rows, h.status, trace_of(&state.model, run, frame))
-        }
-        Some(src) => {
-            // Re-run the member for the chosen combination (cached until something changes).
-            let key = (frame, src, state.results_rev, state.design.rev);
-            if state.design_ui.sheet.cache.as_ref().is_none_or(|c| c.0 != key) {
-                let Some(results) = state.results.clone() else { return };
-                let Some(settings) = valid_run(state, kind).map(|r| r.settings.clone()) else { return };
+    // The record of the governing point (rebuilt from the run when it kept
+    // none), or of the member re-run for the chosen combination; cached until
+    // something changes.
+    let key = (frame, source, state.results_rev, state.design.rev);
+    if state.design_ui.sheet.cache.as_ref().is_none_or(|c| c.0 != key) {
+        let Some(results) = state.results.clone() else { return };
+        let Some(run) = valid_run(state, kind) else { return };
+        let (trace, hdr) = match source {
+            None => (trace_of(&state.model, Some(&results), run, frame), header(state, run, &base_row)),
+            Some(src) => {
+                let settings = run.settings.clone();
                 let r = run_member(kind, &state.model, &results, state.results_rev, &settings, frame, src);
                 let hdr = r.row(frame).map(|row| header(state, &r, row)).unwrap_or_default();
-                let trace = trace_of(&state.model, &r, frame);
-                state.design_ui.sheet.cache = Some((key, trace, hdr));
+                (trace_of(&state.model, Some(&results), &r, frame), hdr)
             }
-            let (_, trace, hdr) = state.design_ui.sheet.cache.clone().expect("cached sheet");
-            (hdr.rows, hdr.status, trace)
-        }
+        };
+        state.design_ui.sheet.cache = Some((key, trace, hdr));
+    }
+    let (_, trace, hdr) = state.design_ui.sheet.cache.clone().expect("cached sheet");
+    let (rows, status) = match source {
+        // The governing header follows the display units and the run as they are now.
+        None => match valid_run(state, kind) {
+            Some(run) => {
+                let h = header(state, run, &base_row);
+                (h.rows, h.status)
+            }
+            None => return,
+        },
+        Some(_) => (hdr.rows, hdr.status),
     };
     if draw_sheet(ui, state, frame, &rows, status, trace, kind) {
         super::interaction::open(state, frame);

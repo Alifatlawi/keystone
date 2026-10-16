@@ -63,15 +63,50 @@ impl SteelCheckResults {
     }
 }
 
+/// Whether member results keep the calculation record ([`CheckTrace`]) of
+/// their governing point.
+///
+/// A record takes about 50 kB, so a design of tens of thousands of members
+/// keeps gigabytes of them. With [`Traces::Skip`] none is built; every other
+/// field is the same, and designing one member again
+/// ([`check_steel_frame`], [`design_concrete_frame`]) with the same results,
+/// result sources and settings gives that member's full result with its
+/// record, identical to the one [`Traces::Keep`] would have kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Traces {
+    #[default]
+    Keep,
+    Skip,
+}
+
+impl Traces {
+    pub fn keep(self) -> bool {
+        self == Self::Keep
+    }
+}
+
 /// Checks every steel frame with the code edition of `settings`. Frames of a
 /// member set are designed together as one member (see [`crate::common::member_sets`]).
+/// Members are checked in parallel; the results are in the order of the
+/// frames and identical to checking them one by one.
 pub fn check_steel_model(
     model: &Model,
     results: &AnalysisResults,
     combos: &[ResultSource],
     settings: &SteelDesignSettings,
 ) -> SteelCheckResults {
-    (settings.engine().check_model)(model, results, combos, settings)
+    check_steel_model_with(model, results, combos, settings, Traces::Keep)
+}
+
+/// [`check_steel_model`], keeping the calculation records or not.
+pub fn check_steel_model_with(
+    model: &Model,
+    results: &AnalysisResults,
+    combos: &[ResultSource],
+    settings: &SteelDesignSettings,
+    traces: Traces,
+) -> SteelCheckResults {
+    (settings.engine().check_model)(model, results, combos, settings, traces)
 }
 
 /// Checks one steel frame (its whole member set when it is in one) with the
@@ -83,7 +118,7 @@ pub fn check_steel_frame(
     combos: &[ResultSource],
     settings: &SteelDesignSettings,
 ) -> SteelCheckResults {
-    (settings.engine().check_frame)(model, frame, results, combos, settings)
+    (settings.engine().check_frame)(model, frame, results, combos, settings, Traces::Keep)
 }
 
 // ---------------------------------------------------------------------------
@@ -153,7 +188,9 @@ fn concrete_engine(edition: CodeEdition) -> &'static ConcreteEngine {
 }
 
 /// Designs every concrete frame with the code edition `code` (a
-/// [`ConcreteCode`] stands for its legacy edition).
+/// [`ConcreteCode`] stands for its legacy edition). Members are designed in
+/// parallel; the results are in the order of the frames and identical to
+/// designing them one by one.
 pub fn design_concrete_model(
     model: &Model,
     results: &AnalysisResults,
@@ -161,7 +198,19 @@ pub fn design_concrete_model(
     code: impl Into<CodeEdition>,
     settings: &ConcreteDesignSettings,
 ) -> ConcreteResults {
-    (concrete_engine(code.into()).design_model)(model, results, combos, settings)
+    design_concrete_model_with(model, results, combos, code, settings, Traces::Keep)
+}
+
+/// [`design_concrete_model`], keeping the calculation records or not.
+pub fn design_concrete_model_with(
+    model: &Model,
+    results: &AnalysisResults,
+    combos: &[ResultSource],
+    code: impl Into<CodeEdition>,
+    settings: &ConcreteDesignSettings,
+    traces: Traces,
+) -> ConcreteResults {
+    (concrete_engine(code.into()).design_model)(model, results, combos, settings, traces)
 }
 
 /// Designs one frame with the code edition `code` (a one-member result list).
@@ -173,7 +222,7 @@ pub fn design_concrete_frame(
     code: impl Into<CodeEdition>,
     settings: &ConcreteDesignSettings,
 ) -> ConcreteResults {
-    (concrete_engine(code.into()).design_frame)(model, frame, results, combos, settings)
+    (concrete_engine(code.into()).design_frame)(model, frame, results, combos, settings, Traces::Keep)
 }
 
 /// Calculation trace of one frame at an output station with the code edition `code`.

@@ -34,8 +34,10 @@ use crate::steel::en1993::resistance::{
 use crate::steel::en1993::sheet::{self, PointInput};
 use crate::steel::aisc360::interaction::interpolate;
 use crate::steel::section::{SteelSection, SteelShape};
+use crate::common::dispatch::Traces;
 use crate::common::trace::CheckTrace;
 use keystone_core::{FrameId, MaterialKind, Model, ResultSource};
+use rayon::prelude::*;
 use keystone_solver::{AnalysisResults, FrameResult};
 use serde::Serialize;
 
@@ -512,6 +514,18 @@ pub fn check_frame(
     combos: &[ResultSource],
     params: &Ec3Params,
 ) -> Ec3MemberCheck {
+    check_frame_with(model, frame_id, results, combos, params, Traces::Keep)
+}
+
+/// [`check_frame`], building the calculation record of the governing point or not.
+pub(crate) fn check_frame_with(
+    model: &Model,
+    frame_id: FrameId,
+    results: &AnalysisResults,
+    combos: &[ResultSource],
+    params: &Ec3Params,
+    traces: Traces,
+) -> Ec3MemberCheck {
     let mut out = Ec3MemberCheck::empty(model, frame_id);
     let prep = match prepare(model, frame_id, params, &mut out) {
         Ok(p) => p,
@@ -624,7 +638,9 @@ pub fn check_frame(
     } else {
         None
     };
-    out.trace = governing_trace(model, frame_id, results, &prep, &out, member_point);
+    if traces.keep() {
+        out.trace = governing_trace(model, frame_id, results, &prep, &out, member_point);
+    }
     out.section = best_section;
     out.member = best_member;
     out
@@ -805,13 +821,14 @@ pub fn trace_frame_at(
 
 /// Checks every frame whose section material is steel to EN 1993-1-1. Shapes
 /// outside the implemented scope are returned with a `NotSupported` status.
+/// Frames are checked in parallel; the results are in frame order.
 pub fn check_model(
     model: &Model,
     results: &AnalysisResults,
     combos: &[ResultSource],
     settings: &Ec3DesignSettings,
 ) -> Vec<Ec3MemberCheck> {
-    model
+    let frames: Vec<FrameId> = model
         .frames
         .iter()
         .filter(|(_, f)| {
@@ -821,6 +838,7 @@ pub fn check_model(
                 .and_then(|s| model.materials.get(s.material))
                 .is_some_and(|m| m.kind == MaterialKind::Steel)
         })
-        .map(|(id, _)| check_frame(model, id, results, combos, settings.params_for(id)))
-        .collect()
+        .map(|(id, _)| id)
+        .collect();
+    frames.par_iter().map(|&id| check_frame(model, id, results, combos, settings.params_for(id))).collect()
 }

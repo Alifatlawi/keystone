@@ -175,6 +175,12 @@ impl SparseSymmetric {
         self.values[self.pattern.col_ptr[j + 1] - 1]
     }
 
+    /// The stored values (upper triangle by columns).
+    #[cfg(test)]
+    pub(crate) fn values(&self) -> &[f64] {
+        &self.values
+    }
+
     pub fn scale(&mut self, s: f64) {
         self.values.iter_mut().for_each(|v| *v *= s);
     }
@@ -211,6 +217,46 @@ impl SparseSymmetric {
 
     fn as_faer(&self) -> SparseColMatRef<'_, usize, f64> {
         SparseColMatRef::new(self.pattern.symbolic(), &self.values)
+    }
+
+    /// The stored values split into at most `count` blocks of consecutive
+    /// columns with about the same number of entries each, for filling the
+    /// blocks in parallel.
+    pub(crate) fn column_blocks(&mut self, count: usize) -> Vec<ColumnBlock<'_>> {
+        let p = &self.pattern;
+        let per_block = p.nnz().div_ceil(count.max(1)).max(1);
+        let mut blocks = Vec::new();
+        let mut rest = self.values.as_mut_slice();
+        let mut first = 0;
+        while first < p.n {
+            let start = p.col_ptr[first];
+            // The first column end at or past `start + per_block`.
+            let end = (p.col_ptr.partition_point(|&c| c < start + per_block)).clamp(first + 1, p.n);
+            let (values, tail) = rest.split_at_mut(p.col_ptr[end] - start);
+            rest = tail;
+            blocks.push(ColumnBlock { pattern: p.clone(), first, end, offset: start, values });
+            first = end;
+        }
+        blocks
+    }
+}
+
+/// Columns `first..end` of a [`SparseSymmetric`] (see [`SparseSymmetric::column_blocks`]).
+pub(crate) struct ColumnBlock<'a> {
+    pattern: Arc<SparsePattern>,
+    pub(crate) first: usize,
+    pub(crate) end: usize,
+    offset: usize,
+    values: &'a mut [f64],
+}
+
+impl ColumnBlock<'_> {
+    /// Adds `v` to entry (i, j), i ≤ j, of a column of this block.
+    #[inline]
+    pub(crate) fn add(&mut self, i: usize, j: usize, v: f64) {
+        debug_assert!(i <= j && (self.first..self.end).contains(&j));
+        let k = self.pattern.position(i, j) - self.offset;
+        self.values[k] += v;
     }
 }
 

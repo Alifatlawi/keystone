@@ -166,3 +166,33 @@ fn tube_corner_radius_round_trips() {
     // The reference file has no corner radius, so it is written as before.
     assert!(!std::fs::read_to_string(FIXTURE_PATH).unwrap().contains("corner_radius"));
 }
+
+#[test]
+fn numbers_round_trip_to_the_last_bit() {
+    // Every f64 reads back exactly as written (serde_json's float_roundtrip
+    // parser; the default fast parser may be one bit off), so saving and
+    // opening a model never changes it.
+    let mut m = Model::new("bits");
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut value = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let v = f64::from_bits(x >> 2 | 0x3000_0000_0000_0000);
+        if x % 2 == 0 { v } else { -v * 1.0e3 }
+    };
+    let mut joints = Vec::new();
+    for _ in 0..2_000 {
+        let p = [value(), value(), value()];
+        joints.push(m.add_joint(p));
+    }
+    for j in [0.1 + 0.2, 1.0 / 3.0, 2.0f64.sqrt(), 1.0e-300, 123_456.789_012_345_67] {
+        m.add_joint([j, -j, j * 7.0]);
+    }
+    let text = keystone_io::to_string(&m).unwrap();
+    let back = keystone_io::from_str(&text).unwrap();
+    for (a, b) in m.joints.values().zip(back.joints.values()) {
+        assert_eq!(a.position.map(f64::to_bits), b.position.map(f64::to_bits), "{:?}", a.position);
+    }
+    assert_eq!(back, m);
+}
