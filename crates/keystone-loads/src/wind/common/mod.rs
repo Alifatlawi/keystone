@@ -2,6 +2,7 @@
 //! the storey forces of a direction, and the patterns (load cases) made from
 //! them.
 
+pub mod roof;
 pub mod storeys;
 
 pub use storeys::{WindStorey, WindStoreys};
@@ -62,6 +63,8 @@ pub struct WindDirectionResult {
     pub overturning: f64,
     /// Wind on the wall below the lowest tributary zone, which goes straight into the base (N).
     pub below: f64,
+    /// Gust-effect factor G (ASCE 7) or structural factor cs·cd (EN 1991-1-4) of the direction.
+    pub factor: f64,
     pub trace: TraceSection,
 }
 
@@ -97,12 +100,83 @@ pub struct WindPattern {
     /// (direction, factor) on the torsional moments [`WindStoreyForce::torsion`]
     /// of that direction; positive is anticlockwise seen from above (+Z).
     pub torsion: Vec<(Direction, f64)>,
+    /// The roof pressures that act with the walls in this pattern.
+    pub roof: Option<RoofCase>,
+}
+
+/// Which roof pressures a pattern carries: wind along `direction` blowing
+/// towards +`direction` (`sign` +1) or −`direction` (−1), the code's
+/// variant (two Cp values, four EN combinations, …) and the sign of the
+/// internal pressure (+1, −1, or 0 for none).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct RoofCase {
+    pub direction: Direction,
+    pub sign: f64,
+    pub variant: usize,
+    pub internal: i8,
 }
 
 impl WindPattern {
     pub fn new(suffix: impl Into<String>, case: impl Into<String>, forces: &[(Direction, f64)], torsion: &[(Direction, f64)]) -> Self {
-        Self { suffix: suffix.into(), case: case.into(), set: ForceSet::Design, forces: forces.to_vec(), torsion: torsion.to_vec() }
+        Self { suffix: suffix.into(), case: case.into(), set: ForceSet::Design, forces: forces.to_vec(), torsion: torsion.to_vec(), roof: None }
     }
+}
+
+/// Replaces the patterns with the full wall forces of each direction (the
+/// first pattern per direction whose forces are exactly that direction with
+/// factor 1 and no torsion) by one pattern per wind sign, roof variant and
+/// internal pressure sign, carrying the roof pressures. `variants[d]` is
+/// the number of roof variants for (direction index, sign index 0 = +, 1 = −).
+pub fn with_roof_patterns(patterns: Vec<WindPattern>, variants: &dyn Fn(Direction, usize) -> usize, internal: bool, roof_case: &str) -> Vec<WindPattern> {
+    let mut out = Vec::new();
+    for p in patterns {
+        let full = p.set == ForceSet::Design && p.torsion.is_empty() && p.forces.len() == 1 && p.forces[0].1 == 1.0;
+        if !full {
+            out.push(p);
+            continue;
+        }
+        let d = p.forces[0].0;
+        for (si, sign) in [1.0, -1.0].into_iter().enumerate() {
+            let nv = variants(d, si).max(1);
+            for v in 0..nv {
+                let ints: &[i8] = if internal { &[1, -1] } else { &[0] };
+                for &i in ints {
+                    let suffix = format!(
+                        "{}{}{}{}",
+                        if sign < 0.0 { "-" } else { "" },
+                        d.label(),
+                        if nv > 1 { ((b'a' + v as u8) as char).to_string() } else { String::new() },
+                        match i {
+                            1 => "+i",
+                            -1 => "-i",
+                            _ => "",
+                        }
+                    );
+                    let case = format!(
+                        "{} with roof pressures{}{}, wind towards {}{}",
+                        p.case,
+                        if nv > 1 { format!(", variant {}", (b'a' + v as u8) as char) } else { String::new() },
+                        match i {
+                            1 => ", internal pressure +",
+                            -1 => ", internal pressure −",
+                            _ => "",
+                        },
+                        if sign < 0.0 { "−" } else { "+" },
+                        d.label()
+                    );
+                    out.push(WindPattern {
+                        suffix,
+                        case: format!("{case} ({roof_case})"),
+                        set: ForceSet::Design,
+                        forces: vec![(d, sign)],
+                        torsion: Vec::new(),
+                        roof: Some(RoofCase { direction: d, sign, variant: v, internal: i }),
+                    });
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Storey shears bottom-up.

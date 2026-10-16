@@ -12,8 +12,9 @@
 //! running the generator again replaces their loads instead of adding new
 //! patterns. All values are SI (m/s, m, Pa).
 
-use crate::ids::{CaseId, PatternId};
+use crate::ids::{AreaId, CaseId, FrameId, LoadAreaId, PatternId};
 use crate::loads::seismic::LevelSource;
+pub use crate::loads::snow::RidgeAxis;
 use serde::{Deserialize, Serialize};
 
 /// ASCE 7-22 exposure category (26.7.3).
@@ -224,6 +225,92 @@ impl WindCode {
     }
 }
 
+/// A roof that gets the roof pressures of the wind (flat, monopitch or
+/// duopitch; the shape, ridge and pitches are found from the geometry of
+/// its objects exactly as for snow).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindRoof {
+    pub name: String,
+    /// Shell areas that get area loads (pressure normal to the surface, per true area).
+    pub areas: Vec<AreaId>,
+    /// Floor load areas that get normal loads and carry them to their beams.
+    pub load_areas: Vec<LoadAreaId>,
+    /// Rafters (across the ridge) and purlins (along the ridge) that get
+    /// line loads of the pressure on their tributary width.
+    pub frames: Vec<FrameId>,
+    /// Tributary width of the frames in plan (m): the spacing of the rafters or purlins.
+    pub frame_width: f64,
+    pub ridge: RidgeAxis,
+}
+
+impl Default for WindRoof {
+    fn default() -> Self {
+        Self { name: "R1".into(), areas: Vec::new(), load_areas: Vec::new(), frames: Vec::new(), frame_width: 1.0, ridge: RidgeAxis::Auto }
+    }
+}
+
+impl WindRoof {
+    pub fn is_empty(&self) -> bool {
+        self.areas.is_empty() && self.load_areas.is_empty() && self.frames.is_empty()
+    }
+}
+
+/// What an area or floor load area gets when the roof pressure changes
+/// inside it (an edge of a code zone or distance band crosses it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ZoneFit {
+    /// Refused, naming where to divide the object (exact: one pressure per object).
+    #[default]
+    Divide,
+    /// The pressure of largest magnitude among the zones it touches (conservative locally).
+    Governing,
+    /// The area-weighted mean of the zones it touches (same resultant on the object).
+    Average,
+}
+
+impl ZoneFit {
+    pub const ALL: [ZoneFit; 3] = [Self::Divide, Self::Governing, Self::Average];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Divide => "Refuse: divide the object at the zone edge",
+            Self::Governing => "Largest pressure of the zones it touches",
+            Self::Average => "Area-weighted mean of the zones (same resultant)",
+        }
+    }
+}
+
+/// Options of the roof pressures (used only when [`WindLoads::roofs`] is not empty).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoofOptions {
+    /// Add the internal pressure to the roof, with both signs (ASCE 7-22
+    /// GCpi of Table 26.13-1 from the enclosure; EN 1991-1-4 the two cpi
+    /// values below). It cancels in the wall storey forces but not on a roof.
+    pub internal: bool,
+    /// EN 1991-1-4 internal pressure coefficients [positive, negative]:
+    /// 7.2.9(6) NOTE 2, where the opening ratio cannot be estimated, the more
+    /// onerous of +0.2 and −0.3.
+    pub cpi: [f64; 2],
+    pub fit: ZoneFit,
+    /// Parapet height above the roof hp (m), 0 for none: ASCE 7-22 27.3.4
+    /// parapet forces on the top storey; EN 1991-1-4 Table 7.2 hp/h for flat roofs.
+    pub parapet: f64,
+}
+
+impl Default for RoofOptions {
+    fn default() -> Self {
+        Self { internal: true, cpi: [0.2, -0.3], fit: ZoneFit::Divide, parapet: 0.0 }
+    }
+}
+
+impl RoofOptions {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// An automatic wind load definition and the patterns and cases it made.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindLoads {
@@ -244,6 +331,13 @@ pub struct WindLoads {
     pub prefix: String,
     /// Also create one linear static case per generated pattern.
     pub create_cases: bool,
+    /// Roofs that get roof pressures (ASCE 7-22 Figure 27.3-1, EN 1991-1-4
+    /// 7.2.3–7.2.5). Empty: storey forces of the walls only, as before. Not
+    /// written to files when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roofs: Vec<WindRoof>,
+    #[serde(default, skip_serializing_if = "RoofOptions::is_default")]
+    pub roof_options: RoofOptions,
     /// Patterns the generator made (marked as generated).
     #[serde(default)]
     pub patterns: Vec<PatternId>,
@@ -262,6 +356,8 @@ impl WindLoads {
             plan: None,
             prefix: "W".into(),
             create_cases: true,
+            roofs: Vec::new(),
+            roof_options: RoofOptions::default(),
             patterns: Vec::new(),
             cases: Vec::new(),
         }
@@ -269,6 +365,15 @@ impl WindLoads {
 
     pub fn is_generated_pattern(&self, id: PatternId) -> bool {
         self.patterns.contains(&id)
+    }
+
+    /// Forgets deleted areas, load areas and frames.
+    pub fn retain_objects(&mut self, areas: impl Fn(AreaId) -> bool, load_areas: impl Fn(LoadAreaId) -> bool, frames: impl Fn(FrameId) -> bool) {
+        for r in &mut self.roofs {
+            r.areas.retain(|&a| areas(a));
+            r.load_areas.retain(|&a| load_areas(a));
+            r.frames.retain(|&f| frames(f));
+        }
     }
 }
 

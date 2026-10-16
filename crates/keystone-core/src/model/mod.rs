@@ -317,6 +317,9 @@ impl Model {
         if let Some(s) = &mut self.snow {
             s.retain_objects(|_| true, |_| true, |f| !ids.contains(&f));
         }
+        if let Some(w) = &mut self.wind {
+            w.retain_objects(|_| true, |_| true, |f| !ids.contains(&f));
+        }
         self.prune_member_sets(ids);
         self.prune_groups();
     }
@@ -328,6 +331,9 @@ impl Model {
         self.area_loads.retain(|l| !ids.contains(&l.area));
         if let Some(s) = &mut self.snow {
             s.retain_objects(|a| !ids.contains(&a), |_| true, |_| true);
+        }
+        if let Some(w) = &mut self.wind {
+            w.retain_objects(|a| !ids.contains(&a), |_| true, |_| true);
         }
         self.prune_groups();
     }
@@ -599,6 +605,9 @@ impl Model {
         }
         if let Some(s) = &mut self.snow {
             s.retain_objects(|_| true, |a| !ids.contains(&a), |_| true);
+        }
+        if let Some(w) = &mut self.wind {
+            w.retain_objects(|_| true, |a| !ids.contains(&a), |_| true);
         }
         self.prune_groups();
         let mine = |g: Option<GeneratedBy>| g.and_then(GeneratedBy::load_area).is_some_and(|a| ids.contains(&a));
