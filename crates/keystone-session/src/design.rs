@@ -11,8 +11,9 @@ use keystone_design::common::member_rows::{MemberRow, concrete_rows, steel_code_
 use keystone_design::common::serviceability::settings::{DeflectionInputs, DriftInputs, run_deflection_check, run_drift_check};
 use keystone_design::common::serviceability::{DriftCheck, MemberDeflection};
 use keystone_design::common::trace::CheckTrace;
-use keystone_design::{CheckStatus, CodeProfile, ConcreteResults, DesignSettings, SteelCheckResults};
+use keystone_design::{CheckStatus, CodeProfile, ConcreteResults, DesignSettings, SteelCheckResults, Traces};
 use keystone_solver::AnalysisResults;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
@@ -57,6 +58,16 @@ pub enum RunOutput {
     Concrete(ConcreteResults),
 }
 
+impl RunOutput {
+    /// The kept calculation record of the k-th member.
+    fn trace(&self, k: usize) -> Option<&CheckTrace> {
+        match self {
+            RunOutput::Steel(v) => v.trace(k),
+            RunOutput::Concrete(v) => v.trace(k),
+        }
+    }
+}
+
 /// A finished design run.
 #[derive(Debug, Clone)]
 pub struct DesignRun {
@@ -72,10 +83,14 @@ pub struct DesignRun {
     /// design results table: "AISC 360-16 LRFD",
     /// "EN 1993-1-1:2005 + NDPs: recommended".
     pub standard: String,
+    /// The member results. A whole-model run ([`run_design`]) keeps no
+    /// calculation records ([`Traces::Skip`]); [`DesignRun::trace`] rebuilds
+    /// one when it is needed.
     pub output: RunOutput,
     pub rows: Vec<MemberRow>,
     index: HashMap<FrameId, usize>,
     pub elapsed_ms: f64,
+    traces: Traces,
 }
 
 impl DesignRun {
@@ -96,21 +111,46 @@ impl DesignRun {
             DesignKind::Steel => settings.steel_label(),
             DesignKind::Concrete => settings.concrete_label(),
         };
-        Self { kind, results_rev, settings, sources, code, standard, output, rows, index, elapsed_ms }
+        Self { kind, results_rev, settings, sources, code, standard, output, rows, index, elapsed_ms, traces: Traces::Keep }
+    }
+
+    /// Marks the output as made without calculation records ([`Traces::Skip`]).
+    pub fn without_traces(mut self) -> Self {
+        self.traces = Traces::Skip;
+        self
     }
 
     pub fn row(&self, frame: FrameId) -> Option<&MemberRow> {
         self.index.get(&frame).map(|&k| &self.rows[k])
     }
 
-    /// The calculation record of a member, as the engine returned it.
-    pub fn trace(&self, frame: FrameId) -> Option<&CheckTrace> {
+    /// The calculation record of a member as the engine returned it, or,
+    /// when the run did not keep records, the record of designing that member
+    /// again with the run's settings and result sources: the same record
+    /// ([`Traces`]). `model` and `results` must be those the run used (true
+    /// while the run is valid, [`Session::valid_run`]).
+    pub fn trace(&self, model: &Model, results: &AnalysisResults, frame: FrameId) -> Option<Cow<'_, CheckTrace>> {
         let k = *self.index.get(&frame)?;
-        match &self.output {
-            RunOutput::Steel(SteelCheckResults::Aisc360_16(v)) => v.get(k)?.trace.as_ref(),
-            RunOutput::Steel(SteelCheckResults::En1993_1_1(v)) => v.get(k)?.trace.as_ref(),
-            RunOutput::Concrete(v) => v.trace(k),
+        if let Some(t) = self.output.trace(k) {
+            return Some(Cow::Borrowed(t));
         }
+        if self.traces.keep() {
+            return None;
+        }
+        let again = match self.kind {
+            DesignKind::Steel => {
+                RunOutput::Steel(keystone_design::check_steel_frame(model, frame, results, &self.sources, &self.settings.steel))
+            }
+            DesignKind::Concrete => RunOutput::Concrete(keystone_design::design_concrete_frame(
+                model,
+                frame,
+                results,
+                &self.sources,
+                self.settings.concrete_edition(),
+                &self.settings.concrete,
+            )),
+        };
+        again.trace(0).cloned().map(Cow::Owned)
     }
 
     /// Section and design actions of a concrete column (interaction diagram).
@@ -135,24 +175,34 @@ impl DesignRun {
     }
 }
 
-/// Runs a design (on the calling thread).
+/// Runs a design (on the calling thread; the members are checked in
+/// parallel). The run keeps no calculation records: [`DesignRun::trace`]
+/// rebuilds the record of a member when it is needed, which saves about
+/// 50 kB per member.
 pub fn run_design(kind: DesignKind, model: &Model, results: &AnalysisResults, results_rev: u64, settings: &DesignSettings) -> DesignRun {
     let t0 = Instant::now();
     let (sources, code, output, rows) = match kind {
         DesignKind::Steel => {
             let sources = settings.steel_sources(model);
-            let checks = keystone_design::check_steel_model(model, results, &sources, &settings.steel);
+            let checks = keystone_design::check_steel_model_with(model, results, &sources, &settings.steel, Traces::Skip);
             let rows = steel_rows(&checks);
             (sources, steel_code_label(settings), RunOutput::Steel(checks), rows)
         }
         DesignKind::Concrete => {
             let sources = settings.concrete_sources(model);
-            let designs = keystone_design::design_concrete_model(model, results, &sources, settings.concrete_edition(), &settings.concrete);
+            let designs = keystone_design::design_concrete_model_with(
+                model,
+                results,
+                &sources,
+                settings.concrete_edition(),
+                &settings.concrete,
+                Traces::Skip,
+            );
             let rows = concrete_rows(&designs, settings);
             (sources, settings.concrete_code.label().to_string(), RunOutput::Concrete(designs), rows)
         }
     };
-    DesignRun::new(kind, results_rev, settings.clone(), sources, code, output, rows, t0.elapsed().as_secs_f64() * 1e3)
+    DesignRun::new(kind, results_rev, settings.clone(), sources, code, output, rows, t0.elapsed().as_secs_f64() * 1e3).without_traces()
 }
 
 /// Number of frames whose material is designed by `kind`.

@@ -47,9 +47,9 @@ impl Default for DesignDisplay {
     }
 }
 
-/// Key (frame, source, results revision, design revision), record (with
-/// "detailed" flag) and header of a re-traced member.
-pub(crate) type SheetCache = ((FrameId, ResultSource, u64, u64), Option<(CheckTrace, bool)>, sheet::Header);
+/// Key (frame, source (`None`: the governing one), results revision, design
+/// revision), record (with "detailed" flag) and header of a traced member.
+pub(crate) type SheetCache = ((FrameId, Option<ResultSource>, u64, u64), Option<(CheckTrace, bool)>, sheet::Header);
 
 /// The check sheet window.
 #[derive(Default)]

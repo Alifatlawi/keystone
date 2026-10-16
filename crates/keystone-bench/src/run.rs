@@ -27,6 +27,7 @@ pub use keystone_session::profile::frames_of;
 use crate::models::{Spec, generate};
 use keystone_core::{EquationSolver, LoadCaseKind, MaterialKind, Model, Severity};
 use keystone_design::DesignSettings;
+use keystone_session::design::{DesignKind, run_design};
 use std::path::PathBuf;
 
 /// Options of one run.
@@ -146,28 +147,14 @@ pub fn run_model(
     let steel = frames_of(&statics, MaterialKind::Steel) > 0;
     let concrete = frames_of(&statics, MaterialKind::Concrete) > 0;
     if steel || concrete {
+        // As the app runs a design: members in parallel, no calculation
+        // records kept (they are rebuilt per member when shown).
         let members = t.time("design", || {
             let mut members = 0;
-            if steel {
-                let sources = settings.steel_sources(&statics);
-                members += keystone_design::check_steel_model(
-                    &statics,
-                    &results,
-                    &sources,
-                    &settings.steel,
-                )
-                .len();
-            }
-            if concrete {
-                let sources = settings.concrete_sources(&statics);
-                members += keystone_design::design_concrete_model(
-                    &statics,
-                    &results,
-                    &sources,
-                    settings.concrete_code,
-                    &settings.concrete,
-                )
-                .len();
+            for (kind, run) in [(DesignKind::Steel, steel), (DesignKind::Concrete, concrete)] {
+                if run {
+                    members += run_design(kind, &statics, &results, 0, &settings).rows.len();
+                }
             }
             members
         });
