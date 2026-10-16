@@ -1,9 +1,11 @@
 //! Keystone desktop application (library part, shared by the binary and UI tests).
 
 pub mod app;
+pub mod background;
 pub mod building;
 pub mod design;
 mod dialogs;
+pub mod dimensions;
 pub mod drawing;
 pub mod layout;
 pub mod panels;

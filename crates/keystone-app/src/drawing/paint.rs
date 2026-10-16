@@ -46,7 +46,8 @@ pub fn paint_guides(painter: &Painter, state: &State, rect: Rect) {
         }
     }
     // Points picked so far for a new guide line or work plane.
-    if let Some(Picking::Guide(p) | Picking::WorkPlane(p)) = &state.aids.picking {
+    if let Some(p @ (Picking::Guide(_) | Picking::WorkPlane(_))) = &state.aids.picking {
+        let p = p.points();
         for q in p {
             if let Some(s) = state.camera.project_checked(rect, *q) {
                 painter.circle_stroke(s, 4.5, Stroke::new(1.5, c.guide));
@@ -154,6 +155,21 @@ pub fn paint_marker(painter: &Painter, at: Pos2, kind: SnapKind, color: Color32)
             line(vec2(2.0, 0.0), vec2(r, 0.0));
             line(vec2(0.0, -r), vec2(0.0, -2.0));
             line(vec2(0.0, 2.0), vec2(0.0, r));
+        }
+        // Background (DXF) snaps: the model marks, hollow, with a dot.
+        SnapKind::BackgroundEnd => {
+            painter.rect_stroke(Rect::from_center_size(at, Vec2::splat(1.5 * r)), 0.0, s, egui::StrokeKind::Middle);
+            painter.circle_filled(at, 1.6, color);
+        }
+        SnapKind::BackgroundMid => {
+            let pts = vec![at + vec2(0.0, -r), at + vec2(r, r * 0.8), at + vec2(-r, r * 0.8)];
+            painter.add(Shape::closed_line(pts, s));
+            painter.circle_filled(at, 1.6, color);
+        }
+        SnapKind::BackgroundCentre => {
+            painter.circle_stroke(at, r, s);
+            line(vec2(-r * 0.5, 0.0), vec2(r * 0.5, 0.0));
+            line(vec2(0.0, -r * 0.5), vec2(0.0, r * 0.5));
         }
     }
 }

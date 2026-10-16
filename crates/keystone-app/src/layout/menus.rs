@@ -84,6 +84,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             Sub("Show only storey", &[Custom(storeys)]),
             C(ShowOnlyPlane),
             C(GuideLines),
+            C(BackgroundLayers),
             Sep,
             Note("Display options and results apply to all windows."),
             Note("Views, clipping and hidden objects are per window."),
@@ -136,8 +137,9 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(QuickDraw),
             Sub("Quick draw on the grid", &[C(QuickFrames), C(QuickBraces), C(QuickBeams), C(QuickAreas)]),
             Sub("Draw on floors", &[C(DrawOnOne), C(DrawOnSimilar), C(DrawOnAll)]),
+            Sub("Dimension", &[C(DimAligned), C(DimHorizontal), C(DimVertical), C(DimAngular), C(DimRadius), C(DimLevel), Sep, C(EditDimensions), C(ShowDimensions)]),
             Sep,
-            Sub("Snap to", &[C(SnapJoints), C(SnapGrid), C(SnapEndsMid), C(SnapIntersections), C(SnapPerpendicular), C(SnapOnLine), C(SnapAreaMid), C(SnapGuides)]),
+            Sub("Snap to", &[C(SnapJoints), C(SnapGrid), C(SnapEndsMid), C(SnapIntersections), C(SnapPerpendicular), C(SnapOnLine), C(SnapAreaMid), C(SnapGuides), C(SnapBackground)]),
             C(WorkPlane),
             C(GuideLines),
             Note("Shift: 0/45/90 degrees. Typed length + Enter: exact frame."),
@@ -243,7 +245,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
         ],
     ),
     ("Options", &[C(Colours), C(UnitsDecimals), Sub("Units", &[Custom(units)])]),
-    ("Tools", &[C(CheckModel), C(ModelStatistics), C(PerformanceReport), C(MergeJoints), C(RemoveUnusedJoints), Sep, C(ScriptConsole)]),
+    ("Tools", &[C(CheckModel), C(ModelStatistics), C(PerformanceReport), C(MergeJoints), C(RemoveUnusedJoints), Sep, Sub("Measure", &[C(MeasureDistance), C(MeasureAngle), C(MeasureArea)]), Sep, C(ScriptConsole)]),
     ("Help", &[C(Shortcuts), C(Documentation), Sep, C(About)]),
 ];
 

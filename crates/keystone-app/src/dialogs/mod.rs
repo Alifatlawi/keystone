@@ -13,10 +13,12 @@ use crate::util::fmt_num;
 mod about;
 mod analysis_options;
 mod area_mesh;
+pub(crate) mod background;
 mod combinations;
 pub(crate) mod constraints;
 pub(crate) mod combo_wizard;
 mod diaphragms;
+pub(crate) mod dimensions;
 pub(crate) mod edit_dialogs;
 mod floor_loads;
 pub(crate) mod free_loads;
@@ -137,6 +139,10 @@ pub struct Dialogs {
     pub supports: supports::SupportsDialog,
     /// Assign › Releases… window (release types).
     pub releases: releases::ReleasesDialog,
+    /// View › Background layers… window.
+    pub background: background::BackgroundDialog,
+    /// Draw › Dimension › Edit dimensions… window.
+    pub dimensions: dimensions::DimensionsDialog,
     pub about: bool,
 }
 
@@ -181,6 +187,9 @@ impl Dialogs {
         self.storey_plot.show(ctx, state);
         self.project_standards.show(ctx, state);
         self.units.show(ctx, state);
+        self.background.show(ctx, state);
+        self.dimensions.show(ctx, state);
+        dimensions::measure_window(ctx, state);
         messages_window(ctx, state);
         if self.about {
             about_window(ctx, &mut self.about);

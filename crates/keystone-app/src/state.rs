@@ -46,11 +46,13 @@ pub struct SnapOptions {
     pub area_mid: bool,
     /// Guide lines: points on them and their crossings.
     pub guides: bool,
+    /// Background layers (DXF): end points, midpoints, centres and crossings.
+    pub background: bool,
 }
 
 impl Default for SnapOptions {
     fn default() -> Self {
-        Self { joints: true, grid: true, ends_mid: true, intersections: true, perpendicular: true, on_line: false, area_mid: false, guides: true }
+        Self { joints: true, grid: true, ends_mid: true, intersections: true, perpendicular: true, on_line: false, area_mid: false, guides: true, background: true }
     }
 }
 
@@ -549,6 +551,10 @@ pub struct State {
     /// Drawing also draws on the similar floors or all floors (ETABS "one /
     /// similar / all stories"); see [`State::drawing`].
     pub floor_scope: keystone_core::edit::FloorScope,
+    /// DXF background layers (saved in the workspace section; `background`).
+    pub backgrounds: crate::background::Backgrounds,
+    /// Dimension objects (saved in the workspace section; `dimensions`).
+    pub dimensions: crate::dimensions::Dimensions,
 }
 
 impl std::ops::Deref for State {
@@ -612,6 +618,8 @@ impl State {
             post: Default::default(),
             workspace_signature: None,
             floor_scope: Default::default(),
+            backgrounds: Default::default(),
+            dimensions: Default::default(),
         };
         s.load_workspace();
         s

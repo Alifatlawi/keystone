@@ -7,6 +7,8 @@ use super::icons::Icon;
 use super::windows::WindowArrangement;
 use crate::app::{KeystoneApp, Pending};
 use crate::design::{self, DesignKind};
+use crate::dimensions::{DimTool, MeasureKind};
+use crate::drawing::Picking;
 use crate::state::{DisplayMode, QuickKind, ResultView, State, Tool, ViewPlane};
 use eframe::egui::{Context, Key, KeyboardShortcut, Modifiers};
 use crate::dialogs::select_by::SelectBy;
@@ -79,6 +81,7 @@ pub enum Cmd {
     ShowAll,
     ShowOnlyPlane,
     GuideLines,
+    BackgroundLayers,
     // Define
     ProjectStandards,
     Grid,
@@ -121,6 +124,7 @@ pub enum Cmd {
     SnapOnLine,
     SnapAreaMid,
     SnapGuides,
+    SnapBackground,
     WorkPlane,
     QuickDraw,
     QuickFrames,
@@ -130,6 +134,14 @@ pub enum Cmd {
     DrawOnOne,
     DrawOnSimilar,
     DrawOnAll,
+    DimAligned,
+    DimHorizontal,
+    DimVertical,
+    DimAngular,
+    DimRadius,
+    DimLevel,
+    EditDimensions,
+    ShowDimensions,
     // Select
     SelectAll,
     ClearSelection,
@@ -229,6 +241,9 @@ pub enum Cmd {
     // Tools
     ModelStatistics,
     PerformanceReport,
+    MeasureDistance,
+    MeasureAngle,
+    MeasureArea,
     ScriptConsole,
     // Help
     Shortcuts,
@@ -504,6 +519,19 @@ fn open_table(app: &mut KeystoneApp, table: crate::tables::schema::TableId) {
 }
 
 /// Draw › Quick draw …: the quick draw tool with what it draws.
+fn dimension(app: &mut KeystoneApp, tool: DimTool) {
+    app.state.draw_from = None;
+    crate::dimensions::start_dimension(&mut app.state, tool);
+}
+
+fn dimensioning(app: &KeystoneApp, tool: DimTool) -> bool {
+    matches!(app.state.aids.picking, Some(Picking::Dimension(t, _)) if t == tool)
+}
+
+fn measuring(app: &KeystoneApp, kind: MeasureKind) -> bool {
+    matches!(app.state.aids.picking, Some(Picking::Measure(k, _)) if k == kind)
+}
+
 fn quick(app: &mut KeystoneApp, kind: QuickKind) {
     app.set_tool(Tool::QuickDraw);
     app.state.quick.kind = kind;
@@ -635,6 +663,7 @@ pub static COMMANDS: &[Command] = &[
     }),
     c(ShowOnlyPlane, "Show only this plane in 3D", "Show only the objects of the active plan or elevation, in a 3D view").when(is_2d_view).run(|a, _| show_only_plane(a)),
     c(GuideLines, "Guide lines…", "Construction lines for drawing: add, edit and delete").check(|a| a.aids.guides).run(|a, _| a.aids.guides = !a.aids.guides),
+    c(BackgroundLayers, "Background layers…", "DXF drawings (architectural plans) shown faintly behind the model to trace over: import, units, placement, DXF layers, snapping").run(|a, _| a.dialogs.background.open(&a.state)),
     // ---- Define ----
     c(ProjectStandards, "Project standards…", "Standards of the project (Eurocode with National Annex, US, Saudi, Egyptian): combination standard, design codes and editions, seismic mass, spectra, axis naming").run(|a, _| a.dialogs.project_standards.open(&a.state)),
     c(Grid, "Grid systems…", "The grid lines (labels, spacings, bubbles, dimensions) and further grid systems: rotated, offset or cylindrical, also used as coordinate systems").run(|a, _| a.dialogs.grid.open()),
@@ -695,6 +724,7 @@ pub static COMMANDS: &[Command] = &[
     c(SnapOnLine, "Snap to nearest point on frames", "Drawing tools snap to the nearest point on a frame").short("Snap on frames").icon(Icon::SnapOnLine).check(|a| a.state.snap.on_line).run(|a, _| a.state.snap.on_line = !a.state.snap.on_line),
     c(SnapAreaMid, "Snap to area edge midpoints", "Drawing tools snap to the midpoints of area edges").short("Snap to edge midpoints").icon(Icon::SnapAreaMid).check(|a| a.state.snap.area_mid).run(|a, _| a.state.snap.area_mid = !a.state.snap.area_mid),
     c(SnapGuides, "Snap to guide lines", "Drawing tools snap to guide lines and their crossings").short("Snap to guides").icon(Icon::SnapGuides).check(|a| a.state.snap.guides).run(|a, _| a.state.snap.guides = !a.state.snap.guides),
+    c(SnapBackground, "Snap to background layers", "Drawing tools snap to end points, midpoints, centres and crossings of the DXF background layers").check(|a| a.state.snap.background).run(|a, _| a.state.snap.background = !a.state.snap.background),
     c(WorkPlane, "Work plane…", "Plane for free points in 3D windows; rounding of free points").check(|a| a.aids.work_plane).run(|a, _| a.aids.work_plane = !a.aids.work_plane),
     c(QuickDraw, "Quick draw", "Quick draw on the grid of a plan or elevation: frames on grid lines, braces, secondary beams or areas in grid cells").short("Quick draw").tool_key(Key::Q).icon(Icon::QuickDraw).check(|a| a.state.tool == Tool::QuickDraw).run(|a, _| a.set_tool(Tool::QuickDraw)),
     c(QuickFrames, "Quick draw frames", "Click a grid line in a plan or elevation: a frame between the two grid intersections").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Frames).run(|a, _| quick(a, QuickKind::Frames)),
@@ -704,6 +734,14 @@ pub static COMMANDS: &[Command] = &[
     c(DrawOnOne, "Draw on this floor only", "Drawing adds objects only where you draw").check(|a| a.state.floor_scope == FloorScope::One).run(|a, _| a.state.floor_scope = FloorScope::One),
     c(DrawOnSimilar, "Draw on similar floors", "Objects drawn on a storey are also drawn on its master and the storeys similar to it (the Similar to column of the storey table)").when(|s| !s.model.storeys.is_empty()).check(|a| a.state.floor_scope == FloorScope::Similar).run(|a, _| a.state.floor_scope = FloorScope::Similar),
     c(DrawOnAll, "Draw on all floors", "Objects drawn on a storey are also drawn on every other storey").when(|s| !s.model.storeys.is_empty()).check(|a| a.state.floor_scope == FloorScope::All).run(|a, _| a.state.floor_scope = FloorScope::All),
+    c(DimAligned, "Linear dimension", "Dimension of the true length between two points (joints or snap points), then click where the line goes").check(|a| dimensioning(a, DimTool::Aligned)).run(|a, _| dimension(a, DimTool::Aligned)),
+    c(DimHorizontal, "Horizontal dimension", "Dimension along the window's horizontal axis (X in plans and XZ elevations, Y in YZ elevations)").check(|a| dimensioning(a, DimTool::Horizontal)).run(|a, _| dimension(a, DimTool::Horizontal)),
+    c(DimVertical, "Vertical dimension", "Dimension along the window's vertical axis (Y in plans, Z in elevations)").check(|a| dimensioning(a, DimTool::Vertical)).run(|a, _| dimension(a, DimTool::Vertical)),
+    c(DimAngular, "Angular dimension", "Angle at a vertex: a point on the first arm, the vertex, a point on the second arm").check(|a| dimensioning(a, DimTool::Angular)).run(|a, _| dimension(a, DimTool::Angular)),
+    c(DimRadius, "Radius dimension", "Radius from a centre to a point on the circle").check(|a| dimensioning(a, DimTool::Radius)).run(|a, _| dimension(a, DimTool::Radius)),
+    c(DimLevel, "Level mark", "Elevation of a point").check(|a| dimensioning(a, DimTool::Level)).run(|a, _| dimension(a, DimTool::Level)),
+    c(EditDimensions, "Edit dimensions…", "Every dimension with its points and value: change the measuring direction and offset, delete").run(|a, _| a.dialogs.dimensions.open(&a.state)),
+    c(ShowDimensions, "Show dimensions", "Draw the dimensions in the model windows").check(|a| a.state.dimensions.show).run(|a, _| a.state.dimensions.show = !a.state.dimensions.show),
     // ---- Select ----
     c(SelectAll, "Select all in view", "Select every object shown in the active window").short("Select all").key(Modifiers::COMMAND, Key::A).icon(Icon::SelectAll).run(|a, _| {
         a.state.select_all();
@@ -892,6 +930,9 @@ pub static COMMANDS: &[Command] = &[
     // ---- Tools ----
     c(ModelStatistics, "Model statistics", "Counts of objects, loads and cases").run(|a, _| a.model_statistics()),
     c(PerformanceReport, "Performance report…", "Anonymised counts and timings of the last analysis and design (no names or coordinates) to copy or save and send").run(|a, _| a.dialogs.performance.open(&a.state)),
+    c(MeasureDistance, "Measure distance", "Distance between two points with its X, Y and Z components (not saved)").check(|a| measuring(a, MeasureKind::Distance)).run(|a, _| crate::dimensions::start_measure(&mut a.state, MeasureKind::Distance)),
+    c(MeasureAngle, "Measure angle", "Angle between three points: a point on the first arm, the vertex, a point on the second arm (not saved)").check(|a| measuring(a, MeasureKind::Angle)).run(|a, _| crate::dimensions::start_measure(&mut a.state, MeasureKind::Angle)),
+    c(MeasureArea, "Measure area", "Area and perimeter of a polygon picked corner by corner; Enter, right-click or the first corner finishes (not saved)").check(|a| measuring(a, MeasureKind::Area)).run(|a, _| crate::dimensions::start_measure(&mut a.state, MeasureKind::Area)),
     planned(ScriptConsole, "Script console"),
     // ---- Help ----
     c(Shortcuts, "Keyboard shortcuts", "List of keyboard shortcuts and mouse controls").run(|a, _| a.edit.shortcuts = true),

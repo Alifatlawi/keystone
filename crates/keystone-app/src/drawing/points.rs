@@ -101,6 +101,7 @@ fn pick_point(state: &mut State, p: [f64; 3]) {
     let Some(picking) = &mut state.aids.picking else { return };
     let points = match picking {
         Picking::Guide(v) | Picking::WorkPlane(v) => v,
+        Picking::Measure(..) | Picking::Dimension(..) => return crate::dimensions::pick_point(state, p),
     };
     if points.iter().any(|q| crate::util::same_point(*q, p, tol)) {
         return;
@@ -124,6 +125,7 @@ fn pick_point(state: &mut State, p: [f64; 3]) {
         }
         Picking::Guide(_) => state.status = "Guide line: pick the second point".into(),
         Picking::WorkPlane(v) => state.status = format!("Work plane: pick point {} of 3", v.len() + 1),
+        Picking::Measure(..) | Picking::Dimension(..) => {}
     }
 }
 
@@ -132,6 +134,10 @@ fn pick_point(state: &mut State, p: [f64; 3]) {
 /// build a length, Backspace edits it, Enter draws the frame with that length
 /// along the current direction and Escape clears it.
 pub fn keys(ctx: &egui::Context, state: &mut State) {
+    if matches!(state.aids.picking, Some(Picking::Measure(..))) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+        crate::dimensions::finish_area(state);
+        return;
+    }
     if state.aids.picking.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
         state.aids.picking = None;
         state.status = "Point picking cancelled".into();

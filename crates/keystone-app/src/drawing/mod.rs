@@ -46,7 +46,7 @@ pub enum SnapKind {
     Midpoint,
     /// Midpoint of an area edge.
     EdgeMidpoint,
-    /// Crossing of frames, grid lines and guide lines.
+    /// Crossing of frames, grid lines, guide lines and background lines.
     Intersection,
     /// Foot of the perpendicular from the previous point onto a frame or guide.
     Perpendicular,
@@ -56,10 +56,16 @@ pub enum SnapKind {
     OnGuide,
     /// No object near: the point on the work plane.
     WorkPlane,
+    /// End point (or vertex, quadrant point) of a background layer.
+    BackgroundEnd,
+    /// Midpoint of a line or arc of a background layer.
+    BackgroundMid,
+    /// Centre of a circle or arc of a background layer.
+    BackgroundCentre,
 }
 
 impl SnapKind {
-    pub const ALL: [SnapKind; 10] = [
+    pub const ALL: [SnapKind; 13] = [
         SnapKind::Joint,
         SnapKind::End,
         SnapKind::Grid,
@@ -70,6 +76,9 @@ impl SnapKind {
         SnapKind::OnLine,
         SnapKind::OnGuide,
         SnapKind::WorkPlane,
+        SnapKind::BackgroundEnd,
+        SnapKind::BackgroundMid,
+        SnapKind::BackgroundCentre,
     ];
 
     /// Label shown next to the snap marker.
@@ -85,6 +94,9 @@ impl SnapKind {
             Self::OnLine => "On frame",
             Self::OnGuide => "On guide line",
             Self::WorkPlane => "Work plane",
+            Self::BackgroundEnd => "Background end point",
+            Self::BackgroundMid => "Background midpoint",
+            Self::BackgroundCentre => "Background centre",
         }
     }
 
@@ -98,6 +110,9 @@ impl SnapKind {
             Self::EdgeMidpoint => 1.2,
             Self::Intersection => 1.5,
             Self::Perpendicular => 2.0,
+            // Model objects win over the background drawing at the same place.
+            Self::BackgroundEnd | Self::BackgroundCentre => 1.8,
+            Self::BackgroundMid => 2.2,
             Self::OnLine | Self::OnGuide | Self::WorkPlane => 0.0,
         }
     }
@@ -142,6 +157,19 @@ pub enum Picking {
     Guide(Vec<[f64; 3]>),
     /// The work plane through three points.
     WorkPlane(Vec<[f64; 3]>),
+    /// Tools › Measure.
+    Measure(crate::dimensions::MeasureKind, Vec<[f64; 3]>),
+    /// Draw › Dimension.
+    Dimension(crate::dimensions::DimTool, Vec<[f64; 3]>),
+}
+
+impl Picking {
+    /// The points picked so far.
+    pub fn points(&self) -> &[[f64; 3]] {
+        match self {
+            Self::Guide(p) | Self::WorkPlane(p) | Self::Measure(_, p) | Self::Dimension(_, p) => p,
+        }
+    }
 }
 
 /// Drawing aid settings and transient drawing input. The guide lines, work
@@ -168,6 +196,8 @@ pub struct DrawingAids {
     /// Coordinate system of the coordinate entry and the cursor position:
     /// 0 = global, k = grid system k (see `GridSystem::all`).
     pub csys: usize,
+    /// The last measurement of Tools › Measure (not saved).
+    pub measured: Option<crate::dimensions::Measurement>,
 }
 
 impl Default for DrawingAids {
@@ -184,6 +214,7 @@ impl Default for DrawingAids {
             last_hit: None,
             command: String::new(),
             csys: 0,
+            measured: None,
         }
     }
 }
@@ -309,7 +340,7 @@ mod tests {
         let mut s = plan_state();
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
         let mut cache = SnapCache::default();
-        s.snap = SnapOptions { joints: true, grid: true, ends_mid: true, intersections: true, perpendicular: true, on_line: true, area_mid: true, guides: true };
+        s.snap = SnapOptions { joints: true, grid: true, ends_mid: true, intersections: true, perpendicular: true, on_line: true, area_mid: true, guides: true, background: true };
         s.tool = Tool::DrawFrame;
         let at = |s: &State, p: [f64; 3]| s.camera.project(rect, p);
         // The beam from (0,0,4) to (6,0,4): midpoint.

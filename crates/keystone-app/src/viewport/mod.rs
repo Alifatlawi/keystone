@@ -166,7 +166,7 @@ fn polygon_triangles(pts: &[Pos2]) -> Vec<[usize; 3]> {
     if cross(0, 1, 2) * cross(0, 2, 3) >= 0.0 { vec![[0, 1, 2], [0, 2, 3]] } else { vec![[1, 2, 3], [1, 3, 0]] }
 }
 
-fn fill_polygon(painter: &egui::Painter, pts: &[Pos2], color: Color32) {
+pub(crate) fn fill_polygon(painter: &egui::Painter, pts: &[Pos2], color: Color32) {
     let mut mesh = Mesh::default();
     for t in polygon_triangles(pts) {
         tri(&mut mesh, pts[t[0]], pts[t[1]], pts[t[2]], color);
@@ -432,6 +432,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             None => Shape::rect_filled(rect, 0.0, pal.background),
         },
     );
+    crate::background::paint(&painter, state, rect);
     draw_grid(&painter, state, rect, &pal, !solid);
     draw_aid_underlay(&painter, state, rect, hover, active && !flying);
     if !solid {
@@ -697,6 +698,10 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     // ---- interaction --------------------------------------------------------------------
     let drawing = is_drawing(state) && !flying;
     let snap = locate_aid(state, vp, &response, rect, hover, drawing);
+    crate::dimensions::paint(&painter, state, rect, snap.filter(|_| response.hovered()));
+    if let (true, Some(_), Some(prompt)) = (response.hovered(), snap, crate::dimensions::prompt(state)) {
+        state.status = format!("{prompt} — {}", state.status);
+    }
     if response.hovered() {
         state.cursor = hover.and_then(|h| match view {
             ViewPlane::ThreeD => snap.or_else(|| crate::drawing::free_point(state, rect, h)),
