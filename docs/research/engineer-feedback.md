@@ -448,3 +448,28 @@ https://www.caplight.com/company/stru
 https://news.miami.edu/stories/2026/07/designing-buildings-more-efficiently.html
 https://www.linkedin.com/company/shenko
 https://www.structuremag.org/subject-search/software/
+
+## Forum threads read in a real browser (2026-10-16)
+
+Reddit is blocked for the browser tool; Eng-Tips threads were read in full. Paraphrased, no names.
+
+- **RFEM6 vs ETABS** (eng-tips.com/threads/rfem6-vs-etabs.573175, Sep 2025, 13 posts)
+  - ETABS is the standard in western Canada, especially for seismic work; using the same tool as reviewers and colleagues matters. RFEM is recommended mainly for mass timber and glass (layered members).
+  - **Several engineers use ETABS as an analysis engine only and design elsewhere**: its built-in seismic concrete design is said to handle the Canadian code's detailed requirements poorly; a separate tool is used for shear walls.
+  - CSI "basically ignores timber and masonry"; light-frame structures need faked properties.
+  - Large firms fight over too few CSI licences; one engineer bought a personal RISA licence to avoid it. Cheap, shareable licences let everyone run analyses.
+  - CSI support described as slow and lacking; Dlubal's screen-sharing support and tutorials praised. RFEM's 30 % promotion made ETABS + RISA vs RFEM + add-ons roughly equal in cost.
+  - Some doubt that RFEM's steel joints add-on covers the AISC tabulated "standard" connections.
+- **Structural software comparison spreadsheet** (…/487232, 19 posts)
+  - Small firms look for good value on a perpetual single licence for 1–5 storey commercial work; they weigh ETABS (+ SAFE ~$6k perpetual) against cheaper tools; APIs valued because they enable add-ons.
+- **Best foundation design software in 2026** (…/585712, 11 posts)
+  - Common workflow: SAP2000 → Excel → SAFE. Engineers value foundation design that takes reactions straight from the superstructure model (SAFE from ETABS/SAP2000, RISA Foundation, RFEM Concrete Foundations); others use hand calculations and spreadsheets.
+  - The community reacts badly to disguised vendor marketing: an opening post promoting a product was called out.
+- **Effective length from buckling analysis** (…/574057, 10 posts)
+  - Effective lengths derived from a global buckling analysis are contested: buckling is a system property; engineers apply judgement or design directly from the buckling load factor.
+- **RFEM: "the effective length is not defined"** (…/564517, 20 posts over 3 pages)
+  - A beginner's simple model failed because RFEM requires effective lengths to be defined before steel design; replies note most production programs need explicit buckling assumptions. Shows the cost of design errors that don't explain themselves.
+- **Finite element analysis on iPad devices** (…/586923, May 2026, no replies)
+  - A researcher is prototyping a Swift + Metal general FEM app for Apple Silicon iPads (structural, thermal, meshing, Pencil-based result probing). No structural design codes; no community response, so demand remains unproven.
+
+**Implications added to the roadmap:** sensible default buckling assumptions with clear notes (already K = 1, Lb = L) and errors that explain themselves; effective lengths from buckling shown transparently with override; foundation design linked to superstructure reactions; shareable, affordable licences; timber and masonry as a later differentiator; genuine community engagement instead of disguised marketing; the iPad's edge is design codes and check sheets, not only FEM.

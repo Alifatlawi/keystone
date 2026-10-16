@@ -133,7 +133,7 @@ Reorganise the code for growth without changing behaviour; full plan in [`archit
 - **Workbench:** dock-layout persistence, extra OS windows for multi-monitor work, customisable shortcuts, a view cube, transparent render mode, Model Alive option (re-run linear analysis after every edit), lock model after analysis, autosave.
 
 ### Phase 10: Stability and nonlinear analysis (SAP2000 "Advanced" scope)
-- **Stability:** linear buckling analysis (planned command), with critical load factors and effective lengths fed into design; imperfection cases (sway and bow) linked into combinations.
+- **Stability:** linear buckling analysis (planned command), with critical load factors and effective lengths fed into design, shown per member with the derivation and always overridable (engineers dispute automatic effective lengths); imperfection cases (sway and bow) linked into combinations.
 - **Modal and spectrum:** Ritz vectors; static-correction (missing-mass) modes; more modal combination rules (GMC, NRC) and CQC3 directional combination.
 - **Nonlinear static:** load and displacement control, large displacement, tension-only and compression-only members, nonlinear supports (lift-off, partial activity), event-to-event and Newton-Raphson solution control with convergence plots.
 - **Hinges and pushover:** frame hinges (ASCE 41 / user, fiber P-M-M), pushover with capacity curves (ATC-40, FEMA 440, EC8 N2 target displacement), step-by-step hinge display.
@@ -152,7 +152,7 @@ Reorganise the code for growth without changing behaviour; full plan in [`archit
 ### Phase 12: Regional codes and more design
 - Saudi SBC (loading, concrete, steel), Egyptian ECP, Eurocode national annexes, Canadian CSA, Indian IS, British BS, Australian AS.
 - Cold-formed steel, aluminium and timber design; floor-vibration checks.
-- Concrete slab and shell reinforcement design, punching shear, isolated footings, crack width.
+- Concrete slab and shell reinforcement design, punching shear, isolated and combined footings designed from the superstructure's reactions in the same model (engineers today chain SAP2000 → Excel → SAFE), crack width.
 - Steel connection design (RFEM steel joints) and fire design are long-term options.
 
 ### Phase 13: Production hardening
@@ -221,6 +221,8 @@ The engine already runs on iPad with results identical to the Mac (`apps/ipad/`,
 ### Product
 - **Beta:** free for a group of practising engineers (starting with our first reviewer's network) once Phase 8 is done; collect feedback in-app.
 - **Pricing direction** (research 2026-10-16; list prices vary by region): SAP2000 ranges from about $3,000 (Basic perpetual) to about $17,900 (Ultimate) plus maintenance, or about $760/month leased; RFEM 6 starts around $4,800 plus add-ons; cloud tools around $50/month. Keystone plan: free student tier; standard around $49–99/month after Phase 9; tiers up to about $349/month at full scope; iPad included in every plan; regional pricing.
+- **Shareable licences:** floating / easily shared seats so everyone in a firm can run analyses (firms report fighting over scarce CSI licences).
+- **Community:** engage openly as Keystone's developers on engineering forums; never disguised marketing (forums call it out).
 - **Transparent pricing:** one clear price page, core design checks included rather than sold as many add-ons (RFEM's add-on creep is its lowest-rated aspect).
 - **Needed before selling:** a company, terms of use and liability wording, licence management, installers and updates, support channel, website and documentation.
 - Never use another product's name, logo or icons in the product or marketing; "SAP2000-class analysis" describes capability only.
