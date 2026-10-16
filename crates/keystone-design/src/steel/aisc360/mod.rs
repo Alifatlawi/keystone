@@ -55,8 +55,10 @@ pub const REGISTRATION: Registration = Registration {
     edition: EDITION,
     title: "ANSI/AISC 360-16 Specification for Structural Steel Buildings",
     engine: Engine::Steel(SteelEngine {
-        check_model: |m, r, c, s| SteelCheckResults::Aisc360_16(crate::common::member_sets::check_model_aisc(m, r, c, s)),
-        check_frame: |m, f, r, c, s| SteelCheckResults::Aisc360_16(vec![crate::common::member_sets::check_frame_aisc(m, f, r, c, s)]),
+        check_model: |m, r, c, s, t| SteelCheckResults::Aisc360_16(crate::common::member_sets::check_model_aisc_with(m, r, c, s, t)),
+        check_frame: |m, f, r, c, s, t| {
+            SteelCheckResults::Aisc360_16(vec![crate::common::member_sets::check_frame_aisc_with(m, f, r, c, s, t)])
+        },
         trace_at: crate::common::member_sets::trace_aisc_steel_at,
     }),
 };

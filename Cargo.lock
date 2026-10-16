@@ -2485,6 +2485,7 @@ version = "0.1.0"
 dependencies = [
  "keystone-core",
  "keystone-solver",
+ "rayon",
  "serde",
  "serde_json",
  "toml",
