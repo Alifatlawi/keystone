@@ -16,6 +16,7 @@ use std::collections::HashMap;
 pub mod camera;
 mod colors;
 mod diagrams;
+mod free_loads;
 mod grid;
 mod input;
 mod labels;

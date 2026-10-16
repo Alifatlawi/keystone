@@ -193,6 +193,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(JointLoads),
             C(FrameLoads),
             C(AreaLoads),
+            C(FreeLoads),
             C(FloorAreasFromSelection),
             Sep,
             Note("Single joint springs and masses: properties panel, Assign tools."),

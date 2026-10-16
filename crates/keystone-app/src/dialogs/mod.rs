@@ -16,6 +16,7 @@ pub(crate) mod combo_wizard;
 mod diaphragms;
 pub(crate) mod edit_dialogs;
 mod floor_loads;
+pub(crate) mod free_loads;
 pub(crate) mod floor_stack;
 mod frame_sections;
 mod grid;

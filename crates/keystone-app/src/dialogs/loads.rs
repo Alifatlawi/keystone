@@ -14,7 +14,12 @@
 //! points, hydrostatic (γ·(level − Z) below a level), temperature; global
 //! loads per true or projected area. Joint loads: forces and moments in
 //! global or joint local axes, and imposed displacements (support
-//! settlement).
+//! settlement). Frame loads also take imposed strains (axial strain,
+//! axial displacement or lack of fit, curvature about local 2 or 3).
+//!
+//! Assign › Free loads… (`super::free_loads`) enters loads that are not
+//! attached to objects: concentrated, line, rectangular, circular and
+//! polygon loads projected onto areas.
 
 use super::*;
 use eframe::egui::{Align2, Color32, FontId, Pos2, Stroke, Vec2, pos2, vec2};
@@ -34,6 +39,7 @@ pub struct LoadDialogs {
     joint: Option<JointForm>,
     frame: Option<FrameForm>,
     area: Option<AreaForm>,
+    free: Option<super::free_loads::FreeForm>,
 }
 
 /// Pattern, add/replace/delete and the last apply's outcome.
@@ -131,10 +137,11 @@ pub enum FrameType {
     Moment,
     Temperature,
     Gradient,
+    Strain,
 }
 
 impl FrameType {
-    const ALL: [FrameType; 6] = [Self::Uniform, Self::Trapezoidal, Self::Point, Self::Moment, Self::Temperature, Self::Gradient];
+    const ALL: [FrameType; 7] = [Self::Uniform, Self::Trapezoidal, Self::Point, Self::Moment, Self::Temperature, Self::Gradient, Self::Strain];
 
     fn label(self) -> &'static str {
         match self {
@@ -144,6 +151,7 @@ impl FrameType {
             Self::Moment => "Point moment",
             Self::Temperature => "Temperature",
             Self::Gradient => "Temperature gradient",
+            Self::Strain => "Strain / lack of fit",
         }
     }
 
@@ -172,6 +180,9 @@ struct FrameForm {
     moment: f64,
     delta_t: f64,
     gradient: f64,
+    /// Imposed strain kind and a value per kind (ε, Δ in m, κ in 1/m).
+    strain: FrameStrain,
+    strains: [f64; 4],
     /// Shortest selected frame (m), to warn about absolute distances beyond it.
     shortest: f64,
 }
@@ -219,6 +230,7 @@ impl FrameForm {
             FrameType::Moment => positions()?.into_iter().map(|at| template(FrameLoadKind::PointMoment { direction: self.moment_axis, at, value: self.moment })).collect(),
             FrameType::Temperature => vec![template(FrameLoadKind::Temperature { delta: self.delta_t })],
             FrameType::Gradient => vec![template(FrameLoadKind::TemperatureGradient { direction: self.gradient_axis, delta: self.gradient })],
+            FrameType::Strain => vec![template(FrameLoadKind::Strain { strain: self.strain, value: self.strains[strain_index(self.strain)] })],
         })
     }
 
@@ -292,6 +304,10 @@ impl AreaForm {
     }
 }
 
+fn strain_index(s: FrameStrain) -> usize {
+    FrameStrain::ALL.iter().position(|&k| k == s).unwrap_or(0)
+}
+
 /// Corner positions of area `id`.
 fn corners(m: &Model, id: AreaId) -> Vec<[f64; 3]> {
     m.areas.get(id).map(|a| a.joints.iter().filter_map(|&j| m.joints.get(j).map(|j| j.position)).collect()).unwrap_or_default()
@@ -347,6 +363,8 @@ impl LoadDialogs {
                     moment: 10.0e3,
                     delta_t: 20.0,
                     gradient: 10.0,
+                    strain: FrameStrain::Axial,
+                    strains: [1.0e-4, 0.005, 1.0e-3, 1.0e-3],
                     shortest,
                 });
             }
@@ -373,10 +391,22 @@ impl LoadDialogs {
         }
     }
 
+    /// Assign › Free loads….
+    pub fn open_free(&mut self, state: &State) {
+        if self.free.is_none() {
+            self.free = Some(super::free_loads::FreeForm::new(state));
+        }
+    }
+
     pub fn show(&mut self, ctx: &Context, state: &mut State) {
         self.show_joint(ctx, state);
         self.show_frame(ctx, state);
         self.show_area(ctx, state);
+        if let Some(form) = &mut self.free {
+            if !super::free_loads::show(form, ctx, state) {
+                self.free = None;
+            }
+        }
     }
 
     fn show_joint(&mut self, ctx: &Context, state: &mut State) {
@@ -515,6 +545,15 @@ impl LoadDialogs {
                         ui.end_row();
                     }
                     FrameType::Temperature => {}
+                    FrameType::Strain => {
+                        ui.label("Strain");
+                        ui.vertical(|ui| {
+                            for s in FrameStrain::ALL {
+                                ui.radio_value(&mut form.strain, s, s.label());
+                            }
+                        });
+                        ui.end_row();
+                    }
                 }
                 if matches!(form.kind, FrameType::Uniform | FrameType::Trapezoidal) {
                     ui.label("Length");
@@ -577,6 +616,22 @@ impl LoadDialogs {
                         let face = if form.gradient_axis == LoadDirection::Local3 { "ΔT = T(+3) − T(−3)" } else { "ΔT = T(+2) − T(−2)" };
                         widgets::quantity_row(ui, face, &mut form.gradient, Quantity::TemperatureChange, &units);
                     }
+                    FrameType::Strain => {
+                        let k = strain_index(form.strain);
+                        match form.strain {
+                            FrameStrain::Axial => {
+                                ui.label("ε");
+                                widgets::formula_value(ui, &mut form.strains[k], "", 1e-5);
+                                ui.end_row();
+                            }
+                            FrameStrain::Elongation => {
+                                widgets::quantity_row(ui, "Δ", &mut form.strains[k], Quantity::Displacement, &units);
+                            }
+                            FrameStrain::Curvature2 | FrameStrain::Curvature3 => {
+                                widgets::quantity_row(ui, "κ", &mut form.strains[k], Quantity::Curvature, &units);
+                            }
+                        }
+                    }
                 }
             });
             match form.kind {
@@ -589,6 +644,16 @@ impl LoadDialogs {
                             .small()
                             .weak(),
                     );
+                }
+                FrameType::Strain => {
+                    let text = match form.strain {
+                        FrameStrain::Axial => "Positive lengthens the member. A free member only lengthens by ε·L; a restrained one gets N = −E·A·ε (shrinkage: negative ε).",
+                        FrameStrain::Elongation => {
+                            "The member is too long by Δ (positive) or too short (negative), e.g. a fabrication error or a jacked strut: the strain Δ/L over its flexible length. A restrained member gets N = −E·A·Δ/L."
+                        }
+                        _ => "Curvature with the sign of the moment that would cause it (a precamber or an imposed bend). A free member bends by κ·L²/8 at mid-span; a fully restrained one gets M = −E·I·κ.",
+                    };
+                    ui.label(RichText::new(text).small().weak());
                 }
                 _ => {}
             }
@@ -854,6 +919,31 @@ fn frame_sketch(ui: &mut Ui, f: &FrameForm, units: &UnitSystem) {
             let pts: Vec<Pos2> = (0..=20).map(|k| k as f32 / 20.0).map(|t| at(t) + vec2(0.0, sag * 4.0 * t * (1.0 - t) - 22.0)).collect();
             p.extend(egui::Shape::dashed_line(&pts, Stroke::new(1.0, ink), 4.0, 3.0));
         }
+        FrameType::Strain => {
+            let v = f.strains[strain_index(f.strain)];
+            let text = match f.strain {
+                FrameStrain::Axial => format!("ε = {}", crate::util::fmt_num(v)),
+                FrameStrain::Elongation => format!("Δ = {}", fmt(Quantity::Displacement, v)),
+                FrameStrain::Curvature2 => format!("κ about 2 = {}", fmt(Quantity::Curvature, v)),
+                FrameStrain::Curvature3 => format!("κ about 3 = {}", fmt(Quantity::Curvature, v)),
+            };
+            p.text(at(0.5) + vec2(0.0, -30.0), Align2::CENTER_BOTTOM, text, font.clone(), col);
+            match f.strain {
+                FrameStrain::Axial | FrameStrain::Elongation => {
+                    // The free member's change of length at both ends.
+                    let d = axis * if v >= 0.0 { 1.0 } else { -1.0 };
+                    let stroke = Stroke::new(1.8, col);
+                    p.arrow(j - d * 6.0 + vec2(0.0, -12.0), d * 18.0, stroke);
+                    p.arrow(i + d * 6.0 + vec2(0.0, -12.0), -d * 18.0, stroke);
+                }
+                _ => {
+                    // The free bend (sagging for a positive curvature).
+                    let sag = if v >= 0.0 { 12.0 } else { -12.0 };
+                    let pts: Vec<Pos2> = (0..=20).map(|k| k as f32 / 20.0).map(|t| at(t) + vec2(0.0, sag * 4.0 * t * (1.0 - t) - 6.0)).collect();
+                    p.extend(egui::Shape::dashed_line(&pts, Stroke::new(1.0, ink), 4.0, 3.0));
+                }
+            }
+        }
     }
 }
 
@@ -1047,8 +1137,26 @@ mod tests {
             moment: 7.0,
             delta_t: 20.0,
             gradient: 10.0,
+            strain: FrameStrain::Axial,
+            strains: [1.0e-4, 0.005, 1.0e-3, 2.0e-3],
             shortest: 6.0,
         }
+    }
+
+    #[test]
+    fn strain_loads_from_the_frame_dialog() {
+        let u = UnitSystem::default();
+        let mut f = frame_form();
+        f.kind = FrameType::Strain;
+        f.strain = FrameStrain::Curvature3;
+        let l = f.loads(&u).unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].kind, FrameLoadKind::Strain { strain: FrameStrain::Curvature3, value: 2.0e-3 });
+        assert!(!l[0].absolute && !l[0].projected);
+        f.strain = FrameStrain::Elongation;
+        assert_eq!(f.loads(&u).unwrap()[0].kind, FrameLoadKind::Strain { strain: FrameStrain::Elongation, value: 0.005 });
+        let (kind, value) = frame_load_summary(&f.loads(&u).unwrap()[0], &u);
+        assert!(kind.contains("Axial displacement") && value.contains('5'), "{kind} {value}");
     }
 
     #[test]
