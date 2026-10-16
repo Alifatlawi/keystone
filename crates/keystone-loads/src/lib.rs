@@ -6,11 +6,16 @@
 //! * [`notional`]: notional load patterns for the AISC 360-16 direct analysis
 //!   method;
 //! * [`seismic`]: automatic seismic loads by the equivalent lateral force
-//!   methods of ASCE 7-22 (12.8) and EN 1998-1 (4.3.3.2).
+//!   methods of ASCE 7-22 (12.8) and EN 1998-1 (4.3.3.2);
+//! * [`wind`]: automatic wind storey forces on buildings by ASCE 7-22
+//!   (Chapters 26–27, directional procedure) and EN 1991-1-4 (7.2.2);
+//! * [`trace`]: calculation traces shared by the generators.
 //!
-//! Wind and snow loads by code will follow the same layout (`<kind>/<code>/`,
-//! see `docs/architecture.md` section 5).
+//! Snow loads by code will follow the same layout (`<kind>/<code>/`, see
+//! `docs/architecture.md` section 5).
 
 pub mod combinations;
 pub mod notional;
 pub mod seismic;
+pub mod trace;
+pub mod wind;

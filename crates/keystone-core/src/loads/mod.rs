@@ -1,5 +1,5 @@
 //! Load patterns, applied loads, load cases and combinations, response
-//! spectrum functions, time functions and seismic load definitions.
+//! spectrum functions, time functions and seismic and wind load definitions.
 
 mod area;
 mod cases;
@@ -10,6 +10,7 @@ mod patterns;
 pub mod seismic;
 pub mod spectrum;
 pub mod time_function;
+pub mod wind;
 
 pub use area::*;
 pub use cases::*;
