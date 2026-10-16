@@ -453,6 +453,20 @@ fn joint_group(
                 }),
                 "Supports and springs act along the joint's local axes (Assign › Joint local axes…)",
             );
+            if !model.constraints.is_empty() || joints.iter().any(|j| !j.constraints.is_empty()) {
+                text_row(
+                    ui,
+                    "Constraints",
+                    joints.iter().map(|j| {
+                        if j.constraints.is_empty() {
+                            "none".to_string()
+                        } else {
+                            j.constraints.iter().map(|c| model.constraints.name_of(*c)).collect::<Vec<_>>().join(", ")
+                        }
+                    }),
+                    "Joint constraints this joint belongs to (Assign › Joint › Constraints…)",
+                );
+            }
         });
         ui.add_space(4.0);
         egui::Grid::new("props_joint_dofs").num_columns(4).spacing([8.0, 3.0]).show(ui, |ui| {
@@ -641,6 +655,14 @@ fn frame_group(
                 frames.iter().map(|f| modifier_text(&PropertyModifiers::LABELS, f.1.modifiers.map(|m| m.to_array()).as_ref().map(|a| &a[..]))),
                 "Assigned property modifiers (Assign › Property modifiers…), on top of the section's",
             );
+            if frames.iter().any(|f| f.1.line_spring.is_some()) {
+                text_row(
+                    ui,
+                    "Line springs",
+                    frames.iter().map(|f| line_spring_text(f.1.line_spring.as_ref(), units)),
+                    "Elastic foundation per unit length (Assign › Frame › Line springs…)",
+                );
+            }
             if frames.iter().any(|f| f.1.axes_reference.is_some()) {
                 text_row(
                     ui,
@@ -695,6 +717,28 @@ fn text_row(ui: &mut Ui, label: &str, mut values: impl Iterator<Item = String>, 
         ui.label(varies_text()).on_hover_text(hint);
     }
     ui.end_row();
+}
+
+/// "k2 5000 kN/m², k3 2000 kN/m²" (or kX, kY, kZ), "none".
+fn line_spring_text(s: Option<&LineSpring>, units: &UnitSystem) -> String {
+    let Some(s) = s.filter(|s| !s.is_zero()) else { return "none".into() };
+    let names = if s.global { ["kX", "kY", "kZ"] } else { ["k1", "k2", "k3"] };
+    let parts: Vec<String> = (0..3)
+        .filter(|&k| s.stiffness[k] != 0.0)
+        .map(|k| format!("{} {} {}", names[k], fmt_num(units.to_display(Quantity::Pressure, s.stiffness[k])), Quantity::Pressure.label(units)))
+        .collect();
+    parts.join(", ")
+}
+
+/// "normal 50000 kN/m³, in plane 1000 kN/m³", "none".
+fn area_spring_text(s: Option<&AreaSpring>, units: &UnitSystem) -> String {
+    let Some(s) = s.filter(|s| !s.is_zero()) else { return "none".into() };
+    let q = Quantity::UnitWeight;
+    let mut parts = vec![format!("normal {} {}", fmt_num(units.to_display(q, s.normal)), q.label(units))];
+    if s.in_plane != 0.0 {
+        parts.push(format!("in plane {} {}", fmt_num(units.to_display(q, s.in_plane)), q.label(units)));
+    }
+    parts.join(", ")
 }
 
 fn fmt_angle(v: f64) -> String {
@@ -805,6 +849,14 @@ fn area_group(ui: &mut Ui, model: &Model, areas: &[(AreaId, &Area)], changes: &m
                 areas.iter().map(|a| modifier_text(&ShellModifiers::LABELS, a.1.modifiers.map(|m| m.to_array()).as_ref().map(|x| &x[..]))),
                 "Assigned stiffness modifiers (Assign › Property modifiers…), on top of the shell section's",
             );
+            if areas.iter().any(|a| a.1.springs.is_some()) {
+                text_row(
+                    ui,
+                    "Area springs",
+                    areas.iter().map(|a| area_spring_text(a.1.springs.as_ref(), units)),
+                    "Elastic foundation per unit area (Assign › Area › Area springs…)",
+                );
+            }
             read_only(ui, "Area", s.area, Quantity::Area, units);
             if s.n > 1 {
                 read_only(ui, "Total area", Shared::One(s.total_area), Quantity::Area, units);
