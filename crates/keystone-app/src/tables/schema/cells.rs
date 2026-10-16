@@ -529,6 +529,27 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
         }
         Obj::Case(c) => vec![c.name.clone(), c.type_label().into(), case_details(m, c)],
         Obj::Combo(c) => vec![c.name.clone(), c.kind.label().into(), combo_items(m, c)],
+        Obj::Storey(s) => vec![
+            s.name.clone(),
+            f(s.elevation, Q::Length),
+            f(s.height, Q::Length),
+            s.diaphragm.map(|d| m.diaphragms.name_of(d).to_string()).unwrap_or_default(),
+        ],
+        Obj::SectionCut(c) => match &c.definition {
+            CutDefinition::Group { group, reverse } => {
+                let mut v = vec![c.name.clone(), CUT_TYPES[0].into(), m.groups.name_of(*group).to_string(), fmt_bool(*reverse)];
+                v.extend(std::iter::repeat_n(String::new(), 6));
+                v
+            }
+            CutDefinition::Plane { point, normal, negative, .. } => {
+                let mut v = vec![c.name.clone(), CUT_TYPES[1].into(), String::new(), fmt_bool(*negative)];
+                v.extend(point.iter().map(|&x| f(x, Q::Length)));
+                v.extend(normal.iter().map(|&x| n(x)));
+                v
+            }
+        },
+        Obj::Seismic(s) => generated_cells(ctx, "Seismic", s.code.label(), s.directions, s.base_elevation, &s.patterns, &s.cases),
+        Obj::Wind(w) => generated_cells(ctx, "Wind", w.code.label(), w.directions, w.base_elevation, &w.patterns, &w.cases),
     }
 }
 
@@ -609,6 +630,50 @@ pub fn build_rows(ctx: &Ctx, t: TableId) -> Vec<Row> {
             .iter()
             .map(|(id, v)| row(RowKey::Combo(id), Obj::Combo(v.clone())))
             .collect(),
+        TableId::Storeys => m
+            .storeys_bottom_up()
+            .into_iter()
+            .map(|(id, v)| row(RowKey::Storey(id), Obj::Storey(v.clone())))
+            .collect(),
+        TableId::SectionCuts => m
+            .section_cuts
+            .iter()
+            .map(|(id, v)| row(RowKey::SectionCut(id), Obj::SectionCut(v.clone())))
+            .collect(),
+        TableId::GeneratedLoads => {
+            let mut v = Vec::new();
+            if let Some(s) = &m.seismic {
+                v.push(row(RowKey::Generated(0), Obj::Seismic(Box::new(s.clone()))));
+            }
+            if let Some(w) = &m.wind {
+                v.push(row(RowKey::Generated(1), Obj::Wind(Box::new(w.clone()))));
+            }
+            v
+        }
         TableId::Result(_) => Vec::new(),
     }
+}
+
+/// Cells of a generated seismic or wind load definition (read-only).
+fn generated_cells(
+    ctx: &Ctx,
+    kind: &str,
+    code: &str,
+    directions: [bool; 2],
+    base: Option<f64>,
+    patterns: &[PatternId],
+    cases: &[CaseId],
+) -> Vec<String> {
+    let m = ctx.model;
+    let dirs: Vec<&str> = ["X", "Y"].into_iter().zip(directions).filter(|d| d.1).map(|d| d.0).collect();
+    let base = base.map_or("lowest support".to_string(), |z| fmt_quantity(z, Q::Length, &ctx.units));
+    let list = |names: Vec<&str>| names.join(", ");
+    vec![
+        kind.to_string(),
+        code.to_string(),
+        dirs.join(", "),
+        base,
+        list(patterns.iter().map(|&p| m.patterns.name_of(p)).collect()),
+        list(cases.iter().map(|&c| m.cases.name_of(c)).collect()),
+    ]
 }

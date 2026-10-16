@@ -11,6 +11,7 @@
 
 pub(crate) mod area_mesh;
 mod combos;
+mod diagnose;
 mod direct_analysis;
 mod driver;
 mod frame_mesh;

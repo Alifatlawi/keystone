@@ -9,8 +9,9 @@
 //! overlays, labels, picking and box selection use the same tests through
 //! [`ViewFilter`].
 //!
-//! Saved views live in `state.saved_views` for the session of the model (they
-//! are cleared on New/Open and not written to the model file).
+//! Saved views live in `state.saved_views`; with the guide lines and the work
+//! plane they are saved in the model file's workspace section ([`file`]) and
+//! restored when the model is opened.
 
 use crate::viewport::camera::{Camera, Ray};
 use crate::state::{DisplayMode, DisplayOptions, ResultView, Selection, State, ViewPlane, next_revision};
@@ -18,6 +19,7 @@ use glam::DVec3;
 use keystone_core::{AreaId, FrameId, JointId, Model, ResultSource};
 use std::collections::BTreeSet;
 
+pub(crate) mod file;
 pub(crate) mod ui;
 
 /// Slack of the clip tests (metres), so objects lying on a clip plane stay visible.

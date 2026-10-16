@@ -152,6 +152,108 @@ pub struct ModelIssue {
     pub fix: Option<QuickFix>,
 }
 
+impl IssueKind {
+    /// The likely cause of an issue of this kind and what to do about it
+    /// (roadmap U2), with the window that fixes it when there is one.
+    pub fn advice(self) -> (Option<&'static str>, &'static str, Option<crate::message::Topic>) {
+        use crate::message::Topic;
+        match self {
+            Self::Definition => (None, "Correct the named definition; the analysis cannot run while there are definition errors.", None),
+            Self::CoincidentJoints => (
+                Some("joints drawn twice, or members ending at copies of a joint instead of the joint itself"),
+                "Merge the joints (Fix: Merge joints) so the members connect.",
+                None,
+            ),
+            Self::DuplicateFrames => (
+                Some("a frame drawn twice or replicated onto itself"),
+                "Delete the duplicates (Fix); they double the stiffness, the self weight and the loads.",
+                None,
+            ),
+            Self::DuplicateAreas => (
+                Some("an area drawn twice or replicated onto itself"),
+                "Delete the duplicates (Fix); they double the stiffness, the self weight and the loads.",
+                None,
+            ),
+            Self::OverlappingFrames => (
+                Some("frames along the same line that share part of their length"),
+                "Divide or delete one of them so the overlapping part is modelled once.",
+                None,
+            ),
+            Self::CrossingFrames => (
+                Some("members that cross without a joint are not connected to each other"),
+                "Divide them at the crossing (Fix) if they should be connected; leave them if they pass each other.",
+                None,
+            ),
+            Self::UnconnectedJoints => (
+                Some("joints left over after deleting members, or points drawn by mistake"),
+                "Delete them (Fix: Delete joints) or connect them to the structure.",
+                None,
+            ),
+            Self::NoSupports => (
+                Some("no joint is restrained or supported by a spring"),
+                "Assign supports (Assign › Joint restraints); without them the analysis finds a mechanism.",
+                None,
+            ),
+            Self::UnsupportedPart => (
+                Some("a part of the structure that is not connected to any support"),
+                "Connect it to the rest of the structure or support it; otherwise the analysis finds a mechanism there.",
+                None,
+            ),
+            Self::WarpedArea => (
+                Some("the corners of the area do not lie in one plane"),
+                "Move the corners into one plane, or divide or mesh the area (Assign › Area mesh…).",
+                Some(Topic::AreaMesh),
+            ),
+            Self::ShortFrame => (
+                Some("a drawing slip, or two joints that should be one"),
+                "Merge its joints or delete it; very short members cause ill-conditioning.",
+                None,
+            ),
+            Self::PoorAspectRatio => (
+                Some("a long, narrow area"),
+                "Divide it or mesh it (Assign › Area mesh…) into better-shaped elements.",
+                Some(Topic::AreaMesh),
+            ),
+            Self::DistortedArea => (
+                Some("very sharp or very obtuse corners"),
+                "Move the corners or mesh the area (Assign › Area mesh…).",
+                Some(Topic::AreaMesh),
+            ),
+            Self::UnusedPattern => (
+                Some("the pattern is in no load case, so its loads are never analysed"),
+                "Add it to a load case or delete it.",
+                Some(Topic::LoadCases),
+            ),
+            Self::EmptyCase => (
+                Some("the case has no load patterns or loads"),
+                "Add load patterns to it or delete it.",
+                Some(Topic::LoadCases),
+            ),
+            Self::MemberSet => (
+                Some("the frames of the set do not form one straight, continuous member"),
+                "Dissolve the set (Fix) or correct its frames.",
+                Some(Topic::MemberSets),
+            ),
+            Self::JointConstraint => (
+                Some("the constraint has fewer than two joints, or its joints have local axes or supports that leave them out"),
+                "Assign the constraint to at least two joints, or delete it.",
+                None,
+            ),
+        }
+    }
+}
+
+impl ModelIssue {
+    /// The issue as a message with its objects, likely cause and what to do.
+    pub fn to_message(&self) -> crate::message::Message {
+        let (cause, help, topic) = self.kind.advice();
+        let mut m = crate::message::Message::new(self.severity, self.message.clone()).help(help).objects(self.objects.iter().copied());
+        m.cause = cause.map(str::to_string);
+        m.open = topic;
+        m
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckOptions {
     /// Distance below which joints coincide; `None` uses [`Model::merge_tolerance`].

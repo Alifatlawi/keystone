@@ -297,8 +297,11 @@ pub struct State {
     pub display: DisplayOptions,
     pub result_view: ResultView,
     pub status: String,
-    pub messages: Vec<String>,
+    /// Messages of the last analysis or command (see `dialogs::messages`).
+    pub messages: Vec<keystone_core::Message>,
     pub show_messages: bool,
+    /// A command a window asked for, run by the app after the windows.
+    pub run_command: Option<crate::layout::commands::Cmd>,
     pub draw_from: Option<[f64; 3]>,
     pub active_section: Option<SectionId>,
     pub active_shell_section: Option<ShellSectionId>,
@@ -346,6 +349,9 @@ pub struct State {
     pub draw_cut: bool,
     /// Section cut and storey results of the current results (on demand).
     pub post: crate::building::PostCache,
+    /// Signature of the saved views, guides and work plane last written into
+    /// the session (see `views::file`).
+    pub(crate) workspace_signature: Option<crate::views::file::WorkspaceSignature>,
 }
 
 impl std::ops::Deref for State {
@@ -371,7 +377,7 @@ impl State {
     pub fn with_session(session: Session) -> Self {
         let active_section = session.model.sections.first_id();
         let active_shell_section = session.model.shell_sections.first_id();
-        Self {
+        let mut s = Self {
             session,
             tool: Tool::Select,
             camera: Camera::default(),
@@ -381,6 +387,7 @@ impl State {
             status: "Ready".into(),
             messages: Vec::new(),
             show_messages: false,
+            run_command: None,
             draw_from: None,
             active_section,
             active_shell_section,
@@ -406,7 +413,10 @@ impl State {
             select_line: false,
             draw_cut: false,
             post: Default::default(),
-        }
+            workspace_signature: None,
+        };
+        s.load_workspace();
+        s
     }
 
     /// Replaces the whole model (new / open), resetting history, results and
@@ -435,6 +445,15 @@ impl State {
     /// the status line. Any edit invalidates analysis results.
     pub fn edit(&mut self, description: &str, f: impl FnOnce(&mut Model)) {
         if let Some(c) = self.session.edit(description, f) {
+            self.after_change(c);
+        }
+    }
+
+    /// An edit made in a table: tables whose rows the analysis does not use
+    /// (storeys, section cuts) keep the analysis results.
+    pub fn edit_table(&mut self, t: crate::tables::schema::TableId, description: &str, f: impl FnOnce(&mut Model)) {
+        let changed = if t.keeps_results() { self.session.edit_keeping_results(description, f) } else { self.session.edit(description, f) };
+        if let Some(c) = changed {
             self.after_change(c);
         }
     }
@@ -587,7 +606,7 @@ impl State {
     /// Puts the warnings of a floor load distribution into the messages
     /// window (opened when there are any).
     pub fn report_floor_messages(&mut self, g: &keystone_loads::area_to_frame::Generation) {
-        let msgs = g.messages();
+        let msgs: Vec<keystone_core::Message> = g.messages().into_iter().map(|m| m.linked(&self.session.model)).collect();
         if !msgs.is_empty() {
             self.messages = msgs;
             self.show_messages = true;
@@ -623,19 +642,24 @@ impl State {
             Ok(results) => {
                 let s = &results.stats;
                 let areas = if s.areas > 0 { format!(", {} areas", s.areas) } else { String::new() };
-                self.messages.push(format!(
+                use keystone_core::Message;
+                self.messages.push(Message::info(format!(
                     "Analysis complete: {} joints, {} frames{areas}, {} equations, {:.1} ms",
                     s.joints, s.frames, s.equations, s.elapsed_ms
-                ));
+                )));
                 if let Some(n) = s.pdelta_iterations {
-                    self.messages.push(format!("P-Delta converged in {n} iterations"));
+                    self.messages.push(Message::info(format!("P-Delta converged in {n} iterations")));
                 }
                 if !results.mesh.is_empty() {
-                    self.messages.push(results.mesh.summary.message());
+                    self.messages.push(Message::info(results.mesh.summary.message()));
                 }
-                self.messages.extend(results.warnings.iter().map(|w| format!("Warning: {w}")));
-                self.status = self.messages[0].clone();
-                self.show_messages = !results.warnings.is_empty();
+                self.messages.extend(results.warnings.iter().cloned());
+                self.status = self.messages[0].text.clone();
+                let warned = results.warnings.iter().any(|w| w.severity != keystone_core::message::Severity::Info);
+                if warned {
+                    self.status.push_str(&format!(" ({} warning(s): see Analyze › Show messages)", results.warnings.len()));
+                }
+                self.show_messages = warned;
                 let model = &self.session.model;
                 self.result_view = model
                     .cases
@@ -646,8 +670,9 @@ impl State {
                     .unwrap_or(ResultView::None);
             }
             Err(e) => {
-                self.messages.push(format!("Analysis failed: {e}"));
-                self.status = self.messages[0].clone();
+                let m = e.message(&self.session.model);
+                self.status = format!("Analysis failed: {}", m.text);
+                self.messages.push(m);
                 self.show_messages = true;
             }
         }

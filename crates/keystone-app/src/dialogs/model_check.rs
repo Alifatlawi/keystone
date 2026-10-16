@@ -159,7 +159,15 @@ pub fn show(ctx: &Context, state: &mut State) {
                                 }
                             }
                         });
-                        let r = ui.selectable_label(win.selected == Some(n), &issue.message);
+                        let (cause, help, _) = issue.kind.advice();
+                        let advice = match cause {
+                            Some(c) => format!("Likely cause: {c}.\n{help}"),
+                            None => help.to_string(),
+                        };
+                        let r = ui.selectable_label(win.selected == Some(n), &issue.message).on_hover_text(&advice);
+                        if win.selected == Some(n) {
+                            ui.label(RichText::new(&advice).small().weak());
+                        }
                         if r.clicked() && !issue.objects.is_empty() {
                             clicked = Some(n);
                         } else if r.clicked() {

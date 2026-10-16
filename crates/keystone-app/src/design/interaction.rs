@@ -61,6 +61,15 @@ pub fn open(state: &mut State, frame: FrameId) {
     state.design_ui.interaction.frame = Some(frame);
 }
 
+/// Name of a combination of the concrete run (its own envelope combinations
+/// in envelope mode).
+fn name_of_source(state: &State, s: keystone_core::ResultSource) -> String {
+    match valid_run(state, DesignKind::Concrete) {
+        Some(run) => run.source_name(&state.model, s).to_string(),
+        None => state.model.source_name(s).to_string(),
+    }
+}
+
 /// True when the frame has interaction data in the current concrete run.
 pub fn available(state: &State, frame: FrameId) -> bool {
     valid_run(state, DesignKind::Concrete).is_some_and(|r| r.column_interaction(frame).is_some())
@@ -119,7 +128,7 @@ fn window_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
     egui::Grid::new("interaction_header").num_columns(4).spacing([14.0, 2.0]).show(ui, |ui| {
         if let Some(g) = inter.governing_demand() {
             ui.label(RichText::new("Governing").weak());
-            ui.label(format!("{} at x = {} {}", state.model.source_name(g.source), fmt_num(round4(units.to_display(Quantity::Length, g.station))), units.length.label()));
+            ui.label(format!("{} at x = {} {}", name_of_source(state, g.source), fmt_num(round4(units.to_display(Quantity::Length, g.station))), units.length.label()));
             ui.label(RichText::new("Ratio").weak());
             ui.label(RichText::new(format!("{:.3}", g.ratio)).strong().color(if g.ratio > 1.0 { FAIL } else { PASS }));
             ui.end_row();
@@ -176,7 +185,7 @@ fn window_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
         let x = &inter.demands[k];
         let text = format!(
             "{} (x = {} {})\nP = {}\nM2 = {}\nM3 = {}\nratio {:.3}",
-            state.model.source_name(x.source),
+            name_of_source(state, x.source),
             fmt_num(round4(units.to_display(Quantity::Length, x.station))),
             units.length.label(),
             f(x.design[0]),

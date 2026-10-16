@@ -70,7 +70,7 @@ fn ill_conditioning_is_reported_at_the_same_joints() {
     m.add_joint_load(pattern, c, [1e3, 2e3, 0.0, 0.0, 0.0, 0.0]);
     let r = analyze(&m).unwrap();
     assert!(
-        r.warnings.iter().any(|w| w.starts_with("ill-conditioning at joint")),
+        r.warnings.iter().any(|w| w.text.starts_with("Ill-conditioning at joint")),
         "expected ill-conditioning warnings, got {:?}",
         r.warnings
     );

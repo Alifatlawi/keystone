@@ -87,6 +87,12 @@ pub enum TableId {
     AreaLoads,
     Cases,
     Combos,
+    /// Storeys (shown when the model has any; edits keep the results).
+    Storeys,
+    /// Section cuts (shown when the model has any; edits keep the results).
+    SectionCuts,
+    /// The seismic and wind load definitions (read-only: changed in their windows).
+    GeneratedLoads,
     Result(ResultTable),
 }
 
@@ -115,9 +121,9 @@ impl Category {
     pub fn tables(self) -> &'static [TableId] {
         use TableId::*;
         match self {
-            Self::Geometry => &[Joints, Frames, Areas, MemberSets],
+            Self::Geometry => &[Joints, Frames, Areas, MemberSets, Storeys, SectionCuts],
             Self::Properties => &[Materials, FrameSections, ShellSections],
-            Self::Loads => &[Patterns, JointLoads, FrameLoads, AreaLoads, Cases, Combos],
+            Self::Loads => &[Patterns, JointLoads, FrameLoads, AreaLoads, Cases, Combos, GeneratedLoads],
             Self::Results => &[],
         }
     }
@@ -139,13 +145,16 @@ impl TableId {
             Self::AreaLoads => "Area loads",
             Self::Cases => "Load cases",
             Self::Combos => "Combinations",
+            Self::Storeys => "Storeys",
+            Self::SectionCuts => "Section cuts",
+            Self::GeneratedLoads => "Seismic and wind loads",
             Self::Result(r) => r.title(),
         }
     }
 
     pub fn category(self) -> Category {
         match self {
-            Self::Joints | Self::Frames | Self::Areas | Self::MemberSets => Category::Geometry,
+            Self::Joints | Self::Frames | Self::Areas | Self::MemberSets | Self::Storeys | Self::SectionCuts => Category::Geometry,
             Self::Materials | Self::FrameSections | Self::ShellSections => Category::Properties,
             Self::Result(_) => Category::Results,
             _ => Category::Loads,
@@ -164,11 +173,27 @@ impl TableId {
 
     /// Rows can be added (button, or pasting unknown names).
     pub fn can_add(self) -> bool {
-        !matches!(self, Self::Cases | Self::Result(_))
+        !matches!(self, Self::Cases | Self::GeneratedLoads | Self::Result(_))
     }
 
     pub fn can_delete(self) -> bool {
-        !self.is_result()
+        !self.is_result() && self != Self::GeneratedLoads
+    }
+
+    /// Offered as a tab: storeys, section cuts and generated loads only when
+    /// the model has them (they are made in their define windows).
+    pub fn is_shown(self, m: &keystone_core::Model) -> bool {
+        match self {
+            Self::Storeys => !m.storeys.is_empty(),
+            Self::SectionCuts => !m.section_cuts.is_empty(),
+            Self::GeneratedLoads => m.seismic.is_some() || m.wind.is_some(),
+            _ => true,
+        }
+    }
+
+    /// Edits change nothing the analysis uses, so the results are kept.
+    pub fn keeps_results(self) -> bool {
+        matches!(self, Self::Storeys | Self::SectionCuts)
     }
 
     /// Load tables are matched by pattern and object rather than by name.

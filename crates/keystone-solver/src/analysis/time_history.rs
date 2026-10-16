@@ -205,7 +205,7 @@ impl Prepared<'_> {
         &self,
         pattern: PatternId,
         axial: &[f64],
-        warnings: &mut Vec<String>,
+        warnings: &mut Vec<Message>,
         case: &str,
     ) -> PatternLoad {
         let nj = self.node_count();
@@ -218,9 +218,12 @@ impl Prepared<'_> {
             case,
         );
         if loads.prescribed.iter().flatten().any(|&v| v != 0.0) {
-            warnings.push(format!(
-                "case '{case}': imposed displacements are not applied in time history analysis"
-            ));
+            warnings.push(
+                Message::warning(format!("Case '{case}': imposed support displacements are not applied in time history analysis"))
+                    .cause("a load pattern of the case contains joint displacements")
+                    .help("Analyse the displacements in a static case, or remove them from the pattern used here.")
+                    .open(Topic::LoadCases),
+            );
             loads.prescribed = vec![[0.0; 6]; nj];
         }
         let mut joint = loads.joint.clone();
@@ -284,7 +287,7 @@ impl Prepared<'_> {
         case: &str,
         loads: &[TimeHistoryLoad],
         steps: usize,
-        warnings: &mut Vec<String>,
+        warnings: &mut Vec<Message>,
     ) -> Vec<usize> {
         let nj = self.joint_ids.len();
         let budget = (TimeHistoryResult::HISTORY_BUDGET / (steps + 1)).max(1);
@@ -319,10 +322,13 @@ impl Prepared<'_> {
         chosen.extend((0..nj).filter(|&j| free(j) && !priority(j)));
         chosen.truncate(budget);
         chosen.sort_unstable();
-        warnings.push(format!(
-            "case '{case}': displacement histories are kept for {} of {nj} joints (memory limit); envelopes cover every joint",
-            chosen.len()
-        ));
+        warnings.push(
+            Message::info(format!(
+                "Case '{case}': displacement histories are kept for {} of {nj} joints (memory limit); envelopes cover every joint",
+                chosen.len()
+            ))
+            .help("Plots of other joints are not available; fewer time steps keep more joints."),
+        );
         chosen
     }
 
@@ -336,7 +342,7 @@ impl Prepared<'_> {
         damping: f64,
         steps: usize,
         dt: f64,
-        warnings: &mut Vec<String>,
+        warnings: &mut Vec<Message>,
     ) -> Result<TimeHistoryResult, AnalysisError> {
         let first = modal.modes.first().ok_or_else(|| {
             AnalysisError::TimeHistory(format!("case '{case}': the modal case produced no modes"))
@@ -348,11 +354,16 @@ impl Prepared<'_> {
                 .any(|l| l.source == TimeHistorySource::GroundAcceleration { direction: d });
             let captured = modal.modes.last().map_or(0.0, |m| m.cumulative_ratio[d]);
             if used && modal.total_mass[d] > 0.0 && captured < 0.9 {
-                warnings.push(format!(
-                    "case '{case}': the modes capture {:.0}% of the mass in {}; consider more modes",
-                    100.0 * captured,
-                    ["X", "Y", "Z"][d]
-                ));
+                warnings.push(
+                    Message::warning(format!(
+                        "Case '{case}': the modes capture only {:.0} % of the mass in {}",
+                        100.0 * captured,
+                        ["X", "Y", "Z"][d]
+                    ))
+                    .cause("the modal case has too few modes for this direction")
+                    .help("Request more modes in the modal case until about 90 % of the mass participates.")
+                    .open(Topic::LoadCases),
+                );
             }
         }
 
@@ -416,9 +427,12 @@ impl Prepared<'_> {
             })
             .collect();
         if skipped > 0 {
-            warnings.push(format!(
-                "case '{case}': {skipped} mode(s) with zero frequency were left out"
-            ));
+            warnings.push(
+                Message::warning(format!("Case '{case}': {skipped} mode(s) with zero frequency were left out"))
+                    .cause("a mechanism or a free part of the structure (rigid-body modes)")
+                    .help("Check the supports and releases; Analyze › Check model… finds unconnected parts.")
+                    .open(Topic::ModelCheck),
+            );
         }
 
         let shapes: Vec<Vec<f64>> = modal.modes.iter().map(|m| m.shape.flatten()).collect();
@@ -462,7 +476,7 @@ impl Prepared<'_> {
         params: Newmark,
         steps: usize,
         dt: f64,
-        warnings: &mut Vec<String>,
+        warnings: &mut Vec<Message>,
     ) -> Result<TimeHistoryResult, AnalysisError> {
         let Newmark {
             gamma,
@@ -471,18 +485,23 @@ impl Prepared<'_> {
             damping,
         } = params;
         if 2.0 * beta < gamma {
-            warnings.push(format!(
-                "case '{case}': Newmark parameters with 2·beta < gamma are only conditionally stable; check the time step"
-            ));
+            warnings.push(
+                Message::warning(format!("Case '{case}': Newmark parameters with 2·β < γ are only conditionally stable"))
+                    .help("Use β ≥ γ/2 (for example γ = 0.5, β = 0.25), or a time step well below the shortest period of interest.")
+                    .open(Topic::LoadCases),
+            );
         }
         let samples = self.th_samples(case, loads, steps, dt)?;
         let zero_axial = vec![0.0; self.elements.len()];
         let k = self.assemble_stiffness(&zero_axial, None)?;
         let mass = self.mass_vector(warnings);
         if mass.iter().all(|&m| m == 0.0) {
-            warnings.push(format!(
-                "case '{case}': the model has no mass; the response is quasi-static"
-            ));
+            warnings.push(
+                Message::warning(format!("Case '{case}': the model has no mass, so the response is quasi-static"))
+                    .cause("the mass source takes no self mass and no load patterns, or the materials have zero mass density")
+                    .help("Set the mass source or give the materials a mass per volume.")
+                    .open(Topic::AnalysisOptions),
+            );
         }
         let neq = self.neq;
 

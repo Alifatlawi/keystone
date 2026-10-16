@@ -26,7 +26,7 @@ impl<'a> Prepared<'a> {
     }
 
     /// Converts pattern loads into per-element local loads and joint load vectors.
-    pub(crate) fn case_loads(&self, factors: &[PatternFactor], warnings: &mut Vec<String>, case: &str) -> CaseLoads {
+    pub(crate) fn case_loads(&self, factors: &[PatternFactor], warnings: &mut Vec<Message>, case: &str) -> CaseLoads {
         self.case_loads_with(factors, warnings, case, true)
     }
 
@@ -35,7 +35,7 @@ impl<'a> Prepared<'a> {
     /// and self weight (the fixed-end forces of each element, so the loads of
     /// a member are shared between its joints by statics). Imposed
     /// displacements are not loads and are left out.
-    pub(crate) fn gravity_joint_loads(&self, pattern: PatternId, warnings: &mut Vec<String>, case: &str) -> Vec<f64> {
+    pub(crate) fn gravity_joint_loads(&self, pattern: PatternId, warnings: &mut Vec<Message>, case: &str) -> Vec<f64> {
         let loads = self.case_loads_with(&[PatternFactor { pattern, factor: 1.0 }], warnings, case, false);
         let mut fz: Vec<f64> = loads.joint.iter().map(|l| l[2]).collect();
         for (e, el) in self.elements.iter().enumerate() {
@@ -61,7 +61,7 @@ impl<'a> Prepared<'a> {
         fz.iter().map(|v| -v).collect()
     }
 
-    pub(crate) fn case_loads_with(&self, factors: &[PatternFactor], warnings: &mut Vec<String>, case: &str, notional: bool) -> CaseLoads {
+    pub(crate) fn case_loads_with(&self, factors: &[PatternFactor], warnings: &mut Vec<Message>, case: &str, notional: bool) -> CaseLoads {
         let mut out = self.empty_loads();
         for pf in factors {
             let f = pf.factor;
@@ -100,10 +100,14 @@ impl<'a> Prepared<'a> {
                     if joint.restraint[d] {
                         out.prescribed[j][d] += l.values[d] * f;
                     } else {
-                        warnings.push(format!(
-                            "case '{case}': imposed displacement at joint '{}' {} ignored (DOF is not restrained)",
-                            joint.name, DOF_LABELS[d]
-                        ));
+                        warnings.push(
+                            Message::warning(format!(
+                                "Case '{case}': the imposed displacement at joint '{}' in {} is ignored because the joint is not restrained in {}",
+                                joint.name, DOF_LABELS[d], DOF_LABELS[d]
+                            ))
+                            .object(keystone_core::message::ObjectRef::Joint(l.joint))
+                            .help(format!("Restrain joint '{}' in {} (Assign › Joint restraints) or remove the displacement.", joint.name, DOF_LABELS[d])),
+                        );
                     }
                 }
             }

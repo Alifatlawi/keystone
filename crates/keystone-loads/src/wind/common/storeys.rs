@@ -110,7 +110,7 @@ pub fn storeys(model: &Model, levels: &LevelSource, base: Option<f64>, plan: Opt
     let above: Vec<Placed> =
         loadable.iter().filter_map(|&id| model.joints.get(id).map(|j| (id, j.position))).filter(|(_, p)| p[2] > base + tol).collect();
     if above.is_empty() {
-        return Err("No structural joint above the base.".into());
+        return Err("No joint above the base level can take the wind: lower the base level, or check the elevations of the model.".into());
     }
     let elevations: Vec<f64> = match levels {
         LevelSource::Auto if uses_model_storeys(model, levels) => {
@@ -153,7 +153,7 @@ pub fn storeys(model: &Model, levels: &LevelSource, base: Option<f64>, plan: Opt
         }
     }
     if kept.is_empty() {
-        return Err("No storey level above the base.".into());
+        return Err("No storey level above the base: every structural joint lies at or below the base level. Lower the base level, or define the storeys (Define › Storeys…).".into());
     }
     // Plan bounds of every level, and of the building.
     let bounds = |joints: &[Placed]| -> ([f64; 2], [f64; 2]) {

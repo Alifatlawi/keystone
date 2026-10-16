@@ -191,7 +191,7 @@ pub fn storeys(model: &Model, levels: &LevelSource, base: Option<f64>, masses: &
         }
     };
     if elevations.is_empty() {
-        return Err("No storey level above the base.".into());
+        return Err("No storey level above the base: every joint with mass lies at or below the base level. Lower the base level, or define the storeys (Define › Storeys…).".into());
     }
     let mut groups: Vec<Vec<StoreyJoint>> = vec![Vec::new(); elevations.len()];
     let mut lumped = 0usize;

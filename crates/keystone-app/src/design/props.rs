@@ -126,13 +126,16 @@ fn choice<T: Copy + PartialEq>(ui: &mut Ui, salt: &str, v: Shared<T>, all: &[T],
 }
 
 fn results_block(ui: &mut Ui, state: &mut State, frames: &[FrameId]) {
-    let rows: Vec<_> = frames.iter().filter_map(|&f| row_of(state, f).map(|(run, row)| (run.code.clone(), row.clone()))).collect();
+    let rows: Vec<_> = frames
+        .iter()
+        .filter_map(|&f| row_of(state, f).map(|(run, row)| (run.code.clone(), row.clone(), row.source.map(|s| run.source_name(&state.model, s).to_string()))))
+        .collect();
     if rows.is_empty() {
         return;
     }
     let units = state.units();
     if rows.len() == 1 {
-        let (code, row) = &rows[0];
+        let (code, row, combo) = &rows[0];
         let color = match row.status {
             CheckStatus::Pass => egui::Color32::from_rgb(40, 160, 70),
             CheckStatus::Overstressed => egui::Color32::from_rgb(220, 50, 40),
@@ -161,9 +164,9 @@ fn results_block(ui: &mut Ui, state: &mut State, frames: &[FrameId]) {
                 ui.label(&row.governing);
                 ui.end_row();
             }
-            if let Some(src) = row.source {
+            if let Some(name) = combo {
                 ui.label("Combination");
-                ui.label(state.model.source_name(src));
+                ui.label(name);
                 ui.end_row();
             }
             if let Some(reason) = row.reason() {
@@ -176,8 +179,8 @@ fn results_block(ui: &mut Ui, state: &mut State, frames: &[FrameId]) {
             super::sheet::open(state, row.frame);
         }
     } else {
-        let worst = rows.iter().filter_map(|(_, r)| Some((r.color_ratio?, r))).max_by(|a, b| a.0.total_cmp(&b.0));
-        let over = rows.iter().filter(|(_, r)| r.status == CheckStatus::Overstressed).count();
+        let worst = rows.iter().filter_map(|(_, r, _)| Some((r.color_ratio?, r))).max_by(|a, b| a.0.total_cmp(&b.0));
+        let over = rows.iter().filter(|(_, r, _)| r.status == CheckStatus::Overstressed).count();
         if let Some((v, r)) = worst {
             ui.label(format!("Largest ratio {v:.3} (frame {})", r.frame_name));
         }

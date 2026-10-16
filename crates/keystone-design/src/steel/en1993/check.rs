@@ -331,9 +331,13 @@ fn check_segment(
         let lz = params.unbraced_length_ratio_minor * length;
         let span_y = span_containing(x_rep, length, ly);
         let span_z = span_containing(x_rep, length, lz);
-        let cmy = MomentDiagram::of(&fr.stations, &m3, span_y.0, span_y.1).cm();
-        let cmz = MomentDiagram::of(&fr.stations, &m2, span_z.0, span_z.1).cm();
-        let cmlt = lt_diag.cm();
+        let [cmy, cmz, cmlt] = params.cm.unwrap_or_else(|| {
+            [
+                MomentDiagram::of(&fr.stations, &m3, span_y.0, span_y.1).cm(),
+                MomentDiagram::of(&fr.stations, &m2, span_z.0, span_z.1).cm(),
+                lt_diag.cm(),
+            ]
+        });
         let open = matches!(sec.shape, SteelShape::I { .. } | SteelShape::Channel { .. });
         let input = AnnexBInput {
             plastic: class.is_plastic(),
@@ -887,4 +891,60 @@ pub fn check_model(
         .map(|(id, _)| id)
         .collect();
     frames.par_iter().map(|&id| check_frame(model, id, results, combos, settings.params_for(id))).collect()
+}
+
+/// The smallest C1 and the largest Cmy, Cmz and CmLT that any side of
+/// `sources` gives a frame (its whole member set when it is in one), over
+/// every lateral-torsional segment and every buckling span the check can
+/// use. An envelope design ([`crate::common::envelope`]) specifies these
+/// (`Ec3Params::c1`, `Ec3Params::cm`): with them and moments that bound every
+/// combination's, its ratios are never below those of checking the
+/// combinations one by one (C1, Cmy·CmLT and the kzy terms are not monotone
+/// in the moments). A C1 given in `params` is kept. `None` without results.
+pub fn moment_factor_bounds(
+    model: &Model,
+    frame: FrameId,
+    results: &AnalysisResults,
+    sources: &[ResultSource],
+    params: &Ec3Params,
+) -> Option<(f64, [f64; 3])> {
+    let mut c1_min = f64::INFINITY;
+    let mut cm = [0.0f64; 3];
+    let mut any = false;
+    for &source in sources {
+        for side in [EnvelopeSide::Max, EnvelopeSide::Min] {
+            let Some((fr, envelope)) = crate::common::member_sets::steel_frame_result(model, frame, results, source, side) else {
+                continue;
+            };
+            if side == EnvelopeSide::Min && !envelope {
+                continue;
+            }
+            let Some(&length) = fr.stations.last() else { continue };
+            any = true;
+            let col = |k: usize| fr.forces.iter().map(|f| f[k]).collect::<Vec<f64>>();
+            let (m2, m3) = (col(4), col(5));
+            // The y-y and z-z spans around every point a segment check can take
+            // as its representative point (each span once).
+            let mut spans: [std::collections::BTreeSet<(u64, u64)>; 2] = Default::default();
+            for (a, b) in segments(length, params.unbraced_length_ratio_ltb * length) {
+                let d = MomentDiagram::of(&fr.stations, &m3, a, b);
+                // kc = 1/√C1 for a specified C1: also bound kc of linear diagrams
+                // (Table 6.6) from above.
+                c1_min = c1_min.min(params.c1.unwrap_or_else(|| d.c1().min(1.0 / (d.kc() * d.kc()))));
+                cm[2] = cm[2].max(d.cm());
+                for x in segment_points(&fr.stations, a, b) {
+                    for (k, ratio) in [params.unbraced_length_ratio_major, params.unbraced_length_ratio_minor].into_iter().enumerate() {
+                        let s = span_containing(x, length, ratio * length);
+                        spans[k].insert((s.0.to_bits(), s.1.to_bits()));
+                    }
+                }
+            }
+            for (k, m) in [&m3, &m2].into_iter().enumerate() {
+                for &(a, b) in &spans[k] {
+                    cm[k] = cm[k].max(MomentDiagram::of(&fr.stations, m, f64::from_bits(a), f64::from_bits(b)).cm());
+                }
+            }
+        }
+    }
+    any.then_some((c1_min, cm))
 }

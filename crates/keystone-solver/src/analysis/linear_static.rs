@@ -35,7 +35,7 @@ impl<'a> Prepared<'a> {
         &self,
         axial: &[f64],
         scales: Option<Vec<[f64; 2]>>,
-        warnings: &mut Vec<String>,
+        warnings: &mut Vec<Message>,
         pdelta: bool,
     ) -> Result<StiffnessState, AnalysisError> {
         let k = self.assemble_stiffness(axial, scales.as_deref())?;
@@ -48,7 +48,7 @@ impl<'a> Prepared<'a> {
     pub(crate) fn factor_checked(
         &self,
         k: SymmetricMatrix,
-        warnings: &mut Vec<String>,
+        warnings: &mut Vec<Message>,
         pdelta: bool,
     ) -> Result<Box<dyn Factorization>, AnalysisError> {
         let factored = match k {
@@ -70,22 +70,11 @@ impl<'a> Prepared<'a> {
         match factored {
             Ok(factor) => {
                 for w in &factor.diagnostics().warnings {
-                    let (joint, dof) = self.describe_equation(w.equation);
-                    warnings.push(format!(
-                        "ill-conditioning at joint '{joint}' {dof}: {:.1} digits of precision lost",
-                        w.digits_lost
-                    ));
+                    warnings.push(self.ill_conditioning(w.equation, w.digits_lost));
                 }
                 Ok(factor)
             }
-            Err(PivotProblem::NonPositive { equation, .. }) => {
-                let (joint, dof) = self.describe_equation(equation);
-                Err(if pdelta {
-                    AnalysisError::Buckled { joint, dof }
-                } else {
-                    AnalysisError::Unstable { joint, dof }
-                })
-            }
+            Err(PivotProblem::NonPositive { equation, .. }) => Err(self.mechanism(equation, pdelta)),
         }
     }
 

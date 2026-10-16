@@ -62,6 +62,7 @@ use crate::error::AnalysisError;
 use crate::results::{AnalysisMesh, MeshNodeId, MeshSummary, MeshedArea, element_quality};
 use geometry::*;
 use keystone_core::*;
+use keystone_core::message::ObjectRef;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -105,7 +106,7 @@ pub(crate) struct BuiltMesh {
     pub generated: Vec<GeneratedJoint>,
     pub areas: HashMap<AreaId, AreaElements>,
     pub constraints: Vec<EdgeConstraint>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Message>,
     /// The mesh for display and results.
     pub public: AnalysisMesh,
 }
@@ -244,11 +245,16 @@ pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> R
         if !warped {
             collect_features(model, &mut work, &index, positions, &joints_grid, &mut pool, tol);
         } else {
-            out.warnings.push(format!(
-                "area '{}' is warped ({:.1}% of its size): meshed by mapping its corners; lines and joints inside it are not followed",
-                area.name,
-                100.0 * off / size
-            ));
+            out.warnings.push(
+                Message::warning(format!(
+                    "Area '{}' is warped ({:.1} % of its size) and is meshed by mapping its corners: frames, joints and edges of other areas inside it are not connected to its mesh",
+                    area.name,
+                    100.0 * off / size
+                ))
+                .object(ObjectRef::Area(id))
+                .cause("its corners do not lie in one plane")
+                .help("Move the corners into one plane or divide the area into plane parts (Edit › Divide areas) if objects inside it must connect to it."),
+            );
         }
         works.push(work);
     }
@@ -391,10 +397,12 @@ pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> R
             }
         }
         if triangle_regions.contains(&wi) {
-            out.warnings.push(format!(
-                "area '{}': an edge has an odd number of segments where the free mesher needs an even one; the mesh has some triangles",
-                model.areas[w.id].name
-            ));
+            out.warnings.push(
+                Message::warning(format!("Area '{}': the mesh has some triangles", model.areas[w.id].name))
+                    .object(ObjectRef::Area(w.id))
+                    .cause("an edge has an odd number of segments (set by a neighbouring area or the element size) where an all-quadrilateral free mesh needs an even one")
+                    .help("Usually harmless. For quadrilaterals only, choose an element size that divides the edges evenly (Assign › Area mesh…)."),
+            );
         }
     }
 
@@ -460,11 +468,17 @@ pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> R
         let poor = quality.iter().filter(|q| q.band() >= crate::results::QualityBand::Poor).count();
         if poor > 0 {
             let worst = quality.iter().map(|q| q.aspect).fold(0.0, f64::max);
-            out.warnings.push(format!(
-                "area '{}': {poor} of {} mesh elements are of poor quality (largest aspect ratio {worst:.1}); see Display > Mesh",
-                model.areas[w.id].name,
-                els.len()
-            ));
+            out.warnings.push(
+                Message::warning(format!(
+                    "Area '{}': {poor} of {} mesh elements are of poor quality (largest aspect ratio {worst:.1})",
+                    model.areas[w.id].name,
+                    els.len()
+                ))
+                .object(ObjectRef::Area(w.id))
+                .cause("a narrow strip between lines or joints inside the area, joints very close to an edge, or a very elongated area")
+                .help("Show the elements with Display › Analysis mesh; move close joints or lines apart, or use a smaller element size (Assign › Area mesh…).")
+                .open(Topic::AreaMesh),
+            );
         }
         let mut ms = methods[wi].clone();
         ms.sort();
