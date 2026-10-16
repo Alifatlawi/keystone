@@ -241,10 +241,58 @@ fn asce_notional_loads_in_gravity_combinations() {
     let all = generate_asce7(&actions, &Asce7Options { notional_in_all: true, ..lrfd() });
     assert_eq!(factors(&all, "LRFD 5: 0.9D + 1.0W - 0.9NY(D)"), vec![(0, 0.9), (4, 1.0), (12, -0.9)]);
     assert_eq!(all.combos.len(), 4 + 4 + 2 * 4 + 2 * 4);
-    // EN 1990 leaves them out with a warning.
+    // EN 1990 adds them to the ULS persistent combinations as sway
+    // imperfections (see en_sway_imperfections_in_uls_combinations).
     let en = generate_en1990(&actions, &En1990Options::default());
-    assert!(en.combos.iter().all(|c| c.combo.items.iter().all(|i| !matches!(i.source, ResultSource::Case(c) if c.0 >= 10))));
-    assert!(en.warnings.iter().any(|w| w.contains("Notional")));
+    assert!(en.combos.iter().filter(|c| c.group == "SLS").all(|c| c.combo.items.iter().all(|i| !matches!(i.source, ResultSource::Case(c) if c.0 >= 10))));
+    assert!(en.warnings.iter().any(|w| w.contains("Sway imperfection")));
+}
+
+#[test]
+fn en_sway_imperfections_in_uls_combinations() {
+    // G, Q (category B) and W with sway imperfection cases (EN 1993-1-1
+    // 5.3.2) of G and Q in X (sources 10, 11) and of G in Y (12).
+    let imp = |name: &str, s: usize, of: usize, direction| Action::new(name, src(s), ActionCategory::Notional { gravity: src(of), direction });
+    let actions = vec![
+        Action::new("G", src(0), ActionCategory::Permanent),
+        Action::new("Q", src(1), ActionCategory::Imposed(ImposedCategory::B)),
+        Action::new("W", src(2), ActionCategory::Wind),
+        imp("IGX", 10, 0, NotionalDirection::X),
+        imp("IQX", 11, 1, NotionalDirection::X),
+        imp("IGY", 12, 0, NotionalDirection::Y),
+    ];
+    let opts = En1990Options { seismic: false, accidental: false, ..Default::default() };
+    let g = generate_en1990(&actions, &opts);
+    // 6.10, G alone: one variant per direction and sign with the factor of G (1.35).
+    assert_eq!(factors(&g, "ULS 6.10: 1.35G + 1.35ImpX(G)"), vec![(0, 1.35), (10, 1.35)]);
+    assert_eq!(factors(&g, "ULS 6.10: 1.35G - 1.35ImpX(G)"), vec![(0, 1.35), (10, -1.35)]);
+    assert_eq!(factors(&g, "ULS 6.10: 1.35G + 1.35ImpY(G)"), vec![(0, 1.35), (12, 1.35)]);
+    assert!(!has(&g, "ULS 6.10: 1.35G"), "the combination without imperfection is replaced");
+    // Q leading, W accompanying (ψ0 = 0.6): the imperfection of Q takes 1.5, that of G 1.35;
+    // Y has no imperfection of Q.
+    assert_eq!(
+        factors(&g, "ULS 6.10: 1.35G + 1.5Q(B) + 0.9W + 1.35ImpX(G) + 1.5ImpX(Q(B))"),
+        vec![(0, 1.35), (1, 1.5), (2, 0.9), (10, 1.35), (11, 1.5)]
+    );
+    assert_eq!(factors(&g, "ULS 6.10: 1.35G + 1.5Q(B) + 0.9W - 1.35ImpY(G)"), vec![(0, 1.35), (1, 1.5), (2, 0.9), (12, -1.35)]);
+    // Favourable G (1.0) with wind leading.
+    assert_eq!(factors(&g, "ULS 6.10: 1.0G + 1.5W - 1.0ImpX(G)"), vec![(0, 1.0), (2, 1.5), (10, -1.0)]);
+    // Every ULS combination has exactly one imperfection direction; SLS none.
+    for c in &g.combos {
+        let dirs = [10u32, 11, 12].iter().filter(|&&s| c.combo.items.iter().any(|i| i.source == src(s as usize))).count();
+        if c.group == "ULS" {
+            assert!(dirs >= 1, "{}", c.combo.name);
+            let x = c.combo.items.iter().any(|i| i.source == src(10) || i.source == src(11));
+            let y = c.combo.items.iter().any(|i| i.source == src(12));
+            assert!(x != y, "one direction at a time: {}", c.combo.name);
+        } else {
+            assert_eq!(dirs, 0, "{}", c.combo.name);
+        }
+    }
+    // Four variants (X±, Y±) of each ULS combination without imperfections.
+    let plain = generate_en1990(&actions[..3], &opts);
+    assert_eq!(g.count_in("ULS"), 4 * plain.count_in("ULS"));
+    assert_eq!(g.count_in("SLS"), plain.count_in("SLS"));
 }
 
 #[test]

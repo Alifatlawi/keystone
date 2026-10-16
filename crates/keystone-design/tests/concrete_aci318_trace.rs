@@ -81,6 +81,8 @@ fn check_params() -> ConcreteDesignParams {
             bars_along_2: 3,
         }),
         bar_diameter: 0.025,
+        // Bar centres 60 mm from the faces (axis distances given).
+        nominal_cover: None,
         ..Default::default()
     }
 }

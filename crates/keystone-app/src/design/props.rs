@@ -8,7 +8,7 @@ use crate::panels::properties::{Shared, num_field, tri_check, varies_text};
 use crate::state::State;
 use eframe::egui::{self, Id, RichText, TextEdit, Ui};
 use keystone_core::*;
-use keystone_design::concrete::aci318::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType};
+use keystone_design::concrete::aci318::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType, NominalCover};
 use keystone_design::steel::en1993::Ec3Params;
 use keystone_design::{AngleCompression, AngleLeg, CheckStatus, ConcreteCode, DesignCode, SteelDesignParams};
 use std::collections::BTreeSet;
@@ -106,6 +106,24 @@ fn length_row(ui: &mut Ui, salt: &str, label: &str, tip: &str, v: Shared<f64>, u
     let out = num_field(ui, salt, Some(l.id), v, Quantity::Length, units);
     ui.end_row();
     out.filter(|x| *x > 0.0)
+}
+
+/// A cover or bar size in the customary small unit (mm or in); returns the
+/// committed value in m.
+fn bar_row(ui: &mut Ui, salt: &str, label: &str, tip: &str, v: Shared<f64>, units: &UnitSystem) -> Option<f64> {
+    let (k, unit) = super::windows::bar_unit(units);
+    let l = ui.label(format!("{label} ({unit})")).on_hover_text(tip);
+    let out = num_field(ui, salt, Some(l.id), v.map(|x| x * k), Quantity::Dimensionless, units);
+    ui.end_row();
+    out.filter(|x| *x > 0.0).map(|x| x / k)
+}
+
+/// Depth and width of a frame with a rectangular section.
+fn rect_of(model: &Model, f: FrameId) -> Option<(f64, f64)> {
+    match model.sections.get(model.frames.get(f)?.section)?.shape {
+        SectionShape::Rectangle { depth, width } => Some((depth, width)),
+        _ => None,
+    }
 }
 
 /// Combo box over fixed choices with a "varies" state.
@@ -342,20 +360,85 @@ pub(crate) fn design_group(ui: &mut Ui, state: &mut State, selected: &BTreeSet<F
                     }
                 }
                 ui.end_row();
-                if let Some(v) = length_row(ui, "d_ct", "Cover top", "To the centre of the top bars", Shared::of(&p, |p| p.cover_top), &units) {
-                    edits.aci.push(Box::new(move |p| p.cover_top = v));
+                let aci = s.concrete_code == ConcreteCode::Aci318_19;
+                let cnom = if aci { "Cover" } else { "cnom" };
+                let tip = super::windows::cover_tip(aci);
+                // Nominal cover (to the links) per face; frames from older
+                // files give axis distances to the bar centres instead.
+                let nominal = p.iter().all(|p| p.nominal_cover.is_some());
+                if nominal {
+                    for (salt, face, get, set) in [
+                        ("d_ct", "top", (|c: &NominalCover| c.top) as fn(&NominalCover) -> f64, (|c: &mut NominalCover, v| c.top = v) as fn(&mut NominalCover, f64)),
+                        ("d_cb_", "bottom", |c| c.bottom, |c, v| c.bottom = v),
+                        ("d_cs", "sides", |c| c.side, |c, v| c.side = v),
+                    ] {
+                        let shared = Shared::of(&p, |p| p.nominal_cover.map_or(0.0, |c| get(&c)));
+                        if let Some(v) = bar_row(ui, salt, &format!("{cnom} {face}"), tip, shared, &units) {
+                            edits.aci.push(Box::new(move |p| {
+                                let mut c = p.nominal_cover.unwrap_or_else(|| p.equivalent_nominal_cover());
+                                set(&mut c, v);
+                                p.nominal_cover = Some(c);
+                                p.sync_axis_distances();
+                            }));
+                        }
+                    }
+                } else {
+                    let axis_tip = "From an older file: distance from the face to the centre of the bars (axis distance), not the cover";
+                    if let Some(v) = bar_row(ui, "d_ct", "Axis top", axis_tip, Shared::of(&p, |p| p.cover_top), &units) {
+                        edits.aci.push(Box::new(move |p| p.cover_top = v));
+                    }
+                    if let Some(v) = bar_row(ui, "d_cb_", "Axis bottom", axis_tip, Shared::of(&p, |p| p.cover_bottom), &units) {
+                        edits.aci.push(Box::new(move |p| p.cover_bottom = v));
+                    }
+                    if let Some(v) = bar_row(ui, "d_cs", "Axis sides", axis_tip, Shared::of(&p, |p| p.cover_side), &units) {
+                        edits.aci.push(Box::new(move |p| p.cover_side = v));
+                    }
                 }
-                if let Some(v) = length_row(ui, "d_cb_", "Cover bottom", "To the centre of the bottom bars", Shared::of(&p, |p| p.cover_bottom), &units) {
-                    edits.aci.push(Box::new(move |p| p.cover_bottom = v));
+                let link = if aci { "Stirrup Ø" } else { "Link Øw" };
+                if let Some(v) = bar_row(ui, "d_link", link, "Diameter of the links, stirrups or ties", Shared::of(&p, |p| p.stirrup_diameter), &units) {
+                    edits.aci.push(Box::new(move |p| {
+                        p.stirrup_diameter = v;
+                        if p.nominal_cover.is_some() {
+                            p.sync_axis_distances();
+                        }
+                    }));
                 }
-                if let Some(v) = length_row(ui, "d_cs", "Side cover", "To the centre of the side bars", Shared::of(&p, |p| p.cover_side), &units) {
-                    edits.aci.push(Box::new(move |p| p.cover_side = v));
+                if let Some(v) = bar_row(ui, "d_bar", "Bar Ø", "Longitudinal bar diameter (columns; beams in design mode)", Shared::of(&p, |p| p.bar_diameter), &units) {
+                    edits.aci.push(Box::new(move |p| {
+                        p.bar_diameter = v;
+                        if p.nominal_cover.is_some() {
+                            p.sync_axis_distances();
+                        }
+                    }));
                 }
-                if let Some(v) = factor_row(ui, "d_ck33", "k33", "Effective length factor about 3 (columns)", Shared::of(&p, |p| p.k33), &units) {
+                // Derived axis distances and d (shared values only).
+                let depth = Shared::of(&concrete, |&f| rect_of(&state.model, f).map(|(h, _)| h));
+                if let (Shared::One(q), Shared::One(depth)) = (Shared::of(&p, |p| *p), depth) {
+                    let (axis, d) = super::windows::derived_text(&q, &units, depth);
+                    ui.label("Axis distance a").on_hover_text(super::windows::AXIS_TIP);
+                    ui.label(RichText::new(axis).weak());
+                    ui.end_row();
+                    ui.label("Effective depth d").on_hover_text(super::windows::DEPTH_TIP);
+                    ui.label(RichText::new(d).weak());
+                    ui.end_row();
+                }
+                if !nominal {
+                    ui.label("");
+                    if ui.button("Use nominal cover").on_hover_text("Enter the cover to the links instead; the equivalent values keep the bar positions").clicked() {
+                        edits.aci.push(Box::new(|p| {
+                            if p.nominal_cover.is_none() {
+                                super::windows::convert_to_nominal(p);
+                            }
+                        }));
+                    }
+                    ui.end_row();
+                }
+                let n = super::windows::ConcreteAxisNames::of(s.concrete_code);
+                if let Some(v) = factor_row(ui, "d_ck33", n.k_major, "Effective length factor about the major axis (columns)", Shared::of(&p, |p| p.k33), &units) {
                     let v = v.max(0.01);
                     edits.aci.push(Box::new(move |p| p.k33 = v));
                 }
-                if let Some(v) = factor_row(ui, "d_ck22", "k22", "Effective length factor about 2 (columns)", Shared::of(&p, |p| p.k22), &units) {
+                if let Some(v) = factor_row(ui, "d_ck22", n.k_minor, "Effective length factor about the minor axis (columns)", Shared::of(&p, |p| p.k22), &units) {
                     let v = v.max(0.01);
                     edits.aci.push(Box::new(move |p| p.k22 = v));
                 }
@@ -380,15 +463,25 @@ pub(crate) fn design_group(ui: &mut Ui, state: &mut State, selected: &BTreeSet<F
                         let n = count(v);
                         edits.aci.push(Box::new(move |p| p.beam_bars.top_count = n));
                     }
-                    if let Some(v) = length_row(ui, "d_dtop", "Top bar Ø", "Diameter of the top bars", Shared::of(&p, |p| p.beam_bars.top_diameter), &units) {
-                        edits.aci.push(Box::new(move |p| p.beam_bars.top_diameter = v));
+                    if let Some(v) = bar_row(ui, "d_dtop", "Top bar Ø", "Diameter of the top bars", Shared::of(&p, |p| p.beam_bars.top_diameter), &units) {
+                        edits.aci.push(Box::new(move |p| {
+                            p.beam_bars.top_diameter = v;
+                            if p.nominal_cover.is_some() {
+                                p.sync_axis_distances();
+                            }
+                        }));
                     }
                     if let Some(v) = factor_row(ui, "d_nbot", "Bottom bars", "Number of bars along the bottom face", Shared::of(&p, |p| p.beam_bars.bottom_count as f64), &units) {
                         let n = count(v);
                         edits.aci.push(Box::new(move |p| p.beam_bars.bottom_count = n));
                     }
-                    if let Some(v) = length_row(ui, "d_dbot", "Bottom bar Ø", "Diameter of the bottom bars", Shared::of(&p, |p| p.beam_bars.bottom_diameter), &units) {
-                        edits.aci.push(Box::new(move |p| p.beam_bars.bottom_diameter = v));
+                    if let Some(v) = bar_row(ui, "d_dbot", "Bottom bar Ø", "Diameter of the bottom bars", Shared::of(&p, |p| p.beam_bars.bottom_diameter), &units) {
+                        edits.aci.push(Box::new(move |p| {
+                            p.beam_bars.bottom_diameter = v;
+                            if p.nominal_cover.is_some() {
+                                p.sync_axis_distances();
+                            }
+                        }));
                     }
                     if let Some(v) = factor_row(ui, "d_legs", "Stirrup legs", "Vertical stirrup legs", Shared::of(&p, |p| p.beam_bars.stirrup_legs as f64), &units) {
                         let n = count(v).max(1);
@@ -399,6 +492,16 @@ pub(crate) fn design_group(ui: &mut Ui, state: &mut State, selected: &BTreeSet<F
                     }
                 }
             });
+            // Sketch of the cover when the selected frames share it.
+            if let Shared::One(q) = Shared::of(&p, |p| *p) {
+                let section = match Shared::of(&concrete, |&f| rect_of(&state.model, f)) {
+                    Shared::One(s) => s,
+                    _ => None,
+                };
+                egui::CollapsingHeader::new("Cover sketch").id_salt("props_cover_sketch").default_open(true).show(ui, |ui| {
+                    super::windows::cover_sketch(ui, &q, &units, section);
+                });
+            }
         }
         let overwritten = all.iter().filter(|&&f| s.has_overwrite(f)).count();
         ui.horizontal(|ui| {

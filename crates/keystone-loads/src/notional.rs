@@ -73,6 +73,13 @@ pub fn case_of_pattern(model: &Model, pattern: PatternId) -> Option<CaseId> {
 /// the P-Delta stiffness when P-Delta is defined. Gravity patterns that are
 /// themselves notional are skipped.
 pub fn add_notional_patterns(model: &mut Model, spec: &NotionalSpec) -> NotionalOutcome {
+    add_notional_patterns_named(model, spec, "N")
+}
+
+/// [`add_notional_patterns`] with new patterns named
+/// "<prefix>-<gravity pattern>-<direction>" (the EN 1993-1-1 sway
+/// imperfections of [`crate::imperfection`] use "IMP").
+pub fn add_notional_patterns_named(model: &mut Model, spec: &NotionalSpec, prefix: &str) -> NotionalOutcome {
     let mut out = NotionalOutcome::default();
     let use_pdelta = model.options.p_delta.is_some();
     for &gravity in &spec.gravity {
@@ -95,7 +102,7 @@ pub fn add_notional_patterns(model: &mut Model, spec: &NotionalSpec) -> Notional
                     id
                 }
                 None => {
-                    let name = model.patterns.unique_name(&format!("N-{base_name}-{}", direction.label()));
+                    let name = model.patterns.unique_name(&format!("{prefix}-{base_name}-{}", direction.label()));
                     model.patterns.insert(LoadPattern {
                         name,
                         kind: PatternType::Notional,

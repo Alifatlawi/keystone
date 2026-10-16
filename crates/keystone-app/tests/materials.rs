@@ -248,13 +248,16 @@ fn concrete_preferences_take_fy_from_a_rebar_grade() {
         keystone_app::design::windows::open_preferences(s, keystone_app::design::DesignKind::Concrete);
     }
     h.run_steps(3);
-    h.get(By::new().role(Role::ComboBox).value("Choose…")).click();
+    // The longitudinal bars reference the grade (T-I): its fy is used, the number stays as a fallback.
+    h.get_all(By::new().role(Role::ComboBox).value("Value")).next().expect("bar grade").click();
     h.run_steps(2);
     h.get_by_label("B500B").click();
     h.run_steps(3);
     assert!(h.query(By::new().role(Role::ComboBox).value("B500B")).is_some(), "shows the grade now used");
-    let p = &h.state().state().design.settings.concrete.defaults;
-    assert_eq!((p.fy, p.fyt), (500.0e6, 500.0e6));
+    let s = h.state().state();
+    let p = &s.design.settings.concrete.defaults;
+    assert!(p.rebar_material.is_some());
+    assert_eq!(p.resolved(&s.model).fy, 500.0e6);
 }
 
 #[test]

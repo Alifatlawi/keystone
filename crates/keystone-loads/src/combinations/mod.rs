@@ -30,6 +30,7 @@ mod asce7;
 mod common;
 mod en1990;
 mod model;
+mod imperfection;
 
 pub use asce7::*;
 pub use common::*;

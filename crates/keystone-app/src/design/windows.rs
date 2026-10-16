@@ -5,8 +5,9 @@
 use super::DesignKind;
 use crate::state::State;
 use eframe::egui::{self, Context, DragValue, RichText, Ui};
+use keystone_core::units::LengthUnit;
 use keystone_core::*;
-use keystone_design::concrete::aci318::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType, Confinement};
+use keystone_design::concrete::aci318::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType, Confinement, RebarStrength};
 use keystone_design::concrete::en1992::Ec2Ndp;
 use keystone_design::steel::en1993::{Ec3Params, HollowSectionProcess, LtbMethod};
 use keystone_design::common::{ndp, registry};
@@ -517,14 +518,255 @@ fn ec2_ndp_fields(ui: &mut Ui, n: &mut Ec2Ndp) {
     });
 }
 
-/// Reinforcing steel materials of the model (name, fy), for taking fy and fyt from a grade.
-fn rebar_grades(model: &Model) -> Vec<(String, f64)> {
-    model.materials.iter().filter(|(_, m)| m.kind == MaterialKind::Rebar && m.fy > 0.0).map(|(_, m)| (m.name.clone(), m.fy)).collect()
+// ---- concrete cover and reinforcement -------------------------------------------------------
+
+/// Bar sizes and covers in the customary small unit of the display length
+/// unit: mm for metric units, in for imperial ones (factor from SI, label).
+pub(crate) fn bar_unit(units: &UnitSystem) -> (f64, &'static str) {
+    match units.length {
+        LengthUnit::In | LengthUnit::Ft => (1.0 / 0.0254, "in"),
+        _ => (1.0e3, "mm"),
+    }
 }
 
-fn concrete_defaults(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSystem, code: ConcreteCode, rebars: &[(String, f64)]) {
+/// A bar size or cover in [`bar_unit`]; returns whether it changed.
+fn bar_length(ui: &mut Ui, v: &mut f64, units: &UnitSystem) -> bool {
+    let (k, label) = bar_unit(units);
+    let mut d = *v * k;
+    let speed = if label == "mm" { 1.0 } else { 0.05 };
+    let r = ui.add(DragValue::new(&mut d).speed(speed).range(0.0..=f64::MAX).max_decimals(3).suffix(format!(" {label}")));
+    if r.changed() && d > 0.0 {
+        *v = d / k;
+        return true;
+    }
+    false
+}
+
+/// Short text of a bar size or cover with its unit.
+pub(crate) fn fmt_bar(units: &UnitSystem, si: f64) -> String {
+    let (k, label) = bar_unit(units);
+    let v = si * k;
+    if label == "mm" { format!("{} mm", trim(v, 1)) } else { format!("{} in", trim(v, 3)) }
+}
+
+fn trim(v: f64, decimals: usize) -> String {
+    let s = format!("{v:.decimals$}");
+    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
+}
+
+/// Tooltip of the nominal cover, per code.
+pub(crate) fn cover_tip(aci: bool) -> &'static str {
+    if aci {
+        "Specified cover: concrete surface to the outermost bars, the stirrups or ties (ACI 318-19 20.5.1.3; Table 20.5.1.3.1: \
+         40 mm / 1.5 in for beams and columns not exposed to weather or ground, 50 mm / 2 in exposed with No. 6 bars and larger, \
+         75 mm / 3 in cast against ground)"
+    } else {
+        "Nominal cover cnom = cmin + Δcdev to the surface of the links (EN 1992-1-1 4.4.1; cmin from the bond and the exposure \
+         class, Table 4.4N, e.g. 15 mm for XC1 and 25 mm for XC3 in structural class S4; Δcdev = 10 mm recommended)"
+    }
+}
+
+/// The axis distances and effective depths as a short text.
+pub(crate) fn derived_text(p: &ConcreteDesignParams, units: &UnitSystem, depth: Option<f64>) -> (String, String) {
+    let [t, b, s] = p.axis_distances();
+    let unit = bar_unit(units).1;
+    let n = |v: f64| fmt_bar(units, v).trim_end_matches(unit).trim_end().to_string();
+    let axis = format!("{} / {} / {} {unit}", n(t), n(b), n(s));
+    let d = match depth {
+        Some(h) => {
+            let (db, dt) = p.effective_depths(h);
+            format!("{} / {} {unit}", n(db), n(dt))
+        }
+        None => format!("h − {} / h − {} {unit}", n(b), n(t)),
+    };
+    (axis, d)
+}
+
+/// Tooltips of the derived rows.
+pub(crate) const AXIS_TIP: &str = "Face to the centre of the bars, top / bottom / sides: a = cnom + Øw + Ø/2";
+pub(crate) const DEPTH_TIP: &str = "d = h − a of the bottom bars (+M) / of the top bars (−M)";
+
+/// Converts old axis-distance covers to the equivalent nominal cover (faces
+/// with no room for a link and half a bar get 1 mm).
+pub(crate) fn convert_to_nominal(p: &mut ConcreteDesignParams) {
+    let mut c = p.equivalent_nominal_cover();
+    for v in [&mut c.top, &mut c.bottom, &mut c.side] {
+        *v = v.max(0.001);
+    }
+    p.nominal_cover = Some(c);
+    p.sync_axis_distances();
+}
+
+/// Nominal cover, link and bar diameters with the derived axis distances
+/// and effective depths; old settings (axis distances) are shown as such
+/// with their equivalent nominal cover. Returns whether anything changed.
+fn cover_fields(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSystem, aci: bool) -> bool {
+    let before = *p;
+    let tip = cover_tip(aci);
+    let (cnom, link) = if aci { ("Cover", "Tie / stirrup Ø") } else { ("cnom", "Link Øw") };
+    egui::Grid::new("concrete_cover").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+        match &mut p.nominal_cover {
+            Some(c) => {
+                row(ui, &format!("{cnom} top"), tip, |ui| {
+                    bar_length(ui, &mut c.top, units);
+                });
+                row(ui, &format!("{cnom} bottom"), tip, |ui| {
+                    bar_length(ui, &mut c.bottom, units);
+                });
+                row(ui, &format!("{cnom} sides"), &format!("{tip}. Sides of beams and every face of columns."), |ui| {
+                    bar_length(ui, &mut c.side, units);
+                });
+            }
+            None => {
+                let axis_tip = "Old settings: distance from the face to the centre of the bars (axis distance), not the cover";
+                row(ui, "Axis distance top", axis_tip, |ui| {
+                    bar_length(ui, &mut p.cover_top, units);
+                });
+                row(ui, "Axis distance bottom", axis_tip, |ui| {
+                    bar_length(ui, &mut p.cover_bottom, units);
+                });
+                row(ui, "Axis distance sides", axis_tip, |ui| {
+                    bar_length(ui, &mut p.cover_side, units);
+                });
+            }
+        }
+        row(ui, link, "Diameter of the links, stirrups or ties (axis distance, torsion)", |ui| {
+            bar_length(ui, &mut p.stirrup_diameter, units);
+        });
+        row(ui, "Bar Ø", "Longitudinal bar diameter: column bars, beam bars in design mode (beams in check mode use the given bars)", |ui| {
+            bar_length(ui, &mut p.bar_diameter, units);
+        });
+        let (axis, d) = derived_text(p, units, None);
+        row(ui, "Axis distance a", AXIS_TIP, |ui| {
+            ui.label(RichText::new(axis).monospace());
+        });
+        row(ui, "Effective depth d", DEPTH_TIP, |ui| {
+            ui.label(RichText::new(d).weak());
+        });
+    });
+    if p.nominal_cover.is_none() {
+        let e = p.equivalent_nominal_cover();
+        let text = format!(
+            "From an older file: these values are axis distances to the bar centres, not the cover. Equivalent {cnom}: top {}, bottom {}, sides {}.",
+            fmt_bar(units, e.top),
+            fmt_bar(units, e.bottom),
+            fmt_bar(units, e.side)
+        );
+        ui.scope(|ui| {
+            ui.set_max_width(420.0);
+            ui.add(egui::Label::new(RichText::new(text).color(ui.visuals().warn_fg_color).size(11.0)).wrap());
+        });
+        if ui.button("Use nominal cover").on_hover_text("Enter the cover to the links instead; the equivalent values keep the bar positions").clicked() {
+            convert_to_nominal(p);
+        }
+    } else if *p != before {
+        p.sync_axis_distances();
+    }
+    *p != before
+}
+
+/// A small cross-section sketch: concrete, links and bars at the axis
+/// distances, with the nominal cover (left), the axis distance and d (right)
+/// dimensioned and the values listed below. `section` is (h, b) of a
+/// rectangular section, else a generic 300 × 500 beam.
+pub(crate) fn cover_sketch(ui: &mut Ui, p: &ConcreteDesignParams, units: &UnitSystem, section: Option<(f64, f64)>) {
+    let (h, b) = section.unwrap_or((0.5, 0.3));
+    // Never wider than the space given (the properties panel must not grow).
+    let size = egui::vec2(ui.available_width().clamp(100.0, 220.0), 196.0);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let v = ui.visuals();
+    let (text, weak) = (v.text_color(), v.weak_text_color());
+    let scale = (150.0 / h as f32).min(100.0 / b as f32);
+    let (w, ht) = (b as f32 * scale, h as f32 * scale);
+    let concrete = egui::Rect::from_min_size(rect.left_top() + egui::vec2(52.0, 4.0), egui::vec2(w, ht));
+    painter.rect_filled(concrete, 0.0, v.faint_bg_color);
+    painter.rect_stroke(concrete, 0.0, egui::Stroke::new(1.0, text), egui::StrokeKind::Inside);
+    let [at, ab, aside] = p.axis_distances();
+    let link = p.stirrup_diameter as f32 * scale;
+    let (tb, bb, sb) = (p.top_bar_diameter(), p.bottom_bar_diameter(), p.bar_diameter);
+    // Link centreline: half a link outside the bar surface.
+    let inset = |a: f64, bar: f64| (a - 0.5 * bar) as f32 * scale - 0.5 * link;
+    let link_rect = egui::Rect::from_min_max(
+        concrete.min + egui::vec2(inset(aside, sb), inset(at, tb)),
+        concrete.max - egui::vec2(inset(aside, sb), inset(ab, bb)),
+    );
+    painter.rect_stroke(link_rect, 2.0, egui::Stroke::new(link.max(1.5), egui::Color32::from_rgb(200, 120, 40)), egui::StrokeKind::Middle);
+    let bar_row = |y: f32, d: f64| {
+        let r = (d as f32 * scale * 0.5).max(2.0);
+        let (x0, x1) = (concrete.min.x + aside as f32 * scale, concrete.max.x - aside as f32 * scale);
+        for k in 0..3 {
+            painter.circle_filled(egui::pos2(x0 + (x1 - x0) * k as f32 / 2.0, y), r, v.strong_text_color());
+        }
+    };
+    let y_bot = concrete.max.y - ab as f32 * scale;
+    bar_row(concrete.min.y + at as f32 * scale, tb);
+    bar_row(y_bot, bb);
+    let font = egui::FontId::proportional(11.0);
+    let dim = |x: f32, y0: f32, y1: f32, tag: &str, left: bool| {
+        let s = egui::Stroke::new(1.0, weak);
+        painter.line_segment([egui::pos2(x, y0), egui::pos2(x, y1)], s);
+        for y in [y0, y1] {
+            painter.line_segment([egui::pos2(x - 3.0, y), egui::pos2(x + 3.0, y)], s);
+        }
+        let (pos, align) = if left { (egui::pos2(x - 5.0, 0.5 * (y0 + y1)), egui::Align2::RIGHT_CENTER) } else { (egui::pos2(x + 5.0, 0.5 * (y0 + y1)), egui::Align2::LEFT_CENTER) };
+        painter.text(pos, align, tag, font.clone(), text);
+    };
+    let nominal = p.nominal_cover.unwrap_or_else(|| p.equivalent_nominal_cover());
+    let cnom = if p.nominal_cover.is_some() { "cnom" } else { "c equiv." };
+    dim(concrete.min.x - 8.0, concrete.max.y - nominal.bottom as f32 * scale, concrete.max.y, cnom, true);
+    dim(concrete.max.x + 8.0, y_bot, concrete.max.y, "a", false);
+    dim(concrete.max.x + 30.0, concrete.min.y, y_bot, "d", false);
+    // The values, below the section.
+    let d = match section {
+        Some((h, _)) => fmt_bar(units, h - ab),
+        None => format!("h − {}", fmt_bar(units, ab)),
+    };
+    let lines = [
+        format!("{cnom} {}, Øw {}, Ø {}", fmt_bar(units, nominal.bottom), fmt_bar(units, p.stirrup_diameter), fmt_bar(units, bb)),
+        format!("a = {cnom} + Øw + Ø/2 = {}", fmt_bar(units, ab)),
+        format!("d = {d}"),
+    ];
+    for (k, line) in lines.iter().enumerate() {
+        painter.text(egui::pos2(rect.left() + 4.0, concrete.max.y + 4.0 + 12.0 * k as f32), egui::Align2::LEFT_TOP, line, egui::FontId::proportional(10.5), weak);
+    }
+}
+
+/// Rebar grade of a bar group: a model material of kind Rebar, or the number.
+fn grade_field(ui: &mut Ui, id: &str, grade: &mut Option<MaterialId>, value: &mut f64, model: &Model, units: &UnitSystem) {
+    let grades: Vec<(MaterialId, String, f64)> =
+        model.materials.iter().filter(|(_, m)| m.kind == MaterialKind::Rebar).map(|(id, m)| (id, m.name.clone(), m.fy)).collect();
+    let selected = match grade {
+        Some(g) => model.materials.get(*g).map_or("(missing material)".to_string(), |m| m.name.clone()),
+        None => "Value".to_string(),
+    };
+    ui.horizontal(|ui| {
+        let tip = if grades.is_empty() { "No rebar materials in the model: add one (type Rebar) in the materials to reference its grade" } else { "Rebar material of the model, or a value" };
+        egui::ComboBox::from_id_salt(id).selected_text(selected).width(110.0).show_ui(ui, |ui| {
+            ui.selectable_value(grade, None, "Value");
+            for (g, name, _) in &grades {
+                ui.selectable_value(grade, Some(*g), name);
+            }
+        })
+        .response
+        .on_hover_text(tip);
+        let probe = ConcreteDesignParams { rebar_material: *grade, fy: *value, ..Default::default() };
+        match probe.longitudinal_strength(model) {
+            RebarStrength::Value(_) => quantity(ui, value, Quantity::Stress, units, 5.0e6),
+            RebarStrength::Grade(_, fy) => {
+                ui.label(RichText::new(format!("{:.0} {}", units.to_display(Quantity::Stress, fy), Quantity::Stress.label(units))).monospace());
+            }
+            RebarStrength::Fallback(_, why) => {
+                quantity(ui, value, Quantity::Stress, units, 5.0e6);
+                ui.label(RichText::new("!").color(ui.visuals().warn_fg_color)).on_hover_text(format!("{why}; this value is used"));
+            }
+        }
+    });
+}
+
+fn concrete_defaults(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSystem, code: ConcreteCode, model: &Model) {
     let aci = code == ConcreteCode::Aci318_19;
-    egui::Grid::new("aci_defaults").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+    egui::Grid::new("aci_type_grid").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
         row(ui, "Member type", "How members are designed; Auto designs vertical members as columns", |ui| {
             egui::ComboBox::from_id_salt("aci_type").selected_text(member_type_label(p.member_type)).show_ui(ui, |ui| {
                 for t in [ConcreteMemberType::Auto, ConcreteMemberType::Beam, ConcreteMemberType::Column] {
@@ -532,34 +774,23 @@ fn concrete_defaults(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSyst
                 }
             });
         });
-        row(ui, "Cover to top bars", "Distance from the top face to the centre of the top bars", |ui| quantity(ui, &mut p.cover_top, Quantity::Length, units, 0.005));
-        row(ui, "Cover to bottom bars", "Distance from the bottom face to the centre of the bottom bars", |ui| {
-            quantity(ui, &mut p.cover_bottom, Quantity::Length, units, 0.005)
+    });
+    ui.add_space(2.0);
+    ui.label(RichText::new("Cover and bars").strong());
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            cover_fields(ui, p, units, aci);
         });
-        row(ui, "Side cover", "Distance from the side faces to the centre of the bars (every column face)", |ui| {
-            quantity(ui, &mut p.cover_side, Quantity::Length, units, 0.005)
+        cover_sketch(ui, p, units, None);
+    });
+    ui.add_space(2.0);
+    egui::Grid::new("aci_defaults").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+        let (fy, fyt) = if aci { ("Bars: grade, fy", "Ties: grade, fyt") } else { ("Bars: grade, fyk", "Links: grade, fywk") };
+        row(ui, fy, "Yield strength of the longitudinal bars: from a rebar material of the model, or a value", |ui| {
+            grade_field(ui, "concrete_bar_grade", &mut p.rebar_material, &mut p.fy, model, units)
         });
-        row(ui, "Bar diameter", "Longitudinal bar diameter (column check mode, torsion geometry)", |ui| {
-            quantity(ui, &mut p.bar_diameter, Quantity::Length, units, 0.001)
-        });
-        row(ui, "Tie / stirrup diameter", "Transverse bar diameter (torsion geometry)", |ui| quantity(ui, &mut p.stirrup_diameter, Quantity::Length, units, 0.001));
-        let (fy, fyt) = if aci { ("fy", "fyt") } else { ("fyk", "fywk") };
-        row(ui, fy, "Yield strength of the longitudinal bars", |ui| quantity(ui, &mut p.fy, Quantity::Stress, units, 5.0e6));
-        row(ui, fyt, "Yield strength of the transverse bars", |ui| quantity(ui, &mut p.fyt, Quantity::Stress, units, 5.0e6));
-        row(ui, "From rebar grade", "Set both yield strengths from a reinforcing steel material of the model (Define > Materials)", |ui| {
-            let current = rebars.iter().find(|(_, fy)| *fy == p.fy && *fy == p.fyt).map_or("Choose…", |(n, _)| n.as_str());
-            ui.add_enabled_ui(!rebars.is_empty(), |ui| {
-                egui::ComboBox::from_id_salt("concrete_rebar_grade").selected_text(current).show_ui(ui, |ui| {
-                    for (name, fy) in rebars {
-                        if ui.selectable_label(current == name, name).clicked() {
-                            p.fy = *fy;
-                            p.fyt = *fy;
-                        }
-                    }
-                });
-            })
-            .response
-            .on_disabled_hover_text("The model has no reinforcing steel material");
+        row(ui, fyt, "Yield strength of the transverse bars: from a rebar material of the model, or a value", |ui| {
+            grade_field(ui, "concrete_link_grade", &mut p.link_material, &mut p.fyt, model, units)
         });
         if aci {
             row(ui, "λ (lightweight)", "Lightweight concrete modification factor; 1.0 for normal weight", |ui| {
@@ -590,14 +821,14 @@ fn concrete_defaults(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSyst
                 });
             });
         }
-        let k_tip = if aci { "Effective length factors of columns" } else { "Effective length factors l0/l of columns (5.8.3.2)" };
-        row(ui, "k33 / k22", k_tip, |ui| {
+        let n = ConcreteAxisNames::of(code);
+        row(ui, n.k, n.k_tip, |ui| {
             ui.horizontal(|ui| {
                 ratio(ui, &mut p.k33, 10.0);
                 ratio(ui, &mut p.k22, 10.0);
             });
         });
-        row(ui, "lu33 / L, lu22 / L", "Unsupported lengths as fractions of the member length", |ui| {
+        row(ui, n.lu, "Unsupported lengths as fractions of the member length", |ui| {
             ui.horizontal(|ui| {
                 ratio(ui, &mut p.unsupported_ratio_33, 1.0);
                 ratio(ui, &mut p.unsupported_ratio_22, 1.0);
@@ -619,9 +850,45 @@ fn concrete_defaults(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSyst
             });
         }
     });
+    // The provided beam bars set the top and bottom axis distances in check mode.
+    if p.nominal_cover.is_some() {
+        p.sync_axis_distances();
+    }
 }
 
-fn concrete_preferences(ui: &mut Ui, s: &mut DesignSettings, n_overwrites: usize, units: &UnitSystem, rebars: &[(String, f64)]) {
+/// Axis names of the concrete column parameters per code: EN 1992-1-1 names
+/// the axes y (major, local 3) and z (minor, local 2); ACI 318 keeps the local
+/// axis numbers 3 and 2.
+pub(crate) struct ConcreteAxisNames {
+    pub k: &'static str,
+    pub k_tip: &'static str,
+    pub lu: &'static str,
+    pub k_major: &'static str,
+    pub k_minor: &'static str,
+}
+
+impl ConcreteAxisNames {
+    pub fn of(code: ConcreteCode) -> Self {
+        match code {
+            ConcreteCode::Aci318_19 => Self {
+                k: "k33 / k22",
+                k_tip: "Effective length factors of columns about local 3 (major) and local 2 (minor)",
+                lu: "lu33 / L, lu22 / L",
+                k_major: "k33",
+                k_minor: "k22",
+            },
+            ConcreteCode::En1992_1_1 => Self {
+                k: "ky / kz",
+                k_tip: "Effective length factors l0/l of columns about y-y (major, local 3) and z-z (minor, local 2) (5.8.3.2)",
+                lu: "ly / L, lz / L",
+                k_major: "ky",
+                k_minor: "kz",
+            },
+        }
+    }
+}
+
+fn concrete_preferences(ui: &mut Ui, s: &mut DesignSettings, n_overwrites: usize, units: &UnitSystem, model: &Model) {
     let mut code = s.concrete_code;
     ui.horizontal(|ui| {
         ui.label("Design code");
@@ -648,7 +915,7 @@ fn concrete_preferences(ui: &mut Ui, s: &mut DesignSettings, n_overwrites: usize
             ui.add_space(4.0);
         }
         ui.label(RichText::new("Default member parameters").strong());
-        concrete_defaults(ui, &mut s.concrete.defaults, units, code, rebars);
+        concrete_defaults(ui, &mut s.concrete.defaults, units, code, model);
         validation(ui, s.concrete.defaults.validate());
     });
     ui.add_space(4.0);
@@ -673,7 +940,6 @@ fn concrete_preferences(ui: &mut Ui, s: &mut DesignSettings, n_overwrites: usize
 fn preferences(ctx: &Context, state: &mut State) {
     let Some(kind) = state.design_ui.prefs else { return };
     let units = state.units();
-    let rebars = rebar_grades(&state.model);
     let mut settings = state.design.settings.clone();
     let mut open = true;
     let title = match kind {
@@ -691,7 +957,7 @@ fn preferences(ctx: &Context, state: &mut State) {
     crate::util::dialog(ctx, title).id(egui::Id::unique(("design_prefs", kind))).open(&mut open).resizable(false).show(ctx, |ui| {
         match kind {
             DesignKind::Steel => steel_preferences(ui, &mut settings, n),
-            DesignKind::Concrete => concrete_preferences(ui, &mut settings, n, &units, &rebars),
+            DesignKind::Concrete => concrete_preferences(ui, &mut settings, n, &units, &state.model),
         }
         ui.separator();
         ui.horizontal(|ui| {

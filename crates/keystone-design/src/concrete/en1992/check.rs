@@ -185,6 +185,9 @@ pub(crate) fn design_frame_with(
     traces: Traces,
 ) -> Ec2Design {
     let mut out = Ec2Design::empty(model, frame);
+    out.notes.extend(params.input_notes(model));
+    // Axis distances from the nominal cover, fy from the rebar grades.
+    let params = &params.resolved(model);
     let (shape, mat) = match ec2_material(model, frame, params, ndp) {
         Ok(v) => v,
         Err(e) => return out.unsupported(e),

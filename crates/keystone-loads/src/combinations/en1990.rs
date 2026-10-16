@@ -45,8 +45,13 @@ pub fn generate_en1990(actions: &[Action], opts: &En1990Options) -> Generated {
         warnings.push("No permanent action is defined; the combinations contain variable actions only.".to_string());
     }
     if actions.iter().any(|a| matches!(a.category, ActionCategory::Notional { .. })) {
-        warnings.push("Notional loads (AISC 360 direct analysis) are not part of the EN 1990 combinations; they were left out.".to_string());
+        warnings.push(
+            "Sway imperfection (notional) cases are added to the ULS persistent and transient combinations with the factor of their \
+             gravity case, one direction at a time in both signs (EN 1993-1-1 5.3.2(8)); the seismic, accidental and SLS combinations leave them out."
+                .to_string(),
+        );
     }
+    let uls_from = sink.out.len();
     let variable = en_groups(actions, p, &is_en_variable, &mut warnings);
     let gq = |g: &Group| g.gamma_q;
     let gq_psi0 = |g: &Group| g.gamma_q * g.psi.psi0;
@@ -81,6 +86,10 @@ pub fn generate_en1990(actions: &[Action], opts: &En1990Options) -> Generated {
                 }
             }
         }
+    }
+
+    if !super::imperfection::add_sway_variants(&mut sink.out, uls_from, actions, sink.max) {
+        sink.truncated = true;
     }
 
     // Seismic (6.12b): G + P + AEd + sum(psi2 Q); AEd is one of the seismic

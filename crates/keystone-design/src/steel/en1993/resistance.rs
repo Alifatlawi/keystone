@@ -361,11 +361,11 @@ pub fn section_check(
     let mut governing = axial;
     if shear_2 > governing {
         governing = shear_2;
-        clause = "6.2.6 shear V2".into();
+        clause = "6.2.6 shear Vz".into();
     }
     if shear_3 > governing {
         governing = shear_3;
-        clause = "6.2.6 shear V3".into();
+        clause = "6.2.6 shear Vy".into();
     }
     if bending > governing {
         governing = bending;

@@ -235,6 +235,9 @@ fn check_beams(s: &mut State) {
     let p = &mut s.design.settings.concrete.defaults;
     p.beam_mode = BeamMode::Check;
     p.beam_bars = BeamBars { top_count: 3, top_diameter: 0.016, bottom_count: 3, bottom_diameter: 0.016, stirrup_legs: 2, stirrup_spacing: 0.2 };
+    // Bar centres 60 mm from the faces, given as axis distances (with the
+    // default nominal cover of 40 mm, Ø16 bars would sit at 58 mm).
+    p.nominal_cover = None;
 }
 
 #[test]

@@ -134,6 +134,11 @@ src/
                 saved settings, apply / regenerate / with_code_combinations, generated_ids),
                 tests.rs   (later sbc301.rs, ecp201.rs)
   notional.rs
+  combinations/ mod.rs, common.rs, en1990.rs, asce7.rs, imperfection.rs (sway imperfection
+                cases in the EN 1990 ULS combinations), tests.rs   (later sbc301.rs, ecp201.rs)
+  notional.rs   AISC 360 notional load patterns (ratio · gravity per joint, at analysis time)
+  imperfection.rs  EN 1993-1-1 5.3.2 sway imperfection φ = φ0·αh·αm (h and m from the model),
+                as notional patterns "IMP-<gravity>-<dir>" with ratio φ
   seismic/      mod.rs (compute, generate, combination_hint), generate.rs (patterns, cases),
                 common/ (storeys.rs: levels and masses from the mass source; period.rs: modal
                 periods and mode shapes; distribution.rs; trace.rs; irregularity.rs: W5
@@ -277,6 +282,8 @@ src/
     en1992/     mod.rs, params.rs, beam.rs, column.rs, section.rs, check.rs, trace.rs
 ```
 Paths: the crate root re-exports the commonly used items (`check_steel_model`, `design_concrete_model`, `ConcreteResults`, `CheckStatus`, `EnvelopeSide`, `DesignSettings`, `CodeEdition`, `DesignStandard`, …); modules are reached by their full path (`keystone_design::common::trace`, `keystone_design::steel::en1993`, `keystone_design::concrete::aci318::BeamMode`). Tests are named by material and code: `tests/steel_aisc360_*.rs`, `tests/concrete_en1992_*.rs`, `tests/common_*.rs`.
+
+**Concrete design input (T-I).** `ConcreteDesignParams` (shared by ACI 318 and EN 1992) holds the nominal cover to the links per face (`nominal_cover: Option<NominalCover>`, EN cnom / ACI specified cover), the link and bar diameters, and optional rebar grades (`rebar_material`, `link_material`: model materials of kind Rebar whose fy replaces the numeric `fy`/`fyt`). The engines read the axis distances `cover_top/bottom/side`; every entry point (`design_frame_with`, `trace_frame_at` of both codes) first calls `params.resolved(model)`, which derives a = cnom + (Øw + Ø/2) (beams in check mode use the provided top/bottom bars) and takes fy from the grade, so the engines are unchanged. `nominal_cover: None` means axis distances given directly: settings from files written before T-I. Files: `ConcreteDesignSettings` is (de)serialised through `ConcreteDesignSettingsFile`; a missing field reads as `None` except for the former default (60 mm with Ø10/Ø20), which reads as the default 40 mm nominal cover (bit-identical axis distance) and is written back in the old form, so the reference file and the design results of old models are unchanged (`tests/concrete_cover_migration.rs`, with an ignored dump used to compare results and check sheets before and after). Check sheets show c = cnom + Øw + Ø/2 when a nominal cover is given. A missing or unusable grade falls back to the number with a note in the results.
 
 **Code editions (decision 0004).** A design code is a `CodeFamily` (AISC 360, ACI 318, EN 1993-1-1, EN 1992-1-1); a `CodeEdition` is one edition of it ("AISC 360-16", "EN 1993-1-1:2005"), stored in files by that designation. Each code module declares the edition it implements (`EDITION`) and a `REGISTRATION` with its engine (function pointers for checking a model, one frame and tracing a station), listed in `common::registry::REGISTRY`; `common::dispatch` finds the engine of the edition selected in the settings there. A new edition is a new module registered beside the old one, never a change in place. Where two editions share most clauses, one implementation may serve both, parameterised by the edition, as long as the older edition's results stay bit for bit the same: AISC 360-16 and 360-22 run the code of `steel/aisc360/` with the edition in the calculation context (`aisc360::Tr` carries an `edition::Spec`), the clauses that changed branch on it, and `steel/aisc360_22/` holds the 360-22 registration, its list of changes and its data (E3). Results of a new edition with the same result type use the existing `SteelCheckResults` variant (the `Aisc360_16` variant holds AISC 360 checks of either edition; each trace names its edition).
 - Settings: `SteelDesignSettings::standard` and `DesignSettings::concrete_standard` hold a `DesignStandard` (edition + NDP set). Absent means the family's *legacy* edition (`CodeFamily::legacy_edition`: AISC 360-16, ACI 318-19, EN 1993-1-1:2005, EN 1992-1-1:2004) with recommended NDPs, now and in later versions, so old files keep their results; the legacy standard is not written. Editions the program does not implement are refused when reading, never designed to another edition.
@@ -461,7 +468,8 @@ src/
   drawing/      mod.rs, snaps.rs, work_plane.rs, guides.rs, expr.rs, ui.rs, geometry.rs,
                 points.rs, paint.rs
   design/       mod.rs, display.rs, props.rs, sheet.rs, summary.rs, table.rs, windows.rs,
-                service.rs, interaction.rs
+                service.rs, interaction.rs  (windows.rs: preferences incl. the cover fields,
+                cover sketch, rebar grade and per-code axis names, reused by props.rs)
   views/        mod.rs, ui.rs (saved views, clipping, partial views), file.rs (saved views,
                 guide lines and work plane as the model file's workspace section)
 ```
