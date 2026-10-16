@@ -283,7 +283,7 @@ pub fn frame_eccentricity(
     angle: f64,
     reference: Option<&AxesReference>,
     ins: &InsertionPoint,
-    centroid_from_cardinal: [f64; 2],
+    centroid_from_cardinal: [[f64; 2]; 2],
 ) -> Option<FrameEccentricity> {
     let (oi, oj) = if ins.local {
         let [e1, e2, e3] = frame_axes(pi, pj, effective_angle(pi, pj, angle, reference))?;
@@ -294,8 +294,8 @@ pub fn frame_eccentricity(
     };
     let (qi, qj) = (add(pi, oi), add(pj, oj));
     let axes = frame_axes(qi, qj, effective_angle(qi, qj, angle, reference))?;
-    let c = add(scale(axes[1], centroid_from_cardinal[0]), scale(axes[2], centroid_from_cardinal[1]));
-    Some(FrameEccentricity { offset_i: add(oi, c), offset_j: add(oj, c), axes })
+    let c = centroid_from_cardinal.map(|c| add(scale(axes[1], c[0]), scale(axes[2], c[1])));
+    Some(FrameEccentricity { offset_i: add(oi, c[0]), offset_j: add(oj, c[1]), axes })
 }
 
 /// The rotation angle about axis 1 of member `pi → pj`: `angle` alone, or
@@ -381,11 +381,11 @@ mod tests {
         // Beam along X, local 2 = +Z: top centre on the joint line puts the
         // centroid half a depth (0.2) below it.
         let ins = InsertionPoint { cardinal: CardinalPoint::TopCenter, ..Default::default() };
-        let e = frame_eccentricity([0.0; 3], [6.0, 0.0, 0.0], 0.0, None, &ins, [-0.2, 0.0]).unwrap();
+        let e = frame_eccentricity([0.0; 3], [6.0, 0.0, 0.0], 0.0, None, &ins, [[-0.2, 0.0]; 2]).unwrap();
         assert!(close(e.offset_i, [0.0, 0.0, -0.2]) && close(e.offset_j, [0.0, 0.0, -0.2]));
         // Local joint offsets: 0.1 along local 1 at i and 0.3 along local 2 at j.
         let ins = InsertionPoint { offset_i: [0.1, 0.0, 0.0], offset_j: [0.0, 0.3, 0.0], local: true, ..Default::default() };
-        let e = frame_eccentricity([0.0; 3], [6.0, 0.0, 0.0], 0.0, None, &ins, [0.0, 0.0]).unwrap();
+        let e = frame_eccentricity([0.0; 3], [6.0, 0.0, 0.0], 0.0, None, &ins, [[0.0, 0.0]; 2]).unwrap();
         assert!(close(e.offset_i, [0.1, 0.0, 0.0]) && close(e.offset_j, [0.0, 0.0, 0.3]));
     }
 }

@@ -18,10 +18,11 @@ impl<'a> Prepared<'a> {
         let mut joint_mass = vec![[0.0; 6]; nj];
         if src.element_self_mass {
             for (e, el) in self.elements.iter().enumerate() {
-                let half = 0.5 * el.props.mass_per_length * el.length;
-                for &j in &self.element_joints[e] {
+                // Half at each end (a tapered element: by the lever rule).
+                let ends = el.end_masses();
+                for (&j, m) in self.element_joints[e].iter().zip(ends) {
                     for d in 0..3 {
-                        joint_mass[j][d] += half;
+                        joint_mass[j][d] += m;
                     }
                 }
             }

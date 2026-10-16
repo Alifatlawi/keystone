@@ -1,6 +1,6 @@
 //! The prepared model: joints, analysis elements, shells and equation numbering.
 
-use crate::elements::frame::{ElementProps, Foundation, FrameElement, Mat12, local_axes};
+use crate::elements::frame::{Foundation, FrameElement, Mat12, SectionMaterial, VaryingSection, element_props, local_axes};
 use crate::elements::shell::{ShellElement, ShellProps};
 use crate::error::AnalysisError;
 use crate::linalg::skyline::Skyline;
@@ -157,21 +157,31 @@ impl<'a> Prepared<'a> {
                     positions[j]
                 }
             };
-            let e = material.e;
-            let g = material.shear_modulus();
-            let area = p.area * m.area;
-            let props = ElementProps {
-                ea: e * area,
-                gj: g * p.torsion * m.torsion,
-                ei33: e * p.i33 * m.i33,
-                ei22: e * p.i22 * m.i22,
-                gas2: g * p.as2 * m.as2,
-                gas3: g * p.as3 * m.as3,
-                mass_per_length: material.unit_mass * p.area * m.mass,
-                weight_per_length: material.unit_weight * p.area * m.weight,
-                thermal_per_degree: e * area * material.alpha,
+            let mat = SectionMaterial {
+                e: material.e,
+                g: material.shear_modulus(),
+                unit_mass: material.unit_mass,
+                unit_weight: material.unit_weight,
+                alpha: material.alpha,
             };
+            let props = element_props(&p, &mat, &m);
             let rf = frame.offsets.rigid_factor.clamp(0.0, 1.0);
+            // A tapered section is laid out along the clear length (between
+            // the end offsets, as SAP2000 does); inside the offsets it keeps
+            // its end shapes.
+            let object_length = distance(at(ji, 0.0), at(jj, 1.0));
+            let (off_i, off_j) = (frame.offsets.i.max(0.0), frame.offsets.j.max(0.0));
+            let layout = section.layout((object_length - off_i - off_j).max(0.0));
+            if layout.as_ref().is_some_and(|l| l.squeezed) {
+                warnings.push(
+                    Message::warning(format!(
+                        "Frame '{}': the absolute segment lengths of tapered section '{}' are longer than the frame; they are scaled to fit and its variable segments get no length",
+                        frame.name, section.name
+                    ))
+                    .object(ObjectRef::Frame(fid))
+                    .help("Shorten the absolute segments (Define › Frame sections) or use variable (relative) lengths."),
+                );
+            }
             // Nodes along the object: its ends and the interior joints that split it.
             let mut nodes = vec![(ji, 0.0)];
             if let Some(split) = interior.get(&fid) {
@@ -221,21 +231,37 @@ impl<'a> Prepared<'a> {
                     rigid_j *= scale;
                 }
                 pieces.push(Piece { element: elements.len(), t0, t1 });
-                let mut element = FrameElement { length, rigid_i, rigid_j, rot, props, releases, release_springs, eccentricity, foundation: None };
+                let mut element =
+                    FrameElement { length, rigid_i, rigid_j, rot, props, releases, release_springs, eccentricity, foundation: None, varying: None };
+                if let Some(layout) = &layout {
+                    let v = VaryingSection::new(
+                        layout.clone(),
+                        mat,
+                        m,
+                        section.shape.outline(),
+                        (t0 * object_length - off_i, t1 * object_length - off_i),
+                        length,
+                        (rigid_i, length - rigid_j),
+                    );
+                    element.props = v.nominal;
+                    element.varying = Some(std::sync::Arc::new(v));
+                }
                 if let Some(spring) = frame.line_spring.filter(|s| !s.is_zero()) {
                     let rows: [[f64; 3]; 3] = std::array::from_fn(|a| std::array::from_fn(|b| rot[(a, b)]));
                     let k = spring.local_matrix(&rows);
                     let k = Matrix3::from_fn(|a, b| k[a][b]);
-                    element.foundation = Some(Foundation::new(k, &props, element.flex_length()));
+                    element.foundation = Some(Foundation::new(k, &element.props, element.flex_length()));
                 }
+                // τb of the direct analysis method: Fy·A with the element's mean area.
+                let area = if element.varying.is_some() && m.area > 0.0 && material.e > 0.0 { element.props.ea / (material.e * m.area) } else { p.area };
                 elements.push(element);
                 element_frame.push(frame_ids.len());
-                element_steel.push((material.kind == MaterialKind::Steel).then_some(material.fy.max(0.0) * p.area));
+                element_steel.push((material.kind == MaterialKind::Steel).then_some(material.fy.max(0.0) * area));
                 element_joints.push([a, b]);
             }
             frame_ids.push(fid);
             frame_pieces.push(pieces);
-            frame_lengths.push(distance(at(ji, 0.0), at(jj, 1.0)));
+            frame_lengths.push(object_length);
         }
         let frame_index: HashMap<FrameId, usize> = frame_ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
 
