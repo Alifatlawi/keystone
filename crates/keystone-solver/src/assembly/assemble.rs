@@ -1,10 +1,10 @@
-//! Assembly of element matrices into the global skyline matrix.
+//! Assembly of element matrices into the global matrix (skyline or sparse).
 
 use crate::assembly::dofmap::DofMap;
-use crate::linalg::skyline::Skyline;
+use crate::linalg::SymmetricMatrix;
 
 /// Adds T_aᵀ k T_b over all DOF combinations into the upper triangle of `k`.
-pub(crate) fn assemble(target: &mut Skyline, maps: &[DofMap], value: impl Fn(usize, usize) -> f64) {
+pub(crate) fn assemble(target: &mut SymmetricMatrix, maps: &[DofMap], value: impl Fn(usize, usize) -> f64) {
     for (a, ma) in maps.iter().enumerate() {
         if ma.n == 0 {
             continue;

@@ -2,7 +2,8 @@
 
 use crate::elements::frame::{Mat12, Vec12};
 use crate::error::AnalysisError;
-use crate::linalg::skyline::{PivotProblem, Skyline};
+use crate::linalg::factorization::SkylineFactor;
+use crate::linalg::{Factorization, PivotProblem, SymmetricMatrix};
 use crate::results::*;
 use crate::assembly::DofMap;
 use super::prepared::Prepared;
@@ -12,9 +13,17 @@ use nalgebra::{DMatrix, DVector, Vector3};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 
+/// When the sparse solver finds a mechanism or ill-conditioning, systems whose
+/// skyline stores at most this many numbers (about 200 MB; a few seconds to
+/// factorise) are factorised again with the skyline, so the messages name the
+/// same joints and DOFs as the reference solver did before the sparse solver
+/// existed. Larger systems report the sparse solver's own findings: the same
+/// pivot checks, applied in its elimination order (see `docs/architecture.md`).
+const SKYLINE_DIAGNOSIS_PROFILE: usize = 25_000_000;
+
 /// A factorised stiffness state (unstressed or P-Delta).
 pub(crate) struct StiffnessState {
-    pub(crate) matrix: Skyline,
+    pub(crate) matrix: Box<dyn Factorization>,
     pub(crate) diag: Vec<f64>,
     pub(crate) axial: Vec<f64>,
     /// Direct analysis method stiffness factors per element, [EA, EI].
@@ -29,34 +38,55 @@ impl<'a> Prepared<'a> {
         warnings: &mut Vec<String>,
         pdelta: bool,
     ) -> Result<StiffnessState, AnalysisError> {
-        let mut k = self.assemble_stiffness(axial, scales.as_deref());
+        let k = self.assemble_stiffness(axial, scales.as_deref())?;
         let diag: Vec<f64> = (0..self.neq).map(|i| k.diag(i)).collect();
-        self.factor_checked(&mut k, warnings, pdelta)?;
-        Ok(StiffnessState { matrix: k, diag, axial: axial.to_vec(), scales })
+        let matrix = self.factor_checked(k, warnings, pdelta)?;
+        Ok(StiffnessState { matrix, diag, axial: axial.to_vec(), scales })
     }
 
-    /// Factorises `k` in place, reporting ill-conditioning and mechanisms by joint.
-    pub(crate) fn factor_checked(&self, k: &mut Skyline, warnings: &mut Vec<String>, pdelta: bool) -> Result<(), AnalysisError> {
-        match k.factor() {
-            Ok(conditioning) => {
-                for w in conditioning {
+    /// Factorises `k`, reporting ill-conditioning and mechanisms by joint.
+    pub(crate) fn factor_checked(
+        &self,
+        k: SymmetricMatrix,
+        warnings: &mut Vec<String>,
+        pdelta: bool,
+    ) -> Result<Box<dyn Factorization>, AnalysisError> {
+        let factored = match k {
+            SymmetricMatrix::Skyline(k) => SkylineFactor::factor(k).map(|f| Box::new(f) as Box<dyn Factorization>),
+            SymmetricMatrix::Sparse(k, symbolic) => {
+                let sparse = crate::linalg::sparse::SparseLdlt::factor(&k, symbolic);
+                let problem = sparse.as_ref().map_or(true, |f| !f.diagnostics().warnings.is_empty());
+                if problem && self.skyline_profile() <= SKYLINE_DIAGNOSIS_PROFILE {
+                    // The reference solver names the joints (see SKYLINE_DIAGNOSIS_PROFILE).
+                    drop(sparse);
+                    let skyline = k.to_skyline(&self.first);
+                    drop(k);
+                    SkylineFactor::factor(skyline).map(|f| Box::new(f) as Box<dyn Factorization>)
+                } else {
+                    sparse.map(|f| Box::new(f) as Box<dyn Factorization>)
+                }
+            }
+        };
+        match factored {
+            Ok(factor) => {
+                for w in &factor.diagnostics().warnings {
                     let (joint, dof) = self.describe_equation(w.equation);
                     warnings.push(format!(
                         "ill-conditioning at joint '{joint}' {dof}: {:.1} digits of precision lost",
                         w.digits_lost
                     ));
                 }
+                Ok(factor)
             }
             Err(PivotProblem::NonPositive { equation, .. }) => {
                 let (joint, dof) = self.describe_equation(equation);
-                return Err(if pdelta {
+                Err(if pdelta {
                     AnalysisError::Buckled { joint, dof }
                 } else {
                     AnalysisError::Unstable { joint, dof }
-                });
+                })
             }
         }
-        Ok(())
     }
 
     /// Solves one static case and recovers all results.
@@ -235,6 +265,92 @@ impl<'a> Prepared<'a> {
             frames,
             areas,
             base_reaction: base,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::linalg::sparse::SparseLdlt;
+
+    type Named = (String, &'static str);
+
+    /// What each solver reports by itself (no skyline re-check): the (joint,
+    /// DOF) of a mechanism, or those of the ill-conditioning warnings.
+    fn native(model: &Model) -> [Result<Vec<Named>, Named>; 2] {
+        let mut model = model.clone();
+        model.options.equation_solver = EquationSolver::Sparse;
+        let p = Prepared::new(&model).unwrap();
+        let axial = vec![0.0; p.elements.len()];
+        let SymmetricMatrix::Sparse(k, symbolic) = p.assemble_stiffness(&axial, None).unwrap() else {
+            panic!("expected the sparse storage");
+        };
+        let skyline = SkylineFactor::factor(k.to_skyline(&p.first)).map(|f| f.diagnostics().clone());
+        let sparse = SparseLdlt::factor(&k, symbolic).map(|f| f.diagnostics().clone());
+        [skyline, sparse].map(|r| match r {
+            Ok(d) => Ok(d.warnings.iter().map(|w| p.describe_equation(w.equation)).collect()),
+            Err(PivotProblem::NonPositive { equation, .. }) => Err(p.describe_equation(equation)),
+        })
+    }
+
+    fn section(m: &mut Model, factor: f64) -> SectionId {
+        let mat = m.materials.insert(Material::steel("S", 355e6, 490e6));
+        let mut props = SectionShape::Rectangle { depth: 0.4, width: 0.2 }.properties();
+        props.area *= factor;
+        props.i33 *= factor;
+        props.i22 *= factor;
+        props.torsion *= factor;
+        m.sections.insert(FrameSection::new(format!("S{factor}"), mat, SectionShape::General(props)))
+    }
+
+    #[test]
+    fn sparse_pivot_checks_find_mechanisms() {
+        // Plane portal on pins with a beam pinned at both ends: a sway mechanism.
+        let mut m = Model::new("mechanism");
+        m.options.active_dofs = AnalysisOptions::PLANE_FRAME_XZ;
+        let s = section(&mut m, 1.0);
+        let j: Vec<JointId> = [[0.0, 0.0, 0.0], [0.0, 0.0, 4.0], [6.0, 0.0, 4.0], [6.0, 0.0, 0.0]]
+            .iter()
+            .map(|&p| m.add_joint(p))
+            .collect();
+        m.joints[j[0]].restraint = restraint::PINNED;
+        m.joints[j[3]].restraint = restraint::PINNED;
+        m.add_frame(j[0], j[1], s);
+        let beam = m.add_frame(j[1], j[2], s);
+        m.frames[beam].releases = Releases::PINNED;
+        m.add_frame(j[3], j[2], s);
+        let [skyline, sparse] = native(&m);
+        // Both find it, at a DOF the sway moves (UX of the top joints, the
+        // rotations of the columns): each solver names the one it eliminated
+        // last, the skyline 4 RY (a base pin) and the sparse solver 2 UX.
+        eprintln!("mechanism named by the skyline {skyline:?}, by the sparse solver {sparse:?}");
+        let (Err(a), Err(b)) = (&skyline, &sparse) else { panic!("{skyline:?} {sparse:?}") };
+        for (joint, dof) in [a, b] {
+            assert!(["UX", "RY"].contains(dof), "{joint} {dof}");
+        }
+    }
+
+    #[test]
+    fn sparse_pivot_checks_find_ill_conditioning() {
+        // A cantilever whose upper half is 1e8 times stiffer than its lower half.
+        let mut m = Model::new("stiff link");
+        let soft = section(&mut m, 1.0);
+        let stiff = section(&mut m, 1.0e8);
+        let a = m.add_joint([0.0, 0.0, 0.0]);
+        let b = m.add_joint([0.0, 0.0, 3.0]);
+        let c = m.add_joint([0.0, 0.0, 6.0]);
+        m.joints[a].restraint = restraint::FIXED;
+        m.add_frame(a, b, soft);
+        m.add_frame(b, c, stiff);
+        let [skyline, sparse] = native(&m);
+        eprintln!("ill-conditioning named by the skyline {skyline:?}, by the sparse solver {sparse:?}");
+        let (Ok(a), Ok(b)) = (&skyline, &sparse) else { panic!("{skyline:?} {sparse:?}") };
+        assert!(!a.is_empty() && !b.is_empty(), "{a:?} {b:?}");
+        // The digits are lost across the stiff member, at the end each solver
+        // eliminates last: here both name joint 3 (UZ, RX, RY, RZ).
+        for (joint, _) in a.iter().chain(b) {
+            assert!(["2", "3"].contains(&joint.as_str()), "{a:?} {b:?}");
         }
     }
 }

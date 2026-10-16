@@ -18,4 +18,6 @@ pub enum AnalysisError {
     TimeHistory(String),
     #[error("load combination error: {0}")]
     Combination(String),
+    #[error("the equation solver failed: {0}")]
+    Solver(String),
 }

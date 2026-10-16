@@ -3,6 +3,9 @@
 
 use keystone_core::*;
 use keystone_solver::*;
+
+mod parity;
+use parity::analyze;
 use std::f64::consts::PI;
 
 const E: f64 = 200.0e9;

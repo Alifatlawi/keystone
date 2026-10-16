@@ -20,7 +20,9 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
         frame_elements: prepared.elements.len(),
         areas: prepared.shells.len(),
         equations: prepared.neq,
-        profile: 0,
+        profile: prepared.skyline_profile(),
+        solver: prepared.solver.name(),
+        factor_entries: 0,
         pdelta_iterations: None,
         elapsed_ms: 0.0,
     };
@@ -33,7 +35,7 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
 
     let base = if needs_base { Some(prepared.factorize(&zero_axial, None, &mut warnings, false)?) } else { None };
     if let Some(b) = &base {
-        stats.profile = b.matrix.profile();
+        stats.factor_entries = b.matrix.stored_entries();
     }
     // With the direct analysis method the static P-Delta state carries the
     // reduced stiffness; modal cases keep the unreduced one (`pdelta_modal`).
@@ -50,7 +52,7 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
             None
         };
         let f = prepared.factorize(&axial, scales, &mut warnings, true)?;
-        stats.profile = stats.profile.max(f.matrix.profile());
+        stats.factor_entries = stats.factor_entries.max(f.matrix.stored_entries());
         (Some(f), unreduced)
     } else {
         (None, None)

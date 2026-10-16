@@ -36,7 +36,13 @@ pub struct AnalysisStats {
     pub frame_elements: usize,
     pub areas: usize,
     pub equations: usize,
+    /// Numbers a skyline of the equation numbering stores (whichever solver runs).
     pub profile: usize,
+    /// Equation solver used: "skyline" or "sparse".
+    pub solver: &'static str,
+    /// Numbers stored by the largest factorisation (skyline profile or entries of
+    /// the sparse factor).
+    pub factor_entries: usize,
     pub pdelta_iterations: Option<usize>,
     pub elapsed_ms: f64,
 }
