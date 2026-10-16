@@ -63,10 +63,15 @@ fn wind_definition_survives_save_and_open() {
     s.save_as(&path).unwrap();
     let back = Session::open(&path).unwrap();
     assert_eq!(back.model.wind, s.model.wind);
-    assert_eq!(back.model.joint_loads, s.model.joint_loads);
+    // Joint loads come back to the last bit or so (JSON number parsing).
+    assert_eq!(back.model.joint_loads.len(), s.model.joint_loads.len());
+    for (a, b) in back.model.joint_loads.iter().zip(s.model.joint_loads.iter()) {
+        assert_eq!((a.pattern, a.joint), (b.pattern, b.joint));
+        assert!(a.values.iter().zip(&b.values).all(|(x, y)| (x - y).abs() <= 1e-12 * y.abs().max(1.0)));
+    }
     let w = back.model.wind.as_ref().unwrap();
     let names: Vec<&str> = w.patterns.iter().map(|&p| back.model.patterns[p].name.as_str()).collect();
-    assert_eq!(names, ["WEX+e", "WEX-e", "WEY+e", "WEY-e"]);
+    assert_eq!(names, ["WEX", "WEY", "WEX+T", "WEX-T", "WEY+T", "WEY-T"]);
     std::fs::remove_dir_all(&dir).ok();
 }
 

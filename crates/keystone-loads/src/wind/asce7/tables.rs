@@ -3,6 +3,15 @@
 //! The code works in US units (ft, mph, psf); the SI forms used here are
 //! the code's own SI equations where it gives them (qz = 0.613·Kz·Kzt·Ke·V²
 //! N/m² with V in m/s) and exact unit conversions otherwise.
+//!
+//! Sources (the final standard is not freely available): α and zg of Table
+//! 26.11-1, the Kz expression (coefficient 2.41), Table 26.10-1 values and
+//! GCpi of Table 26.13-1 as reproduced from ASCE 7-22 in ICC "Demystifying
+//! Loads for Building Officials – Wind and Tornado Loads" (2024); the other
+//! Table 26.11-1 columns (â, b̂, ᾱ, b̄, c, ℓ, ε̄, zmin), Kd placement in 27.3-1,
+//! Cp of Figure 27.3-1, Ke and 27.1.5 from the ASCE 7-22 public-comment
+//! drafts of Chapters 26 and 27 (2021). Values that only the drafts give are
+//! marked "draft" below.
 
 use keystone_core::wind::{Enclosure, Exposure};
 
@@ -26,7 +35,9 @@ pub struct ExposureConstants {
     pub zmin_ft: f64,
 }
 
-/// Table 26.11-1, ASCE 7-22.
+/// Table 26.11-1, ASCE 7-22. α and zg checked against the final table
+/// (ICC 2024); â, b̂, ᾱ, b̄, c, ℓ, ε̄ and zmin from the public-comment draft
+/// (ᾱ and b̄ changed from ASCE 7-16; b̂ of exposure D 1.07 → 1.09).
 pub fn exposure_constants(e: Exposure) -> ExposureConstants {
     match e {
         Exposure::B => ExposureConstants {
@@ -34,8 +45,8 @@ pub fn exposure_constants(e: Exposure) -> ExposureConstants {
             zg_ft: 3280.0,
             a_hat: 1.0 / 7.5,
             b_hat: 0.84,
-            alpha_bar: 1.0 / 4.0,
-            b_bar: 0.45,
+            alpha_bar: 1.0 / 4.5,
+            b_bar: 0.47,
             c: 0.30,
             l_ft: 320.0,
             eps_bar: 1.0 / 3.0,
@@ -46,8 +57,8 @@ pub fn exposure_constants(e: Exposure) -> ExposureConstants {
             zg_ft: 2460.0,
             a_hat: 1.0 / 9.8,
             b_hat: 1.00,
-            alpha_bar: 1.0 / 6.5,
-            b_bar: 0.65,
+            alpha_bar: 1.0 / 6.4,
+            b_bar: 0.66,
             c: 0.20,
             l_ft: 500.0,
             eps_bar: 1.0 / 5.0,
@@ -57,9 +68,9 @@ pub fn exposure_constants(e: Exposure) -> ExposureConstants {
             alpha: 11.5,
             zg_ft: 1935.0,
             a_hat: 1.0 / 11.5,
-            b_hat: 1.07,
-            alpha_bar: 1.0 / 9.0,
-            b_bar: 0.80,
+            b_hat: 1.09,
+            alpha_bar: 1.0 / 8.0,
+            b_bar: 0.78,
             c: 0.15,
             l_ft: 650.0,
             eps_bar: 1.0 / 8.0,
@@ -110,8 +121,9 @@ pub fn kz_mean(e: Exposure, z1: f64, z2: f64) -> f64 {
     pieces.iter().map(|&(a, b)| integral(a, b)).sum::<f64>() / (z2 - z1)
 }
 
-/// Ground elevation factor Ke = e^(−0.0000362·zg), zg the ground elevation in
-/// ft above sea level (Table 26.9-1 note); zg in m here.
+/// Ground elevation factor Ke = e^(−0.0000362·ze), ze the ground elevation in
+/// ft above sea level (Table 26.9-1; the expression reproduces the table:
+/// 0.96 at 1000 ft, 0.80 at 6000 ft); ze in m here.
 pub fn ground_elevation_factor(elevation: f64) -> f64 {
     (-0.0000362 * elevation / FOOT).exp()
 }
@@ -157,24 +169,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kz_reproduces_table_26_10_1() {
-        // Rounded table values of ASCE 7-22 Table 26.10-1 (heights in ft).
-        let rows: [(f64, [f64; 3]); 8] = [
-            (15.0, [0.57, 0.85, 1.03]),
-            (30.0, [0.70, 0.98, 1.16]),
-            (50.0, [0.81, 1.09, 1.27]),
-            (100.0, [0.99, 1.26, 1.43]),
-            (200.0, [1.20, 1.46, 1.61]),
-            (300.0, [1.35, 1.59, 1.73]),
-            (500.0, [1.56, 1.79, 1.91]),
-            (0.0, [0.57, 0.85, 1.03]),
+    fn kz_expression_of_table_26_10_1() {
+        // Fanella, "Structural Load Determination: 2024 IBC and ASCE/SEI 7-22",
+        // Example 5.12 (as reproduced in ICC "Demystifying Loads", 2024,
+        // slides 45–57): exposure B, Kz at the 15 levels of a 142.5 ft
+        // building, computed with the 2.41·(z/zg)^(2/α) expression.
+        let fanella = [
+            (142.5, 1.04),
+            (133.0, 1.03),
+            (123.5, 1.01),
+            (114.0, 0.98),
+            (104.5, 0.96),
+            (95.0, 0.94),
+            (85.5, 0.91),
+            (76.0, 0.88),
+            (66.5, 0.85),
+            (57.0, 0.82),
+            (47.5, 0.78),
+            (38.0, 0.73),
+            (28.5, 0.68),
+            (19.0, 0.61),
+            (9.5, 0.57),
         ];
+        for (z, k) in fanella {
+            let got = kz(Exposure::B, z * FOOT);
+            assert!((got - k).abs() <= 0.005, "z = {z} ft: {got} vs {k}");
+        }
+        // Table 26.10-1 (ASCE 7-22) rounded values where the expression
+        // reproduces them; the table and the expression differ by up to 0.01
+        // elsewhere (e.g. B at 30 ft: table 0.70, expression 0.689), and both
+        // are permitted.
+        let rows: [(f64, [f64; 3]); 4] = [(15.0, [0.57, 0.85, 1.03]), (40.0, [0.74, 1.04, 1.22]), (60.0, [0.83, 1.13, 1.31]), (0.0, [0.57, 0.85, 1.03])];
         for (z, k) in rows {
             for (e, want) in Exposure::ALL.into_iter().zip(k) {
                 let got = kz(e, z * FOOT);
-                assert!((got - want).abs() <= 0.0051, "{e:?} z = {z} ft: {got} vs {want}");
+                assert!((got - want).abs() <= 0.0101, "{e:?} z = {z} ft: {got} vs {want}");
             }
         }
+        // SI check: exposure C at 10 m, 2.41·(10/750)^(2/9.8) ≈ 1.00.
+        assert!((kz(Exposure::C, 10.0) - 0.9985).abs() < 0.002);
     }
 
     #[test]

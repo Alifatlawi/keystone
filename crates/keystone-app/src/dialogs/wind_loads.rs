@@ -29,6 +29,7 @@ enum Levels {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Gust {
     Rigid,
+    Calculated,
     Given,
     Flexible,
 }
@@ -107,6 +108,7 @@ impl WindDialog {
                 self.ke_given = p.ke.is_some();
                 self.gust = match p.gust {
                     Asce7Gust::Rigid => Gust::Rigid,
+                    Asce7Gust::RigidCalculated => Gust::Calculated,
                     Asce7Gust::Given(g) => {
                         self.g_given = g;
                         Gust::Given
@@ -153,6 +155,7 @@ impl WindDialog {
                 ke: if self.ke_given { self.asce.ke.or(Some(1.0)) } else { None },
                 gust: match self.gust {
                     Gust::Rigid => Asce7Gust::Rigid,
+                    Gust::Calculated => Asce7Gust::RigidCalculated,
                     Gust::Given => Asce7Gust::Given(self.g_given),
                     Gust::Flexible => Asce7Gust::Flexible { n1: self.n1, damping: self.damping },
                 },
@@ -360,13 +363,14 @@ impl WindDialog {
             ui.end_row();
             ui.label("Gust-effect factor");
             ui.horizontal(|ui| {
-                ui.radio_value(&mut self.gust, Gust::Rigid, "Rigid 0.85").on_hover_text("26.11.1");
+                ui.radio_value(&mut self.gust, Gust::Rigid, "0.85").on_hover_text("Rigid building, 26.11.1");
+                ui.radio_value(&mut self.gust, Gust::Calculated, "Rigid, calc.").on_hover_text("G of 26.11.4 from Iz̄ and Q");
                 ui.radio_value(&mut self.gust, Gust::Given, "Given");
                 ui.radio_value(&mut self.gust, Gust::Flexible, "Flexible").on_hover_text("Gf of 26.11.5 from n1 and β");
             });
             ui.end_row();
             match self.gust {
-                Gust::Rigid => {}
+                Gust::Rigid | Gust::Calculated => {}
                 Gust::Given => {
                     ui.label("G");
                     ui.add(egui::DragValue::new(&mut self.g_given).speed(0.01).range(0.5..=2.0).max_decimals(3));
@@ -428,12 +432,39 @@ impl WindDialog {
             num(ui, "co", &mut p.co, 0.5..=3.0, "Orography factor (4.3.3), constant over the height");
             num(ui, "ρ (kg/m³)", &mut p.rho, 0.5..=2.0, "Air density (recommended 1.25)");
             num(ui, "kI", &mut p.ki, 0.5..=2.0, "Turbulence factor (recommended 1.0)");
-            num(ui, "cs·cd", &mut p.cscd, 0.5..=2.0, "Structural factor (6.2: 1 for buildings below 15 m)");
+            ui.label("cs·cd").on_hover_text("Structural factor: 1 for buildings below 15 m and the other cases of 6.2(1); otherwise 6.3.1 with Annex B");
+            ui.horizontal(|ui| {
+                let detailed = matches!(p.structural, StructuralFactor::Detailed { .. });
+                if ui.radio(!detailed, "Given").clicked() && detailed {
+                    p.structural = StructuralFactor::Given(1.0);
+                }
+                if ui.radio(detailed, "Annex B").clicked() && !detailed {
+                    p.structural = StructuralFactor::Detailed { n1: [1.0, 1.0], delta: [0.05, 0.05] };
+                }
+                if let StructuralFactor::Given(c) = &mut p.structural {
+                    ui.add(egui::DragValue::new(c).speed(0.01).range(0.5..=2.0).max_decimals(3));
+                }
+            });
+            ui.end_row();
+            if let StructuralFactor::Detailed { n1, delta } = &mut p.structural {
+                ui.label("n1 along X, Y (Hz)").on_hover_text("Fundamental along-wind frequency for wind along X and along Y");
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut n1[0]).speed(0.01).range(0.01..=20.0).max_decimals(3));
+                    ui.add(egui::DragValue::new(&mut n1[1]).speed(0.01).range(0.01..=20.0).max_decimals(3));
+                });
+                ui.end_row();
+                ui.label("δ along X, Y").on_hover_text("Logarithmic decrement of damping: structural + aerodynamic + devices (F.5)");
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut delta[0]).speed(0.001).range(0.001..=1.0).max_decimals(4));
+                    ui.add(egui::DragValue::new(&mut delta[1]).speed(0.001).range(0.001..=1.0).max_decimals(4));
+                });
+                ui.end_row();
+            }
             ui.label("Lack of correlation");
             ui.checkbox(&mut p.correlation, "0.85 … 1 by h/d (7.2.2(3))");
             ui.end_row();
             ui.label("Torsion");
-            ui.checkbox(&mut p.torsion, "Eccentricity ±b/10 (7.1.2)");
+            ui.checkbox(&mut p.torsion, "Figure 7.1 distribution (7.1.2)").on_hover_text("Zone D varying linearly from 0 to its full value across the face, zone E uniform; two extra patterns per direction");
             ui.end_row();
         });
         self.en.vb0 = vb0;
@@ -539,7 +570,11 @@ impl WindDialog {
                 for p in &out.patterns {
                     ui.label(format!("{}{}", def.prefix, p.suffix));
                     ui.label(&p.case);
-                    let set = if p.set == ForceSet::Minimum { "Fmin" } else { "F" };
+                    let set = match p.set {
+                        ForceSet::Design => "F",
+                        ForceSet::Minimum => "Fmin",
+                        ForceSet::Torsional => "FT",
+                    };
                     let mut parts: Vec<String> = p.forces.iter().map(|(d, f)| format!("{} {set}{}", sig(*f), d.label())).collect();
                     parts.extend(p.torsion.iter().map(|(d, f)| format!("{} Mt{}", sig(*f), d.label())));
                     ui.label(parts.join(" + ").replace("+ -", "− "));

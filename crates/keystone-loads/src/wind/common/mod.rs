@@ -37,6 +37,13 @@ pub struct WindStoreyForce {
     pub shear: f64,
     /// Minimum design force of ASCE 7-22 27.1.5 on the zone (N); 0 for codes without one.
     pub minimum: f64,
+    /// Storey force of the torsional load distribution (N): EN 1991-1-4
+    /// Figure 7.1 (zone D triangular); equal to `force` for ASCE 7.
+    pub torsional_force: f64,
+    /// Torsional moment of the storey for a pattern factor of 1 (N·m):
+    /// F·0.15·B for ASCE 7 (Figure 27.3-8 multiplies it by 0.75 or 0.563),
+    /// the moment of the Figure 7.1 distribution about the face centre for EN 1991-1-4.
+    pub torsion: f64,
 }
 
 /// The storey forces for wind along one direction.
@@ -55,9 +62,6 @@ pub struct WindDirectionResult {
     pub overturning: f64,
     /// Wind on the wall below the lowest tributary zone, which goes straight into the base (N).
     pub below: f64,
-    /// Eccentricity of the torsional cases as a fraction of the loaded width
-    /// (0.15 for ASCE 7 Fig. 27.3-8, 0.1 for EN 1991-1-4 7.1.2).
-    pub eccentricity: f64,
     pub trace: TraceSection,
 }
 
@@ -75,6 +79,8 @@ pub enum ForceSet {
     Design,
     /// The minimum design wind load (ASCE 7-22 27.1.5).
     Minimum,
+    /// The forces of the torsional pressure distribution (EN 1991-1-4 Figure 7.1).
+    Torsional,
 }
 
 /// One generated pattern: factors on the storey forces of each direction
@@ -88,9 +94,8 @@ pub struct WindPattern {
     pub set: ForceSet,
     /// (direction, factor) on the storey forces; a negative factor reverses the wind.
     pub forces: Vec<(Direction, f64)>,
-    /// (direction, factor) on the torsional moment Mt = F·e of that
-    /// direction's storey forces (e = eccentricity ratio × loaded width);
-    /// positive is anticlockwise seen from above (+Z).
+    /// (direction, factor) on the torsional moments [`WindStoreyForce::torsion`]
+    /// of that direction; positive is anticlockwise seen from above (+Z).
     pub torsion: Vec<(Direction, f64)>,
 }
 
@@ -147,16 +152,21 @@ pub fn asce7_patterns(directions: &[Direction], cases: [bool; 4], minimum: bool)
     out
 }
 
-/// The EN 1991-1-4 patterns: the force of each direction, with ±e = b/10
-/// (7.1.2) when torsion is asked for.
+/// The EN 1991-1-4 patterns: the uniform wall pressures of each direction
+/// (7.2.2) and, when torsion is asked for, the torsional distribution of
+/// Figure 7.1 (7.1.2(2) note a) with the zone D triangle rising to either side.
 pub fn en1991_patterns(directions: &[Direction], torsion: bool) -> Vec<WindPattern> {
     let mut out = Vec::new();
     for &d in directions {
-        if torsion {
-            out.push(WindPattern::new(format!("{}+e", d.label()), "Wind with eccentricity e = +b/10 (7.1.2)", &[(d, 1.0)], &[(d, 1.0)]));
-            out.push(WindPattern::new(format!("{}-e", d.label()), "Wind with eccentricity e = −b/10 (7.1.2)", &[(d, 1.0)], &[(d, -1.0)]));
-        } else {
-            out.push(WindPattern::new(d.label(), "Wind (7.2.2)", &[(d, 1.0)], &[]));
+        out.push(WindPattern::new(d.label(), "Wind, zones D and E (7.2.2)", &[(d, 1.0)], &[]));
+    }
+    if torsion {
+        for &d in directions {
+            for (s, sign) in [("+T", 1.0), ("-T", -1.0)] {
+                let mut p = WindPattern::new(format!("{}{s}", d.label()), "Torsion, Figure 7.1 (7.1.2)", &[(d, 1.0)], &[(d, sign)]);
+                p.set = ForceSet::Torsional;
+                out.push(p);
+            }
         }
     }
     out
@@ -181,8 +191,10 @@ mod tests {
         // One direction: no cases 3 and 4.
         let x = asce7_patterns(&[Direction::X], [true; 4], false);
         assert_eq!(x.len(), 3);
-        assert_eq!(en1991_patterns(&Direction::ALL, true).len(), 4);
+        let en: Vec<String> = en1991_patterns(&Direction::ALL, true).into_iter().map(|p| p.suffix).collect();
+        assert_eq!(en, ["X", "Y", "X+T", "X-T", "Y+T", "Y-T"]);
         assert_eq!(en1991_patterns(&[Direction::Y], false)[0].suffix, "Y");
+        assert_eq!(en1991_patterns(&[Direction::Y], true)[2].set, ForceSet::Torsional);
         assert_eq!(shears(&[1.0, 2.0, 3.0]), [6.0, 5.0, 3.0]);
     }
 }

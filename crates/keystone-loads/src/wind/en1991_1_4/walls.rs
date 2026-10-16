@@ -10,15 +10,19 @@
 //! pressures are applied together, the lack of correlation between them may
 //! be allowed for by 0.85 for h/d ≤ 1, 1 for h/d ≥ 5 (7.2.2(3)). Internal
 //! pressures and the side-wall pressures (zones A–C) give no net force along
-//! the wind. Torsion is covered by applying the force with an eccentricity
-//! e = b/10 (7.1.2, Figure 7.1).
+//! the wind. The leeward and side walls take the reference height as the
+//! building height (7.2.2(1) note, recommended procedure). For buildings
+//! susceptible to torsion, the recommended procedure of 7.1.2(2) note a) is
+//! the pressure distribution of Figure 7.1: zone D varying linearly from zero
+//! at one edge to its full value at the other, zone E uniform.
 
 use super::profile::{self, HeightCase};
+use super::structural;
 use super::tables::{self, Zone};
 use crate::seismic::Direction;
 use crate::trace::{TraceSection, TraceUnit};
 use crate::wind::common::{WindDirectionResult, WindStoreyForce, WindStoreys, shears};
-use keystone_core::wind::En1991Wind;
+use keystone_core::wind::{En1991Wind, StructuralFactor};
 
 pub fn compute(p: &En1991Wind, storeys: &WindStoreys, directions: &[Direction]) -> (TraceSection, Vec<WindDirectionResult>) {
     let n = TraceUnit::Dimensionless;
@@ -56,7 +60,13 @@ pub fn compute(p: &En1991Wind, storeys: &WindStoreys, directions: &[Direction]) 
         ph.qp,
         pr,
     );
-    let cscd = g.input("6.2", "Structural factor", "cscd", p.cscd, n);
+    let given_cscd = match p.structural {
+        StructuralFactor::Given(c) => Some(g.input("6.2", "Structural factor (given; 1 for h < 15 m and the other cases of 6.2(1))", "cscd", c, n)),
+        StructuralFactor::Detailed { .. } => {
+            g.note("Structural factor cs·cd by the detailed procedure (6.3.1, Annex B), per direction.");
+            None
+        }
+    };
     g.note("Internal pressures act on the windward and leeward walls alike and the side-wall zones A–C act across the wind: neither gives a net force along the wind.");
     g.note("The leeward wall (zone E) uses qp at the building height h.");
 
@@ -73,6 +83,11 @@ pub fn compute(p: &En1991Wind, storeys: &WindStoreys, directions: &[Direction]) 
             HeightCase::Medium => format!("Figure 7.4, b < h ≤ 2b: windward wall ze = b = {b:.3} m up to z = b, ze = h above."),
             HeightCase::Tall => format!("Figure 7.4, h > 2b: ze = b up to z = b, ze = h from z = h − b = {:.3} m, strips between with ze at the top of each storey's part.", h - b),
         });
+        let cscd = match (given_cscd, p.structural) {
+            (Some(c), _) => c,
+            (None, StructuralFactor::Detailed { n1, delta }) => structural::detailed_traced(p, b, h, n1[d.index()], delta[d.index()], &mut tr),
+            (None, StructuralFactor::Given(c)) => c,
+        };
         let e = tr.value("7.2.2(2)", "Zone extent (Figure 7.5)", "e", "min({b}, 2·{h})", &[("b", b, l), ("h", h, l)], b.min(2.0 * h), l);
         if e >= dd {
             tr.note("e ≥ d: the side walls have zones A and B only (Figure 7.5).");
@@ -124,6 +139,29 @@ pub fn compute(p: &En1991Wind, storeys: &WindStoreys, directions: &[Direction]) 
                 cscd * psi * (ww - wl) * width * dz,
                 TraceUnit::Force,
             );
+            let (torsional_force, torsion) = if p.torsion {
+                let ft = tr.value(
+                    "7.1.2",
+                    &format!("Storey {nm} force, Figure 7.1 distribution (zone D triangular)"),
+                    &format!("FT{nm}"),
+                    "{cscd}·(0.5·{we,D} − ({we,E}))·{b}·{Δz}",
+                    &[("cscd", cscd, n), ("we,D", ww, pr), ("we,E", wl, pr), ("b", width, l), ("Δz", dz, l)],
+                    cscd * (0.5 * ww - wl) * width * dz,
+                    TraceUnit::Force,
+                );
+                let mt = tr.value(
+                    "7.1.2",
+                    &format!("Storey {nm} torsional moment of Figure 7.1 (zone D resultant at b/6 from the middle)"),
+                    &format!("MT{nm}"),
+                    "{cscd}·0.5·{we,D}·{b}·{Δz}·{b}/6",
+                    &[("cscd", cscd, n), ("we,D", ww, pr), ("b", width, l), ("Δz", dz, l)],
+                    cscd * 0.5 * ww * width * dz * width / 6.0,
+                    TraceUnit::Moment,
+                );
+                (ft, mt)
+            } else {
+                (0.0, 0.0)
+            };
             forces.push(WindStoreyForce {
                 storey: i,
                 name: nm.clone(),
@@ -137,6 +175,8 @@ pub fn compute(p: &En1991Wind, storeys: &WindStoreys, directions: &[Direction]) 
                 force: f,
                 shear: 0.0,
                 minimum: 0.0,
+                torsional_force,
+                torsion,
             });
         }
         let below = match storeys.storeys.first() {
@@ -163,10 +203,9 @@ pub fn compute(p: &En1991Wind, storeys: &WindStoreys, directions: &[Direction]) 
             tr.note("The walls and roof parallel to the wind exceed 4 × the walls across it: friction forces (7.5) are not negligible (5.3(4)) and are not included.");
         }
         if p.torsion {
-            let e = tr.value("7.1.2", "Eccentricity of the wind force", "e", "{b}/10", &[("b", b, l)], b / 10.0, l);
-            tr.note(format!("Torsion: each storey force acts ±e from the middle of the face (Figure 7.1), e = b/10 of the storey's loaded width ({e:.3} m for the building)."));
+            tr.note("Torsion (7.1.2(2) note a), Figure 7.1): zone D varies linearly from 0 at one edge to we,D at the other, zone E is uniform; the lack-of-correlation factor is not applied to this distribution. Generated with the full edge on either side.");
         }
-        out.push(WindDirectionResult { direction: d, crosswind: b, alongwind: dd, forces, base_shear: total, overturning, below, eccentricity: 0.1, trace: tr });
+        out.push(WindDirectionResult { direction: d, crosswind: b, alongwind: dd, forces, base_shear: total, overturning, below, trace: tr });
     }
     (g, out)
 }

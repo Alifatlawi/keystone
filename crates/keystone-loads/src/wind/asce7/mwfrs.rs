@@ -38,8 +38,8 @@ pub fn compute(p: &Asce7Wind, storeys: &WindStoreys, directions: &[Direction]) -
             "Table 26.9-1",
             "Ground elevation factor",
             "Ke",
-            "e^(−0.0000362·{zg[ft]})",
-            &[("zg[ft]", p.ground_elevation / tables::FOOT, n)],
+            "e^(−0.0000362·{ze[ft]})",
+            &[("ze[ft]", p.ground_elevation / tables::FOOT, n)],
             tables::ground_elevation_factor(p.ground_elevation),
             n,
         ),
@@ -66,6 +66,10 @@ pub fn compute(p: &Asce7Wind, storeys: &WindStoreys, directions: &[Direction]) -
     let rigid_g = match p.gust {
         Asce7Gust::Rigid => Some(g.input("26.11.1", "Gust-effect factor, rigid building", "G", 0.85, n)),
         Asce7Gust::Given(gv) => Some(g.input("26.11", "Gust-effect factor (given)", "G", gv, n)),
+        Asce7Gust::RigidCalculated => {
+            g.note("Rigid building: the gust-effect factor G (26.11.4) is computed per direction.");
+            None
+        }
         Asce7Gust::Flexible { .. } => {
             g.note("Flexible building: the gust-effect factor Gf (26.11.5) is computed per direction.");
             None
@@ -101,6 +105,7 @@ pub fn compute(p: &Asce7Wind, storeys: &WindStoreys, directions: &[Direction]) -
         let gd = match (rigid_g, p.gust) {
             (Some(gv), _) => gv,
             (None, Asce7Gust::Flexible { n1, damping }) => gust::flexible(p, h, b, len, n1[d.index()], damping, &mut tr),
+            (None, Asce7Gust::RigidCalculated) => gust::rigid_traced(p, h, b, &mut tr),
             (None, _) => 0.85,
         };
         let pl = tr.value("27.3-1", "Leeward wall external pressure", "pl", "{qh}·{Kd}·{G}·{Cp,l}", &[("qh", qh, pr), ("Kd", kd, n), ("G", gd, n), ("Cp,l", cpl, n)], qh * kd * gd * cpl, pr);
@@ -149,6 +154,8 @@ pub fn compute(p: &Asce7Wind, storeys: &WindStoreys, directions: &[Direction]) -
                 force: f,
                 shear: 0.0,
                 minimum,
+                torsional_force: f,
+                torsion: f * 0.15 * width,
             });
         }
         // Wind on the wall below the lowest zone goes straight into the base.
@@ -184,7 +191,7 @@ pub fn compute(p: &Asce7Wind, storeys: &WindStoreys, directions: &[Direction]) -
             "Cases 2 and 4: torsional moment per storey Mt = ±0.75·F·e (case 2) or ±0.563·(Fx·ex + Fy·ey) (case 4), with e = 0.15 × the storey's loaded width ({:.3} m here for the building).",
             e
         ));
-        out.push(WindDirectionResult { direction: d, crosswind: b, alongwind: len, forces, base_shear: total, overturning, below, eccentricity: 0.15, trace: tr });
+        out.push(WindDirectionResult { direction: d, crosswind: b, alongwind: len, forces, base_shear: total, overturning, below, trace: tr });
     }
     (g, out)
 }

@@ -108,7 +108,7 @@ fn en1991_with_torsion_and_regeneration() {
     let def = WindLoads::new(WindCode::En1991_1_4(p.clone()));
     let (out, first) = wind::generate(&mut m, &def).unwrap();
     let names: Vec<&str> = first.patterns.iter().map(|&p| m.patterns[p].name.as_str()).collect();
-    assert_eq!(names, ["WX+e", "WX-e", "WY+e", "WY-e"]);
+    assert_eq!(names, ["WX", "WY", "WX+T", "WX-T", "WY+T", "WY-T"]);
     let x = out.direction(Direction::X).unwrap();
     // h = 17.5 m, b = d = 18 m: h ≤ b, so ze = h everywhere; h/d = 0.972:
     // cpe,D = 0.7 + 0.1·(0.972 − 0.25)/0.75, cpe,E = −0.3 − 0.2·(0.972 − 0.25)/0.75, ψ = 0.85.
@@ -119,10 +119,16 @@ fn en1991_with_torsion_and_regeneration() {
     let total = 0.85 * (cd - ce) * qp * 18.0 * (17.5 - 1.75);
     assert!((x.base_shear - total).abs() < 1e-9 * total, "{} vs {total}", x.base_shear);
     assert!(x.forces.iter().all(|f| (f.q_windward - qp).abs() < 1e-9 * qp));
-    // Torsion: ±F·b/10.
-    let l = storey_loads(&out, &out.patterns[1]);
+    // Torsion, Figure 7.1: zone D triangular (half its force, at b/6 from
+    // the middle), zone E uniform, no correlation factor.
+    let we_d = qp * cd;
+    let we_e = qp * ce;
+    let wall = 18.0 * (17.5 - 1.75);
+    let l = storey_loads(&out, &out.patterns[3]);
+    let ft: f64 = l.iter().map(|l| l.force[0]).sum();
+    assert!((ft - (0.5 * we_d - we_e) * wall).abs() < 1e-9 * ft);
     let mt: f64 = l.iter().map(|l| l.torsion).sum();
-    assert!((mt + x.base_shear * 1.8).abs() < 1e-9 * x.base_shear);
+    assert!((mt + 0.5 * we_d * wall * 18.0 / 6.0).abs() < 1e-9 * mt.abs());
     check_reactions(&m, &out, &first);
 
     // Regenerating with other inputs keeps the ids and replaces the loads;
@@ -141,11 +147,13 @@ fn en1991_with_torsion_and_regeneration() {
     m.patterns[first.patterns[0]].name = "MY WIND".into();
     let (_, third) = wind::generate(&mut m, &def2).unwrap();
     assert_eq!(third.patterns, first.patterns);
-    // Torsion off: two patterns, the others removed.
+    // Torsion off: two patterns, the others removed (WY is reused by name;
+    // the renamed X pattern is replaced, its case "WX" is reused by name).
     let def3 = WindLoads::new(WindCode::En1991_1_4(En1991Wind { torsion: false, ..p }));
     let (out3, fourth) = wind::generate(&mut m, &def3).unwrap();
     assert_eq!(fourth.patterns.len(), 2);
-    assert_eq!((fourth.removed_patterns, fourth.removed_cases), (4, 4));
+    assert_eq!((fourth.removed_patterns, fourth.removed_cases), (5, 4));
+    assert_eq!(fourth.cases[0], first.cases[0]);
     check_reactions(&m, &out3, &fourth);
     assert!(m.validate().iter().all(|i| i.severity != Severity::Error));
     // Switching the code to ASCE 7 replaces the EN patterns.

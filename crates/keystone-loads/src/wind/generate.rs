@@ -1,5 +1,5 @@
 //! Writing the wind storey forces into the model: one Wind pattern per load
-//! case of the code (Figure 27.3-8 cases, ±e, minimum load), joint loads at
+//! case of the code (Figure 27.3-8 cases, Figure 7.1 torsion, minimum load), joint loads at
 //! the storey joints, and optional linear static cases.
 //!
 //! A storey force is shared equally between the storey's joints; a joint
@@ -48,6 +48,7 @@ pub fn storey_loads(outcome: &WindOutcome, pattern: &WindPattern) -> Vec<StoreyL
             let v = match pattern.set {
                 ForceSet::Design => f.force,
                 ForceSet::Minimum => f.minimum,
+                ForceSet::Torsional => f.torsional_force,
             };
             out[f.storey].force[d.index()] += factor * v;
         }
@@ -55,7 +56,7 @@ pub fn storey_loads(outcome: &WindOutcome, pattern: &WindPattern) -> Vec<StoreyL
     for &(d, factor) in &pattern.torsion {
         let Some(r) = outcome.direction(d) else { continue };
         for f in &r.forces {
-            out[f.storey].torsion += factor * f.force * r.eccentricity * f.width;
+            out[f.storey].torsion += factor * f.torsion;
         }
     }
     out

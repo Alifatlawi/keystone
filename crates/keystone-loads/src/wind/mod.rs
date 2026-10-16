@@ -103,8 +103,15 @@ pub fn compute(model: &Model, def: &WindLoads) -> Result<WindOutcome, String> {
             (g, r, common::asce7_patterns(&dirs, p.cases, p.minimum))
         }
         WindCode::En1991_1_4(p) => {
-            if !(p.vb0 > 0.0 && p.cdir > 0.0 && p.cseason > 0.0 && p.co > 0.0 && p.rho > 0.0 && p.ki > 0.0 && p.cscd > 0.0) {
-                return Err("vb,0, cdir, cseason, co, ρ, kI and cs·cd must be positive.".into());
+            if !(p.vb0 > 0.0 && p.cdir > 0.0 && p.cseason > 0.0 && p.co > 0.0 && p.rho > 0.0 && p.ki > 0.0) {
+                return Err("vb,0, cdir, cseason, co, ρ and kI must be positive.".into());
+            }
+            match p.structural {
+                StructuralFactor::Given(c) if c <= 0.0 => return Err("cs·cd must be positive.".into()),
+                StructuralFactor::Detailed { n1, delta } if !(n1.iter().all(|&f| f > 0.0) && delta.iter().all(|&x| x > 0.0)) => {
+                    return Err("The frequencies n1 and the logarithmic decrements δ must be positive.".into());
+                }
+                _ => {}
             }
             let (g, r) = en1991_1_4::walls::compute(p, &storeys, &dirs);
             (g, r, common::en1991_patterns(&dirs, p.torsion))

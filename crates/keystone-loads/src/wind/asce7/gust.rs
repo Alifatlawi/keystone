@@ -1,5 +1,10 @@
-//! Gust-effect factor of flexible buildings, ASCE 7-22 26.11.5 (Gf), in the
-//! code's US units (ft, mph, ft/s).
+//! Gust-effect factors of ASCE 7-22 26.11: rigid buildings calculated by
+//! 26.11.4 (G) and flexible buildings by 26.11.5 (Gf), in the code's US units
+//! (ft, mph, ft/s). Equations as in the ASCE 7-22 public-comment draft of
+//! Chapter 26 (the final text was not available); the rigid G is checked
+//! against a published ASCE 7-16 example (same equations).
+//!
+//! Rigid (26.11.4): G = 0.925·(1 + 1.7·gQ·Iz̄·Q)/(1 + 1.7·gv·Iz̄) (26.11-6).
 //!
 //! In short (paraphrased): with the equivalent height z̄ = 0.6·h ≥ zmin, the
 //! turbulence intensity Iz̄ = c·(33/z̄)^(1/6) (26.11-7), the integral length
@@ -39,6 +44,30 @@ pub struct Flexible {
     pub r: f64,
     pub gr: f64,
     pub gf: f64,
+}
+
+/// Iz̄, Lz̄ (ft), Q and the rigid G of 26.11-6 for mean roof height h and width B (ft).
+pub fn rigid(c: &tables::ExposureConstants, h_ft: f64, b_ft: f64) -> (f64, f64, f64, f64) {
+    let z_bar_ft = (0.6 * h_ft).max(c.zmin_ft);
+    let iz = c.c * (33.0 / z_bar_ft).powf(1.0 / 6.0);
+    let lz_ft = c.l_ft * (z_bar_ft / 33.0).powf(c.eps_bar);
+    let q = (1.0 / (1.0 + 0.63 * ((b_ft + h_ft) / lz_ft).powf(0.63))).sqrt();
+    let g = 0.925 * (1.0 + 1.7 * 3.4 * iz * q) / (1.0 + 1.7 * 3.4 * iz);
+    (iz, lz_ft, q, g)
+}
+
+/// Rigid G of 26.11.4 for a direction with its trace (h, B in m).
+pub fn rigid_traced(p: &Asce7Wind, h: f64, b: f64, tr: &mut TraceSection) -> f64 {
+    let n = TraceUnit::Dimensionless;
+    let c = tables::exposure_constants(p.exposure);
+    let (iz, lz, q, g) = rigid(&c, h / FOOT, b / FOOT);
+    let z_bar = (0.6 * h / FOOT).max(c.zmin_ft);
+    tr.note(format!("Table 26.11-1, exposure {}: c = {}, ℓ = {} ft, ε̄ = {:.4}, zmin = {} ft.", p.exposure.label(), c.c, c.l_ft, c.eps_bar, c.zmin_ft));
+    tr.value("26.11.4", "Equivalent height (0.6·h ≥ zmin), ft", "z̄", "max(0.6·{h[ft]}, {zmin})", &[("h[ft]", h / FOOT, n), ("zmin", c.zmin_ft, n)], z_bar, n);
+    tr.value("26.11-7", "Turbulence intensity at z̄", "Iz̄", "{c}·(33/{z̄})^(1/6)", &[("c", c.c, n), ("z̄", z_bar, n)], iz, n);
+    tr.value("26.11-9", "Integral length scale, ft", "Lz̄", "{ℓ}·({z̄}/33)^{ε̄}", &[("ℓ", c.l_ft, n), ("z̄", z_bar, n), ("ε̄", c.eps_bar, n)], lz, n);
+    tr.value("26.11-8", "Background response factor", "Q", "√(1/(1 + 0.63·(({B}+{h})/{Lz̄})^0.63))", &[("B", b / FOOT, n), ("h", h / FOOT, n), ("Lz̄", lz, n)], q, n);
+    tr.value("26.11-6", "Gust-effect factor, rigid building (gQ = gv = 3.4)", "G", "0.925·(1 + 1.7·3.4·{Iz̄}·{Q})/(1 + 1.7·3.4·{Iz̄})", &[("Iz̄", iz, n), ("Q", q, n)], g, n)
 }
 
 /// Gf for mean roof height h, width B and length L (ft), basic wind speed
@@ -100,4 +129,41 @@ pub fn flexible(p: &Asce7Wind, h: f64, b: f64, l: f64, n1: f64, beta: f64, tr: &
         f.gf,
         n,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rigid_gust_factor_of_a_published_example() {
+        // Bentley STAAD.Pro verification "ASCE 7-16 Wind Load Generation on
+        // Building": exposure B with the ASCE 7-16 constants (c = 0.30,
+        // ℓ = 320 ft, ε̄ = 1/3, zmin = 30 ft), h = 40 ft, B = 25 ft:
+        // z̄ = 30 ft (zmin), Iz̄ = 0.3048, Lz̄ = 310.0 ft, Q = 0.8997, G = 0.8658.
+        // 26.11-6 to 26.11-9 are unchanged in ASCE 7-22.
+        let c = tables::ExposureConstants { c: 0.30, l_ft: 320.0, eps_bar: 1.0 / 3.0, zmin_ft: 30.0, ..tables::exposure_constants(keystone_core::wind::Exposure::B) };
+        let (iz, lz, q, g) = rigid(&c, 40.0, 25.0);
+        assert!((iz - 0.3048).abs() < 5e-5, "{iz}");
+        assert!((lz - 310.0).abs() < 0.05, "{lz}");
+        assert!((q - 0.8997).abs() < 5e-5, "{q}");
+        assert!((g - 0.8658).abs() < 5e-5, "{g}");
+    }
+
+    #[test]
+    fn flexible_gust_factor_limits() {
+        let c = tables::exposure_constants(keystone_core::wind::Exposure::C);
+        // Rℓ(0) = 1 and Rℓ decreases with η.
+        assert_eq!(r_l(0.0), 1.0);
+        assert!(r_l(1.0) < 1.0 && r_l(5.0) < r_l(1.0));
+        // A stiff building (high n1) has a negligible resonant part: Gf tends
+        // to the rigid G of 26.11-6 with gR·R → 0.
+        let f = gf(&c, 100.0, 80.0, 60.0, 115.0, 50.0, 0.02);
+        let (_, _, _, g) = rigid(&c, 100.0, 80.0);
+        assert!(f.r < 0.05);
+        assert!((f.gf - g).abs() < 0.01, "{} vs {g}", f.gf);
+        // Lower frequency and damping increase Gf.
+        let soft = gf(&c, 300.0, 100.0, 100.0, 115.0, 0.25, 0.01);
+        assert!(soft.gf > f.gf + 0.1);
+    }
 }

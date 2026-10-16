@@ -65,6 +65,9 @@ pub enum Asce7Gust {
     /// Rigid building: G = 0.85 (26.11.1).
     #[default]
     Rigid,
+    /// Rigid building, G calculated by 26.11.4 (from the turbulence
+    /// intensity and the background response).
+    RigidCalculated,
     /// A user value (e.g. G of 26.11.4 calculated elsewhere).
     Given(f64),
     /// Flexible building (26.11.5): natural frequencies n1 in X and Y (Hz)
@@ -164,8 +167,8 @@ pub struct En1991Wind {
     pub rho: f64,
     /// Turbulence factor kI (4.4(1), recommended 1.0).
     pub ki: f64,
-    /// Structural factor cs·cd (6.2: 1 for buildings below 15 m and many others).
-    pub cscd: f64,
+    /// Structural factor cs·cd (6.2, 6.3).
+    pub structural: StructuralFactor,
     /// Apply the lack-of-correlation factor of 7.2.2(3) to the windward + leeward force.
     pub correlation: bool,
     /// Apply the force with the eccentricity e = ±b/10 of 7.1.2 (two patterns per direction).
@@ -174,7 +177,35 @@ pub struct En1991Wind {
 
 impl Default for En1991Wind {
     fn default() -> Self {
-        Self { vb0: 26.0, cdir: 1.0, cseason: 1.0, terrain: TerrainCategory::II, co: 1.0, rho: 1.25, ki: 1.0, cscd: 1.0, correlation: true, torsion: true }
+        Self {
+            vb0: 26.0,
+            cdir: 1.0,
+            cseason: 1.0,
+            terrain: TerrainCategory::II,
+            co: 1.0,
+            rho: 1.25,
+            ki: 1.0,
+            structural: StructuralFactor::Given(1.0),
+            correlation: true,
+            torsion: true,
+        }
+    }
+}
+
+/// EN 1991-1-4 structural factor cs·cd.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum StructuralFactor {
+    /// A given value: 1 for buildings below 15 m and the other cases of 6.2(1).
+    Given(f64),
+    /// The detailed procedure of 6.3.1 with Annex B: fundamental along-wind
+    /// frequencies n1 for wind along X and along Y (Hz) and the logarithmic
+    /// decrements of damping δ (structural + aerodynamic + devices).
+    Detailed { n1: [f64; 2], delta: [f64; 2] },
+}
+
+impl Default for StructuralFactor {
+    fn default() -> Self {
+        Self::Given(1.0)
     }
 }
 
@@ -267,7 +298,11 @@ mod tests {
         let w = m.wind.as_ref().unwrap();
         assert!(w.patterns.is_empty() && w.cases.is_empty());
         // EN definition round trip.
-        m.wind = Some(WindLoads::new(WindCode::En1991_1_4(En1991Wind { terrain: TerrainCategory::IV, ..Default::default() })));
+        m.wind = Some(WindLoads::new(WindCode::En1991_1_4(En1991Wind {
+            terrain: TerrainCategory::IV,
+            structural: StructuralFactor::Detailed { n1: [0.9, 3.1], delta: [0.076, 0.05] },
+            ..Default::default()
+        })));
         let back: Model = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
         assert_eq!(back, m);
     }
