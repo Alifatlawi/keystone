@@ -1,0 +1,295 @@
+//! The prepared model: joints, analysis elements, shells and equation numbering.
+
+use crate::elements::frame::{ElementProps, FrameElement, Mat12, local_axes};
+use crate::elements::shell::{ShellElement, ShellProps};
+use crate::error::AnalysisError;
+use crate::linalg::skyline::Skyline;
+use crate::assembly::{assemble, DofMap, Master, Owner};
+use super::frame_mesh::{self, ObjectStations, Piece};
+use keystone_core::*;
+use nalgebra::DMatrix;
+use rayon::prelude::*;
+use std::collections::HashMap;
+
+pub(crate) struct Prepared<'a> {
+    pub(crate) model: &'a Model,
+    pub(crate) joint_ids: Vec<JointId>,
+    pub(crate) joint_index: HashMap<JointId, usize>,
+    pub(crate) positions: Vec<[f64; 3]>,
+    /// Frame objects of the model (results are reported per object).
+    pub(crate) frame_ids: Vec<FrameId>,
+    /// Analysis elements: every frame object is one or more of them (see
+    /// [`frame_mesh`]).
+    pub(crate) elements: Vec<FrameElement>,
+    pub(crate) element_joints: Vec<[usize; 2]>,
+    /// Object index → its pieces (analysis elements), ordered from joint i to joint j.
+    pub(crate) frame_pieces: Vec<Vec<Piece>>,
+    /// Object index (by id).
+    pub(crate) frame_index: HashMap<FrameId, usize>,
+    pub(crate) area_ids: Vec<AreaId>,
+    pub(crate) shells: Vec<ShellElement>,
+    pub(crate) shell_joints: Vec<Vec<usize>>,
+    pub(crate) area_index: HashMap<AreaId, usize>,
+    pub(crate) dof: Vec<[DofMap; 6]>,
+    /// DOFs that report reactions.
+    pub(crate) reaction_dof: Vec<[bool; 6]>,
+    pub(crate) owners: Vec<Owner>,
+    pub(crate) masters: Vec<Master>,
+    pub(crate) first: Vec<usize>,
+    pub(crate) neq: usize,
+    /// Output stations per frame object.
+    pub(crate) stations: Vec<ObjectStations>,
+    /// Per analysis element: its frame object (index into `frame_ids`) and,
+    /// for steel members, the axial yield strength Pns = Fy·Ag used for τb
+    /// of the direct analysis method.
+    pub(crate) element_frame: Vec<usize>,
+    pub(crate) element_steel: Vec<Option<f64>>,
+    pub(crate) warnings: Vec<String>,
+}
+
+impl<'a> Prepared<'a> {
+    pub(crate) fn new(model: &'a Model) -> Result<Self, AnalysisError> {
+        let errors: Vec<String> = model
+            .validate()
+            .into_iter()
+            .filter(|i| i.severity == Severity::Error)
+            .map(|i| i.message)
+            .collect();
+        if !errors.is_empty() {
+            return Err(AnalysisError::InvalidModel(errors.join("; ")));
+        }
+
+        let joint_ids: Vec<JointId> = model.joints.ids().collect();
+        let joint_index: HashMap<JointId, usize> = joint_ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+        let positions: Vec<[f64; 3]> = joint_ids.iter().map(|&id| model.joints[id].position).collect();
+        let mut warnings = Vec::new();
+
+        let interior = if model.options.auto_mesh_frames { frame_mesh::interior_joints(model) } else { HashMap::new() };
+        let mut frame_ids = Vec::new();
+        let mut elements = Vec::new();
+        let mut element_joints = Vec::new();
+        let mut frame_pieces = Vec::new();
+        let mut frame_lengths = Vec::new();
+        let mut element_frame = Vec::new();
+        let mut element_steel = Vec::new();
+        for (fid, frame) in model.frames.iter() {
+            let ji = joint_index[&frame.joint_i];
+            let jj = joint_index[&frame.joint_j];
+            let zero_length = || AnalysisError::InvalidModel(format!("frame '{}' has zero length", frame.name));
+            local_axes(positions[ji], positions[jj], frame.angle).ok_or_else(zero_length)?;
+            let section = &model.sections[frame.section];
+            let material = &model.materials[section.material];
+            let p = section.properties();
+            let m = section.modifiers;
+            let e = material.e;
+            let g = material.shear_modulus();
+            let area = p.area * m.area;
+            let props = ElementProps {
+                ea: e * area,
+                gj: g * p.torsion * m.torsion,
+                ei33: e * p.i33 * m.i33,
+                ei22: e * p.i22 * m.i22,
+                gas2: g * p.as2 * m.as2,
+                gas3: g * p.as3 * m.as3,
+                mass_per_length: material.unit_mass * p.area * m.mass,
+                weight_per_length: material.unit_weight * p.area * m.weight,
+                thermal_per_degree: e * area * material.alpha,
+            };
+            let rf = frame.offsets.rigid_factor.clamp(0.0, 1.0);
+            // Nodes along the object: its ends and the interior joints that split it.
+            let mut nodes = vec![(ji, 0.0)];
+            if let Some(split) = interior.get(&fid) {
+                nodes.extend(split.iter().map(|(j, t)| (joint_index[j], *t)));
+            }
+            nodes.push((jj, 1.0));
+            let count = nodes.len() - 1;
+            let mut pieces = Vec::with_capacity(count);
+            for (k, w) in nodes.windows(2).enumerate() {
+                let ((a, t0), (b, t1)) = (w[0], w[1]);
+                let rot = local_axes(positions[a], positions[b], frame.angle).ok_or_else(zero_length)?;
+                let length = distance(positions[a], positions[b]);
+                // End releases and offsets of the object apply at its ends only.
+                let mut releases = [false; 12];
+                let mut rigid_i = 0.0;
+                let mut rigid_j = 0.0;
+                if k == 0 {
+                    releases[..6].copy_from_slice(&frame.releases.i);
+                    rigid_i = frame.offsets.i.max(0.0) * rf;
+                }
+                if k + 1 == count {
+                    releases[6..].copy_from_slice(&frame.releases.j);
+                    rigid_j = frame.offsets.j.max(0.0) * rf;
+                }
+                if count > 1 && rigid_i + rigid_j > 0.9 * length {
+                    let scale = 0.9 * length / (rigid_i + rigid_j);
+                    let at = &model.joints[joint_ids[if k == 0 { b } else { a }]].name;
+                    warnings.push(format!(
+                        "frame '{}': its end offset reaches past joint '{at}', where the frame is connected; \
+                         the rigid zone is shortened to {:.3} m for the analysis",
+                        frame.name,
+                        (rigid_i + rigid_j) * scale
+                    ));
+                    rigid_i *= scale;
+                    rigid_j *= scale;
+                }
+                pieces.push(Piece { element: elements.len(), t0, t1 });
+                elements.push(FrameElement { length, rigid_i, rigid_j, rot, props, releases });
+                element_frame.push(frame_ids.len());
+                element_steel.push((material.kind == MaterialKind::Steel).then_some(material.fy.max(0.0) * p.area));
+                element_joints.push([a, b]);
+            }
+            frame_ids.push(fid);
+            frame_pieces.push(pieces);
+            frame_lengths.push(distance(positions[ji], positions[jj]));
+        }
+        let frame_index: HashMap<FrameId, usize> = frame_ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+
+        let mut area_ids = Vec::new();
+        let mut shells = Vec::new();
+        let mut shell_joints = Vec::new();
+        for (aid, area) in model.areas.iter() {
+            let section = &model.shell_sections[area.section];
+            let material = &model.materials[section.material];
+            let joints: Vec<usize> = area.joints.iter().map(|j| joint_index[j]).collect();
+            let points: Vec<[f64; 3]> = joints.iter().map(|&j| positions[j]).collect();
+            let props = ShellProps {
+                membrane: section.kind.membrane(),
+                plate: section.kind.plate(),
+                e: material.e,
+                nu: material.nu,
+                thickness: section.thickness,
+                membrane_modifier: section.membrane_modifier,
+                bending_modifier: section.bending_modifier,
+                alpha: material.alpha,
+                unit_mass: material.unit_mass,
+                unit_weight: material.unit_weight,
+            };
+            let shell = ShellElement::new(&points, &props)
+                .ok_or_else(|| AnalysisError::InvalidModel(format!("area '{}' is degenerate", area.name)))?;
+            if shell.warping > 0.01 {
+                warnings.push(format!(
+                    "area '{}' is warped ({:.1}% of its size); results use its mean plane",
+                    area.name,
+                    100.0 * shell.warping
+                ));
+            }
+            area_ids.push(aid);
+            shells.push(shell);
+            shell_joints.push(joints);
+        }
+        let area_index: HashMap<AreaId, usize> = area_ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+
+        let stations = Self::stations(model, &frame_ids, &frame_pieces, &frame_lengths, &elements);
+        let mut prepared = Self {
+            model,
+            joint_ids,
+            joint_index,
+            positions,
+            frame_ids,
+            elements,
+            element_joints,
+            frame_pieces,
+            frame_index,
+            area_ids,
+            shells,
+            shell_joints,
+            area_index,
+            dof: Vec::new(),
+            reaction_dof: Vec::new(),
+            owners: Vec::new(),
+            masters: Vec::new(),
+            first: Vec::new(),
+            neq: 0,
+            stations,
+            element_frame,
+            element_steel,
+            warnings,
+        };
+        prepared.number_equations();
+        Ok(prepared)
+    }
+
+    /// Output stations per frame object: evenly spaced, plus load discontinuities,
+    /// rigid-zone ends and the joints where the object is split for analysis.
+    pub(crate) fn stations(
+        model: &Model,
+        frame_ids: &[FrameId],
+        frame_pieces: &[Vec<Piece>],
+        frame_lengths: &[f64],
+        elements: &[FrameElement],
+    ) -> Vec<ObjectStations> {
+        let n = model.options.output_stations.max(2);
+        let mut extra: HashMap<FrameId, Vec<f64>> = HashMap::new();
+        for l in &model.frame_loads {
+            let rel: Vec<f64> = match l.kind {
+                FrameLoadKind::Distributed { start, end, .. } => vec![start, end],
+                FrameLoadKind::Point { at, .. } => vec![at],
+                FrameLoadKind::Temperature { .. } => vec![],
+            };
+            extra.entry(l.frame).or_default().extend(rel);
+        }
+        frame_ids
+            .iter()
+            .enumerate()
+            .map(|(o, fid)| {
+                let l = frame_lengths[o];
+                let pieces = &frame_pieces[o];
+                let lengths: Vec<f64> = pieces.iter().map(|p| elements[p.element].length).collect();
+                let (first, last) = (pieces[0], pieces[pieces.len() - 1]);
+                let (lf, ll) = (lengths[0], lengths[pieces.len() - 1]);
+                let rigid = [
+                    frame_mesh::to_object(&first, lf, l, elements[first.element].rigid_i),
+                    frame_mesh::to_object(&last, ll, l, ll - elements[last.element].rigid_j),
+                ];
+                let loads = extra.get(fid).map_or(&[][..], |v| v.as_slice());
+                frame_mesh::object_stations(n, l, loads, &rigid, pieces, &lengths)
+            })
+            .collect()
+    }
+
+    pub(crate) fn maps(&self, joints: &[usize]) -> Vec<DofMap> {
+        joints.iter().flat_map(|&j| self.dof[j]).collect()
+    }
+
+    pub(crate) fn describe_equation(&self, equation: usize) -> (String, &'static str) {
+        match self.owners[equation] {
+            Owner::Joint(j, d) => (self.model.joints[self.joint_ids[j]].name.clone(), DOF_LABELS[d]),
+            Owner::Master(m, d) => (format!("diaphragm {} master", self.masters[m].name), DOF_LABELS[d]),
+        }
+    }
+
+    /// Analysis element `e`, with the direct analysis method stiffness
+    /// factors applied when `scales` is given.
+    pub(crate) fn element(&self, e: usize, scales: Option<&[[f64; 2]]>) -> std::borrow::Cow<'_, FrameElement> {
+        match scales.map(|s| s[e]) {
+            Some([fa, fb]) if fa != 1.0 || fb != 1.0 => {
+                let mut el = self.elements[e].clone();
+                el.props.ea *= fa;
+                el.props.ei33 *= fb;
+                el.props.ei22 *= fb;
+                std::borrow::Cow::Owned(el)
+            }
+            _ => std::borrow::Cow::Borrowed(&self.elements[e]),
+        }
+    }
+
+    /// Assembled (unfactorised) stiffness matrix.
+    pub(crate) fn assemble_stiffness(&self, axial: &[f64], scales: Option<&[[f64; 2]]>) -> Skyline {
+        let frame_k: Vec<Mat12> =
+            (0..self.elements.len()).into_par_iter().map(|e| self.element(e, scales).global_stiffness(axial[e])).collect();
+        let shell_k: Vec<DMatrix<f64>> = self.shells.par_iter().map(|s| s.global_stiffness()).collect();
+        let mut k = Skyline::new(self.first.clone());
+        for (km, joints) in frame_k.iter().zip(&self.element_joints) {
+            assemble(&mut k, &self.maps(joints), |a, b| km[(a, b)]);
+        }
+        for (km, joints) in shell_k.iter().zip(&self.shell_joints) {
+            assemble(&mut k, &self.maps(joints), |a, b| km[(a, b)]);
+        }
+        for (j, &jid) in self.joint_ids.iter().enumerate() {
+            let spring = self.model.joints[jid].spring;
+            let maps = self.dof[j];
+            assemble(&mut k, &maps, |a, b| if a == b { spring[a] } else { 0.0 });
+        }
+        k
+    }
+}

@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 /// One analysis element of a frame object, covering the relative positions
 /// `t0..t1` of the object (0 at joint i, 1 at joint j).
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Piece {
+pub(crate) struct Piece {
     pub element: usize,
     pub t0: f64,
     pub t1: f64,
@@ -27,7 +27,7 @@ pub(super) struct Piece {
 
 /// Output stations of a frame object and how they map onto its pieces.
 #[derive(Debug, Clone, Default)]
-pub(super) struct ObjectStations {
+pub(crate) struct ObjectStations {
     /// Stations along the object, measured from joint i (strictly increasing).
     pub xs: Vec<f64>,
     /// Consecutive runs of stations: (analysis element, local positions).
