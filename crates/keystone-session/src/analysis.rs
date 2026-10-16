@@ -20,7 +20,9 @@ impl Session {
     }
 
     /// Analyses the model on the calling thread and keeps the results.
+    /// Stale floor loads are regenerated first (an undo step of its own).
     pub fn analyze(&mut self) -> Result<Arc<AnalysisResults>, AnalysisError> {
+        self.update_floor_loads_if_stale();
         let results = Arc::new(keystone_solver::analyze(&self.model)?);
         self.set_results(results.clone());
         Ok(results)
@@ -35,10 +37,12 @@ impl Session {
     /// Starts the analysis of the current model on a worker thread; `notify`
     /// runs on that thread when it has finished (e.g. to request a repaint).
     /// Returns false (and does nothing) while an analysis is running.
+    /// Stale floor loads are regenerated first (an undo step of its own).
     pub fn start_analysis(&mut self, notify: impl FnOnce() + Send + 'static) -> bool {
         if self.job.is_some() {
             return false;
         }
+        self.update_floor_loads_if_stale();
         let model = self.model.clone();
         let (tx, rx) = channel();
         std::thread::spawn(move || {

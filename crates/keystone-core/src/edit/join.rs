@@ -110,7 +110,7 @@ pub fn join_collinear_frames(model: &mut Model, frames: &BTreeSet<FrameId>) -> u
                 FrameLoadKind::Temperature { .. } if k > 0 => continue,
                 FrameLoadKind::Temperature { delta } => FrameLoadKind::Temperature { delta },
             };
-            loads.push(crate::loads::FrameLoad { pattern: l.pattern, frame: head, kind });
+            loads.push(crate::loads::FrameLoad { pattern: l.pattern, frame: head, kind, generated: l.generated });
         }
         let loads = merge_continuous_loads(loads);
         model.frame_loads.retain(|l| !members.contains(&l.frame));
@@ -186,7 +186,7 @@ pub(super) fn merge_continuous_loads(mut loads: Vec<crate::loads::FrameLoad>) ->
     for l in loads {
         if let FrameLoadKind::Distributed { direction, start, end, value_start, value_end } = l.kind {
             let mut merged = false;
-            for prev in out.iter_mut().filter(|p| p.pattern == l.pattern) {
+            for prev in out.iter_mut().filter(|p| p.pattern == l.pattern && p.generated == l.generated) {
                 let FrameLoadKind::Distributed { direction: d0, start: s0, end: e0, value_start: v0, value_end: v1 } = &mut prev.kind else {
                     continue;
                 };
