@@ -5,7 +5,6 @@
 use eframe::egui::{self, Color32, Pos2, Stroke, Ui, Vec2};
 use keystone_core::units::LengthUnit;
 use keystone_core::{Quantity, SectionShape, UnitSystem};
-use crate::util::fmt_num;
 
 /// Unit of section dimensions: the display unit of section dimensions
 /// (mm with metric model units, in otherwise, unless chosen in Options ›
@@ -56,9 +55,9 @@ impl PropertyUnits {
     /// Mass per length (kg/m) in kg/m or lb/ft.
     pub fn mass(&self, kg_per_m: f64) -> String {
         if self.us {
-            format!("{} lb/ft", fmt_num(kg_per_m / (0.453_592_37 / 0.3048)))
+            format!("{:.2} lb/ft", kg_per_m / (0.453_592_37 / 0.3048))
         } else {
-            format!("{} kg/m", fmt_num(kg_per_m))
+            format!("{:.2} kg/m", kg_per_m)
         }
     }
 }
