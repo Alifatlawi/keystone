@@ -164,12 +164,15 @@ fn new_load(t: TableId, pattern: PatternId, target: u32) -> Obj {
             joint: JointId(target),
             values: [0.0; 6],
             generated: None,
+            local: false,
         }),
         TableId::FrameLoads => Obj::FrameLoad(FrameLoad {
             pattern,
             frame: FrameId(target),
             kind: FrameLoadKind::uniform(LoadDirection::Gravity, 0.0),
             generated: None,
+            absolute: false,
+            projected: false,
         }),
         _ => Obj::AreaLoad(AreaLoad {
             pattern,
@@ -178,6 +181,7 @@ fn new_load(t: TableId, pattern: PatternId, target: u32) -> Obj {
                 direction: LoadDirection::Gravity,
                 value: 0.0,
             },
+            projected: false,
         }),
     }
 }

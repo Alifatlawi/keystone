@@ -177,6 +177,7 @@ const JOINT_LOAD_COLS: &[Col] = &[
     num("MX", Q::Moment),
     num("MY", Q::Moment),
     num("MZ", Q::Moment),
+    fixed("Axes", None),
 ];
 const FRAME_LOAD_COLS: &[Col] = &[
     choice("Pattern"),
@@ -188,6 +189,7 @@ const FRAME_LOAD_COLS: &[Col] = &[
     value("Value start"),
     value("Value end"),
     fixed("Unit", None),
+    fixed("Options", None),
 ];
 const AREA_LOAD_COLS: &[Col] = &[
     choice("Pattern"),
@@ -196,6 +198,7 @@ const AREA_LOAD_COLS: &[Col] = &[
     choice("Direction"),
     value("Value"),
     fixed("Unit", None),
+    fixed("Options", None),
 ];
 const CASE_COLS: &[Col] = &[name(), fixed("Type", None), fixed("Details", None)];
 const COMBO_COLS: &[Col] = &[name(), choice("Type"), text("Items")];
@@ -265,8 +268,8 @@ pub(crate) const SHAPES: [&str; 10] = [
     "Double angle",
     "General",
 ];
-pub(crate) const FRAME_LOAD_TYPES: [&str; 3] = ["Distributed", "Point", "Temperature"];
-pub(crate) const AREA_LOAD_TYPES: [&str; 2] = ["Uniform", "Temperature"];
+pub(crate) const FRAME_LOAD_TYPES: [&str; 5] = ["Distributed", "Point", "Temperature", "Point moment", "Temperature gradient"];
+pub(crate) const AREA_LOAD_TYPES: [&str; 4] = ["Uniform", "Temperature", "Linear", "Hydrostatic"];
 pub(crate) const CUT_TYPES: [&str; 2] = ["Group", "Plane"];
 pub(crate) const RELEASE_LABELS: [&str; 6] = ["P", "V2", "V3", "T", "M2", "M3"];
 

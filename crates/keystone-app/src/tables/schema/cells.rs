@@ -223,6 +223,8 @@ pub(crate) fn frame_load_type(k: &FrameLoadKind) -> &'static str {
         FrameLoadKind::Distributed { .. } => FRAME_LOAD_TYPES[0],
         FrameLoadKind::Point { .. } => FRAME_LOAD_TYPES[1],
         FrameLoadKind::Temperature { .. } => FRAME_LOAD_TYPES[2],
+        FrameLoadKind::PointMoment { .. } => FRAME_LOAD_TYPES[3],
+        FrameLoadKind::TemperatureGradient { .. } => FRAME_LOAD_TYPES[4],
     }
 }
 
@@ -230,15 +232,41 @@ pub(crate) fn frame_load_quantity(k: &FrameLoadKind) -> Quantity {
     match k {
         FrameLoadKind::Distributed { .. } => Q::ForcePerLength,
         FrameLoadKind::Point { .. } => Q::Force,
-        FrameLoadKind::Temperature { .. } => Q::TemperatureChange,
+        FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } => Q::TemperatureChange,
+        FrameLoadKind::PointMoment { .. } => Q::Moment,
     }
 }
 
 pub(crate) fn area_load_quantity(k: &AreaLoadKind) -> Quantity {
     match k {
-        AreaLoadKind::Uniform { .. } => Q::Pressure,
+        AreaLoadKind::Uniform { .. } | AreaLoadKind::Linear { .. } => Q::Pressure,
         AreaLoadKind::Temperature { .. } => Q::TemperatureChange,
+        AreaLoadKind::Hydrostatic { .. } => Q::UnitWeight,
     }
+}
+
+/// The "Options" cell of a frame load: absolute distances, projected length.
+pub(crate) fn frame_load_options(l: &FrameLoad) -> String {
+    let mut o = Vec::new();
+    if l.absolute {
+        o.push("absolute distances");
+    }
+    if l.uses_projection() {
+        o.push("per projected length");
+    }
+    o.join(", ")
+}
+
+/// The "Options" cell of an area load: the hydrostatic level, projected area.
+pub(crate) fn area_load_options(l: &AreaLoad, u: &UnitSystem) -> String {
+    let mut o = Vec::new();
+    if let AreaLoadKind::Hydrostatic { level, .. } = l.kind {
+        o.push(format!("level Z = {}", fmt_quantity(level, Q::Length, u)));
+    }
+    if l.projected && l.kind.direction().is_some_and(|d| d.is_global()) {
+        o.push("per projected area".into());
+    }
+    o.join(", ")
 }
 
 fn pattern_factors(m: &Model, loads: &[PatternFactor]) -> String {
@@ -463,6 +491,7 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                     .enumerate()
                     .map(|(k, &v)| f(v, if k < 3 { Q::Force } else { Q::Moment })),
             );
+            c.push(if l.local { "Joint local".into() } else { "Global".into() });
             c
         }
         Obj::FrameLoad(l) => {
@@ -472,7 +501,9 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                 m.frames.name_of(l.frame).to_string(),
                 frame_load_type(&l.kind).into(),
             ];
-            match l.kind {
+            // Relative distances whichever way the load stores them.
+            let length = if m.frames.contains(l.frame) { m.frame_length(l.frame) } else { 1.0 };
+            match l.relative_kind(length) {
                 FrameLoadKind::Distributed {
                     direction,
                     start,
@@ -497,6 +528,17 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                     f(value, q),
                     String::new(),
                 ]),
+                FrameLoadKind::PointMoment {
+                    direction,
+                    at,
+                    value,
+                } => c.extend([
+                    direction.label().into(),
+                    n(at),
+                    String::new(),
+                    f(value, q),
+                    String::new(),
+                ]),
                 FrameLoadKind::Temperature { delta } => c.extend([
                     String::new(),
                     String::new(),
@@ -504,8 +546,16 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                     f(delta, q),
                     String::new(),
                 ]),
+                FrameLoadKind::TemperatureGradient { direction, delta } => c.extend([
+                    direction.label().into(),
+                    String::new(),
+                    String::new(),
+                    f(delta, q),
+                    String::new(),
+                ]),
             }
             c.push(q.label(u));
+            c.push(frame_load_options(l));
             c
         }
         Obj::AreaLoad(l) => {
@@ -523,8 +573,20 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                 AreaLoadKind::Temperature { delta } => {
                     c.extend([AREA_LOAD_TYPES[1].into(), String::new(), f(delta, q)])
                 }
+                // The three values; points and values are edited in Assign › Area loads….
+                AreaLoadKind::Linear { direction, values, .. } => c.extend([
+                    AREA_LOAD_TYPES[2].into(),
+                    direction.label().into(),
+                    values.map(|v| f(v, q)).join(" / "),
+                ]),
+                AreaLoadKind::Hydrostatic { direction, unit_weight, .. } => c.extend([
+                    AREA_LOAD_TYPES[3].into(),
+                    direction.label().into(),
+                    f(unit_weight, q),
+                ]),
             }
             c.push(q.label(u));
+            c.push(area_load_options(l, u));
             c
         }
         Obj::Case(c) => vec![c.name.clone(), c.type_label().into(), case_details(m, c)],

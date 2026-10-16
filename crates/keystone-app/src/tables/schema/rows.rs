@@ -93,12 +93,15 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
             joint: m.joints.first_id().ok_or("add joints first")?,
             values: [0.0; 6],
             generated: None,
+            local: false,
         }),
         TableId::FrameLoads => Obj::FrameLoad(FrameLoad {
             pattern: first_pattern()?,
             frame: m.frames.first_id().ok_or("add frames first")?,
             kind: FrameLoadKind::uniform(LoadDirection::Gravity, 0.0),
             generated: None,
+            absolute: false,
+            projected: false,
         }),
         TableId::AreaLoads => Obj::AreaLoad(AreaLoad {
             pattern: first_pattern()?,
@@ -107,6 +110,7 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
                 direction: LoadDirection::Gravity,
                 value: 0.0,
             },
+            projected: false,
         }),
         TableId::Combos => Obj::Combo(Combination {
             name: m.combos.unique_name("COMB"),
@@ -239,6 +243,7 @@ pub fn rows_to_add(
                             joint,
                             values: [0.0; 6],
                             generated: None,
+                            local: false,
                         })
                     })
                     .collect(),
@@ -251,6 +256,8 @@ pub fn rows_to_add(
                             frame,
                             kind: FrameLoadKind::uniform(LoadDirection::Gravity, 0.0),
                             generated: None,
+                            absolute: false,
+                            projected: false,
                         })
                     })
                     .collect(),
@@ -265,6 +272,7 @@ pub fn rows_to_add(
                                 direction: LoadDirection::Gravity,
                                 value: 0.0,
                             },
+                            projected: false,
                         })
                     })
                     .collect(),

@@ -1,0 +1,1081 @@
+//! Assign › Joint loads…, Frame loads…, Area loads…: RFEM-style load
+//! dialogs for the selection (also opened from the properties panel's
+//! assign tools). Each shows a small sketch of the load being entered, has a
+//! load pattern picker and an "add / replace / delete" choice, and
+//! "Apply & Next" applies the load and keeps the dialog open for the next one
+//! (RFEM's "Apply & Next"); every apply is one undo step.
+//!
+//! Frame loads: uniform, partial trapezoidal, one or several point forces
+//! (e.g. at 1/3 and 2/3 in one entry), point moments, uniform temperature
+//! and a temperature gradient through the depth; distances relative to the
+//! length or absolute (m from joint i, kept when the frame's length changes);
+//! loads in a global direction per true or projected length (snow on a
+//! rafter per horizontal metre). Area loads: uniform, linear through three
+//! points, hydrostatic (γ·(level − Z) below a level), temperature; global
+//! loads per true or projected area. Joint loads: forces and moments in
+//! global or joint local axes, and imposed displacements (support
+//! settlement).
+
+use super::*;
+use eframe::egui::{Align2, Color32, FontId, Pos2, Stroke, Vec2, pos2, vec2};
+use keystone_core::AssignMode;
+
+/// Which kind of objects a load dialog loads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadTarget {
+    Joints,
+    Frames,
+    Areas,
+}
+
+/// The open load dialogs (`None` when closed).
+#[derive(Default)]
+pub struct LoadDialogs {
+    joint: Option<JointForm>,
+    frame: Option<FrameForm>,
+    area: Option<AreaForm>,
+}
+
+/// Pattern, add/replace/delete and the last apply's outcome.
+struct Common {
+    pattern: Option<PatternId>,
+    mode: AssignMode,
+    status: String,
+}
+
+impl Common {
+    fn new(state: &State) -> Self {
+        let pattern = state.display.loads.filter(|p| state.model.patterns.contains(*p)).or_else(|| state.model.patterns.first_id());
+        Self { pattern, mode: AssignMode::Add, status: String::new() }
+    }
+
+    /// Pattern picker and the mode choice.
+    fn header(&mut self, ui: &mut Ui, state: &State, salt: &str) {
+        ui.horizontal(|ui| {
+            ui.label("Load pattern");
+            widgets::pick(ui, (salt, "pattern"), &mut self.pattern, &state.model.patterns);
+        });
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut self.mode, AssignMode::Add, "Add to existing loads");
+            ui.radio_value(&mut self.mode, AssignMode::Replace, "Replace").on_hover_text("Remove the selection's loads of this type in the pattern first");
+            ui.radio_value(&mut self.mode, AssignMode::Delete, "Delete").on_hover_text("Only remove the selection's loads of this type in the pattern");
+        });
+    }
+}
+
+/// What the buttons at the bottom of a load dialog asked for.
+#[derive(Default)]
+struct Buttons {
+    apply: bool,
+    close: bool,
+}
+
+fn buttons(ui: &mut Ui, enabled: bool, status: &str) -> Buttons {
+    let mut b = Buttons::default();
+    ui.separator();
+    if !status.is_empty() {
+        ui.label(RichText::new(status).small().weak());
+    }
+    ui.horizontal(|ui| {
+        if ui.add_enabled(enabled, egui::Button::new("Apply & Next")).on_hover_text("Apply to the selection and keep this dialog open for the next load").clicked() {
+            b.apply = true;
+        }
+        if ui.add_enabled(enabled, egui::Button::new("OK")).on_hover_text("Apply to the selection and close").clicked() {
+            b.apply = true;
+            b.close = true;
+        }
+        if ui.button("Close").clicked() {
+            b.close = true;
+        }
+    });
+    b
+}
+
+fn mode_word(mode: AssignMode) -> &'static str {
+    match mode {
+        AssignMode::Add => "Added",
+        AssignMode::Replace => "Replaced with",
+        AssignMode::Delete => "Deleted",
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Joint loads
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JointType {
+    Force,
+    Displacement,
+}
+
+struct JointForm {
+    common: Common,
+    kind: JointType,
+    force: [f64; 6],
+    local: bool,
+    /// Translations (m) and rotations (rad).
+    displacement: [f64; 6],
+}
+
+// ---------------------------------------------------------------------------------------------
+// Frame loads
+// ---------------------------------------------------------------------------------------------
+
+/// The load types of the frame load dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameType {
+    Uniform,
+    Trapezoidal,
+    Point,
+    Moment,
+    Temperature,
+    Gradient,
+}
+
+impl FrameType {
+    const ALL: [FrameType; 6] = [Self::Uniform, Self::Trapezoidal, Self::Point, Self::Moment, Self::Temperature, Self::Gradient];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Uniform => "Uniform",
+            Self::Trapezoidal => "Trapezoidal",
+            Self::Point => "Point force",
+            Self::Moment => "Point moment",
+            Self::Temperature => "Temperature",
+            Self::Gradient => "Temperature gradient",
+        }
+    }
+
+    fn has_distances(self) -> bool {
+        matches!(self, Self::Trapezoidal | Self::Point | Self::Moment)
+    }
+}
+
+struct FrameForm {
+    common: Common,
+    kind: FrameType,
+    direction: LoadDirection,
+    moment_axis: LoadDirection,
+    gradient_axis: LoadDirection,
+    projected: bool,
+    absolute: bool,
+    /// Uniform / trapezoidal intensities (start, end).
+    w: [f64; 2],
+    /// Trapezoidal range as fractions and as lengths (m).
+    range_rel: [f64; 2],
+    range_abs: [f64; 2],
+    /// Positions of the point loads and moments, display units.
+    at_rel: String,
+    at_abs: String,
+    force: f64,
+    moment: f64,
+    delta_t: f64,
+    gradient: f64,
+    /// Shortest selected frame (m), to warn about absolute distances beyond it.
+    shortest: f64,
+}
+
+impl FrameForm {
+    /// The loads to assign (their frame is set per selected frame).
+    fn loads(&self, units: &UnitSystem) -> Result<Vec<FrameLoad>, String> {
+        let template = |kind: FrameLoadKind| {
+            let mut l = FrameLoad::new(PatternId(0), FrameId(0), kind);
+            l.absolute = self.absolute && self.kind.has_distances();
+            l.projected = self.projected && self.direction.is_global() && matches!(self.kind, FrameType::Uniform | FrameType::Trapezoidal);
+            l
+        };
+        let positions = || -> Result<Vec<f64>, String> {
+            let list = if self.absolute {
+                widgets::parse_list(&self.at_abs, Quantity::Length, units)?
+            } else {
+                let v = widgets::parse_list(&self.at_rel, Quantity::Dimensionless, units)?;
+                if v.iter().any(|x| !(0.0..=1.0).contains(x)) {
+                    return Err("relative distances run from 0 (joint i) to 1 (joint j)".into());
+                }
+                v
+            };
+            if list.is_empty() {
+                return Err("give at least one distance".into());
+            }
+            if list.iter().any(|x| *x < 0.0) {
+                return Err("distances are measured from joint i and cannot be negative".into());
+            }
+            Ok(list)
+        };
+        Ok(match self.kind {
+            FrameType::Uniform => vec![template(FrameLoadKind::uniform(self.direction, self.w[0]))],
+            FrameType::Trapezoidal => {
+                let [a, b] = if self.absolute { self.range_abs } else { self.range_rel };
+                if b <= a {
+                    return Err("the end of the load must be beyond its start".into());
+                }
+                if !self.absolute && (a < 0.0 || b > 1.0) {
+                    return Err("relative distances run from 0 (joint i) to 1 (joint j)".into());
+                }
+                vec![template(FrameLoadKind::Distributed { direction: self.direction, start: a, end: b, value_start: self.w[0], value_end: self.w[1] })]
+            }
+            FrameType::Point => positions()?.into_iter().map(|at| template(FrameLoadKind::Point { direction: self.direction, at, value: self.force })).collect(),
+            FrameType::Moment => positions()?.into_iter().map(|at| template(FrameLoadKind::PointMoment { direction: self.moment_axis, at, value: self.moment })).collect(),
+            FrameType::Temperature => vec![template(FrameLoadKind::Temperature { delta: self.delta_t })],
+            FrameType::Gradient => vec![template(FrameLoadKind::TemperatureGradient { direction: self.gradient_axis, delta: self.gradient })],
+        })
+    }
+
+    /// Largest absolute distance asked for (to compare with the frames).
+    fn farthest(&self, units: &UnitSystem) -> f64 {
+        if !self.absolute || !self.kind.has_distances() {
+            return 0.0;
+        }
+        match self.kind {
+            FrameType::Trapezoidal => self.range_abs[1],
+            _ => widgets::parse_list(&self.at_abs, Quantity::Length, units).ok().and_then(|v| v.last().copied()).unwrap_or(0.0),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Area loads
+// ---------------------------------------------------------------------------------------------
+
+/// The load types of the area load dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AreaType {
+    Uniform,
+    Linear,
+    Hydrostatic,
+    Temperature,
+}
+
+impl AreaType {
+    const ALL: [AreaType; 4] = [Self::Uniform, Self::Linear, Self::Hydrostatic, Self::Temperature];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Uniform => "Uniform",
+            Self::Linear => "Linear (3 points)",
+            Self::Hydrostatic => "Hydrostatic",
+            Self::Temperature => "Temperature",
+        }
+    }
+}
+
+struct AreaForm {
+    common: Common,
+    kind: AreaType,
+    direction: LoadDirection,
+    projected: bool,
+    value: f64,
+    points: [[f64; 3]; 3],
+    values: [f64; 3],
+    level: f64,
+    unit_weight: f64,
+    delta_t: f64,
+}
+
+impl AreaForm {
+    fn load(&self) -> Result<AreaLoad, String> {
+        let kind = match self.kind {
+            AreaType::Uniform => AreaLoadKind::Uniform { direction: self.direction, value: self.value },
+            AreaType::Linear => {
+                if keystone_core::linear_gradient(&self.points, &self.values).is_none() {
+                    return Err("the three points are in a line: they must span a plane".into());
+                }
+                AreaLoadKind::Linear { direction: self.direction, points: self.points, values: self.values }
+            }
+            AreaType::Hydrostatic => AreaLoadKind::Hydrostatic { direction: self.direction, level: self.level, unit_weight: self.unit_weight },
+            AreaType::Temperature => AreaLoadKind::Temperature { delta: self.delta_t },
+        };
+        let mut l = AreaLoad::new(PatternId(0), AreaId(0), kind);
+        l.projected = self.projected && self.kind != AreaType::Temperature && self.direction.is_global();
+        Ok(l)
+    }
+}
+
+/// Corner positions of area `id`.
+fn corners(m: &Model, id: AreaId) -> Vec<[f64; 3]> {
+    m.areas.get(id).map(|a| a.joints.iter().filter_map(|&j| m.joints.get(j).map(|j| j.position)).collect()).unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Opening and showing
+// ---------------------------------------------------------------------------------------------
+
+impl LoadDialogs {
+    pub fn open(&mut self, target: LoadTarget, state: &State) {
+        match target {
+            LoadTarget::Joints => self.open_joint(state),
+            LoadTarget::Frames => self.open_frame(state),
+            LoadTarget::Areas => self.open_area(state),
+        }
+    }
+
+    pub fn open_joint(&mut self, state: &State) {
+        if self.joint.is_none() {
+            self.joint = Some(JointForm {
+                common: Common::new(state),
+                kind: JointType::Force,
+                force: [0.0, 0.0, -10.0e3, 0.0, 0.0, 0.0],
+                local: false,
+                displacement: [0.0, 0.0, -0.01, 0.0, 0.0, 0.0],
+            });
+        }
+    }
+
+    pub fn open_frame(&mut self, state: &State) {
+        let shortest = state.selection.frames.iter().filter(|f| state.model.frames.contains(**f)).map(|&f| state.model.frame_length(f)).fold(f64::INFINITY, f64::min);
+        let shortest = if shortest.is_finite() { shortest } else { 0.0 };
+        match &mut self.frame {
+            Some(f) => f.shortest = shortest,
+            None => {
+                let u = state.units();
+                let half = keystone_io::tables::results::fmt_num(u.to_display(Quantity::Length, shortest / 2.0));
+                self.frame = Some(FrameForm {
+                    common: Common::new(state),
+                    kind: FrameType::Uniform,
+                    direction: LoadDirection::Gravity,
+                    moment_axis: LoadDirection::Local3,
+                    gradient_axis: LoadDirection::Local2,
+                    projected: false,
+                    absolute: false,
+                    w: [10.0e3, 10.0e3],
+                    range_rel: [0.0, 0.5],
+                    range_abs: [0.0, shortest / 2.0],
+                    at_rel: "0.5".into(),
+                    at_abs: half,
+                    force: 10.0e3,
+                    moment: 10.0e3,
+                    delta_t: 20.0,
+                    gradient: 10.0,
+                    shortest,
+                });
+            }
+        }
+    }
+
+    pub fn open_area(&mut self, state: &State) {
+        if self.area.is_none() {
+            let pts = state.selection.areas.iter().next().map(|&a| corners(&state.model, a)).unwrap_or_default();
+            let points = if pts.len() >= 3 { [pts[0], pts[1], pts[2]] } else { [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] };
+            let top = state.selection.areas.iter().flat_map(|&a| corners(&state.model, a)).map(|p| p[2]).fold(f64::NEG_INFINITY, f64::max);
+            self.area = Some(AreaForm {
+                common: Common::new(state),
+                kind: AreaType::Uniform,
+                direction: LoadDirection::Gravity,
+                projected: false,
+                value: 5.0e3,
+                points,
+                values: [5.0e3, 5.0e3, 0.0],
+                level: if top.is_finite() { top } else { 0.0 },
+                unit_weight: 9.81e3,
+                delta_t: 20.0,
+            });
+        }
+    }
+
+    pub fn show(&mut self, ctx: &Context, state: &mut State) {
+        self.show_joint(ctx, state);
+        self.show_frame(ctx, state);
+        self.show_area(ctx, state);
+    }
+
+    fn show_joint(&mut self, ctx: &Context, state: &mut State) {
+        let Some(form) = &mut self.joint else { return };
+        let joints = state.selection.joints.clone();
+        let units = state.units();
+        let with_axes = joints.iter().filter(|&&j| state.model.joints.get(j).is_some_and(|j| j.rotation().is_some())).count();
+        let mut open = true;
+        let mut b = Buttons::default();
+        crate::util::dialog(ctx, "Joint loads").open(&mut open).default_width(430.0).show(ctx, |ui| {
+            ui.label(if joints.is_empty() { "Select joints to load.".to_string() } else { format!("{} selected joint(s).", joints.len()) });
+            form.common.header(ui, state, "joint_loads");
+            ui.horizontal(|ui| {
+                ui.label("Load type");
+                ui.selectable_value(&mut form.kind, JointType::Force, "Force and moment");
+                ui.selectable_value(&mut form.kind, JointType::Displacement, "Imposed displacement");
+            });
+            ui.horizontal(|ui| {
+                joint_sketch(ui, form);
+                ui.vertical(|ui| match form.kind {
+                    JointType::Force => {
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut form.local, false, "Global X, Y, Z");
+                            ui.add_enabled_ui(with_axes > 0 || form.local, |ui| {
+                                ui.radio_value(&mut form.local, true, "Joint local 1, 2, 3")
+                                    .on_hover_text("Along the joint's local axes (Assign › Joint local axes…); joints without them use the global axes");
+                            });
+                        });
+                        let names = if form.local { ["F1", "F2", "F3", "M1", "M2", "M3"] } else { ["FX", "FY", "FZ", "MX", "MY", "MZ"] };
+                        egui::Grid::new("joint_load_values").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                            for k in 0..6 {
+                                let q = if k < 3 { Quantity::Force } else { Quantity::Moment };
+                                widgets::quantity_row(ui, names[k], &mut form.force[k], q, &units);
+                            }
+                        });
+                        if form.local && with_axes < joints.len() {
+                            ui.label(RichText::new(format!("{} of the joints have no local axes: global there.", joints.len() - with_axes)).small().weak());
+                        }
+                    }
+                    JointType::Displacement => {
+                        let names = if with_axes > 0 { ["U1 / UX", "U2 / UY", "U3 / UZ", "R1 / RX", "R2 / RY", "R3 / RZ"] } else { ["UX", "UY", "UZ", "RX", "RY", "RZ"] };
+                        egui::Grid::new("joint_displacement_values").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                            for k in 0..6 {
+                                if k < 3 {
+                                    widgets::quantity_row(ui, names[k], &mut form.displacement[k], Quantity::Length, &units);
+                                } else {
+                                    ui.label(names[k]);
+                                    widgets::formula_value(ui, &mut form.displacement[k], "rad", 1e-4);
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                        // RFEM 000282: only effective where the node is supported in that direction.
+                        let unrestrained = joints
+                            .iter()
+                            .filter(|&&j| state.model.joints.get(j).is_some_and(|jt| (0..6).any(|d| form.displacement[d] != 0.0 && !jt.restraint[d])))
+                            .count();
+                        ui.label(
+                            RichText::new("Support settlement: acts only in the directions the joint is restrained in (its local axes if it has them).")
+                                .small()
+                                .weak(),
+                        );
+                        if unrestrained > 0 {
+                            ui.colored_label(ui.visuals().warn_fg_color, format!("{unrestrained} joint(s) are not restrained in a direction with a value: ignored there."));
+                        }
+                    }
+                });
+            });
+            b = buttons(ui, !joints.is_empty() && form.common.pattern.is_some(), &form.common.status);
+        });
+        if b.apply {
+            if let Some(pattern) = form.common.pattern {
+                let mode = form.common.mode;
+                match form.kind {
+                    JointType::Force => {
+                        let (values, local) = (form.force, form.local);
+                        state.edit("Assigned joint loads", |m| m.assign_joint_loads(&joints, pattern, values, local, mode));
+                    }
+                    JointType::Displacement => {
+                        let values = form.displacement;
+                        state.edit("Assigned imposed displacements", |m| m.assign_joint_displacements(&joints, pattern, values, mode));
+                    }
+                }
+                state.display.loads = Some(pattern);
+                form.common.status = format!("{} {} on {} joint(s).", mode_word(mode), if form.kind == JointType::Force { "joint loads" } else { "imposed displacements" }, joints.len());
+            }
+        }
+        if !open || b.close {
+            self.joint = None;
+        }
+    }
+
+    fn show_frame(&mut self, ctx: &Context, state: &mut State) {
+        let Some(form) = &mut self.frame else { return };
+        let frames = state.selection.frames.clone();
+        let units = state.units();
+        let mut open = true;
+        let mut b = Buttons::default();
+        let loads = form.loads(&units);
+        crate::util::dialog(ctx, "Frame loads").open(&mut open).default_width(470.0).show(ctx, |ui| {
+            ui.label(if frames.is_empty() { "Select frames to load.".to_string() } else { format!("{} selected frame(s).", frames.len()) });
+            form.common.header(ui, state, "frame_loads");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Load type");
+                for t in FrameType::ALL {
+                    ui.selectable_value(&mut form.kind, t, t.label());
+                }
+            });
+            frame_sketch(ui, form, &units);
+            egui::Grid::new("frame_load_values").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                match form.kind {
+                    FrameType::Uniform | FrameType::Trapezoidal | FrameType::Point => {
+                        ui.label("Direction");
+                        egui::ComboBox::from_id_salt("frame_load_dir").selected_text(form.direction.label()).show_ui(ui, |ui| {
+                            for d in LoadDirection::ALL {
+                                ui.selectable_value(&mut form.direction, d, d.label());
+                            }
+                        });
+                        ui.end_row();
+                    }
+                    FrameType::Moment => {
+                        ui.label("About axis");
+                        egui::ComboBox::from_id_salt("frame_moment_axis").selected_text(form.moment_axis.label()).show_ui(ui, |ui| {
+                            for d in LoadDirection::MOMENT_AXES {
+                                ui.selectable_value(&mut form.moment_axis, d, d.label());
+                            }
+                        });
+                        ui.end_row();
+                    }
+                    FrameType::Gradient => {
+                        ui.label("Across");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut form.gradient_axis, LoadDirection::Local2, "depth (local 2)");
+                            ui.radio_value(&mut form.gradient_axis, LoadDirection::Local3, "width (local 3)");
+                        });
+                        ui.end_row();
+                    }
+                    FrameType::Temperature => {}
+                }
+                if matches!(form.kind, FrameType::Uniform | FrameType::Trapezoidal) {
+                    ui.label("Length");
+                    ui.add_enabled_ui(form.direction.is_global(), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut form.projected, false, "true length");
+                            ui.radio_value(&mut form.projected, true, "projected length").on_hover_text(
+                                "The value is per metre of the frame projected on the plane normal to the load (snow or roofing on a rafter per horizontal metre). Applied as value × cos α per true metre for gravity on a member at α to the horizontal.",
+                            );
+                        });
+                    });
+                    ui.end_row();
+                }
+                if form.kind.has_distances() {
+                    ui.label("Distances");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut form.absolute, false, "relative (0 to 1)");
+                        ui.radio_value(&mut form.absolute, true, format!("absolute ({})", Quantity::Length.label(&units)))
+                            .on_hover_text("Lengths from joint i; they stay where they are when the frame's length changes");
+                    });
+                    ui.end_row();
+                }
+                match form.kind {
+                    FrameType::Uniform => {
+                        if widgets::quantity_row(ui, "Load w", &mut form.w[0], Quantity::ForcePerLength, &units).changed() {
+                            form.w[1] = form.w[0];
+                        }
+                    }
+                    FrameType::Trapezoidal => {
+                        if form.absolute {
+                            widgets::quantity_row(ui, "Start a", &mut form.range_abs[0], Quantity::Length, &units);
+                            widgets::quantity_row(ui, "End b", &mut form.range_abs[1], Quantity::Length, &units);
+                        } else {
+                            ui.label("Start a");
+                            ui.add(egui::DragValue::new(&mut form.range_rel[0]).range(0.0..=1.0).speed(0.01).suffix(" ·L"));
+                            ui.end_row();
+                            ui.label("End b");
+                            ui.add(egui::DragValue::new(&mut form.range_rel[1]).range(0.0..=1.0).speed(0.01).suffix(" ·L"));
+                            ui.end_row();
+                        }
+                        widgets::quantity_row(ui, "Load at a", &mut form.w[0], Quantity::ForcePerLength, &units);
+                        widgets::quantity_row(ui, "Load at b", &mut form.w[1], Quantity::ForcePerLength, &units);
+                    }
+                    FrameType::Point | FrameType::Moment => {
+                        ui.label("At");
+                        let text = if form.absolute { &mut form.at_abs } else { &mut form.at_rel };
+                        ui.add(egui::TextEdit::singleline(text).desired_width(160.0))
+                            .on_hover_text("One distance, or several separated by spaces or commas for equal loads at each (e.g. 0.333 0.667)");
+                        ui.end_row();
+                        if form.kind == FrameType::Point {
+                            widgets::quantity_row(ui, "Force P", &mut form.force, Quantity::Force, &units);
+                        } else {
+                            widgets::quantity_row(ui, "Moment M", &mut form.moment, Quantity::Moment, &units);
+                        }
+                    }
+                    FrameType::Temperature => {
+                        widgets::quantity_row(ui, "ΔT", &mut form.delta_t, Quantity::TemperatureChange, &units);
+                    }
+                    FrameType::Gradient => {
+                        let face = if form.gradient_axis == LoadDirection::Local3 { "ΔT = T(+3) − T(−3)" } else { "ΔT = T(+2) − T(−2)" };
+                        widgets::quantity_row(ui, face, &mut form.gradient, Quantity::TemperatureChange, &units);
+                    }
+                }
+            });
+            match form.kind {
+                FrameType::Moment => {
+                    ui.label(RichText::new("Positive about the axis by the right-hand rule. The moment diagram jumps by M at the point.").small().weak());
+                }
+                FrameType::Gradient => {
+                    ui.label(
+                        RichText::new("Free curvature α·ΔT/h over the section depth (or width): a restrained member gets M = E·I·α·ΔT/h, a simply supported one only deflects.")
+                            .small()
+                            .weak(),
+                    );
+                }
+                _ => {}
+            }
+            if form.shortest > 0.0 && form.farthest(&units) > form.shortest + 1e-9 {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!(
+                        "Beyond the shortest selected frame ({} {}): loads there stop at its end.",
+                        keystone_io::tables::results::fmt_num(units.to_display(Quantity::Length, form.shortest)),
+                        Quantity::Length.label(&units)
+                    ),
+                );
+            }
+            if let Err(e) = &loads {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            b = buttons(ui, !frames.is_empty() && form.common.pattern.is_some() && loads.is_ok(), &form.common.status);
+        });
+        if b.apply {
+            if let (Some(pattern), Ok(loads)) = (form.common.pattern, loads) {
+                let mode = form.common.mode;
+                state.edit("Assigned frame loads", |m| m.assign_frame_loads(&frames, pattern, &loads, mode));
+                state.display.loads = Some(pattern);
+                form.common.status = format!("{} {} {} load(s) on {} frame(s).", mode_word(mode), loads.len(), form.kind.label().to_lowercase(), frames.len());
+            }
+        }
+        if !open || b.close {
+            self.frame = None;
+        }
+    }
+
+    fn show_area(&mut self, ctx: &Context, state: &mut State) {
+        let Some(form) = &mut self.area else { return };
+        let areas = state.selection.areas.clone();
+        let units = state.units();
+        let mut open = true;
+        let mut b = Buttons::default();
+        let load = form.load();
+        crate::util::dialog(ctx, "Area loads").open(&mut open).default_width(470.0).show(ctx, |ui| {
+            ui.label(if areas.is_empty() { "Select areas to load.".to_string() } else { format!("{} selected area(s).", areas.len()) });
+            form.common.header(ui, state, "area_loads");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Load type");
+                for t in AreaType::ALL {
+                    ui.selectable_value(&mut form.kind, t, t.label());
+                }
+            });
+            area_sketch(ui, form, &units);
+            egui::Grid::new("area_load_values").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                if form.kind != AreaType::Temperature {
+                    ui.label("Direction");
+                    egui::ComboBox::from_id_salt("area_load_dir").selected_text(form.direction.label()).show_ui(ui, |ui| {
+                        for d in LoadDirection::ALL {
+                            ui.selectable_value(&mut form.direction, d, d.label());
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Area");
+                    ui.add_enabled_ui(form.direction.is_global(), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut form.projected, false, "true area");
+                            ui.radio_value(&mut form.projected, true, "projected area").on_hover_text(
+                                "The value is per unit of the area projected on the plane normal to the load (snow per plan area of a pitched roof): applied as value × cos α per true area.",
+                            );
+                        });
+                    });
+                    ui.end_row();
+                }
+                match form.kind {
+                    AreaType::Uniform => {
+                        widgets::quantity_row(ui, "Load p", &mut form.value, Quantity::Pressure, &units);
+                    }
+                    AreaType::Linear => {
+                        for k in 0..3 {
+                            ui.label(format!("Point {}", k + 1));
+                            ui.horizontal(|ui| {
+                                for c in 0..3 {
+                                    widgets::quantity(ui, &mut form.points[k][c], Quantity::Length, &units);
+                                }
+                            });
+                            ui.end_row();
+                            widgets::quantity_row(ui, &format!("p{}", k + 1), &mut form.values[k], Quantity::Pressure, &units);
+                        }
+                    }
+                    AreaType::Hydrostatic => {
+                        widgets::quantity_row(ui, "Level Z (surface)", &mut form.level, Quantity::Length, &units);
+                        widgets::quantity_row(ui, "Unit weight γ", &mut form.unit_weight, Quantity::UnitWeight, &units);
+                    }
+                    AreaType::Temperature => {
+                        widgets::quantity_row(ui, "ΔT", &mut form.delta_t, Quantity::TemperatureChange, &units);
+                    }
+                }
+            });
+            match form.kind {
+                AreaType::Linear => {
+                    ui.horizontal(|ui| {
+                        let first = areas.iter().next().map(|&a| corners(&state.model, a)).unwrap_or_default();
+                        if ui.add_enabled(first.len() >= 3, egui::Button::new("Points from the first selected area")).on_hover_text("Its first three corners").clicked() {
+                            form.points = [first[0], first[1], first[2]];
+                        }
+                    });
+                    ui.label(RichText::new("The load varies linearly through the plane of the three points (they may lie outside the area).").small().weak());
+                }
+                AreaType::Hydrostatic => {
+                    ui.horizontal(|ui| {
+                        let top = areas.iter().flat_map(|&a| corners(&state.model, a)).map(|p| p[2]).fold(f64::NEG_INFINITY, f64::max);
+                        if ui.add_enabled(top.is_finite(), egui::Button::new("Level at the top of the selection")).clicked() {
+                            form.level = top;
+                        }
+                        if ui.button("Water").on_hover_text("γ = 9.81 kN/m³").clicked() {
+                            form.unit_weight = 9.81e3;
+                        }
+                    });
+                    ui.label(
+                        RichText::new("p = γ·(level − Z) below the level, zero above (tanks, basement walls; for soil at rest use γ·K₀). Positive acts along the direction: Local 3 is the area's normal.")
+                            .small()
+                            .weak(),
+                    );
+                }
+                _ => {}
+            }
+            if let Err(e) = &load {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            b = buttons(ui, !areas.is_empty() && form.common.pattern.is_some() && load.is_ok(), &form.common.status);
+        });
+        if b.apply {
+            if let (Some(pattern), Ok(load)) = (form.common.pattern, load) {
+                let mode = form.common.mode;
+                state.edit("Assigned area loads", |m| m.assign_area_loads(&areas, pattern, std::slice::from_ref(&load), mode));
+                state.display.loads = Some(pattern);
+                form.common.status = format!("{} {} load on {} area(s).", mode_word(mode), form.kind.label().to_lowercase(), areas.len());
+            }
+        }
+        if !open || b.close {
+            self.area = None;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sketches
+// ---------------------------------------------------------------------------------------------
+
+fn load_color(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode { Color32::from_rgb(255, 150, 90) } else { Color32::from_rgb(196, 70, 30) }
+}
+
+fn sketch_area(ui: &mut Ui, size: Vec2) -> (egui::Painter, egui::Rect) {
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
+    (painter, rect)
+}
+
+/// A curved arrow for a moment at `c` (anticlockwise when `positive`).
+pub(crate) fn moment_arrow(p: &egui::Painter, c: Pos2, r: f32, positive: bool, stroke: Stroke) {
+    let (a0, a1) = (-2.4f32, 1.4f32);
+    let pts: Vec<Pos2> = (0..=16).map(|k| a0 + (a1 - a0) * k as f32 / 16.0).map(|a| c + vec2(a.cos(), -a.sin()) * r).collect();
+    let (end, prev) = if positive { (pts[16], pts[15]) } else { (pts[0], pts[1]) };
+    p.add(egui::Shape::line(pts, stroke));
+    let d = (end - prev).normalized();
+    let n = vec2(-d.y, d.x);
+    p.add(egui::Shape::convex_polygon(vec![end + d * 5.0, end - d * 2.0 + n * 4.0, end - d * 2.0 - n * 4.0], stroke.color, Stroke::NONE));
+}
+
+/// Beam (or rafter, for projected loads) with the load being entered.
+fn frame_sketch(ui: &mut Ui, f: &FrameForm, units: &UnitSystem) {
+    let (p, rect) = sketch_area(ui, vec2(ui.available_width().clamp(300.0, 440.0), 120.0));
+    let ink = ui.visuals().text_color();
+    let col = load_color(ui);
+    let font = FontId::proportional(11.0);
+    let thin = Stroke::new(1.0, col);
+    let incline = f.projected && matches!(f.kind, FrameType::Uniform | FrameType::Trapezoidal) && f.direction.is_global();
+    // Beam from i to j (inclined for a projected load).
+    let (i, j) = if incline {
+        (pos2(rect.left() + 40.0, rect.bottom() - 22.0), pos2(rect.right() - 40.0, rect.top() + 52.0))
+    } else {
+        (pos2(rect.left() + 40.0, rect.bottom() - 30.0), pos2(rect.right() - 40.0, rect.bottom() - 30.0))
+    };
+    p.line_segment([i, j], Stroke::new(3.0, ink));
+    p.text(i + vec2(-6.0, 4.0), Align2::RIGHT_TOP, "i", font.clone(), ink);
+    p.text(j + vec2(6.0, 4.0), Align2::LEFT_TOP, "j", font.clone(), ink);
+    let at = |t: f32| i + (j - i) * t;
+    let axis = (j - i).normalized();
+    let normal = vec2(axis.y, -axis.x); // "up" side of the beam
+    // Arrow direction on paper: gravity and local 2/3 point at the beam from above.
+    let down = match f.direction {
+        LoadDirection::GlobalX => vec2(1.0, 0.0),
+        LoadDirection::GlobalZ => vec2(0.0, -1.0),
+        LoadDirection::Local1 => axis,
+        LoadDirection::Gravity => vec2(0.0, 1.0),
+        _ => -normal,
+    };
+    let fmt = |q: Quantity, v: f64| format!("{} {}", keystone_io::tables::results::fmt_num(units.to_display(q, v)), q.label(units));
+    let dist_label = |rel: f32, abs: f64| if f.absolute { fmt(Quantity::Length, abs) } else { format!("{}·L", keystone_io::tables::results::fmt_num(rel as f64)) };
+    let shortest = f.shortest.max(1e-9) as f32;
+    let rel_of = |abs: f64| if f.absolute { (abs as f32 / shortest).clamp(0.0, 1.0) } else { abs.clamp(0.0, 1.0) as f32 };
+    match f.kind {
+        FrameType::Uniform | FrameType::Trapezoidal => {
+            let (a, b) = match f.kind {
+                FrameType::Uniform => (0.0, 1.0),
+                _ if f.absolute => (rel_of(f.range_abs[0]), rel_of(f.range_abs[1])),
+                _ => (f.range_rel[0].clamp(0.0, 1.0) as f32, f.range_rel[1].clamp(0.0, 1.0) as f32),
+            };
+            let (wa, wb) = if f.kind == FrameType::Uniform { (f.w[0], f.w[0]) } else { (f.w[0], f.w[1]) };
+            let peak = wa.abs().max(wb.abs()).max(f64::MIN_POSITIVE);
+            let mut tails = Vec::new();
+            for k in 0..=10 {
+                let t = a + (b - a) * k as f32 / 10.0;
+                let w = wa + (wb - wa) * k as f64 / 10.0;
+                let len = 34.0 * (w.abs() / peak) as f32;
+                let d = down * w.signum() as f32;
+                let tip = at(t);
+                if len > 2.0 {
+                    p.arrow(tip - d * len, d * (len - 1.0), thin);
+                }
+                tails.push(tip - d * len);
+            }
+            p.add(egui::Shape::line(tails.clone(), thin));
+            let text = if f.kind == FrameType::Uniform { fmt(Quantity::ForcePerLength, wa) } else { format!("{} … {}", fmt(Quantity::ForcePerLength, wa), fmt(Quantity::ForcePerLength, wb)) };
+            p.text(tails[5] - down * 4.0, Align2::CENTER_BOTTOM, text, font.clone(), col);
+            if f.kind == FrameType::Trapezoidal {
+                p.text(at(a) + normal * -6.0 + vec2(0.0, 6.0), Align2::CENTER_TOP, format!("a = {}", dist_label(a, f.range_abs[0])), font.clone(), ink);
+                p.text(at(b) + normal * -6.0 + vec2(0.0, 6.0), Align2::CENTER_TOP, format!("b = {}", dist_label(b, f.range_abs[1])), font.clone(), ink);
+            }
+            if incline {
+                // The projected length the value refers to.
+                let y = rect.bottom() - 8.0;
+                p.line_segment([pos2(i.x, y), pos2(j.x, y)], Stroke::new(1.0, ink));
+                for x in [i.x, j.x] {
+                    p.line_segment([pos2(x, y - 4.0), pos2(x, y + 4.0)], Stroke::new(1.0, ink));
+                }
+                p.text(pos2((i.x + j.x) / 2.0, y - 2.0), Align2::CENTER_BOTTOM, "projected length", font.clone(), ink);
+            }
+        }
+        FrameType::Point | FrameType::Moment => {
+            let list = if f.absolute { widgets::parse_list(&f.at_abs, Quantity::Length, units).unwrap_or_default() } else { widgets::parse_list(&f.at_rel, Quantity::Dimensionless, units).unwrap_or_default() };
+            for x in list {
+                let t = rel_of(x);
+                let tip = at(t);
+                if f.kind == FrameType::Point {
+                    let d = down * f.force.signum() as f32;
+                    p.arrow(tip - d * 40.0, d * 38.0, Stroke::new(1.8, col));
+                    p.text(tip - d * 44.0, Align2::CENTER_BOTTOM, fmt(Quantity::Force, f.force.abs()), font.clone(), col);
+                } else {
+                    moment_arrow(&p, tip, 14.0, f.moment >= 0.0, Stroke::new(1.8, col));
+                    p.text(tip + vec2(0.0, -18.0), Align2::CENTER_BOTTOM, fmt(Quantity::Moment, f.moment), font.clone(), col);
+                }
+                p.text(tip + vec2(0.0, 8.0), Align2::CENTER_TOP, dist_label(t, x), font.clone(), ink);
+            }
+        }
+        FrameType::Temperature => {
+            p.text(at(0.5) - normal * -14.0 + vec2(0.0, -14.0), Align2::CENTER_BOTTOM, format!("ΔT = {}", fmt(Quantity::TemperatureChange, f.delta_t)), font.clone(), col);
+        }
+        FrameType::Gradient => {
+            let (hot, cold) = if f.gradient >= 0.0 { ("T + ΔT/2", "T − ΔT/2") } else { ("T − ΔT/2", "T + ΔT/2") };
+            let face = if f.gradient_axis == LoadDirection::Local3 { ("+3 face", "−3 face") } else { ("+2 face", "−2 face") };
+            p.text(at(0.5) + vec2(0.0, -8.0), Align2::CENTER_BOTTOM, format!("{}: {hot}", face.0), font.clone(), col);
+            p.text(at(0.5) + vec2(0.0, 8.0), Align2::CENTER_TOP, format!("{}: {cold}", face.1), font.clone(), col);
+            // The free bend: away from the hotter face.
+            let sag = if f.gradient >= 0.0 { 12.0 } else { -12.0 };
+            let pts: Vec<Pos2> = (0..=20).map(|k| k as f32 / 20.0).map(|t| at(t) + vec2(0.0, sag * 4.0 * t * (1.0 - t) - 22.0)).collect();
+            p.extend(egui::Shape::dashed_line(&pts, Stroke::new(1.0, ink), 4.0, 3.0));
+        }
+    }
+}
+
+/// The joint with the load or the imposed displacement.
+fn joint_sketch(ui: &mut Ui, f: &JointForm) {
+    let (p, rect) = sketch_area(ui, vec2(140.0, 150.0));
+    let ink = ui.visuals().text_color();
+    let col = load_color(ui);
+    let font = FontId::proportional(11.0);
+    let c = rect.center() + vec2(0.0, 10.0);
+    // Axis directions on paper (oblique view).
+    let axes = [vec2(1.0, 0.0), vec2(0.55, -0.45).normalized(), vec2(0.0, -1.0)];
+    let names = if f.local { ["1", "2", "3"] } else { ["X", "Y", "Z"] };
+    for k in 0..3 {
+        p.line_segment([c, c + axes[k] * 26.0], Stroke::new(1.0, ink.gamma_multiply(0.5)));
+        p.text(c + axes[k] * 32.0, Align2::CENTER_CENTER, names[k], font.clone(), ink.gamma_multiply(0.7));
+    }
+    match f.kind {
+        JointType::Force => {
+            let v = f.force;
+            let mag = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            if mag > 0.0 {
+                let d = (axes[0] * v[0] as f32 + axes[1] * v[1] as f32 + axes[2] * v[2] as f32) / mag as f32;
+                if d.length() > 1e-3 {
+                    let d = d.normalized();
+                    p.arrow(c - d * 50.0, d * 46.0, Stroke::new(2.0, col));
+                }
+            }
+            if v[3..].iter().any(|&m| m != 0.0) {
+                moment_arrow(&p, c, 16.0, true, Stroke::new(1.5, col));
+            }
+            p.circle_filled(c, 4.0, ink);
+        }
+        JointType::Displacement => {
+            // The support and the joint moved by the settlement.
+            let base = c + vec2(0.0, 6.0);
+            p.add(egui::Shape::convex_polygon(vec![base, base + vec2(-12.0, 16.0), base + vec2(12.0, 16.0)], Color32::TRANSPARENT, Stroke::new(1.5, ink)));
+            p.circle_filled(c, 4.0, ink);
+            let d = f.displacement;
+            let v = axes[0] * d[0] as f32 + axes[1] * d[1] as f32 + axes[2] * d[2] as f32;
+            if v.length() > 0.0 {
+                let moved = c + v.normalized() * 30.0;
+                p.extend(egui::Shape::dashed_line(&[c, moved], Stroke::new(1.0, col), 3.0, 2.0));
+                p.circle_stroke(moved, 4.0, Stroke::new(1.5, col));
+                p.add(egui::Shape::convex_polygon(
+                    vec![moved + vec2(0.0, 6.0), moved + vec2(-12.0, 22.0), moved + vec2(12.0, 22.0)],
+                    Color32::TRANSPARENT,
+                    Stroke::new(1.0, col),
+                ));
+            }
+        }
+    }
+}
+
+/// The area seen edge-on with its pressure diagram.
+fn area_sketch(ui: &mut Ui, f: &AreaForm, units: &UnitSystem) {
+    let (p, rect) = sketch_area(ui, vec2(ui.available_width().clamp(300.0, 440.0), 120.0));
+    let ink = ui.visuals().text_color();
+    let col = load_color(ui);
+    let thin = Stroke::new(1.0, col);
+    let font = FontId::proportional(11.0);
+    let fmt = |q: Quantity, v: f64| format!("{} {}", keystone_io::tables::results::fmt_num(units.to_display(q, v)), q.label(units));
+    match f.kind {
+        AreaType::Hydrostatic => {
+            // A wall from the bottom to the top of the sketch, the fluid on its left.
+            let (top, bottom) = (rect.top() + 14.0, rect.bottom() - 10.0);
+            let x = rect.center().x + 40.0;
+            p.line_segment([pos2(x, top), pos2(x, bottom)], Stroke::new(3.0, ink));
+            let level = top + 18.0;
+            p.line_segment([pos2(rect.left() + 10.0, level), pos2(x, level)], Stroke::new(1.0, Color32::from_rgb(70, 130, 220)));
+            p.text(pos2(rect.left() + 12.0, level - 2.0), Align2::LEFT_BOTTOM, format!("Z = {}", fmt(Quantity::Length, f.level)), font.clone(), ink);
+            let depth = bottom - level;
+            for k in 1..=6 {
+                let y = level + depth * k as f32 / 6.0;
+                let len = 70.0 * k as f32 / 6.0;
+                p.arrow(pos2(x - len, y), vec2(len - 1.0, 0.0), thin);
+            }
+            p.line_segment([pos2(x, level), pos2(x - 70.0, bottom)], thin);
+            p.text(pos2(x - 74.0, bottom - 2.0), Align2::RIGHT_BOTTOM, format!("γ·h, γ = {}", fmt(Quantity::UnitWeight, f.unit_weight)), font.clone(), col);
+        }
+        AreaType::Temperature => {
+            let y = rect.center().y + 10.0;
+            p.line_segment([pos2(rect.left() + 30.0, y), pos2(rect.right() - 30.0, y)], Stroke::new(3.0, ink));
+            p.text(pos2(rect.center().x, y - 10.0), Align2::CENTER_BOTTOM, format!("ΔT = {}", fmt(Quantity::TemperatureChange, f.delta_t)), font, col);
+        }
+        AreaType::Uniform | AreaType::Linear => {
+            let y = rect.bottom() - 26.0;
+            let (x0, x1) = (rect.left() + 30.0, rect.right() - 30.0);
+            p.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(3.0, ink));
+            let (va, vb) = match f.kind {
+                AreaType::Uniform => (f.value, f.value),
+                _ => {
+                    let lo = f.values.iter().copied().fold(f64::INFINITY, f64::min);
+                    let hi = f.values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    (hi, lo)
+                }
+            };
+            let peak = va.abs().max(vb.abs()).max(f64::MIN_POSITIVE);
+            let down = if f.direction == LoadDirection::GlobalZ { -1.0 } else { 1.0 };
+            let mut tails = Vec::new();
+            for k in 0..=10 {
+                let t = k as f32 / 10.0;
+                let w = va + (vb - va) * t as f64;
+                let len = 50.0 * (w.abs() / peak) as f32;
+                let d = vec2(0.0, down * w.signum() as f32);
+                let tip = pos2(x0 + (x1 - x0) * t, y);
+                if len > 2.0 {
+                    p.arrow(tip - d * len, d * (len - 1.0), thin);
+                }
+                tails.push(tip - d * len);
+            }
+            p.add(egui::Shape::line(tails.clone(), thin));
+            let text = if f.kind == AreaType::Uniform { fmt(Quantity::Pressure, f.value) } else { format!("{} … {}", fmt(Quantity::Pressure, va), fmt(Quantity::Pressure, vb)) };
+            p.text(tails[5] + vec2(0.0, -4.0), Align2::CENTER_BOTTOM, text, font.clone(), col);
+            if f.projected && f.direction.is_global() {
+                p.text(pos2(x1, y + 6.0), Align2::RIGHT_TOP, "per projected area", font, ink);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Summaries (info popup, properties panel)
+// ---------------------------------------------------------------------------------------------
+
+fn fmt_q(u: &UnitSystem, q: Quantity, v: f64) -> String {
+    format!("{} {}", keystone_io::tables::results::fmt_num(u.to_display(q, v)), q.label(u))
+}
+
+/// (type and direction, value) of a frame load, for lists.
+pub(crate) fn frame_load_summary(l: &FrameLoad, u: &UnitSystem) -> (String, String) {
+    let at = |x: f64| if l.absolute { fmt_q(u, Quantity::Length, x) } else { format!("{}·L", keystone_io::tables::results::fmt_num(x)) };
+    let projected = if l.uses_projection() { ", projected" } else { "" };
+    match l.kind {
+        FrameLoadKind::Distributed { direction, start, end, value_start, value_end } => {
+            let full = !l.absolute && start == 0.0 && end == 1.0;
+            (
+                format!("{}, {}{projected}", if value_start == value_end && full { "Uniform" } else { "Trapezoidal" }, direction.label()),
+                if value_start == value_end && full {
+                    fmt_q(u, Quantity::ForcePerLength, value_start)
+                } else {
+                    format!("{} to {} from {} to {}", fmt_q(u, Quantity::ForcePerLength, value_start), fmt_q(u, Quantity::ForcePerLength, value_end), at(start), at(end))
+                },
+            )
+        }
+        FrameLoadKind::Point { direction, at: x, value } => (format!("Point, {}", direction.label()), format!("{} at {}", fmt_q(u, Quantity::Force, value), at(x))),
+        FrameLoadKind::PointMoment { direction, at: x, value } => (format!("Moment about {}", direction.label()), format!("{} at {}", fmt_q(u, Quantity::Moment, value), at(x))),
+        FrameLoadKind::Temperature { delta } => ("Temperature change".into(), fmt_q(u, Quantity::TemperatureChange, delta)),
+        FrameLoadKind::TemperatureGradient { direction, delta } => {
+            (format!("Temperature gradient across {}", direction.label()), fmt_q(u, Quantity::TemperatureChange, delta))
+        }
+    }
+}
+
+/// (type and direction, value) of an area load, for lists.
+pub(crate) fn area_load_summary(l: &AreaLoad, u: &UnitSystem) -> (String, String) {
+    let projected = if l.projected && l.kind.direction().is_some_and(|d| d.is_global()) { ", projected" } else { "" };
+    match &l.kind {
+        AreaLoadKind::Uniform { direction, value } => (format!("Uniform, {}{projected}", direction.label()), fmt_q(u, Quantity::Pressure, *value)),
+        AreaLoadKind::Temperature { delta } => ("Temperature change".into(), fmt_q(u, Quantity::TemperatureChange, *delta)),
+        AreaLoadKind::Linear { direction, values, .. } => {
+            (format!("Linear, {}{projected}", direction.label()), values.map(|v| fmt_q(u, Quantity::Pressure, v)).join(" / "))
+        }
+        AreaLoadKind::Hydrostatic { direction, level, unit_weight } => (
+            format!("Hydrostatic, {}{projected}", direction.label()),
+            format!("γ = {} below Z = {}", fmt_q(u, Quantity::UnitWeight, *unit_weight), fmt_q(u, Quantity::Length, *level)),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame_form() -> FrameForm {
+        FrameForm {
+            common: Common { pattern: None, mode: AssignMode::Add, status: String::new() },
+            kind: FrameType::Point,
+            direction: LoadDirection::Gravity,
+            moment_axis: LoadDirection::Local3,
+            gradient_axis: LoadDirection::Local2,
+            projected: true,
+            absolute: false,
+            w: [1.0, 2.0],
+            range_rel: [0.0, 0.5],
+            range_abs: [0.0, 2.0],
+            at_rel: "0.333, 0.667".into(),
+            at_abs: "2 4".into(),
+            force: 5.0,
+            moment: 7.0,
+            delta_t: 20.0,
+            gradient: 10.0,
+            shortest: 6.0,
+        }
+    }
+
+    #[test]
+    fn several_point_loads_in_one_entry() {
+        let u = UnitSystem::default();
+        let f = frame_form();
+        let loads = f.loads(&u).unwrap();
+        assert_eq!(loads.len(), 2);
+        assert!(loads.iter().all(|l| !l.absolute && !l.projected), "projected only applies to distributed loads");
+        assert!(matches!(loads[1].kind, FrameLoadKind::Point { at, value, .. } if (at - 0.667).abs() < 1e-12 && value == 5.0));
+        let mut f = frame_form();
+        f.absolute = true;
+        f.kind = FrameType::Moment;
+        let loads = f.loads(&u).unwrap();
+        assert!(loads.iter().all(|l| l.absolute));
+        assert!(matches!(loads[0].kind, FrameLoadKind::PointMoment { direction: LoadDirection::Local3, at, value } if at == 2.0 && value == 7.0));
+        assert_eq!(f.farthest(&u), 4.0);
+        // Bad input is refused with a reason.
+        let mut f = frame_form();
+        f.at_rel = "1.5".into();
+        assert!(f.loads(&u).is_err());
+        f.at_rel = String::new();
+        assert!(f.loads(&u).is_err());
+        f.kind = FrameType::Trapezoidal;
+        f.range_rel = [0.6, 0.2];
+        assert!(f.loads(&u).is_err());
+        f.kind = FrameType::Uniform;
+        let l = f.loads(&u).unwrap();
+        assert!(l[0].projected && l[0].uses_projection());
+    }
+}

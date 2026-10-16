@@ -23,6 +23,7 @@ pub(crate) mod groups;
 pub(crate) mod history;
 mod load_cases;
 mod load_patterns;
+pub(crate) mod loads;
 pub(crate) mod material_library;
 mod materials;
 mod messages;
@@ -113,6 +114,8 @@ pub struct Dialogs {
     pub section_cuts: section_cuts::SectionCutsDialog,
     /// Display › Storey response plot window.
     pub storey_plot: storey_plot::StoreyPlot,
+    /// Assign › Joint / Frame / Area loads… windows.
+    pub loads: loads::LoadDialogs,
     pub about: bool,
 }
 
@@ -141,6 +144,7 @@ impl Dialogs {
         self.add_opening.show(ctx, state);
         self.modelling.show(ctx, state);
         self.constraints.show(ctx, state);
+        self.loads.show(ctx, state);
         self.spectra.show(ctx, state);
         self.time_functions.show(ctx, state);
         self.time_history_plot.show(ctx, state);

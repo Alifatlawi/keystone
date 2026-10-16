@@ -45,6 +45,8 @@ fn grid_model(n: usize, stories: usize) -> Model {
             frame: f,
             kind: FrameLoadKind::uniform(LoadDirection::Gravity, 1.0e3),
             generated: None,
+            absolute: false,
+            projected: false,
         });
     };
     for i in 0..=n {

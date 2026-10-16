@@ -163,6 +163,9 @@ pub enum Cmd {
     AssignConstraints,
     LineSprings,
     AreaSprings,
+    JointLoads,
+    FrameLoads,
+    AreaLoads,
     FloorAreasFromSelection,
     // Analyze
     AnalysisOptions,
@@ -771,6 +774,9 @@ pub static COMMANDS: &[Command] = &[
     c(AssignConstraints, "Constraints…", "Add the selected joints to a joint constraint, or remove them from one").when(has_joints_selected).run(|a, _| a.dialogs.constraints.open_assign(&a.state)),
     c(LineSprings, "Line springs…", "Elastic foundation along the selected frames (stiffness per unit length, local or global directions)").when(has_frames_selected).run(|a, _| a.dialogs.constraints.open_line_springs(&a.state)),
     c(AreaSprings, "Area springs…", "Elastic foundation under the selected areas (stiffness per unit area, normal and in plane)").when(has_areas_selected).run(|a, _| a.dialogs.constraints.open_area_springs(&a.state)),
+    c(JointLoads, "Joint loads…", "Forces and moments on the selected joints (global or joint local axes), or imposed displacements (support settlement)").when(has_joints_selected).run(|a, _| a.dialogs.loads.open_joint(&a.state)),
+    c(FrameLoads, "Frame loads…", "Distributed, point, moment and temperature loads on the selected frames, with relative or absolute distances and loads per projected length").when(has_frames_selected).run(|a, _| a.dialogs.loads.open_frame(&a.state)),
+    c(AreaLoads, "Area loads…", "Uniform, linear, hydrostatic and temperature loads on the selected areas, per true or projected area").when(has_areas_selected).run(|a, _| a.dialogs.loads.open_area(&a.state)),
     c(FloorAreasFromSelection, "Floor load areas in cells of selected frames", "Create a floor load area in every closed cell the selected frames bound (with the floor load tool's distribution and loads)").when(has_frames_selected).run(|a, _| {
         let frames = a.state.selection.frames.clone();
         let (cells, msgs) = keystone_loads::area_to_frame::cells_of_frames(&a.state.model, &frames);
