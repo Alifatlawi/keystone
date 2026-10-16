@@ -389,7 +389,8 @@ src/
   review/       model review (W1): mod.rs (Status, Category, ReviewItem, ReviewOptions, ModelReview,
                 review(), Session::model_review / model_review_with / analyze_and_review /
                 design_basis), loads.rs (applied-load resultants summed from the load definitions,
-                floor areas, load sanity), equilibrium.rs, modal.rs, stability.rs, hand_check.rs
+                floor areas, load sanity), balance.rs (public: load_balance, the Σ loads = Σ reactions
+                row of every static case and linear combination, BALANCE_LIMIT 0.1 %), equilibrium.rs, modal.rs, stability.rs, hand_check.rs
                 (seismic V = Cs·W, wind patterns, gravity per column), hygiene.rs, service.rs,
                 basis.rs (design criteria and assumptions, W2 start), format.rs (text, Markdown,
                 JSON), tests.rs
@@ -443,7 +444,7 @@ Depends on `wgpu` (the exact version eframe uses), `glam`, `bytemuck` and keysto
 ```
 src/
   app.rs, lib.rs, main.rs, render_glue.rs, widgets.rs, util.rs,
-  building.rs   PostCache: section cut and storey results per model/results revision
+  building.rs   PostCache: section cut and storey results and the Σ loads check per model/results revision
   state.rs      State = Session + UI state (tool, camera, view, display, status, aids, design windows)
   layout/       mod.rs, commands.rs, menus.rs, toolbars.rs, icons.rs, status_bar.rs, windows.rs,
                 info_popup.rs
@@ -455,11 +456,16 @@ src/
                 with their forces; Draw › Section cut),
                 mesh.rs (Display › Analysis mesh by quality, contours and deformed shape on the mesh),
                 openings.rs (openings hatched, hover and box selection; fill triangles of polygon
-                areas and areas with openings per model revision)
+                areas and areas with openings per model revision),
+                value_labels.rs (which result values get a label: extremes of each object, of the
+                model, or all; placing without overlap), result_labels.rs (labels on deformed shapes
+                and contours, the extremes panel whose rows select their object, the Σ loads box)
   panels/       mod.rs, navigator/ (mod.rs, tree.rs (incl. the "Groups and selections" and "Building" (storeys, section
                 cuts) folders and floor load areas, seismic and wind loads under Load definitions,
                 each shown when the model has any), data.rs, display.rs, objects.rs, views.rs (groups
-                and saved selections as visibilities), results.rs, commands.rs), properties.rs, inspector.rs, floor_loads.rs (load area rows)
+                and saved selections as visibilities), results.rs (Results tab: results tree per
+                axis naming, value label options, Σ check), commands.rs; tree.rs also has Supports,
+                Member releases and Loads by pattern), properties.rs, inspector.rs, floor_loads.rs (load area rows)
   dialogs/      mod.rs, one file per dialog: about.rs, grid.rs, materials.rs (+ material_library.rs), frame_sections.rs
                 (Name type-ahead, drawing, properties in mm/cm units, used by), section_drawing.rs (section
                 drawn to scale with dimensions and callouts; dimension and property units), section_lists.rs,
