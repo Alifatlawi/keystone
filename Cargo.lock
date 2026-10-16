@@ -2113,8 +2113,8 @@ dependencies = [
  "keystone-core",
  "keystone-design",
  "keystone-io",
+ "keystone-session",
  "keystone-solver",
- "libc",
  "serde_json",
 ]
 
@@ -2209,6 +2209,8 @@ dependencies = [
  "keystone-design",
  "keystone-io",
  "keystone-solver",
+ "libc",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

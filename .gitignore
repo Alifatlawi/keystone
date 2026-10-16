@@ -3,3 +3,6 @@
 .DS_Store
 /results
 /.claude/worktrees/
+# Recovery files written by the app next to open models (autosave)
+*.ksm.recovery
+*.ksm.recovery.tmp
