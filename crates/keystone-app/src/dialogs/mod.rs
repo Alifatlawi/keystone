@@ -21,6 +21,7 @@ pub(crate) mod groups;
 pub(crate) mod history;
 mod load_cases;
 mod load_patterns;
+pub(crate) mod material_library;
 mod materials;
 mod messages;
 pub(crate) mod model_check;

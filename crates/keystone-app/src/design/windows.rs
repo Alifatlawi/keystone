@@ -517,7 +517,12 @@ fn ec2_ndp_fields(ui: &mut Ui, n: &mut Ec2Ndp) {
     });
 }
 
-fn concrete_defaults(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSystem, code: ConcreteCode) {
+/// Reinforcing steel materials of the model (name, fy), for taking fy and fyt from a grade.
+fn rebar_grades(model: &Model) -> Vec<(String, f64)> {
+    model.materials.iter().filter(|(_, m)| m.kind == MaterialKind::Rebar && m.fy > 0.0).map(|(_, m)| (m.name.clone(), m.fy)).collect()
+}
+
+fn concrete_defaults(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSystem, code: ConcreteCode, rebars: &[(String, f64)]) {
     let aci = code == ConcreteCode::Aci318_19;
     egui::Grid::new("aci_defaults").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
         row(ui, "Member type", "How members are designed; Auto designs vertical members as columns", |ui| {
@@ -541,6 +546,21 @@ fn concrete_defaults(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSyst
         let (fy, fyt) = if aci { ("fy", "fyt") } else { ("fyk", "fywk") };
         row(ui, fy, "Yield strength of the longitudinal bars", |ui| quantity(ui, &mut p.fy, Quantity::Stress, units, 5.0e6));
         row(ui, fyt, "Yield strength of the transverse bars", |ui| quantity(ui, &mut p.fyt, Quantity::Stress, units, 5.0e6));
+        row(ui, "From rebar grade", "Set both yield strengths from a reinforcing steel material of the model (Define > Materials)", |ui| {
+            let current = rebars.iter().find(|(_, fy)| *fy == p.fy && *fy == p.fyt).map_or("Choose…", |(n, _)| n.as_str());
+            ui.add_enabled_ui(!rebars.is_empty(), |ui| {
+                egui::ComboBox::from_id_salt("concrete_rebar_grade").selected_text(current).show_ui(ui, |ui| {
+                    for (name, fy) in rebars {
+                        if ui.selectable_label(current == name, name).clicked() {
+                            p.fy = *fy;
+                            p.fyt = *fy;
+                        }
+                    }
+                });
+            })
+            .response
+            .on_disabled_hover_text("The model has no reinforcing steel material");
+        });
         if aci {
             row(ui, "λ (lightweight)", "Lightweight concrete modification factor; 1.0 for normal weight", |ui| {
                 ui.add(DragValue::new(&mut p.lambda).speed(0.01).range(0.5..=1.0).max_decimals(2));
@@ -601,7 +621,7 @@ fn concrete_defaults(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSyst
     });
 }
 
-fn concrete_preferences(ui: &mut Ui, s: &mut DesignSettings, n_overwrites: usize, units: &UnitSystem) {
+fn concrete_preferences(ui: &mut Ui, s: &mut DesignSettings, n_overwrites: usize, units: &UnitSystem, rebars: &[(String, f64)]) {
     let mut code = s.concrete_code;
     ui.horizontal(|ui| {
         ui.label("Design code");
@@ -628,7 +648,7 @@ fn concrete_preferences(ui: &mut Ui, s: &mut DesignSettings, n_overwrites: usize
             ui.add_space(4.0);
         }
         ui.label(RichText::new("Default member parameters").strong());
-        concrete_defaults(ui, &mut s.concrete.defaults, units, code);
+        concrete_defaults(ui, &mut s.concrete.defaults, units, code, rebars);
         validation(ui, s.concrete.defaults.validate());
     });
     ui.add_space(4.0);
@@ -653,6 +673,7 @@ fn concrete_preferences(ui: &mut Ui, s: &mut DesignSettings, n_overwrites: usize
 fn preferences(ctx: &Context, state: &mut State) {
     let Some(kind) = state.design_ui.prefs else { return };
     let units = state.units();
+    let rebars = rebar_grades(&state.model);
     let mut settings = state.design.settings.clone();
     let mut open = true;
     let title = match kind {
@@ -670,7 +691,7 @@ fn preferences(ctx: &Context, state: &mut State) {
     crate::util::dialog(ctx, title).id(egui::Id::unique(("design_prefs", kind))).open(&mut open).resizable(false).show(ctx, |ui| {
         match kind {
             DesignKind::Steel => steel_preferences(ui, &mut settings, n),
-            DesignKind::Concrete => concrete_preferences(ui, &mut settings, n, &units),
+            DesignKind::Concrete => concrete_preferences(ui, &mut settings, n, &units, &rebars),
         }
         ui.separator();
         ui.horizontal(|ui| {

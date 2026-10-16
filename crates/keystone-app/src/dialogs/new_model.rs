@@ -1,6 +1,13 @@
 //! File › New model window (templates).
 
 use super::*;
+use keystone_library::materials::StarterSet;
+
+/// The material set of a new model when the user has not chosen one: US
+/// grades with US customary units, Eurocode grades otherwise.
+fn default_set(u: &UnitSystem) -> StarterSet {
+    if super::material_library::us_units(u) { StarterSet::UsCustomary } else { StarterSet::Eurocode }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TemplateKind {
@@ -15,6 +22,10 @@ pub struct NewModelDialog {
     pub open: bool,
     kind: TemplateKind,
     units: UnitSystem,
+    /// Concrete, steel and rebar grades the template starts with.
+    materials: StarterSet,
+    /// The material set was chosen by the user (else it follows the units).
+    materials_chosen: bool,
     spans: String,
     bays: usize,
     bays_y: usize,
@@ -30,6 +41,8 @@ impl Default for NewModelDialog {
             open: false,
             kind: TemplateKind::Blank,
             units: UnitSystem::KN_M_C,
+            materials: StarterSet::Eurocode,
+            materials_chosen: false,
             spans: "6, 8, 6".into(),
             bays: 3,
             bays_y: 2,
@@ -55,6 +68,19 @@ impl NewModelDialog {
                 egui::ComboBox::from_id_salt("new_units").selected_text(self.units.to_string()).show_ui(ui, |ui| {
                     for u in UnitSystem::PRESETS {
                         ui.selectable_value(&mut self.units, u, u.to_string());
+                    }
+                });
+            });
+            if !self.materials_chosen {
+                self.materials = default_set(&self.units);
+            }
+            ui.horizontal(|ui| {
+                ui.label("Materials");
+                egui::ComboBox::from_id_salt("new_materials").selected_text(self.materials.label()).show_ui(ui, |ui| {
+                    for s in StarterSet::ALL {
+                        if ui.selectable_value(&mut self.materials, s, s.label()).changed() {
+                            self.materials_chosen = true;
+                        }
                     }
                 });
             });
@@ -115,7 +141,7 @@ impl NewModelDialog {
                     ui.end_row();
                 }
             });
-            ui.label(RichText::new("Templates include default steel sections, DEAD/LIVE patterns, a modal case and basic combinations.").small().weak());
+            ui.label(RichText::new("Templates include the chosen concrete, steel and rebar grades, default steel sections, DEAD/LIVE patterns, a modal case and basic combinations.").small().weak());
             if ui.button("Create").clicked() {
                 let l = |v: f64| u.from_display(Quantity::Length, v);
                 let model = match self.kind {
@@ -130,6 +156,7 @@ impl NewModelDialog {
                 };
                 if let Some(mut m) = model {
                     m.display_units = u;
+                    keystone_library::materials::apply_starter_set(&mut m, self.materials);
                     created = Some(m);
                 }
             }
