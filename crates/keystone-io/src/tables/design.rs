@@ -1,7 +1,7 @@
 //! Tables of serviceability check results (member deflections, storey drifts)
-//! in display units, in the style of [`crate::tables`].
+//! in display units, in the style of [`crate::tables::results`].
 
-use crate::tables::{Table, fmt_num};
+use crate::tables::results::{Table, fmt_num};
 use keystone_core::{Model, Quantity, UnitSystem};
 use keystone_design::check::{CheckStatus, EnvelopeSide};
 use keystone_design::member_rows::MemberRow;
