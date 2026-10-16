@@ -144,14 +144,17 @@ fn ui_seismic_wind_options() {
     h.get_by_label("Capped SDS for Cs (12.8.1.3)").click();
     h.run_steps(2);
     h.get_by_label("Also the orthogonal cases, 100 % + 30 %").scroll_to_me();
-    h.run_steps(2);
+    h.run_steps(10);
     h.get_by_label("Also the orthogonal cases, 100 % + 30 %").click();
     h.run_steps(3);
     shot(&mut h, "seismic_05_asce7_options");
+    // The window body scrolls: bring the code choice back into view first.
+    h.get_by_label("EN 1998-1").scroll_to_me();
+    h.run_steps(10);
     h.get_by_label("EN 1998-1").click();
-    h.run_steps(2);
+    h.run_steps(3);
     h.get_by_label("δ factor on the lateral forces (4.3.3.2.4)").scroll_to_me();
-    h.run_steps(2);
+    h.run_steps(10);
     h.get_by_label("δ factor on the lateral forces (4.3.3.2.4)").click();
     h.run_steps(3);
     shot(&mut h, "seismic_06_en1998_delta");

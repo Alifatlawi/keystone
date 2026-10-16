@@ -142,6 +142,9 @@ fn ui_dynamics_screens() {
     shot(&mut h, "dyn_04_spectrum_ec8");
     h.get_by_label("Vertical").click();
     shot(&mut h, "dyn_05_spectrum_ec8_vertical");
+    // Switching functions with unapplied edits asks first: apply them.
+    h.get_by_label("Apply").click();
+    h.run_steps(2);
     h.get_by_label("ASCE7 (ASCE 7)").click();
     h.run_steps(2);
     h.get_by_label("Divide by R/Ie").click();
