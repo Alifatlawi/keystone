@@ -310,4 +310,25 @@ mod tests {
         let back: Model = serde_json::from_str(&text).unwrap();
         assert_eq!(back, m);
     }
+
+    #[test]
+    fn storeys_written_before_similar_floors_load_unchanged() {
+        // A storey as files wrote it before "similar to" existed.
+        let old = r#"{"name":"Storey 1","elevation":3.5,"height":3.5}"#;
+        let s: Storey = serde_json::from_str(old).unwrap();
+        assert_eq!(s, Storey::new("Storey 1", 3.5, 3.5));
+        assert_eq!(serde_json::to_string(&s).unwrap(), old, "written back the same");
+        let mut m = Storey::new("Level 2", 7.0, 3.5);
+        m.similar_to = Some("Level 1".into());
+        let text = serde_json::to_string(&m).unwrap();
+        assert!(text.contains("similar_to"));
+        assert_eq!(serde_json::from_str::<Storey>(&text).unwrap(), m);
+        // Floor levels: the base and the storey elevations.
+        let mut model = templates::space_frame(1, 6.0, 1, 5.0, 2, 3.5);
+        assert!(model.floor_levels().is_empty(), "no storeys, no floor levels");
+        model.set_storeys(generate(&model, &StoreySource::GridZ, None).unwrap().storeys);
+        assert_eq!(model.floor_levels(), vec![0.0, 3.5, 7.0]);
+        assert_eq!(model.storey_with_floor_at(7.0, 1e-6), Some(1));
+        assert_eq!(model.storey_with_floor_at(0.0, 1e-6), None);
+    }
 }

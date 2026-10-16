@@ -61,8 +61,11 @@ src/
                 analysis-time meshing settings per area and as the model default), grid.rs, options.rs,
                 axes.rs (frame and joint local axes, AxesReference, CardinalPoint, InsertionPoint,
                 frame_eccentricity: the geometry solver, renderer and edit tools share)
-                storeys/ (mod.rs: Storey, StoreySource, generate; levels.rs: base, level
-                tolerance and clustering shared with the seismic and wind generators),
+                storeys/ (mod.rs: Storey (with "similar to" master), StoreySource, generate,
+                floor_levels, similar_group, check_similar; levels.rs: base, level
+                tolerance and clustering shared with the seismic and wind generators;
+                stack.rs: FloorStack (basements, ground, typical, top storeys), parse_heights
+                ("4.5, 6x3.2, 3"), default level names Base / B1 / Ground / Level n / Roof),
                 section_cuts.rs (SectionCut: by group or plane, origin, axes)
   properties/   mod.rs, material.rs, section.rs (shapes, properties, outline), shell.rs
   loads/        mod.rs, patterns.rs, joint.rs, frame.rs, area.rs, cases.rs, combos.rs,
@@ -77,11 +80,17 @@ src/
                 join.rs, delete.rs, mesh.rs, connect.rs (disconnect / connect joints),
                 area_edge.rs (add point to area edge), align.rs, trim.rs (trim / extend to a target),
                 labels.rs (change labels by pattern), quick_draw.rs (grid segments and cells,
-                frames, braces, secondary beams, areas), tests.rs, tools_tests.rs
+                frames, braces, secondary beams, areas), floors.rs (LevelMap and InnerJoints:
+                the model moves with its floor levels; move_floor_levels, insert_storeys
+                (keep heights / keep elevations, copy a storey into the new ones),
+                delete_storey (with or without its objects), copy_storey and copy_to_floors
+                (FloorScope one / similar / all; replication stretched along Z to the target
+                storey's height), ensure_level_lines) + floors_tests.rs, tests.rs, tools_tests.rs
   check/        mod.rs (Issue, Severity, QuickFix), geometry.rs, connectivity.rs,
                 mesh_quality.rs, definitions.rs, tests.rs
   templates/    mod.rs, one file per template (blank, continuous_beam, portal_frame_2d,
-                pratt_truss_2d, slab_building, space_frame)
+                pratt_truss_2d, slab_building, space_frame; blank_on / space_frame_on take
+                given grid lines and floor levels)
 ```
 **Frame and joint geometry.** `Frame` carries `angle`, an optional `axes_reference` (advanced orientation), an `insertion` (cardinal point, joint offsets, whether the analysis transforms the stiffness) and optional assigned `modifiers`; `Area` optional `modifiers` (`ShellModifiers`); `Joint` optional `local_axes` (angles A, B, C). All are left out of files while default, so older files and their results are unchanged. `Frame::local_angle` resolves the reference into an angle about local 1 (callers pass it to `local_axes`); `Model::frame_eccentricity` gives the global vectors from the joints to the centroid line and `Model::frame_drawn_line` the line the section is drawn along.
 
@@ -241,7 +250,8 @@ src/
   lib.rs        Session (model, path, dirty, history limit, selection, results, analysis job,
                 revisions, design), new / open / from_document_str / with_design,
                 replace_model, save_as, set_units, display_name, next_revision
-  history.rs    edit, undo, redo, jump_to, history (HistoryInfo), Changed
+  history.rs    edit, amend_last (a follow-up joined to the last undo step), undo, redo,
+                jump_to, history (HistoryInfo), Changed
   selection.rs  Selection (object ids), prune, to_edit
   analysis.rs   analyze (synchronous), start_analysis / poll_analysis (background job), set_results,
                 analysis_error (the last failure, valid while the model is unchanged)
@@ -262,8 +272,11 @@ src/
                 from the valid runs), select_objects / select_group / select_by_rule with
                 SelectMode (Replace, Add, Remove; not undo steps)
   seismic.rs    preview_seismic_loads, generate_seismic_loads, remove_seismic_loads
-  storeys.rs    preview_storeys, set_storeys, generate_storeys; add / change / delete
-                section cuts; section_cut_results, storey_results (with centres of rigidity)
+  storeys.rs    preview_storeys, set_storeys, generate_storeys; floors: apply_floor_table
+                (levels move, the model with them, one undo step), insert_floors, delete_floor,
+                copy_floor, object_mark / objects_since / copy_drawn_to_floors (drawing on
+                similar or all floors, amended into the drawing's undo step); add / change /
+                delete section cuts; section_cut_results, storey_results (with centres of rigidity)
   wind.rs       preview_wind_loads, generate_wind_loads, remove_wind_loads
   floor_loads.rs preview_floor_loads, floor_loads_stale, add_load_areas, change_load_areas,
                 delete_load_areas, update_floor_loads, update_floor_loads_if_stale (called by
@@ -352,7 +365,10 @@ src/
                 edit_dialogs.rs, model_check.rs, model_review.rs (Analyze > Model review…),
                 new_model.rs, history.rs, messages.rs,
                 performance.rs (Tools > Performance report…), recovery.rs (restore prompt),
-                storeys.rs (Define › Storeys…), section_cuts.rs (Define › Section cuts…),
+                storeys.rs (Define › Storeys (floors)…: floor table, insert / delete with
+                confirmation, copy storey, generators), floor_stack.rs (floor stack input and
+                elevation preview shared by New model and Storeys), section_cuts.rs (Define ›
+                Section cuts…),
                 storey_plot.rs (Display › Building › Storey response plot…),
                 groups.rs (Define › Groups…; select / show / hide helpers), select_by.rs (Select ›
                 By group, property, label, box, plane), selection_rules.rs (Select › Rule-based
