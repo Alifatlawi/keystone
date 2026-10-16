@@ -24,7 +24,7 @@ Keystone/
   Cargo.toml                 workspace
   crates/
     keystone-core/           model data, units, ids, editing operations, model check
-    keystone-library/        (new) built-in section and material libraries (data + loaders)
+    keystone-library/        built-in section libraries (table format, loaders, search); materials later
     keystone-loads/          (new) load generators by code: combinations, notional, seismic, wind, snow
     keystone-solver/         elements, assembly, equation solvers, analysis types, results
     keystone-design/         member design by material and code, traces, optimisation
@@ -39,7 +39,7 @@ Keystone/
     keystone-bench/          benchmark suite (generated models, timings in bench/history.jsonl)
   apps/
     ipad/                    Xcode project, SwiftUI app
-  data/                      section tables, material tables, code tables (with SOURCES.md); empty until Phase 8
+  data/                      section tables, material tables, code tables (with SOURCES.md)
   verification/              benchmark models + expected/<model>.json; runner: keystone-session/tests/verification.rs
   docs/
     architecture.md          this file
@@ -84,7 +84,21 @@ src/
   snow/         asce7/, en1991_1_3/, …
   area_to_frame.rs   one-way, two-way, tributary distribution
 ```
-`keystone-library` is a skeleton (`lib.rs` only); the section and material tables move into it in Phase 8.
+
+### 2.2a keystone-library
+
+```
+src/
+  lib.rs
+  sections/     mod.rs (ShapeKind, SectionEntry, Tabulated, TableMeta, SectionTable, PropertySource),
+                format.rs (Keystone table format: parse / write), csv.rs, aisc.rs (AISC Shapes Database
+                CSV export → table), library.rs (BUILT_IN tables via include_str!, Library, Query,
+                user_library_dir, save_table), compare.rs (computed vs tabulated, expected per family)
+  later:        materials/ (grades by code), rebar sizes
+tests/          library.rs (format round trip, every family, search, user folder, AISC converter),
+                aisc_accuracy.rs (ignored: runs on the user's own AISC export, KEYSTONE_AISC_CSV)
+```
+Tables live in `data/sections/<family>/<source>.csv` with a `#` header naming source, edition, licence and units; only tables whose licence clearly allows redistribution are built in (today Keystone's own solid bars; findings in `data/SOURCES.md`). Users import producer tables they are licensed to use into their section library folder (`KEYSTONE_SECTION_LIBRARY`, else the per-user application-data folder), which `Library::with_dir` loads beside the built-in ones. An entry becomes a `SectionShape` with nominal dimensions (Keystone computes the properties, fillets not modelled) or, on request, a General section with the tabulated values. The desktop's Define > Frame sections > Add from library… (`keystone-app/src/dialogs/section_library.rs`) uses it.
 
 ### 2.3 keystone-solver
 
@@ -209,7 +223,7 @@ src/
   panels/       mod.rs, navigator/ (mod.rs, tree.rs, data.rs, display.rs, objects.rs, views.rs,
                 results.rs, commands.rs), properties.rs, inspector.rs
   dialogs/      mod.rs, one file per dialog: about.rs, grid.rs, materials.rs, frame_sections.rs,
-                section_lists.rs, shell_sections.rs, diaphragms.rs, load_patterns.rs,
+                section_lists.rs, section_library.rs (Add from library…), shell_sections.rs, diaphragms.rs, load_patterns.rs,
                 load_cases.rs, combinations.rs, combo_wizard.rs, notional_loads.rs, spectra.rs,
                 time_functions.rs, time_history_plot.rs, plots.rs, analysis_options.rs,
                 edit_dialogs.rs, model_check.rs, new_model.rs, history.rs, messages.rs,
