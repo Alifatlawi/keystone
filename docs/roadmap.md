@@ -248,10 +248,10 @@ From research on calculation submissions, plan checking and day-to-day practice.
 ### Regional (Saudi Arabia, Egypt, Gulf, Iraq)
 | Step | Work | When |
 |---|---|---|
-| **R0** | **Ask permission first:** SBC is copyrighted (Arabic free, English sold; reproduction needs the National Committee's written permission); ask the SBC National Committee and HBRC (Egypt) what a commercial program may implement, and take legal advice | **now** |
+| **R0** | **Permission before publishing** (decision 0006: implementation may proceed now; no release before permission): SBC is copyrighted (Arabic free, English sold; reproduction needs the National Committee's written permission); ask the SBC National Committee and HBRC (Egypt) what a commercial program may implement, and take legal advice | **release blocker** |
 | **R1** | Edition-selectable SBC (2018 and 2024; 2024 mandatory since 30 Jun 2025) and ECP 203 (2018 and 2020; English 2020 edition approved 2024) | with E1 |
-| **R2** | SBC 301 loads: city-based seismic and wind parameters and combinations (engineers write their own ETABS add-ons for this today) | Phase 8, after R0 |
-| **R3** | SBC 304 concrete design (ACI-based with Saudi modifications) including durability and exposure checks (hot climate, sulfates, chlorides, sabkha) | Phase 12 (earlier if R0 allows) |
+| **R2** | SBC 301 loads: city-based seismic and wind parameters and combinations (engineers write their own ETABS add-ons for this today) | Phase 8 |
+| **R3** | SBC 304 concrete design (ACI-based with Saudi modifications) including durability and exposure checks (hot climate, sulfates, chlorides, sabkha) | Phase 8–12 |
 | **R4** | ECP 203 concrete and ECP 201 loads/seismic as their own modules (never aliased to BS or ACI: different strain limits and factors) | Phase 12 |
 | **R5** | Flat-slab design and punching (SBC 304 / ECP 203); raft and piled-raft foundations with soil springs (sabkha and weak soils drive Saudi foundation design) | Phases 8–12 |
 | **R6** | Regional libraries: local steel sections, metric rebar sizes and grades | Phase 8 (with the section library) |
