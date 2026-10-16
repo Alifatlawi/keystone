@@ -201,13 +201,13 @@ impl StoreysDialog {
                 .weak(),
             );
             ui.separator();
-            egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
-                self.table_ui(ui, state);
-                if let Some(p) = self.pending.clone() {
-                    ui.separator();
-                    self.pending_ui(ui, state, p);
-                }
+            self.table_ui(ui, state);
+            if let Some(p) = self.pending.clone() {
                 ui.separator();
+                self.pending_ui(ui, state, p);
+            }
+            ui.separator();
+            egui::ScrollArea::vertical().id_salt("storeys_more").max_height(320.0).show(ui, |ui| {
                 egui::CollapsingHeader::new("Generate storeys").id_salt("storeys_generate").default_open(state.model.storeys.is_empty()).show(ui, |ui| {
                     self.generate_ui(ui, state);
                 });
@@ -231,6 +231,7 @@ impl StoreysDialog {
         // Names of the storeys that can be masters (not similar to another).
         let masters: Vec<String> = self.draft.iter().filter(|s| s.similar_to.is_none()).map(|s| s.name.clone()).collect();
         let mut renamed: Option<(String, String)> = None;
+        egui::ScrollArea::vertical().id_salt("storeys_table").max_height(340.0).show(ui, |ui| {
         egui::Grid::new("storeys_grid").num_columns(7).striped(true).show(ui, |ui| {
             ui.strong("Storey");
             ui.strong(format!("Height ({len})"));
@@ -313,6 +314,7 @@ impl StoreysDialog {
                 ui.label("");
                 ui.end_row();
             }
+        });
         });
         if let Some((old, new)) = renamed {
             for s in self.draft.iter_mut() {

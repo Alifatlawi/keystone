@@ -119,12 +119,25 @@ pub(crate) fn draw_grid(painter: &egui::Painter, state: &State, rect: Rect, pal:
         let (lo, hi) = state.model.bounds();
         grid_extension(keystone_core::distance(lo, hi).max(1.0))
     };
-    // Level labels: the floor's name when the level is a storey's floor (or the base).
-    let level = |z: f64| {
+    // Level labels of a Z line from `a` to `b`: "Z=3.5" left of its start,
+    // or, when the level is a storey's floor (or the base), a level head
+    // with the floor's name and elevation right of its end (ETABS and
+    // Revit show storey levels there; long names stay clear of the frame).
+    let level_label = |a: [f64; 3], b: [f64; 3], z: f64| {
         let v = fmt_num(state.units().to_display(Quantity::Length, z));
         match crate::state::level_name(&state.model, z) {
-            Some(name) => format!("{name}  Z={v}"),
-            None => format!("Z={v}"),
+            Some(name) => {
+                if let Some(sb) = p(b) {
+                    let tri = [sb + vec2(4.0, 0.0), sb + vec2(12.0, -5.0), sb + vec2(12.0, 5.0)];
+                    painter.add(Shape::convex_polygon(tri.to_vec(), pal.grid_text, Stroke::NONE));
+                    painter.text(sb + vec2(16.0, 0.0), Align2::LEFT_CENTER, format!("{name}  Z={v}"), font.clone(), pal.grid_text);
+                }
+            }
+            None => {
+                if let Some(sa) = p(a) {
+                    painter.text(sa + vec2(-6.0, 0.0), Align2::RIGHT_CENTER, format!("Z={v}"), font.clone(), pal.grid_text);
+                }
+            }
         }
     };
     match state.view {
@@ -181,9 +194,7 @@ pub(crate) fn draw_grid(painter: &egui::Painter, state: &State, rect: Rect, pal:
                 if lines {
                     segment(a, b);
                 }
-                if let Some(sa) = p(a) {
-                    painter.text(sa + vec2(-6.0, 0.0), Align2::RIGHT_CENTER, level(z), font.clone(), pal.grid_text);
-                }
+                level_label(a, b, z);
             }
         }
         ViewPlane::ElevationYZ(k) => {
@@ -202,9 +213,7 @@ pub(crate) fn draw_grid(painter: &egui::Painter, state: &State, rect: Rect, pal:
                 if lines {
                     segment(a, b);
                 }
-                if let Some(sa) = p(a) {
-                    painter.text(sa + vec2(-6.0, 0.0), Align2::RIGHT_CENTER, level(z), font.clone(), pal.grid_text);
-                }
+                level_label(a, b, z);
             }
         }
     }

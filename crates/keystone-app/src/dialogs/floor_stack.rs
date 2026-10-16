@@ -200,7 +200,7 @@ impl FloorStackInput {
                         ui.strong(format!("Storey below ({len})"));
                         ui.end_row();
                         for k in (0..levels.len()).rev() {
-                            if ui.add(egui::TextEdit::singleline(&mut self.names[k]).desired_width(100.0)).changed() {
+                            if ui.add_sized([100.0, 18.0], egui::TextEdit::singleline(&mut self.names[k])).changed() {
                                 self.custom[k] = true;
                             }
                             ui.label(f(levels[k]));

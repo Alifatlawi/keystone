@@ -56,7 +56,7 @@ impl NewModelDialog {
         let _ = state;
         let mut created = None;
         let mut open = true;
-        crate::util::dialog(ctx, "New model").open(&mut open).collapsible(false).default_width(420.0).show(ctx, |ui| {
+        crate::util::dialog(ctx, "New model").open(&mut open).collapsible(false).default_width(560.0).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Units");
                 egui::ComboBox::from_id_salt("new_units").selected_text(self.units.to_string()).show_ui(ui, |ui| {
