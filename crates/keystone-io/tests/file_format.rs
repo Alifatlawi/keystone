@@ -64,8 +64,8 @@ fn fixture_model() -> Model {
 
 /// Design settings touching every part: codes, defaults, overwrites per code and combinations.
 fn fixture_design(m: &Model) -> keystone_design::DesignSettings {
-    use keystone_design::concrete::{ColumnLayout, ConcreteDesignParams};
-    use keystone_design::ec3::Ec3Params;
+    use keystone_design::concrete::aci318::{ColumnLayout, ConcreteDesignParams};
+    use keystone_design::steel::en1993::Ec3Params;
     use keystone_design::{DesignSettings, SteelCodeChoice, SteelDesignParams};
     let mut d = DesignSettings::default();
     d.set_steel_choice(SteelCodeChoice::AiscAsd);
@@ -78,7 +78,7 @@ fn fixture_design(m: &Model) -> keystone_design::DesignSettings {
         ConcreteDesignParams { column_layout: Some(ColumnLayout::Rectangular { bars_along_3: 3, bars_along_2: 4 }), ..Default::default() },
     );
     d.steel_combos = Some(m.combos.ids().take(1).map(ResultSource::Combo).collect());
-    d.service.deflection = Some(keystone_design::service_settings::DeflectionInputs {
+    d.service.deflection = Some(keystone_design::common::serviceability::settings::DeflectionInputs {
         live_divisor: 480.0,
         sources: m
             .combos
@@ -87,13 +87,13 @@ fn fixture_design(m: &Model) -> keystone_design::DesignSettings {
             .map(|c| {
                 (
                     ResultSource::Combo(c),
-                    Some(keystone_design::serviceability::DeflectionKind::Total),
+                    Some(keystone_design::common::serviceability::DeflectionKind::Total),
                 )
             })
             .collect(),
         ..Default::default()
     });
-    d.service.drift = Some(keystone_design::service_settings::DriftInputs {
+    d.service.drift = Some(keystone_design::common::serviceability::settings::DriftInputs {
         seismic: true,
         sources: m
             .combos

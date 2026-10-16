@@ -1,0 +1,602 @@
+//! Objects to cells in display units, and the rows of each input table.
+
+use super::*;
+
+fn releases_summary(r: &Releases) -> String {
+    let end = |e: &[bool; 6]| {
+        e.iter()
+            .zip(RELEASE_LABELS)
+            .filter(|(on, _)| **on)
+            .map(|(_, l)| l)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    match (r.i.iter().any(|&x| x), r.j.iter().any(|&x| x)) {
+        (false, false) => String::new(),
+        (true, false) => format!("I: {}", end(&r.i)),
+        (false, true) => format!("J: {}", end(&r.j)),
+        (true, true) => format!("I: {}; J: {}", end(&r.i), end(&r.j)),
+    }
+}
+
+/// (depth, width, flange thickness, web thickness) where the shape has them.
+pub(crate) fn dims(s: &SectionShape) -> [Option<f64>; 4] {
+    match *s {
+        SectionShape::Rectangle { depth, width } => [Some(depth), Some(width), None, None],
+        SectionShape::Circle { diameter } => [Some(diameter), None, None, None],
+        SectionShape::Pipe {
+            diameter,
+            thickness,
+        } => [Some(diameter), None, None, Some(thickness)],
+        SectionShape::Tube {
+            depth,
+            width,
+            flange_thickness,
+            web_thickness,
+        }
+        | SectionShape::Angle {
+            depth,
+            width,
+            flange_thickness,
+            web_thickness,
+        }
+        | SectionShape::DoubleAngle {
+            depth,
+            width,
+            flange_thickness,
+            web_thickness,
+            ..
+        } => [
+            Some(depth),
+            Some(width),
+            Some(flange_thickness),
+            Some(web_thickness),
+        ],
+        SectionShape::ISection {
+            depth,
+            flange_width,
+            flange_thickness,
+            web_thickness,
+        }
+        | SectionShape::Channel {
+            depth,
+            flange_width,
+            flange_thickness,
+            web_thickness,
+        }
+        | SectionShape::Tee {
+            depth,
+            flange_width,
+            flange_thickness,
+            web_thickness,
+        } => [
+            Some(depth),
+            Some(flange_width),
+            Some(flange_thickness),
+            Some(web_thickness),
+        ],
+        SectionShape::General(_) => [None; 4],
+    }
+}
+
+pub(crate) fn set_dim(s: &mut SectionShape, k: usize, v: f64) -> Result<(), String> {
+    let slot: Option<&mut f64> = match (s, k) {
+        (SectionShape::Rectangle { depth, .. }, 0) => Some(depth),
+        (SectionShape::Rectangle { width, .. }, 1) => Some(width),
+        (SectionShape::Circle { diameter }, 0) | (SectionShape::Pipe { diameter, .. }, 0) => {
+            Some(diameter)
+        }
+        (SectionShape::Pipe { thickness, .. }, 3) => Some(thickness),
+        (
+            SectionShape::Tube { depth, .. }
+            | SectionShape::Angle { depth, .. }
+            | SectionShape::DoubleAngle { depth, .. }
+            | SectionShape::ISection { depth, .. }
+            | SectionShape::Channel { depth, .. }
+            | SectionShape::Tee { depth, .. },
+            0,
+        ) => Some(depth),
+        (
+            SectionShape::Tube { width, .. }
+            | SectionShape::Angle { width, .. }
+            | SectionShape::DoubleAngle { width, .. },
+            1,
+        ) => Some(width),
+        (
+            SectionShape::ISection { flange_width, .. }
+            | SectionShape::Channel { flange_width, .. }
+            | SectionShape::Tee { flange_width, .. },
+            1,
+        ) => Some(flange_width),
+        (
+            SectionShape::Tube {
+                flange_thickness, ..
+            }
+            | SectionShape::Angle {
+                flange_thickness, ..
+            }
+            | SectionShape::DoubleAngle {
+                flange_thickness, ..
+            }
+            | SectionShape::ISection {
+                flange_thickness, ..
+            }
+            | SectionShape::Channel {
+                flange_thickness, ..
+            }
+            | SectionShape::Tee {
+                flange_thickness, ..
+            },
+            2,
+        ) => Some(flange_thickness),
+        (
+            SectionShape::Tube { web_thickness, .. }
+            | SectionShape::Angle { web_thickness, .. }
+            | SectionShape::DoubleAngle { web_thickness, .. }
+            | SectionShape::ISection { web_thickness, .. }
+            | SectionShape::Channel { web_thickness, .. }
+            | SectionShape::Tee { web_thickness, .. },
+            3,
+        ) => Some(web_thickness),
+        _ => None,
+    };
+    match slot {
+        Some(x) => {
+            *x = v;
+            Ok(())
+        }
+        None => Err("this shape has no such dimension".into()),
+    }
+}
+
+/// The shape `label` with dimensions taken over from `old` where possible.
+pub(crate) fn reshape(old: &SectionShape, label: &str) -> SectionShape {
+    if old.kind_label() == label {
+        return old.clone();
+    }
+    let (d, b) = old.outline();
+    let [_, _, tf, tw] = dims(old);
+    let tf = tf.unwrap_or(d / 15.0);
+    let tw = tw.unwrap_or(b / 20.0);
+    match label {
+        "Rectangle" => SectionShape::Rectangle { depth: d, width: b },
+        "Circle" => SectionShape::Circle { diameter: d },
+        "Pipe" => SectionShape::Pipe {
+            diameter: d,
+            thickness: tw.min(d / 4.0),
+        },
+        "Tube" => SectionShape::Tube {
+            depth: d,
+            width: b,
+            flange_thickness: tf,
+            web_thickness: tw,
+        },
+        "Channel" => SectionShape::Channel {
+            depth: d,
+            flange_width: b,
+            flange_thickness: tf,
+            web_thickness: tw,
+        },
+        "Tee" => SectionShape::Tee {
+            depth: d,
+            flange_width: b,
+            flange_thickness: tf,
+            web_thickness: tw,
+        },
+        "Angle" => SectionShape::Angle {
+            depth: d,
+            width: b,
+            flange_thickness: tf,
+            web_thickness: tw,
+        },
+        "Double angle" => SectionShape::DoubleAngle {
+            depth: d,
+            width: b / 2.0,
+            flange_thickness: tf,
+            web_thickness: tw,
+            separation: 0.01,
+        },
+        "General" => SectionShape::General(old.properties()),
+        _ => SectionShape::ISection {
+            depth: d,
+            flange_width: b,
+            flange_thickness: tf,
+            web_thickness: tw,
+        },
+    }
+}
+
+pub(crate) fn frame_load_type(k: &FrameLoadKind) -> &'static str {
+    match k {
+        FrameLoadKind::Distributed { .. } => FRAME_LOAD_TYPES[0],
+        FrameLoadKind::Point { .. } => FRAME_LOAD_TYPES[1],
+        FrameLoadKind::Temperature { .. } => FRAME_LOAD_TYPES[2],
+    }
+}
+
+pub(crate) fn frame_load_quantity(k: &FrameLoadKind) -> Quantity {
+    match k {
+        FrameLoadKind::Distributed { .. } => Q::ForcePerLength,
+        FrameLoadKind::Point { .. } => Q::Force,
+        FrameLoadKind::Temperature { .. } => Q::TemperatureChange,
+    }
+}
+
+pub(crate) fn area_load_quantity(k: &AreaLoadKind) -> Quantity {
+    match k {
+        AreaLoadKind::Uniform { .. } => Q::Pressure,
+        AreaLoadKind::Temperature { .. } => Q::TemperatureChange,
+    }
+}
+
+fn pattern_factors(m: &Model, loads: &[PatternFactor]) -> String {
+    if loads.is_empty() {
+        return "no loads".into();
+    }
+    loads
+        .iter()
+        .map(|pf| {
+            format!(
+                "{} {}",
+                keystone_io::tables::results::fmt_num(pf.factor),
+                m.patterns.name_of(pf.pattern)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+const AXES: [&str; 3] = ["X", "Y", "Z"];
+
+/// One-line description of a load case.
+pub fn case_details(m: &Model, c: &LoadCase) -> String {
+    let n = keystone_io::tables::results::fmt_num;
+    match &c.kind {
+        LoadCaseKind::LinearStatic { loads, use_pdelta } => {
+            let mut s = pattern_factors(m, loads);
+            if *use_pdelta {
+                s.push_str("; P-Delta stiffness");
+            }
+            s
+        }
+        LoadCaseKind::Modal { modes, use_pdelta } => {
+            format!(
+                "{modes} modes{}",
+                if *use_pdelta {
+                    "; P-Delta stiffness"
+                } else {
+                    ""
+                }
+            )
+        }
+        LoadCaseKind::ResponseSpectrum {
+            modal_case,
+            loads,
+            modal_combination,
+            directional_combination,
+            damping,
+        } => {
+            let l: Vec<String> = loads
+                .iter()
+                .map(|l| {
+                    format!(
+                        "{} {} x {}",
+                        AXES.get(l.direction).unwrap_or(&"?"),
+                        m.spectra.name_of(l.function),
+                        n(l.scale)
+                    )
+                })
+                .collect();
+            format!(
+                "Modes of {}; {}; {}, {}; damping {}",
+                m.cases.name_of(*modal_case),
+                l.join(", "),
+                modal_combination.label(),
+                directional_combination.label(),
+                n(*damping)
+            )
+        }
+        LoadCaseKind::LinearTimeHistory {
+            method,
+            loads,
+            steps,
+            dt,
+        } => {
+            format!(
+                "{}; {steps} steps of {} s; {} load(s)",
+                method.label(),
+                n(*dt),
+                loads.len()
+            )
+        }
+    }
+}
+
+fn combo_items(m: &Model, c: &Combination) -> String {
+    c.items
+        .iter()
+        .map(|it| {
+            format!(
+                "{}*{}",
+                keystone_io::tables::results::fmt_num(it.factor),
+                m.source_name(it.source)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The cells of a row in display units.
+pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
+    let m = ctx.model;
+    let u = &ctx.units;
+    let f = |si: f64, q: Quantity| fmt_quantity(si, q, u);
+    let n = keystone_io::tables::results::fmt_num;
+    match obj {
+        Obj::Joint(j) => {
+            let mut c = vec![
+                j.name.clone(),
+                f(j.position[0], Q::Length),
+                f(j.position[1], Q::Length),
+                f(j.position[2], Q::Length),
+            ];
+            c.extend(j.restraint.iter().map(|&r| fmt_bool(r)));
+            c.push(
+                j.diaphragm
+                    .map(|d| m.diaphragms.name_of(d).to_string())
+                    .unwrap_or_default(),
+            );
+            c
+        }
+        Obj::Frame(fr) => {
+            let len = match (m.joints.get(fr.joint_i), m.joints.get(fr.joint_j)) {
+                (Some(a), Some(b)) => f(distance(a.position, b.position), Q::Length),
+                _ => String::new(),
+            };
+            vec![
+                fr.name.clone(),
+                m.joints.name_of(fr.joint_i).to_string(),
+                m.joints.name_of(fr.joint_j).to_string(),
+                m.sections.name_of(fr.section).to_string(),
+                f(fr.angle, Q::Angle),
+                releases_summary(&fr.releases),
+                f(fr.offsets.i, Q::Length),
+                f(fr.offsets.j, Q::Length),
+                n(fr.offsets.rigid_factor),
+                len,
+            ]
+        }
+        Obj::Area(a) => {
+            let joints = a
+                .joints
+                .iter()
+                .map(|&j| m.joints.name_of(j))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let area = if a.joints.iter().all(|&j| m.joints.contains(j)) {
+                let pts: Vec<[f64; 3]> = a.joints.iter().map(|&j| m.joints[j].position).collect();
+                f(polygon_area(&pts), Q::Area)
+            } else {
+                String::new()
+            };
+            vec![
+                a.name.clone(),
+                joints,
+                m.shell_sections.name_of(a.section).to_string(),
+                area,
+            ]
+        }
+        Obj::MemberSet(set) => {
+            let frames = set.frames.iter().map(|&f| m.frames.name_of(f)).collect::<Vec<_>>().join(", ");
+            let (length, continuity) = match keystone_core::groups::member_set::layout(m, &set.frames) {
+                Ok(l) => (f(l.length, Q::Length), "OK".to_string()),
+                Err(e) => (String::new(), e),
+            };
+            let sections: BTreeSet<SectionId> = set.frames.iter().filter_map(|&f| m.frames.get(f)).map(|f| f.section).collect();
+            let section = match sections.len() {
+                0 => String::new(),
+                1 => m.sections.name_of(*sections.first().expect("one")).to_string(),
+                _ => "varies".into(),
+            };
+            vec![set.name.clone(), frames, length, section, continuity]
+        }
+        Obj::Material(x) => vec![
+            x.name.clone(),
+            x.kind.label().into(),
+            f(x.e, Q::Stress),
+            n(x.nu),
+            f(x.alpha, Q::ThermalCoefficient),
+            f(x.unit_weight, Q::UnitWeight),
+            f(x.unit_mass, Q::MassDensity),
+            f(x.fy, Q::Stress),
+            f(x.fu, Q::Stress),
+            f(x.fc, Q::Stress),
+        ],
+        Obj::Section(s) => {
+            let p = s.properties();
+            let mut c = vec![
+                s.name.clone(),
+                m.materials.name_of(s.material).to_string(),
+                s.shape.kind_label().to_string(),
+            ];
+            c.extend(
+                dims(&s.shape)
+                    .iter()
+                    .map(|d| d.map(|v| f(v, Q::Length)).unwrap_or_default()),
+            );
+            c.extend([
+                f(p.area, Q::Area),
+                f(p.i33, Q::Inertia),
+                f(p.i22, Q::Inertia),
+            ]);
+            c
+        }
+        Obj::Shell(s) => vec![
+            s.name.clone(),
+            m.materials.name_of(s.material).to_string(),
+            s.kind.label().into(),
+            f(s.thickness, Q::Length),
+            n(s.membrane_modifier),
+            n(s.bending_modifier),
+        ],
+        Obj::Pattern(p) => vec![p.name.clone(), p.kind.label().into(), n(p.self_weight)],
+        Obj::JointLoad(l) => {
+            let mut c = vec![
+                m.patterns.name_of(l.pattern).to_string(),
+                m.joints.name_of(l.joint).to_string(),
+            ];
+            c.extend(
+                l.values
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &v)| f(v, if k < 3 { Q::Force } else { Q::Moment })),
+            );
+            c
+        }
+        Obj::FrameLoad(l) => {
+            let q = frame_load_quantity(&l.kind);
+            let mut c = vec![
+                m.patterns.name_of(l.pattern).to_string(),
+                m.frames.name_of(l.frame).to_string(),
+                frame_load_type(&l.kind).into(),
+            ];
+            match l.kind {
+                FrameLoadKind::Distributed {
+                    direction,
+                    start,
+                    end,
+                    value_start,
+                    value_end,
+                } => c.extend([
+                    direction.label().into(),
+                    n(start),
+                    n(end),
+                    f(value_start, q),
+                    f(value_end, q),
+                ]),
+                FrameLoadKind::Point {
+                    direction,
+                    at,
+                    value,
+                } => c.extend([
+                    direction.label().into(),
+                    n(at),
+                    String::new(),
+                    f(value, q),
+                    String::new(),
+                ]),
+                FrameLoadKind::Temperature { delta } => c.extend([
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    f(delta, q),
+                    String::new(),
+                ]),
+            }
+            c.push(q.label(u));
+            c
+        }
+        Obj::AreaLoad(l) => {
+            let q = area_load_quantity(&l.kind);
+            let mut c = vec![
+                m.patterns.name_of(l.pattern).to_string(),
+                m.areas.name_of(l.area).to_string(),
+            ];
+            match l.kind {
+                AreaLoadKind::Uniform { direction, value } => c.extend([
+                    AREA_LOAD_TYPES[0].into(),
+                    direction.label().into(),
+                    f(value, q),
+                ]),
+                AreaLoadKind::Temperature { delta } => {
+                    c.extend([AREA_LOAD_TYPES[1].into(), String::new(), f(delta, q)])
+                }
+            }
+            c.push(q.label(u));
+            c
+        }
+        Obj::Case(c) => vec![c.name.clone(), c.type_label().into(), case_details(m, c)],
+        Obj::Combo(c) => vec![c.name.clone(), c.kind.label().into(), combo_items(m, c)],
+    }
+}
+
+/// Every row of an input table.
+pub fn build_rows(ctx: &Ctx, t: TableId) -> Vec<Row> {
+    let m = ctx.model;
+    let row = |key: RowKey, obj: Obj| Row {
+        key,
+        obj: obj_ref(key, &obj),
+        cells: cells(ctx, &obj),
+    };
+    match t {
+        TableId::Joints => m
+            .joints
+            .iter()
+            .map(|(id, v)| row(RowKey::Joint(id), Obj::Joint(v.clone())))
+            .collect(),
+        TableId::Frames => m
+            .frames
+            .iter()
+            .map(|(id, v)| row(RowKey::Frame(id), Obj::Frame(v.clone())))
+            .collect(),
+        TableId::Areas => m
+            .areas
+            .iter()
+            .map(|(id, v)| row(RowKey::Area(id), Obj::Area(v.clone())))
+            .collect(),
+        TableId::MemberSets => m
+            .member_sets
+            .iter()
+            .map(|(id, v)| row(RowKey::MemberSet(id), Obj::MemberSet(v.clone())))
+            .collect(),
+        TableId::Materials => m
+            .materials
+            .iter()
+            .map(|(id, v)| row(RowKey::Material(id), Obj::Material(v.clone())))
+            .collect(),
+        TableId::FrameSections => m
+            .sections
+            .iter()
+            .map(|(id, v)| row(RowKey::Section(id), Obj::Section(v.clone())))
+            .collect(),
+        TableId::ShellSections => m
+            .shell_sections
+            .iter()
+            .map(|(id, v)| row(RowKey::Shell(id), Obj::Shell(v.clone())))
+            .collect(),
+        TableId::Patterns => m
+            .patterns
+            .iter()
+            .map(|(id, v)| row(RowKey::Pattern(id), Obj::Pattern(v.clone())))
+            .collect(),
+        TableId::JointLoads => m
+            .joint_loads
+            .iter()
+            .enumerate()
+            .map(|(k, v)| row(RowKey::JointLoad(k), Obj::JointLoad(v.clone())))
+            .collect(),
+        TableId::FrameLoads => m
+            .frame_loads
+            .iter()
+            .enumerate()
+            .map(|(k, v)| row(RowKey::FrameLoad(k), Obj::FrameLoad(v.clone())))
+            .collect(),
+        TableId::AreaLoads => m
+            .area_loads
+            .iter()
+            .enumerate()
+            .map(|(k, v)| row(RowKey::AreaLoad(k), Obj::AreaLoad(v.clone())))
+            .collect(),
+        TableId::Cases => m
+            .cases
+            .iter()
+            .map(|(id, v)| row(RowKey::Case(id), Obj::Case(v.clone())))
+            .collect(),
+        TableId::Combos => m
+            .combos
+            .iter()
+            .map(|(id, v)| row(RowKey::Combo(id), Obj::Combo(v.clone())))
+            .collect(),
+        TableId::Result(_) => Vec::new(),
+    }
+}

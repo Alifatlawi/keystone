@@ -50,7 +50,7 @@ fn make_edits(h: &mut Harness<'_, KeystoneApp>) {
     s.edit("Added joint load", |m| m.add_joint_load(pattern, top, [10e3, 0.0, 0.0, 0.0, 0.0, 0.0]));
     let beam = s.model.frames.ids().last().unwrap();
     s.edit("Divided 1 frame(s)", |m| {
-        keystone_core::edit_ops::divide_frame(m, beam, 3);
+        keystone_core::edit::divide_frame(m, beam, 3);
     });
     s.edit("Added joint", |m| {
         m.add_joint([24.0, 0.0, 3.5]);

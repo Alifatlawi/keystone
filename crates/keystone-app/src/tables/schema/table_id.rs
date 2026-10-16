@@ -1,0 +1,166 @@
+//! The tables of the editor: input tables, result tables and their tab groups.
+
+/// Result tables (read-only, built with `keystone_io::tables`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResultTable {
+    JointDisplacements,
+    JointReactions,
+    BaseReactions,
+    FrameForces,
+    AreaForces,
+    ModalPeriods,
+    ModalParticipation,
+    SpectrumModes,
+    JointTimeHistories,
+    /// Steel and concrete design results (one row per designed member).
+    Design,
+}
+
+impl ResultTable {
+    pub const ALL: [ResultTable; 10] = [
+        Self::JointDisplacements,
+        Self::JointReactions,
+        Self::BaseReactions,
+        Self::FrameForces,
+        Self::AreaForces,
+        Self::ModalPeriods,
+        Self::ModalParticipation,
+        Self::SpectrumModes,
+        Self::JointTimeHistories,
+        Self::Design,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::JointDisplacements => "Displacements",
+            Self::JointReactions => "Reactions",
+            Self::BaseReactions => "Base reactions",
+            Self::FrameForces => "Frame forces",
+            Self::AreaForces => "Area forces",
+            Self::ModalPeriods => "Modal periods",
+            Self::ModalParticipation => "Mass participation",
+            Self::SpectrumModes => "Spectrum accelerations",
+            Self::JointTimeHistories => "Time histories",
+            Self::Design => "Design",
+        }
+    }
+
+    /// True when the table lists one output case at a time (the one shown).
+    pub fn per_source(self) -> bool {
+        matches!(
+            self,
+            Self::JointDisplacements
+                | Self::JointReactions
+                | Self::BaseReactions
+                | Self::FrameForces
+                | Self::AreaForces
+        )
+    }
+}
+
+/// One table of the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TableId {
+    Joints,
+    Frames,
+    Areas,
+    /// Member sets (frames designed as one member).
+    MemberSets,
+    Materials,
+    FrameSections,
+    ShellSections,
+    Patterns,
+    JointLoads,
+    FrameLoads,
+    AreaLoads,
+    Cases,
+    Combos,
+    Result(ResultTable),
+}
+
+/// Groups of tables shown as the first row of tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Category {
+    Geometry,
+    Properties,
+    Loads,
+    Results,
+}
+
+impl Category {
+    pub const ALL: [Category; 4] = [Self::Geometry, Self::Properties, Self::Loads, Self::Results];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Geometry => "Geometry",
+            Self::Properties => "Properties",
+            Self::Loads => "Loads",
+            Self::Results => "Results",
+        }
+    }
+
+    /// The input tables of the category (results are listed by availability).
+    pub fn tables(self) -> &'static [TableId] {
+        use TableId::*;
+        match self {
+            Self::Geometry => &[Joints, Frames, Areas, MemberSets],
+            Self::Properties => &[Materials, FrameSections, ShellSections],
+            Self::Loads => &[Patterns, JointLoads, FrameLoads, AreaLoads, Cases, Combos],
+            Self::Results => &[],
+        }
+    }
+}
+
+impl TableId {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Joints => "Joints",
+            Self::Frames => "Frames",
+            Self::Areas => "Areas",
+            Self::MemberSets => "Member sets",
+            Self::Materials => "Materials",
+            Self::FrameSections => "Frame sections",
+            Self::ShellSections => "Shell sections",
+            Self::Patterns => "Load patterns",
+            Self::JointLoads => "Joint loads",
+            Self::FrameLoads => "Frame loads",
+            Self::AreaLoads => "Area loads",
+            Self::Cases => "Load cases",
+            Self::Combos => "Combinations",
+            Self::Result(r) => r.title(),
+        }
+    }
+
+    pub fn category(self) -> Category {
+        match self {
+            Self::Joints | Self::Frames | Self::Areas | Self::MemberSets => Category::Geometry,
+            Self::Materials | Self::FrameSections | Self::ShellSections => Category::Properties,
+            Self::Result(_) => Category::Results,
+            _ => Category::Loads,
+        }
+    }
+
+    pub fn is_result(self) -> bool {
+        matches!(self, Self::Result(_))
+    }
+
+    /// Rows are the joints, frames or areas themselves: the row selection is the
+    /// object selection of the model windows.
+    pub fn rows_are_objects(self) -> bool {
+        matches!(self, Self::Joints | Self::Frames | Self::Areas)
+    }
+
+    /// Rows can be added (button, or pasting unknown names).
+    pub fn can_add(self) -> bool {
+        !matches!(self, Self::Cases | Self::Result(_))
+    }
+
+    pub fn can_delete(self) -> bool {
+        !self.is_result()
+    }
+
+    /// Load tables are matched by pattern and object rather than by name.
+    pub fn is_load(self) -> bool {
+        matches!(self, Self::JointLoads | Self::FrameLoads | Self::AreaLoads)
+    }
+}

@@ -2,15 +2,11 @@
 //! linear time history analysis of 3D frames and shells.
 
 mod analysis;
-mod combos;
-pub mod element;
+mod assembly;
+pub mod elements;
 mod error;
-mod modal;
-mod ordering;
+pub mod linalg;
 pub mod results;
-pub mod shell;
-pub mod skyline;
-pub mod spectrum;
 
 pub use analysis::{analyze, gravity_joint_loads, pattern_joint_forces};
 pub use error::AnalysisError;

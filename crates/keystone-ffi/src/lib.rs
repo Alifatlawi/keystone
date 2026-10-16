@@ -1,7 +1,9 @@
 //! Keystone engine for Swift (iPad / iOS), exported with UniFFI.
 //!
-//! The model and its analysis results stay inside Rust in a [`KeystoneModel`]
-//! object; Swift receives small summaries ([`ModelSummary`],
+//! The model, its design settings and its analysis results stay inside Rust
+//! in a [`KeystoneModel`] object, which wraps a
+//! [`keystone_session::Session`] (the same session the desktop app and the
+//! command line use); Swift receives small summaries ([`ModelSummary`],
 //! [`AnalysisSummary`], [`DesignSummary`]) and, for comparisons, the full
 //! results as JSON. All values are SI (N, m, s).
 //!
@@ -9,10 +11,11 @@
 //! platform as part of the workspace; `apps/ipad/build-engine.sh` builds it
 //! as a static library for the iOS device and simulator.
 
-use keystone_core::{MaterialKind, Model, ResultSource, templates};
-use keystone_design::member_rows::{MemberRow, concrete_rows, steel_code_label, steel_rows};
-use keystone_design::{CheckStatus, DesignSettings};
-use keystone_solver::AnalysisResults;
+use keystone_core::{Model, templates};
+use keystone_design::DesignSettings;
+use keystone_session::Session;
+use keystone_session::design::{DesignError, DesignKind, RowSummary};
+use keystone_solver::{AnalysisError, AnalysisResults};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -96,16 +99,10 @@ pub struct DesignSummary {
     pub design_ms: f64,
 }
 
-struct State {
-    model: Model,
-    design: DesignSettings,
-    results: Option<AnalysisResults>,
-}
-
 /// A model with its design settings and (after `run_analysis`) its results.
 #[derive(uniffi::Object)]
 pub struct KeystoneModel {
-    state: Mutex<State>,
+    session: Mutex<Session>,
 }
 
 /// Names accepted by [`model_from_template`].
@@ -125,16 +122,19 @@ pub fn engine_version() -> String {
 /// Reads a `.ksm` model file's text (with its saved design settings).
 #[uniffi::export]
 pub fn load_model(json: String) -> Result<Arc<KeystoneModel>, EngineError> {
-    let doc = keystone_io::document_from_str(&json)
-        .map_err(|e| EngineError::InvalidModel(e.to_string()))?;
-    Ok(KeystoneModel::new(doc.model, doc.design))
+    let session =
+        Session::from_document_str(&json).map_err(|e| EngineError::InvalidModel(e.to_string()))?;
+    Ok(KeystoneModel::new(session))
 }
 
 /// Builds a model from a template, with the same dimensions as `keystone new`.
 #[uniffi::export]
 pub fn model_from_template(name: String) -> Result<Arc<KeystoneModel>, EngineError> {
     let model = template(&name).ok_or(EngineError::UnknownTemplate(name))?;
-    Ok(KeystoneModel::new(model, DesignSettings::default()))
+    Ok(KeystoneModel::new(Session::with_design(
+        model,
+        DesignSettings::default(),
+    )))
 }
 
 /// The template models of the command line `keystone new <template>`.
@@ -150,24 +150,20 @@ pub fn template(name: &str) -> Option<Model> {
 }
 
 impl KeystoneModel {
-    fn new(model: Model, design: DesignSettings) -> Arc<Self> {
+    fn new(session: Session) -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new(State {
-                model,
-                design,
-                results: None,
-            }),
+            session: Mutex::new(session),
         })
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
+    fn lock(&self) -> MutexGuard<'_, Session> {
         // A panic while holding the lock leaves consistent data (results are replaced whole).
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.session.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-fn analyse(model: &Model) -> Result<AnalysisResults, EngineError> {
-    keystone_solver::analyze(model).map_err(|e| EngineError::Analysis(e.to_string()))
+fn analysis_error(e: AnalysisError) -> EngineError {
+    EngineError::Analysis(e.to_string())
 }
 
 fn ms_since(t: Instant) -> f64 {
@@ -196,9 +192,8 @@ impl KeystoneModel {
     pub fn run_analysis(&self) -> Result<AnalysisSummary, EngineError> {
         let start = Instant::now();
         let mut s = self.lock();
-        let results = analyse(&s.model)?;
+        let results = s.analyze().map_err(analysis_error)?;
         let mut summary = analysis_summary(&s.model, &results);
-        s.results = Some(results);
         summary.total_ms = ms_since(start);
         Ok(summary)
     }
@@ -210,16 +205,11 @@ impl KeystoneModel {
         let mut analysis_ms = 0.0;
         if s.results.is_none() {
             let t = Instant::now();
-            s.results = Some(analyse(&s.model)?);
+            s.analyze().map_err(analysis_error)?;
             analysis_ms = ms_since(t);
         }
         let t = Instant::now();
-        let State {
-            model,
-            design,
-            results,
-        } = &*s;
-        let mut summary = design_summary(model, design, results.as_ref().expect("analysed above"));
+        let mut summary = design_summary(&mut s);
         summary.analysis_ms = analysis_ms;
         summary.design_ms = ms_since(t);
         Ok(summary)
@@ -230,7 +220,7 @@ impl KeystoneModel {
     pub fn results_json(&self) -> Result<String, EngineError> {
         let s = self.lock();
         let r = s.results.as_ref().ok_or(EngineError::NotAnalysed)?;
-        serde_json::to_string(r).map_err(|e| EngineError::Analysis(e.to_string()))
+        serde_json::to_string(&**r).map_err(|e| EngineError::Analysis(e.to_string()))
     }
 }
 
@@ -239,7 +229,7 @@ fn analysis_summary(m: &Model, r: &AnalysisResults) -> AnalysisSummary {
     let mut joint = String::new();
     let mut source = String::new();
     let mut base_reactions = Vec::new();
-    for (src, name) in keystone_io::tables::static_sources(m, r) {
+    for (src, name) in keystone_io::tables::results::static_sources(m, r) {
         let Some((max, min)) = r.envelope(src) else {
             continue;
         };
@@ -286,16 +276,8 @@ fn analysis_summary(m: &Model, r: &AnalysisResults) -> AnalysisSummary {
     }
 }
 
-fn has_members(m: &Model, kind: MaterialKind) -> bool {
-    m.frames.values().any(|f| {
-        m.sections
-            .get(f.section)
-            .and_then(|s| m.materials.get(s.material))
-            .is_some_and(|mat| mat.kind == kind)
-    })
-}
-
-fn design_summary(m: &Model, settings: &DesignSettings, r: &AnalysisResults) -> DesignSummary {
+/// Steel then concrete design with the session's settings and results.
+fn design_summary(s: &mut Session) -> DesignSummary {
     let mut out = DesignSummary {
         steel_code: None,
         concrete_code: None,
@@ -307,49 +289,29 @@ fn design_summary(m: &Model, settings: &DesignSettings, r: &AnalysisResults) -> 
         analysis_ms: 0.0,
         design_ms: 0.0,
     };
-    let mut add = |rows: &[MemberRow]| {
-        for row in rows {
-            if row.is_checked() {
-                out.members_checked += 1;
-            } else {
-                out.not_checked += 1;
-            }
-            if row.status == CheckStatus::Overstressed {
-                out.failing += 1;
-            }
-            if let Some(v) = row.color_ratio {
-                if out.max_ratio.is_none_or(|best| v > best) {
-                    out.max_ratio = Some(v);
-                    out.max_ratio_member = Some(row.frame_name.clone());
+    for kind in DesignKind::ALL {
+        let code = match s.run_design(kind) {
+            Ok(run) => {
+                let sum = RowSummary::of(&run.rows);
+                out.members_checked += sum.checked as u64;
+                out.not_checked += sum.not_checked as u64;
+                out.failing += sum.failing as u64;
+                if let Some((v, k)) = sum.max {
+                    if out.max_ratio.is_none_or(|best| v > best) {
+                        out.max_ratio = Some(v);
+                        out.max_ratio_member = Some(run.rows[k].frame_name.clone());
+                    }
                 }
+                Some(run.code.clone())
             }
-        }
-    };
-    let mut steel_code = None;
-    let mut concrete_code = None;
-    if has_members(m, MaterialKind::Steel) {
-        steel_code = Some(steel_code_label(settings));
-        let sources: Vec<ResultSource> = settings.steel_sources(m);
-        if !sources.is_empty() {
-            let checks = keystone_design::check_steel_model(m, r, &sources, &settings.steel);
-            add(&steel_rows(&checks));
+            // Members but nothing to check them for: the code is still reported.
+            Err(DesignError::NoSources) => Some(s.design.code_label(kind)),
+            Err(_) => None,
+        };
+        match kind {
+            DesignKind::Steel => out.steel_code = code,
+            DesignKind::Concrete => out.concrete_code = code,
         }
     }
-    if has_members(m, MaterialKind::Concrete) {
-        concrete_code = Some(settings.concrete_code.label().to_string());
-        let sources = settings.concrete_sources(m);
-        if !sources.is_empty() {
-            let designs = keystone_design::concrete::design_concrete_model(
-                m,
-                r,
-                &sources,
-                settings.concrete_code,
-                &settings.concrete,
-            );
-            add(&concrete_rows(&designs, settings));
-        }
-    }
-    out.steel_code = steel_code;
-    out.concrete_code = concrete_code;
     out
 }

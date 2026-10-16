@@ -14,11 +14,14 @@ keystone-core.workspace = true
 keystone-solver.workspace = true
 keystone-io.workspace = true
 keystone-design.workspace = true
+keystone-loads.workspace = true
+keystone-render.workspace = true
+keystone-session.workspace = true
 eframe.workspace = true
 egui_extras.workspace = true
 rfd.workspace = true
+serde_json.workspace = true
 glam = "0.30"
-bytemuck = { version = "1", features = ["derive"] }
 
 [lints]
 workspace = true

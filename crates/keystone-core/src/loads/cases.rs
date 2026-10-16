@@ -1,0 +1,214 @@
+//! Load cases: linear static, modal, response spectrum and time history.
+
+use crate::ids::{CaseId, Named, PatternId, SpectrumId, TimeFunctionId};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PatternFactor {
+    pub pattern: PatternId,
+    pub factor: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum LoadCaseKind {
+    LinearStatic {
+        loads: Vec<PatternFactor>,
+        /// Use the stiffness from the P-Delta analysis instead of the unstressed stiffness.
+        #[serde(default)]
+        use_pdelta: bool,
+    },
+    Modal {
+        modes: usize,
+        #[serde(default)]
+        use_pdelta: bool,
+    },
+    /// Response spectrum analysis using the modes of `modal_case`.
+    ResponseSpectrum {
+        modal_case: CaseId,
+        loads: Vec<SpectrumLoad>,
+        modal_combination: ModalCombination,
+        directional_combination: DirectionalCombination,
+        /// Modal damping ratio used by CQC (0.05 = 5%).
+        damping: f64,
+    },
+    /// Linear time history analysis. The structure starts at rest; the
+    /// response is computed at `steps` equal steps of `dt` after t = 0.
+    LinearTimeHistory {
+        method: TimeHistoryMethod,
+        loads: Vec<TimeHistoryLoad>,
+        steps: usize,
+        dt: f64,
+    },
+}
+
+/// Solution method of a linear time history case.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum TimeHistoryMethod {
+    /// Superposition of the modes of `modal_case`, each integrated exactly for
+    /// loads that vary linearly within a step, with the same damping ratio in
+    /// every mode.
+    ModalSuperposition { modal_case: CaseId, damping: f64 },
+    /// Step-by-step integration of the full system (Newmark γ, β with the
+    /// Hilber-Hughes-Taylor α; α = 0 is plain Newmark).
+    DirectIntegration { damping: RayleighDamping, gamma: f64, beta: f64, alpha: f64 },
+}
+
+impl TimeHistoryMethod {
+    /// Constant average acceleration (trapezoidal rule): unconditionally stable,
+    /// no numerical damping.
+    pub fn average_acceleration(damping: RayleighDamping) -> Self {
+        Self::DirectIntegration { damping, gamma: 0.5, beta: 0.25, alpha: 0.0 }
+    }
+
+    /// HHT-α with the usual γ = (1 - 2α)/2 and β = (1 - α)²/4, for -1/3 ≤ α ≤ 0.
+    pub fn hht(damping: RayleighDamping, alpha: f64) -> Self {
+        Self::DirectIntegration { damping, gamma: 0.5 - alpha, beta: 0.25 * (1.0 - alpha).powi(2), alpha }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::ModalSuperposition { .. } => "Modal superposition",
+            Self::DirectIntegration { .. } => "Direct integration",
+        }
+    }
+}
+
+/// Rayleigh damping C = a0·M + a1·K.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct RayleighDamping {
+    pub mass_coeff: f64,
+    pub stiffness_coeff: f64,
+}
+
+impl RayleighDamping {
+    /// Coefficients giving the damping ratio `zeta` at the two periods (seconds).
+    pub fn from_periods(t1: f64, t2: f64, zeta: f64) -> Self {
+        let w1 = 2.0 * std::f64::consts::PI / t1;
+        let w2 = 2.0 * std::f64::consts::PI / t2;
+        Self { mass_coeff: 2.0 * zeta * w1 * w2 / (w1 + w2), stiffness_coeff: 2.0 * zeta / (w1 + w2) }
+    }
+
+    /// Damping ratio at circular frequency `omega`.
+    pub fn ratio_at(&self, omega: f64) -> f64 {
+        if omega > 0.0 { self.mass_coeff / (2.0 * omega) + self.stiffness_coeff * omega / 2.0 } else { 0.0 }
+    }
+}
+
+/// What a time history load applies.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum TimeHistorySource {
+    /// Ground acceleration in a global direction (0 = X, 1 = Y, 2 = Z) equal to
+    /// f(t) · scale · g. Results are relative to the ground.
+    GroundAcceleration { direction: usize },
+    /// The loads of a pattern multiplied by f(t) · scale.
+    Pattern(PatternId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TimeHistoryLoad {
+    pub source: TimeHistorySource,
+    pub function: TimeFunctionId,
+    pub scale: f64,
+}
+
+/// Ground acceleration in a global direction (0 = X, 1 = Y, 2 = Z):
+/// a(T) = Sa(T) · g · scale.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SpectrumLoad {
+    pub direction: usize,
+    pub function: SpectrumId,
+    pub scale: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModalCombination {
+    Cqc,
+    Srss,
+    Abs,
+}
+
+impl ModalCombination {
+    pub const ALL: [ModalCombination; 3] = [Self::Cqc, Self::Srss, Self::Abs];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cqc => "CQC",
+            Self::Srss => "SRSS",
+            Self::Abs => "Absolute sum",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DirectionalCombination {
+    Srss,
+    Abs,
+    /// 100% of one direction plus 30% of the others, worst case.
+    Percent30,
+}
+
+impl DirectionalCombination {
+    pub const ALL: [DirectionalCombination; 3] = [Self::Srss, Self::Abs, Self::Percent30];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Srss => "SRSS",
+            Self::Abs => "Absolute sum",
+            Self::Percent30 => "100% + 30%",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoadCase {
+    pub name: String,
+    pub kind: LoadCaseKind,
+}
+
+impl Named for LoadCase {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl LoadCase {
+    pub fn is_static(&self) -> bool {
+        matches!(self.kind, LoadCaseKind::LinearStatic { .. })
+    }
+
+    /// Cases whose results can enter load combinations (static, response
+    /// spectrum and time history envelopes).
+    pub fn is_combinable(&self) -> bool {
+        match self.kind {
+            LoadCaseKind::Modal { .. } => false,
+            LoadCaseKind::LinearStatic { .. } | LoadCaseKind::ResponseSpectrum { .. } | LoadCaseKind::LinearTimeHistory { .. } => true,
+        }
+    }
+
+    pub fn uses_pdelta(&self) -> bool {
+        match self.kind {
+            LoadCaseKind::LinearStatic { use_pdelta, .. } | LoadCaseKind::Modal { use_pdelta, .. } => use_pdelta,
+            LoadCaseKind::ResponseSpectrum { .. } | LoadCaseKind::LinearTimeHistory { .. } => false,
+        }
+    }
+
+    pub fn type_label(&self) -> &'static str {
+        match self.kind {
+            LoadCaseKind::LinearStatic { .. } => "Linear static",
+            LoadCaseKind::Modal { .. } => "Modal",
+            LoadCaseKind::ResponseSpectrum { .. } => "Response spectrum",
+            LoadCaseKind::LinearTimeHistory { .. } => "Linear time history",
+        }
+    }
+
+    /// The modal case whose modes this case uses, if any.
+    pub fn modal_dependency(&self) -> Option<CaseId> {
+        match self.kind {
+            LoadCaseKind::ResponseSpectrum { modal_case, .. } => Some(modal_case),
+            LoadCaseKind::LinearTimeHistory { method: TimeHistoryMethod::ModalSuperposition { modal_case, .. }, .. } => {
+                Some(modal_case)
+            }
+            _ => None,
+        }
+    }
+}

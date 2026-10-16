@@ -1,0 +1,209 @@
+//! A Keystone editing session: everything a front end (the desktop app, the
+//! command line, the iPad bridge, later Python) holds about an open model
+//! that is not a screen.
+//!
+//! A [`Session`] owns
+//! * the [`Model`], its file path and the unsaved-changes flag;
+//! * the undo history (structurally shared model snapshots with
+//!   descriptions, capped at [`Session::history_limit`]);
+//! * the selection, as object ids ([`Selection`]);
+//! * the analysis results and the background analysis job ([`analysis`]);
+//! * the design settings saved with the model, the design runs, the design
+//!   job and the serviceability results ([`design`]);
+//! * autosave to a recovery file and crash recovery ([`recovery`], off
+//!   unless a front end enables it: the desktop app does, the CLI does not).
+//!
+//! [`profile`] builds the anonymised performance report of the open model
+//! (counts and timings of the last analysis and design runs).
+//!
+//! Every change to the model goes through the session: [`Session::edit`]
+//! applies a closure as one undoable step with a description, and the named
+//! commands in [`commands`] (delete, assign, join, member sets, …) are built
+//! on it. Undo and redo ([`Session::undo`], [`Session::redo`],
+//! [`Session::jump_to`]) restore snapshots. Each returns a [`Changed`] that
+//! says what happened, so every front end reports, invalidates and marks the
+//! model dirty the same way.
+//!
+//! The session never depends on a UI toolkit: background jobs take a plain
+//! `notify` callback (the desktop passes "repaint"), and it builds for iOS.
+
+pub mod analysis;
+pub mod commands;
+pub mod design;
+mod history;
+pub mod profile;
+pub mod recovery;
+mod selection;
+
+pub use analysis::AnalysisJob;
+pub use commands::{CommandError, CommandResult};
+pub use design::{DesignKind, DesignRun, DesignSession, RunOutput};
+pub use history::{Changed, HistoryInfo};
+pub use recovery::{Autosave, AutosaveEvent, Recovery, RecoveryCheck};
+pub use selection::Selection;
+
+use keystone_core::{Model, UnitSystem};
+use keystone_design::DesignSettings;
+use keystone_io::IoError;
+use keystone_solver::AnalysisResults;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Default number of undo steps kept (see [`Session::history_limit`]).
+pub const DEFAULT_HISTORY_LIMIT: usize = 1000;
+
+static REVISION: AtomicU64 = AtomicU64::new(1);
+
+/// A process-wide unique revision number (for change tracking by views and caches).
+pub fn next_revision() -> u64 {
+    REVISION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// An open model with its history, selection, results and design state.
+pub struct Session {
+    pub model: Model,
+    /// File the model was opened from or last saved to.
+    pub path: Option<PathBuf>,
+    /// Unsaved changes.
+    pub dirty: bool,
+    /// Undo history: states before `position` can be undone to, states after
+    /// it redone. Never empty.
+    history: std::collections::VecDeque<history::Snapshot>,
+    position: usize,
+    /// Maximum number of undo steps kept; older ones are dropped
+    /// (`usize::MAX` keeps everything).
+    pub history_limit: usize,
+    pub selection: Selection,
+    /// Results of the last analysis; cleared by any edit.
+    pub results: Option<Arc<AnalysisResults>>,
+    /// The analysis running in the background.
+    pub job: Option<AnalysisJob>,
+    /// Changes whenever the model is replaced or edited.
+    pub model_rev: u64,
+    /// Changes whenever new analysis results arrive.
+    pub results_rev: u64,
+    /// Changes whenever the whole model is replaced (new / open).
+    pub generation: u64,
+    /// Design settings (saved with the model), runs, job and serviceability results.
+    pub design: DesignSession,
+    /// Recovery-file settings and the background writer (see [`recovery`]).
+    pub autosave: Autosave,
+}
+
+impl Session {
+    /// A session on `model` (not yet saved to a file).
+    pub fn new(model: Model) -> Self {
+        Self {
+            model: model.clone(),
+            path: None,
+            dirty: false,
+            history: std::collections::VecDeque::from([history::Snapshot { description: "Initial model".into(), model }]),
+            position: 0,
+            history_limit: DEFAULT_HISTORY_LIMIT,
+            selection: Selection::default(),
+            results: None,
+            job: None,
+            model_rev: next_revision(),
+            results_rev: next_revision(),
+            generation: next_revision(),
+            design: DesignSession::default(),
+            autosave: Autosave::default(),
+        }
+    }
+
+    /// A session on a model file and the design settings saved in it.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, IoError> {
+        let path = path.as_ref();
+        let doc = keystone_io::load_document(path)?;
+        let mut s = Self::new(Model::default());
+        s.replace_model(doc.model, Some(path.to_path_buf()));
+        s.design.settings = doc.design;
+        Ok(s)
+    }
+
+    /// A session on a model read from `.ksm` text (with its design settings).
+    pub fn from_document_str(text: &str) -> Result<Self, IoError> {
+        let doc = keystone_io::document_from_str(text)?;
+        Ok(Self::with_design(doc.model, doc.design))
+    }
+
+    /// A session on `model` with the given design settings.
+    pub fn with_design(model: Model, settings: DesignSettings) -> Self {
+        let mut s = Self::new(model);
+        s.design.settings = settings;
+        s
+    }
+
+    /// Replaces the whole model (new / open): history, selection, results and
+    /// design state start afresh; the history limit and autosave settings are
+    /// kept. A new model (`path` is `None`) keeps the current display units.
+    /// With autosave on, the old model's recovery file is deleted (its
+    /// changes were saved or discarded).
+    pub fn replace_model(&mut self, model: Model, path: Option<PathBuf>) {
+        let autosave = self.autosave_for_replace();
+        self.reset(model, path);
+        self.autosave = autosave;
+    }
+
+    /// [`Session::replace_model`] without touching recovery files.
+    fn reset(&mut self, model: Model, path: Option<PathBuf>) {
+        let units = self.model.display_units;
+        let limit = self.history_limit;
+        *self = Self::new(model);
+        self.history_limit = limit;
+        if path.is_none() {
+            self.model.display_units = units;
+        }
+        self.history[0].description = match path.as_ref().and_then(|p| p.file_name()) {
+            Some(name) => format!("Opened {}", name.to_string_lossy()),
+            None => "New model".into(),
+        };
+        self.path = path;
+    }
+
+    /// Saves the model and its design settings to `path` (which becomes the
+    /// session's path) and clears the dirty flag. With autosave on, the
+    /// recovery files of the old and the new path are deleted.
+    pub fn save_as(&mut self, path: impl AsRef<Path>) -> Result<(), IoError> {
+        let path = path.as_ref();
+        self.design.settings.prune(&self.model);
+        keystone_io::save_document(path, &self.model, &self.design.settings)?;
+        let old = self.recovery_path();
+        self.path = Some(path.to_path_buf());
+        self.dirty = false;
+        self.recovery_after_save(old);
+        Ok(())
+    }
+
+    /// The model as `.ksm` text, with its design settings.
+    pub fn to_document_string(&self) -> Result<String, IoError> {
+        keystone_io::document_to_string(&self.model, &self.design.settings)
+    }
+
+    /// File name of the model, or its title when it has no file yet.
+    pub fn display_name(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.model.title.clone())
+    }
+
+    pub fn units(&self) -> UnitSystem {
+        self.model.display_units
+    }
+
+    /// Changes display units without touching undo history or results.
+    pub fn set_units(&mut self, units: UnitSystem) {
+        if self.model.display_units != units {
+            self.model.display_units = units;
+            self.dirty = true;
+        }
+    }
+
+    /// The selection as the core editing operations take it.
+    pub fn edit_selection(&self) -> keystone_core::edit::Selection {
+        self.selection.to_edit()
+    }
+}

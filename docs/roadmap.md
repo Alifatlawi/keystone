@@ -6,6 +6,8 @@ Goal: the analysis depth and trustworthiness engineers expect from SAP2000, comb
 - [`sap2000-inventory.md`](research/sap2000-inventory.md): 633 pages of CSI's public SAP2000 help crawled (about 150 read in full), the 556-page Analysis Reference table of contents, and release notes v24.0–v27.1.
 - [`rfem6-inventory.md`](research/rfem6-inventory.md): the Dlubal RFEM 6 online manuals and add-on manuals, plus the 2026 "What's New" posts.
 
+- [`verified-facts.md`](research/verified-facts.md): code timelines, technical changes, review expectations and SBC/ECP access checked in primary sources (corrects the file below).
+- [`future-research.md`](research/future-research.md): design-code editions and timelines, industry trends, how engineers work beyond the solver, and Middle East practice.
 - [`engineer-feedback.md`](research/engineer-feedback.md): what engineers praise and complain about in SAP2000, RFEM 6 and competitors, plus the Middle East market (thin evidence; confidence marked per finding).
 
 Items marked unverified there are leads, not facts. The best primary source is still practising engineers: ask experienced users for their top five pain points and favourite features in each program, and re-rank this list.
@@ -53,7 +55,7 @@ Delivered: navigator, docked table editor with spreadsheet paste, properties pan
 
 Moved to later phases: dock-layout persistence and extra OS windows (Phase 9); saving views, guide lines and work planes in the model file (Phase 8).
 
-### Phase 7: Design in the app: nearly done
+### Phase 7: Design in the app: done (merged into `main` 2026-10-16; the open items below carry into Phase 8)
 Done:
 - [x] Combination wizard (EN 1990 design situations, ASCE 7-22 strength and allowable stress) generating reviewable combinations.
 - [x] Steel (AISC 360-16, EN 1993-1-1) and concrete (ACI 318-19) checks in the UI; ratio colouring in solid and wireframe views; design results table.
@@ -80,12 +82,12 @@ Still to do:
 - [ ] **Concrete:** T and L beams; member sets for concrete; ACI sway magnification; EN 1992-1-1 nominal-stiffness method and torsion reinforcement of columns.
 - [ ] **Review with a practising engineer:** check sheets, assumptions marked in code comments (circular-column shear in EC2, default φef, torsion wall thickness limit, F10/F9 equation numbers).
 
-### Restructure (between Phase 7 and Phase 8)
-Reorganise the code for growth without changing behaviour; full plan in [`architecture.md`](architecture.md).
+### Restructure (between Phase 7 and Phase 8): done
+Reorganise the code for growth without changing behaviour; full plan in [`architecture.md`](architecture.md). Done 2026-10-16: tests, file-format fixtures, CLI output on the verification models and the app screenshots unchanged throughout (checked by `scripts/check-baseline.sh`); autosave/crash recovery (U1) and the performance report (U6) landed with the session. Decision records are in `docs/decisions/`. Still open from the plan: an `xtask` helper (the verification runner is a cargo test for now), with the remaining CI work (architecture step 9).
 - Engine crates into folders: design by material and code (`steel/aisc360`, `steel/en1993`, `concrete/aci318`, `concrete/en1992`, `common/`), solver (`elements/`, `assembly/`, `linalg/`, `analysis/`, `results/`), core (`model/`, `properties/`, `edit/`, `check/`), io (`format/` with versioned migrations, `tables/`, `import/`, `export/`).
 - New crates: `keystone-loads` (combinations, notional loads; seismic/wind/snow land here in Phase 8), `keystone-library` (section and material data), `keystone-render` (renderer shared by desktop and iPad), `keystone-session` (model, undo, results, design state and commands shared by desktop, iPad, CLI and Python).
 - Split the app's large files (dialogs, table schema, navigator, viewport) into one file per dialog / panel.
-- `data/`, a `verification/` runner and an `xtask` helper; decision records in `docs/decisions/`.
+- `data/` (rules: every table states its source, edition and licence; folders for sections, materials and codes) and a `verification/` runner (expected results per benchmark model, compared on every test run; `verification/README.md`).
 - **Speed benchmark suite** (see the performance track): models of about 1k, 10k, 100k and 500k equations with timings and peak memory recorded on every push.
 - Proof of no change: same tests, unchanged file-format fixtures, byte-identical CLI output on the verification models, pixel-identical CI screenshots.
 
@@ -150,7 +152,7 @@ Reorganise the code for growth without changing behaviour; full plan in [`archit
 - Later and optional: warping torsion (7th DOF), membrane form-finding, geotechnical soil solids.
 
 ### Phase 12: Regional codes and more design
-- Saudi SBC (loading, concrete, steel), Egyptian ECP, Eurocode national annexes, Canadian CSA, Indian IS, British BS, Australian AS.
+- Saudi SBC (loading, concrete, steel) and Egyptian ECP per the Regional track (after permission, R0), Eurocode national annexes, Canadian CSA, Indian IS, British BS, Australian AS.
 - Cold-formed steel, aluminium and timber design; floor-vibration checks.
 - Concrete slab and shell reinforcement design, punching shear, isolated and combined footings designed from the superstructure's reactions in the same model (engineers today chain SAP2000 → Excel → SAFE), crack width.
 - Steel connection design (RFEM steel joints) and fire design are long-term options.
@@ -171,7 +173,7 @@ Rust gives C++-class speed and safe parallelism, but speed comes from algorithms
 
 | Step | Work | When |
 |---|---|---|
-| **P1** | **Benchmark suite:** generated models of about 1k, 10k, 100k and 500k equations (frames, meshed slabs, a tall building); time per stage (assembly, ordering, factorisation, solves, eigen, recovery, design) and peak memory; run on every push and kept as a history | Restructure |
+| **P1** ✅ | **Benchmark suite:** generated models of about 1k, 10k, 100k and 500k equations (frames, meshed slabs, a tall building); time per stage (assembly, ordering, factorisation, solves, eigen, recovery, design) and peak memory; run on every push and kept as a history | Restructure |
 | **P2** | **Sparse direct solver:** supernodal or multifrontal LDLᵀ (the `faer` crate or our own), fill-reducing ordering (approximate minimum degree / nested dissection) instead of RCM, parallel factorisation; skyline kept as a reference for tests. Same answers to round-off, checked on every verification model | Phase 8, before analysis-time slab meshing multiplies model sizes |
 | **P3** | **Parallel assembly** into the sparse matrix; parallel stress recovery and output stations; parallel design checks and combinations | Phase 8 |
 | **P4** | **Eigen solver:** shift-invert block Lanczos (or LOBPCG) on the sparse factorisation instead of subspace iteration for many modes; Ritz vectors (Phase 10); static-correction modes | Phase 10 |
@@ -180,6 +182,19 @@ Rust gives C++-class speed and safe parallelism, but speed comes from algorithms
 | **P7** | **Live re-analysis ("Model Alive"):** reuse ordering and symbolic factorisation while topology is unchanged; re-solve only changed load cases | Phase 9 |
 | **P8** | **Graphics at scale:** GPU instancing and level of detail for 100k+ members, GPU wireframe mode, incremental scene updates after edits | Phase 9 |
 | **P9** | **Element quality:** MITC3+ triangles, improved drilling stiffness, optional DKMQ thin-plate element; benchmarked against published shell problems | Phase 8–10 |
+
+**First benchmark (P1, 2026-10-16, M3 Max, `cargo run --release -p keystone-bench`):**
+
+| Model | Equations | Static analysis | Modal (12 modes) | Design | Peak memory |
+|---|---|---|---|---|---|
+| frame-1k | 960 | 9 ms | 26 ms | 24 ms | 42 MB |
+| frame-10k | 9,720 | 0.54 s | 1.0 s | 0.27 s | 408 MB |
+| slab-10k | 10,440 | 1.1 s | – | 3.9 s | 194 MB |
+| frame-100k | 100,572 | **88 s** | 105 s | 3.0 s | **5.4 GB** |
+| slab-100k | 100,884 | **222 s** | – | 22 s | 3.0 GB |
+
+- The skyline factorisation is over 99 % of static time at 100k equations and runs on one core: 10× the equations costs 180–200× the time, and its storage grows about 40× (1.2–1.8 GB). A 500k-equation building would need about 9 GB and 18 minutes per factorisation, so **P2 is needed before Phase 8's slab meshing** makes such models common.
+- Found by P1 and to fix early in Phase 8: model building is quadratic (automatic object naming scans all existing names; 5.2 s to build a 100k model), steel design nearly doubles peak memory on the largest frame (U4/U5), and concrete design runs on one core at about 5 ms per member (P3).
 
 Targets, to be fixed once P1 gives baselines: a 100k-equation linear static model solved in seconds on a laptop; the interface never blocks during analysis or design; memory within an iPad's limits for typical buildings.
 
@@ -196,20 +211,63 @@ The engine already runs on iPad with results identical to the Mac (`apps/ipad/`,
 
 ### Verification and trust
 - Every new element, analysis type and design clause ships with hand-calculation or benchmark tests (already the rule).
-- Grow `verification/` into a **verification manual**: textbook and published benchmark problems with expected values and Keystone's results, generated automatically from the test models (Phase 9 draft, Phase 13 published).
+- Grow `verification/` into a **verification manual**: textbook and published benchmark problems with expected values and Keystone's results, generated automatically from the test models (Phase 9 draft, Phase 13 published). Seeded in the restructure: each model's key results are in `verification/expected/` and compared on every test run (see `verification/README.md`).
 - Cross-checks against results engineers trust (published examples; where possible the same model in other programs).
 - **Practising-engineer review:** every design code and load code is reviewed by an engineer before it is called finished, starting with the Phase 7 check sheets.
 - Regional codes (Saudi SBC, Egyptian ECP) are implemented only from the official documents, never from memory.
 
+### Code editions (keeping the codes current)
+Keystone implements AISC 360-16, ACI 318-19 and the first-generation Eurocodes. Newer editions are out (verified): all second-generation Eurocodes have a common date of publication of **30 September 2027** and the first generation is withdrawn on **30 March 2028**; UK national annexes for EN 1992-1-1:2023 (March 2026) and EN 1993-1-1:2022 (July 2026) and the German NA to EN 1993-1-1 (April 2026) already exist; amendments prA1:2026 to both codes are in progress. ACI 318-25 was released 22 January 2025. SAP2000 v27 already ships EN 1992-1-1:2023 and ACI 318-25. Every code is selectable by edition; reports stamp the edition on every page (the most common plan-review comment is "outdated code").
+
+| Step | Work | When |
+|---|---|---|
+| **E1** | **Edition-aware design architecture:** several editions of one code side by side, clause tags per edition, edition stamped in check sheets and reports, project-level code profile with an "out of date" warning | Phase 8 (before any new edition) |
+| **E2** | **NDP data pipeline:** nationally determined parameters as versioned data per edition and country, so national annexes arriving after 2027 load as data | Phase 8 |
+| **E3** | **AISC 360-22** alongside 360-16: E4(d)/(e) bracing offset from the shear centre, F6/F7/F11 changes, G2.3 end-panel tension field; Chapter H interaction unchanged (from AISC's official comparison) | H1 2027 |
+| **E4** | **ACI 318-25** alongside 318-19: φ in the compression-to-tension transition (21.2.2.3, affects column interaction), lower bound on Vc (22.5.5.1), perimeter-beam stirrups (9.7.7.1(c)), hooked and headed bar development, anchorage | H1 2027 |
+| **E5** | **EN 1993-1-1:2022**: interaction by Method 2 in the main text (Method 1 lives on in CEN/TS 1993-1-101, an option for Germany), Annex C (mono-symmetric sections, torsion with bimoment), new lateral-torsional buckling curves, Class 3 elastic-plastic modulus, analysis methods M0–M5; UK and German NA data first | beta mid-2027, release before 30 Sep 2027 |
+| **E6** | **EN 1992-1-1:2023**: shear without links and punching by the critical shear crack theory (control perimeter at 0.5·dv), new material strains, cracking model; UK NA data first | beta mid-2027, release before 30 Sep 2027 |
+| **E7** | **EN 1990-1:2023 (+A1:2026)** combinations re-verified; **EN 1998-1-1/1-2** second generation (spectra, ductility classes, displacement-based method) | 2027–2028 |
+| **E8** | Watch list, no code against drafts: ASCE 7-28 (expected 2028), next AISC 341 (2027); AISC 341-22/358-22 seismic detailing with Phase 10 | ongoing |
+
+### Engineer workflow (beyond the solver)
+From research on calculation submissions, plan checking and day-to-day practice.
+
+| Step | Work | When |
+|---|---|---|
+| **W1** | **Reviewer-style model QA:** applied loads vs reactions per case with a hand-check estimate, mass participation, free joints and mechanisms, missing loads, unit sanity, support sanity; extends today's model check | Phase 8 |
+| **W2** | **Calculation package export** (spec from the IStructE calculation-model certificate and the Massachusetts review guide: design criteria statement, inputs/assumptions/outputs record, checker workspace with category, independence, depth and sign-offs, representative independent calculations): cover, index, design basis and assumptions, code editions, list of every element covered, check sheets with clauses, revision pages and cloud marks | Phase 9 |
+| **W3** | **Compare two model versions:** changed geometry, loads, sections and the resulting changes in reactions, ratios and drift (BIM tools compare models; analysis programs don't) | Phase 9 |
+| **W4** | **Named revisions:** snapshots with a change reason, linked to the calculation package's revision pages; a response-letter helper listing affected pages after a re-run | Phase 9 |
+| **W5** | **Code-trigger flags:** irregularities, redundancy, torsion, soft storey, fed into the calculation package | Phase 8 (with seismic loads) |
+| **W6** | **"Explain this result" and learning mode:** what produced a number, hand-check formula, expected range; optional "estimate first" mode for students | Phase 9 |
+| **W7** | **Independent-check mode:** checker's view with spot-check list, hand-check templates and sign-off fields | Phase 9–10 |
+| **W8** | **Rebar output:** reinforcement per member and zone, schedules and bar-bending tables with cover, laps and anchorage as inputs | Phase 9–12 |
+| **W9** | **Quantities and embodied carbon:** steel tonnage, concrete volume, rebar weight, GWP from per-material factors and EPD data; later a CO₂ optimisation target (RFEM has one; ACI 318-25 adds a sustainability appendix; SE 2050) | quantities Phase 9, carbon after |
+| **W10** | **Design-intent notes** on objects (engineering judgement), printed in the calculation package | Phase 9 |
+
+### Regional (Saudi Arabia, Egypt, Gulf, Iraq)
+| Step | Work | When |
+|---|---|---|
+| **R0** | **Permission before publishing** (decision 0006: implementation may proceed now; no release before permission): SBC is copyrighted (Arabic free, English sold; reproduction needs the National Committee's written permission); ask the SBC National Committee and HBRC (Egypt) what a commercial program may implement, and take legal advice | **release blocker** |
+| **R1** | Edition-selectable SBC (2018 and 2024; 2024 mandatory for permits from 30 Jun 2025) and ECP 203 (6th update 2025, 7th in preparation). **Source documents:** the free Arabic SBC is a partial translation not for design; the binding English Code Requirements are paid (about SAR 400–450 per code, DRM viewer only) and must be bought; ECP codes are sold by HBRC | framework with E1; values after the documents are bought |
+| **R2** | SBC 301 loads: city-based seismic and wind parameters and combinations (engineers write their own ETABS add-ons for this today) | Phase 8 |
+| **R3** | SBC 304 concrete design (ACI-based with Saudi modifications) including durability and exposure checks (hot climate, sulfates, chlorides, sabkha) | Phase 8–12 |
+| **R4** | ECP 203 concrete and ECP 201 loads/seismic as their own modules (never aliased to BS or ACI: different strain limits and factors) | Phase 12 |
+| **R5** | Flat-slab design and punching (SBC 304 / ECP 203); raft and piled-raft foundations with soil springs (sabkha and weak soils drive Saudi foundation design) | Phases 8–12 |
+| **R6** | Regional libraries: local steel sections, metric rebar sizes and grades | Phase 8 (with the section library) |
+| **R7** | Gulf and Iraq: UAE (ACI/ASCE/IBC with Dubai's wind-factor rules), Qatar QCS 2014 seismic, Iraqi seismic code ISC 2014; later SBC's new steel-seismic and GFRP-bar codes | Phase 12+ |
+| **R8** | Field research: Arabic engineering communities (YouTube, Facebook, Telegram), submission formats (Balady platform, technical inspection companies), pricing | before the regional beta |
+
 ### Usability and reliability (from engineer feedback)
 | Item | Work | When |
 |---|---|---|
-| **U1** | **Autosave and crash recovery:** periodic background save to a recovery file, restore offer after a crash, atomic saves (already), never a corrupt model | Restructure / early Phase 8 |
+| **U1** ✅ | **Autosave and crash recovery:** periodic background save to a recovery file, restore offer after a crash, atomic saves (already), never a corrupt model. Done: `keystone_session::recovery` writes `.<name>.ksm.recovery` beside the model (or the per-user recovery folder for unsaved models) at most every 60 s while there are unsaved changes, atomically from a background thread; the app offers Restore / Discard on opening or start-up; deleted on save and close; the CLI never writes one | Restructure / early Phase 8 |
 | **U2** | **Specific error messages:** every analysis, design and import error names the objects involved, the likely cause and a fix (select them, open the dialog); instability messages show the mechanism | Phase 8, then every phase |
 | **U3** | **Fast onboarding:** guided first model, example models per typical job, searchable command palette, in-app help per dialog, consistent tool placement | Phase 9 |
 | **U4** | **Results that scale:** keep base case results and compute combinations and envelopes on demand with a cache, instead of storing full results per combination; never write results into the model file unless asked | Phase 8 (with P2/P3) |
 | **U5** | **Design with hundreds of combinations:** real progress, cancel, enumeration and envelope modes without losing deflection results; parallel per member | Phase 8 |
-| **U6** | **Performance report:** an exportable, anonymised profile (model size, timings per stage) users can send without sharing the model | Restructure (with P1) |
+| **U6** ✅ | **Performance report:** an exportable, anonymised profile (model size, timings per stage) users can send without sharing the model. Done: Tools > Performance report… (counts, equations, timings of the last analysis and design, peak memory; copy as JSON or save), built by `keystone_session::profile`, which the benchmark suite shares | Restructure (with P1) |
 | **U7** | **Show loads for every combination type** in the graphic view | Phase 9 |
 | **U8** | **Import with a report:** every import (CSV, DXF, IFC, `.s2k`/`.e2k`) lists what transferred, what was skipped and why, with repair suggestions; no silent failures | Phase 9 |
 | **U9** | **Independent units:** choose force, length, stress and temperature units separately (presets stay) | Phase 9 |
@@ -245,4 +303,6 @@ The engine already runs on iPad with results identical to the Mac (`apps/ipad/`,
 - Cloud runs for very large or many-variant analyses.
 - AI assistance (model checking, explaining check sheets), reviewed carefully for engineering liability; an API that AI tools can drive (new AI start-ups in structural design appeared in 2026).
 - Collaboration: shared models, comments and version history (cloud and collaboration rated weak for SAP2000 in comparisons).
-- Timber, glass, layered and membrane structures (RFEM's reputation for special structures) as a differentiator after the building core.
+- Timber, glass, layered and membrane structures (RFEM's reputation for special structures) as a differentiator after the building core; mass timber demand is growing (IBC 2024 tall timber types, EN 1995-1-1:2025 codifies CLT).
+- Performance-based seismic design with a low-friction nonlinear response-history workflow (rarely used today because it is cumbersome).
+- openBIM: IFC 4.3 (ISO 16739-1:2024) structural analysis entities, Speckle and Grasshopper links after the Python API.

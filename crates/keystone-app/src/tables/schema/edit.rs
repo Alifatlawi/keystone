@@ -1,0 +1,416 @@
+//! Edited cells back to objects, and checking an object as a whole.
+
+use super::*;
+
+/// "Not applicable" cells accept only an empty text.
+fn not_used(text: &str, what: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        Ok(())
+    } else {
+        Err(format!("not used by {what}"))
+    }
+}
+
+/// A number in display units ("6", "300 mm") or a formula with the model's
+/// named parameters ("span/2 + 0.3"), evaluated in display units. Returns SI.
+fn number_or_formula(
+    ctx: &Ctx,
+    text: &str,
+    q: Quantity,
+    unit: Option<&str>,
+) -> Result<f64, String> {
+    let e = match parse_number(text, q, &ctx.units, unit) {
+        Ok(v) => return Ok(v),
+        Err(e) => e,
+    };
+    let t = text.trim();
+    let formula = t.chars().skip(1).any(|c| "+-*/^()".contains(c)) || t.starts_with('(');
+    match crate::drawing::expr::eval(t, &ctx.model.parameters) {
+        Ok(v) => Ok(ctx.units.from_display(q, v)),
+        Err(fe) if formula => Err(fe),
+        Err(_) => Err(e),
+    }
+}
+
+fn rel(text: &str, ctx: &Ctx, unit: Option<&str>) -> Result<f64, String> {
+    let v = number_or_formula(ctx, text, Q::Dimensionless, unit)?;
+    if (0.0..=1.0).contains(&v) {
+        Ok(v)
+    } else {
+        Err("relative distances run from 0 to 1".into())
+    }
+}
+
+/// Parses "factor name; factor name; ..." into combination items.
+fn parse_combo_items(
+    m: &Model,
+    this: Option<ComboId>,
+    text: &str,
+) -> Result<Vec<ComboItem>, String> {
+    let mut items = Vec::new();
+    for part in text.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+        // "1.2*DEAD", "1.2×DEAD", "1.2 DEAD" or just "DEAD".
+        let number = |a: &str| a.trim().parse::<f64>().ok();
+        let (factor, name) = match part.split_once(['*', '×']) {
+            Some((a, b)) if number(a).is_some() => (number(a).unwrap(), b.trim()),
+            _ => match part.split_once(char::is_whitespace) {
+                Some((a, b)) if number(a).is_some() => (number(a).unwrap(), b.trim()),
+                _ => (1.0, part),
+            },
+        };
+        if !factor.is_finite() {
+            return Err(format!("'{part}': the factor must be a finite number"));
+        }
+        let source = if let Some(c) = m.cases.find(name).filter(|&c| m.cases[c].is_combinable()) {
+            ResultSource::Case(c)
+        } else if let Some(c) = m.combos.find(name) {
+            if Some(c) == this || this.is_some_and(|t| combo_reaches(m, c, t)) {
+                return Err(format!(
+                    "'{name}' would make the combination include itself"
+                ));
+            }
+            ResultSource::Combo(c)
+        } else if m.cases.find(name).is_some() {
+            return Err(format!("'{name}' is a modal case and cannot be combined"));
+        } else {
+            return Err(format!("there is no load case or combination '{name}'"));
+        };
+        items.push(ComboItem { source, factor });
+    }
+    Ok(items)
+}
+
+/// True when combination `from` includes `target`, directly or through others.
+fn combo_reaches(m: &Model, from: ComboId, target: ComboId) -> bool {
+    let mut stack = vec![from];
+    let mut seen = BTreeSet::new();
+    while let Some(c) = stack.pop() {
+        if c == target {
+            return true;
+        }
+        if !seen.insert(c) {
+            continue;
+        }
+        if let Some(combo) = m.combos.get(c) {
+            stack.extend(combo.items.iter().filter_map(|it| match it.source {
+                ResultSource::Combo(x) => Some(x),
+                ResultSource::Case(_) => None,
+            }));
+        }
+    }
+    false
+}
+
+/// Sets cell `col` of `obj` from `text` (display units). `key` is the row
+/// being edited (`None` for a new row). `unit` is a unit taken from a pasted
+/// header, used for numbers that carry none.
+pub fn set_cell(
+    ctx: &Ctx,
+    t: TableId,
+    key: Option<RowKey>,
+    obj: &mut Obj,
+    col: usize,
+    text: &str,
+    unit: Option<&str>,
+) -> Result<(), String> {
+    let cols = columns(t);
+    let Some(c) = cols.get(col) else {
+        return Err("no such column".into());
+    };
+    let m = ctx.model;
+    let number = |q: Quantity| number_or_formula(ctx, text, q, unit);
+    let options = || choices(m, t, col);
+    match c.kind {
+        ColKind::Fixed => return Err(format!("{} is computed and cannot be edited", c.title)),
+        ColKind::Name => {
+            let name = check_name(text)?;
+            if ctx.find(t, &name).is_some_and(|o| Some(o) != key) {
+                return Err(format!("the name '{name}' is already used"));
+            }
+            set_name(obj, name);
+            return Ok(());
+        }
+        _ => {}
+    }
+    match obj {
+        Obj::Joint(j) => match col {
+            1..=3 => j.position[col - 1] = number(Q::Length)?,
+            4..=9 => j.restraint[col - 4] = parse_bool(text)?,
+            10 => {
+                let t = text.trim();
+                j.diaphragm = if t.is_empty() || t.eq_ignore_ascii_case("none") {
+                    None
+                } else {
+                    Some(pick(&m.diaphragms, t)?)
+                };
+            }
+            _ => {}
+        },
+        Obj::Frame(fr) => match col {
+            1 => fr.joint_i = ctx.joint_or_err(text)?,
+            2 => fr.joint_j = ctx.joint_or_err(text)?,
+            3 => fr.section = pick(&m.sections, text)?,
+            4 => fr.angle = number(Q::Angle)?,
+            6 => fr.offsets.i = number(Q::Length)?,
+            7 => fr.offsets.j = number(Q::Length)?,
+            8 => fr.offsets.rigid_factor = number(Q::Dimensionless)?,
+            _ => {}
+        },
+        Obj::Area(a) => match col {
+            1 => {
+                let names: Vec<&str> = text
+                    .split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                a.joints = names
+                    .iter()
+                    .map(|n| ctx.joint_or_err(n))
+                    .collect::<Result<_, _>>()?;
+            }
+            2 => a.section = pick(&m.shell_sections, text)?,
+            _ => {}
+        },
+        Obj::Material(x) => match col {
+            1 => x.kind = MaterialKind::ALL[parse_choice(text, &options())?],
+            2 => x.e = number(Q::Stress)?,
+            3 => x.nu = number(Q::Dimensionless)?,
+            4 => x.alpha = number(Q::ThermalCoefficient)?,
+            5 => x.unit_weight = number(Q::UnitWeight)?,
+            6 => x.unit_mass = number(Q::MassDensity)?,
+            7 => x.fy = number(Q::Stress)?,
+            8 => x.fu = number(Q::Stress)?,
+            9 => x.fc = number(Q::Stress)?,
+            _ => {}
+        },
+        Obj::Section(s) => match col {
+            1 => s.material = pick(&m.materials, text)?,
+            2 => s.shape = reshape(&s.shape, SHAPES[parse_choice(text, &options())?]),
+            3..=6 => {
+                if text.trim().is_empty() && dims(&s.shape)[col - 3].is_none() {
+                    return Ok(());
+                }
+                if matches!(s.shape, SectionShape::General(_)) {
+                    return Err("a general section has no dimensions (edit its properties in Define > Frame sections)".into());
+                }
+                let v = number(Q::Length)?;
+                set_dim(&mut s.shape, col - 3, v).map_err(|_| {
+                    format!("a {} section has no {}", s.shape.kind_label(), c.title)
+                })?;
+            }
+            _ => {}
+        },
+        Obj::Shell(s) => match col {
+            1 => s.material = pick(&m.materials, text)?,
+            2 => s.kind = ShellKind::ALL[parse_choice(text, &options())?],
+            3 => s.thickness = number(Q::Length)?,
+            4 => s.membrane_modifier = number(Q::Dimensionless)?,
+            5 => s.bending_modifier = number(Q::Dimensionless)?,
+            _ => {}
+        },
+        Obj::Pattern(p) => match col {
+            1 => p.kind = PatternType::ALL[parse_choice(text, &options())?],
+            2 => p.self_weight = number(Q::Dimensionless)?,
+            _ => {}
+        },
+        Obj::JointLoad(l) => match col {
+            0 => l.pattern = pick(&m.patterns, text)?,
+            1 => l.joint = ctx.joint_or_err(text)?,
+            2..=7 => l.values[col - 2] = number(if col < 5 { Q::Force } else { Q::Moment })?,
+            _ => {}
+        },
+        Obj::FrameLoad(l) => match col {
+            0 => l.pattern = pick(&m.patterns, text)?,
+            1 => {
+                l.frame = ctx
+                    .frame(text)
+                    .ok_or_else(|| format!("there is no frame '{}'", text.trim()))?
+            }
+            2 => {
+                let to = FRAME_LOAD_TYPES[parse_choice(text, &options())?];
+                if to != frame_load_type(&l.kind) {
+                    let dir = match l.kind {
+                        FrameLoadKind::Distributed { direction, .. }
+                        | FrameLoadKind::Point { direction, .. } => direction,
+                        FrameLoadKind::Temperature { .. } => LoadDirection::Gravity,
+                    };
+                    l.kind = match to {
+                        "Distributed" => FrameLoadKind::uniform(dir, 0.0),
+                        "Point" => FrameLoadKind::Point {
+                            direction: dir,
+                            at: 0.5,
+                            value: 0.0,
+                        },
+                        _ => FrameLoadKind::Temperature { delta: 0.0 },
+                    };
+                }
+            }
+            3 => match &mut l.kind {
+                FrameLoadKind::Distributed { direction, .. }
+                | FrameLoadKind::Point { direction, .. } => {
+                    *direction = LoadDirection::ALL[parse_choice(text, &options())?];
+                }
+                FrameLoadKind::Temperature { .. } => not_used(text, "a temperature load")?,
+            },
+            4..=7 => {
+                let q = frame_load_quantity(&l.kind);
+                match (&mut l.kind, col) {
+                    (FrameLoadKind::Distributed { start, .. }, 4) => *start = rel(text, ctx, unit)?,
+                    (FrameLoadKind::Distributed { end, .. }, 5) => *end = rel(text, ctx, unit)?,
+                    (FrameLoadKind::Distributed { value_start, .. }, 6) => {
+                        *value_start = number(q)?
+                    }
+                    (FrameLoadKind::Distributed { value_end, .. }, 7) => *value_end = number(q)?,
+                    (FrameLoadKind::Point { at, .. }, 4) => *at = rel(text, ctx, unit)?,
+                    (FrameLoadKind::Point { value, .. }, 6) => *value = number(q)?,
+                    (FrameLoadKind::Temperature { delta }, 6) => *delta = number(q)?,
+                    (k, _) => not_used(
+                        text,
+                        if matches!(k, FrameLoadKind::Point { .. }) {
+                            "a point load"
+                        } else {
+                            "a temperature load"
+                        },
+                    )?,
+                }
+            }
+            _ => {}
+        },
+        Obj::AreaLoad(l) => match col {
+            0 => l.pattern = pick(&m.patterns, text)?,
+            1 => {
+                l.area = ctx
+                    .area(text)
+                    .ok_or_else(|| format!("there is no area '{}'", text.trim()))?
+            }
+            2 => {
+                let to = parse_choice(text, &options())?;
+                l.kind = match (to, &l.kind) {
+                    (0, AreaLoadKind::Temperature { .. }) => AreaLoadKind::Uniform {
+                        direction: LoadDirection::Gravity,
+                        value: 0.0,
+                    },
+                    (1, AreaLoadKind::Uniform { .. }) => AreaLoadKind::Temperature { delta: 0.0 },
+                    (_, k) => k.clone(),
+                };
+            }
+            3 => match &mut l.kind {
+                AreaLoadKind::Uniform { direction, .. } => {
+                    *direction = LoadDirection::ALL[parse_choice(text, &options())?]
+                }
+                AreaLoadKind::Temperature { .. } => not_used(text, "a temperature load")?,
+            },
+            4 => {
+                let q = area_load_quantity(&l.kind);
+                match &mut l.kind {
+                    AreaLoadKind::Uniform { value, .. } => *value = number(q)?,
+                    AreaLoadKind::Temperature { delta } => *delta = number(q)?,
+                }
+            }
+            _ => {}
+        },
+        Obj::MemberSet(set) => {
+            if col == 1 {
+                set.frames = parse_set_frames(ctx, text)?;
+            }
+        }
+        Obj::Case(_) => {}
+        Obj::Combo(cb) => match col {
+            1 => cb.kind = ComboType::ALL[parse_choice(text, &options())?],
+            2 => {
+                let this = match key {
+                    Some(RowKey::Combo(id)) => Some(id),
+                    _ => None,
+                };
+                cb.items = parse_combo_items(m, this, text)?;
+            }
+            _ => {}
+        },
+    }
+    Ok(())
+}
+
+/// Frame names of a member set ("3, 4, 5" or "3 4 5"), put in order along
+/// the member when they form one chain in another order.
+fn parse_set_frames(ctx: &Ctx, text: &str) -> Result<Vec<FrameId>, String> {
+    let mut frames = Vec::new();
+    for name in text.split([',', ';', ' ', '\t']).filter(|n| !n.trim().is_empty()) {
+        frames.push(ctx.frame(name).ok_or_else(|| format!("there is no frame '{}'", name.trim()))?);
+    }
+    let m = ctx.model;
+    if keystone_core::groups::member_set::layout(m, &frames).is_err() {
+        let set: BTreeSet<FrameId> = frames.iter().copied().collect();
+        if set.len() == frames.len() {
+            if let Ok(chain) = keystone_core::groups::member_set::order_chain(m, &set) {
+                return Ok(chain);
+            }
+        }
+    }
+    Ok(frames)
+}
+
+/// Checks an edited or new object as a whole.
+pub fn validate(ctx: &Ctx, obj: &Obj) -> Result<(), String> {
+    let m = ctx.model;
+    match obj {
+        Obj::MemberSet(set) => {
+            keystone_core::groups::member_set::layout(m, &set.frames)?;
+        }
+        Obj::Frame(f) => {
+            if f.joint_i == f.joint_j {
+                return Err("joint I and joint J must be different joints".into());
+            }
+            if !m.joints.contains(f.joint_i) || !m.joints.contains(f.joint_j) {
+                return Err("both end joints must exist".into());
+            }
+            if !m.sections.contains(f.section) {
+                return Err("choose a frame section".into());
+            }
+            let len = distance(m.joints[f.joint_i].position, m.joints[f.joint_j].position);
+            if f.offsets.i < 0.0 || f.offsets.j < 0.0 {
+                return Err("end offsets must not be negative".into());
+            }
+            if !(0.0..=1.0).contains(&f.offsets.rigid_factor) {
+                return Err("the rigid factor runs from 0 to 1".into());
+            }
+            if (f.offsets.i + f.offsets.j) * f.offsets.rigid_factor >= len * 0.999 {
+                return Err("the end offsets exceed the member length".into());
+            }
+        }
+        Obj::Area(a) => {
+            if !(3..=4).contains(&a.joints.len()) {
+                return Err("an area needs 3 or 4 joints".into());
+            }
+            let distinct: BTreeSet<JointId> = a.joints.iter().copied().collect();
+            if distinct.len() != a.joints.len() {
+                return Err("the joints of an area must be different".into());
+            }
+            let pts: Vec<[f64; 3]> = a.joints.iter().map(|&j| m.joints[j].position).collect();
+            let tol = m.merge_tolerance();
+            if polygon_area(&pts) <= tol * tol {
+                return Err("the joints do not enclose an area".into());
+            }
+            if !m.shell_sections.contains(a.section) {
+                return Err("choose a shell section".into());
+            }
+        }
+        Obj::Material(x) => x.validate()?,
+        Obj::Section(s) => s.shape.validate()?,
+        Obj::Shell(s) => {
+            if !(s.thickness > 0.0) {
+                return Err("the thickness must be positive".into());
+            }
+            if s.membrane_modifier < 0.0 || s.bending_modifier < 0.0 {
+                return Err("stiffness factors must not be negative".into());
+            }
+        }
+        Obj::FrameLoad(l) => {
+            if let FrameLoadKind::Distributed { start, end, .. } = l.kind {
+                if start > end {
+                    return Err("the start must not lie beyond the end".into());
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}

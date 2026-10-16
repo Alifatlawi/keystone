@@ -66,7 +66,7 @@ pub fn top(ui: &mut Ui, app: &mut KeystoneApp) {
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label("Section");
-                crate::widgets::pick(ui, "draw_section", &mut s.active_section, &s.model.sections);
+                crate::widgets::pick(ui, "draw_section", &mut s.active_section, &s.session.model.sections);
             });
         }
         if s.tool == Tool::DrawArea {
@@ -78,7 +78,7 @@ pub fn top(ui: &mut Ui, app: &mut KeystoneApp) {
             } else {
                 ui.horizontal(|ui| {
                     ui.label("Shell section");
-                    crate::widgets::pick(ui, "draw_shell_section", &mut s.active_shell_section, &s.model.shell_sections);
+                    crate::widgets::pick(ui, "draw_shell_section", &mut s.active_shell_section, &s.session.model.shell_sections);
                 });
             }
         }

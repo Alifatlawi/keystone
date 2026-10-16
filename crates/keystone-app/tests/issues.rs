@@ -5,7 +5,7 @@
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use keystone_app::KeystoneApp;
-use keystone_core::model_check::{self, CheckOptions, IssueKind, ObjectRef, Severity};
+use keystone_core::check::{self, CheckOptions, IssueKind, ObjectRef, Severity};
 use keystone_core::*;
 use std::path::PathBuf;
 
@@ -36,7 +36,7 @@ fn flawed_model() -> Model {
     m.add_joint([3.0, 0.0, 12.0]); // loose
     m.add_frame_between([3.0, -1.0, 3.5], [3.0, 1.0, 3.5], sec); // crosses a beam without a joint
     let mat = m.materials.first_id().unwrap();
-    let shell = m.shell_sections.insert(shell::ShellSection::new("SLAB", mat, shell::ShellKind::Shell, 0.2));
+    let shell = m.shell_sections.insert(properties::shell::ShellSection::new("SLAB", mat, properties::shell::ShellKind::Shell, 0.2));
     let j: Vec<JointId> = [[20.0, 0.0, 0.0], [45.0, 0.0, 0.0], [45.0, 1.0, 0.0], [20.0, 1.0, 0.0]].iter().map(|&q| m.add_joint(q)).collect();
     m.add_area(j, shell);
     m
@@ -52,7 +52,7 @@ fn ui_model_check_window() {
         .wgpu()
         .build_eframe(|_cc| KeystoneApp::new(None));
     let model = flawed_model();
-    let issues = model_check::check(&model, &CheckOptions::default());
+    let issues = check::check(&model, &CheckOptions::default());
     let has = |k: IssueKind| issues.iter().any(|i| i.kind == k);
     assert!(has(IssueKind::DuplicateFrames) && has(IssueKind::CoincidentJoints) && has(IssueKind::UnconnectedJoints));
     assert!(has(IssueKind::PoorAspectRatio));
@@ -97,7 +97,7 @@ fn ui_model_check_window() {
     h.run_steps(3);
     assert_eq!(h.state().state().model.frames.len(), before - 1);
     assert!(h.state().state().can_undo());
-    let after = model_check::check(&h.state().state().model, &CheckOptions::default());
+    let after = check::check(&h.state().state().model, &CheckOptions::default());
     assert!(!after.iter().any(|i| i.kind == IssueKind::DuplicateFrames));
     assert!(after.iter().any(|i| i.severity == Severity::Warning));
     shot(&mut h, "issues_03_after_fix");

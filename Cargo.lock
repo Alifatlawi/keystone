@@ -2090,7 +2090,6 @@ dependencies = [
 name = "keystone-app"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "eframe",
  "egui_extras",
  "egui_kittest",
@@ -2099,8 +2098,25 @@ dependencies = [
  "keystone-core",
  "keystone-design",
  "keystone-io",
+ "keystone-loads",
+ "keystone-render",
+ "keystone-session",
  "keystone-solver",
  "rfd",
+ "serde_json",
+]
+
+[[package]]
+name = "keystone-bench"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "keystone-core",
+ "keystone-design",
+ "keystone-io",
+ "keystone-session",
+ "keystone-solver",
+ "serde_json",
 ]
 
 [[package]]
@@ -2111,6 +2127,7 @@ dependencies = [
  "keystone-core",
  "keystone-design",
  "keystone-io",
+ "keystone-session",
  "keystone-solver",
  "serde_json",
 ]
@@ -2141,6 +2158,7 @@ dependencies = [
  "keystone-core",
  "keystone-design",
  "keystone-io",
+ "keystone-session",
  "keystone-solver",
  "serde_json",
  "thiserror 2.0.21",
@@ -2160,10 +2178,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "keystone-library"
+version = "0.1.0"
+dependencies = [
+ "keystone-core",
+]
+
+[[package]]
+name = "keystone-loads"
+version = "0.1.0"
+dependencies = [
+ "keystone-core",
+]
+
+[[package]]
+name = "keystone-render"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam 0.30.10",
+ "keystone-core",
+ "keystone-solver",
+ "wgpu",
+]
+
+[[package]]
+name = "keystone-session"
+version = "0.1.0"
+dependencies = [
+ "keystone-core",
+ "keystone-design",
+ "keystone-io",
+ "keystone-solver",
+ "libc",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "keystone-solver"
 version = "0.1.0"
 dependencies = [
  "keystone-core",
+ "keystone-loads",
  "nalgebra",
  "rayon",
  "serde",

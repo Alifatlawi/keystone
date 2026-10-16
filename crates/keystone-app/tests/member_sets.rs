@@ -10,11 +10,11 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use keystone_app::KeystoneApp;
-use keystone_app::design_ui::{self, DesignKind};
+use keystone_app::design::{self as design_ui, DesignKind};
 use keystone_app::layout::commands::{Cmd, command};
-use keystone_app::navigator::{self, Category, Class, Entry, Item, Node};
+use keystone_app::panels::navigator::{self, Category, Class, Entry, Item, Node};
 use keystone_app::state::{DisplayMode, ResultView, State};
-use keystone_app::table_editor::schema::{self, Ctx, Obj, RowKey, TableId};
+use keystone_app::tables::schema::{self, Ctx, Obj, RowKey, TableId};
 use keystone_core::*;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -49,7 +49,7 @@ fn building() -> (Model, Vec<Vec<FrameId>>) {
     let dead = m.patterns.find("DEAD").unwrap();
     let mut split = Vec::new();
     for f in roof {
-        split.push(edit_ops::divide_frame(&mut m, f, 2));
+        split.push(edit::divide_frame(&mut m, f, 2));
     }
     for x in [3.0, 9.0] {
         let s = m.add_frame_between([x, 0.0, 7.0], [x, 5.0, 7.0], beam);
@@ -76,7 +76,7 @@ fn steel_run(state: &mut State) {
     let res = state.results.clone().unwrap();
     let run = design_ui::run_design(DesignKind::Steel, &state.model, &res, state.results_rev, &state.design.settings);
     state.design.steel = Some(run);
-    state.design.set_shown(DesignKind::Steel, true);
+    state.design_ui.set_shown(DesignKind::Steel, true);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -119,7 +119,7 @@ fn commands_create_generate_and_dissolve_sets() {
 fn steel_design_reports_one_ratio_per_set() {
     let (mut m, split) = building();
     let all: BTreeSet<FrameId> = m.frames.ids().collect();
-    member_set::generate_member_sets(&mut m, &all);
+    groups::member_set::generate_member_sets(&mut m, &all);
     let mut s = State::new(m);
     analyse(&mut s);
     steel_run(&mut s);
@@ -143,7 +143,7 @@ fn steel_design_reports_one_ratio_per_set() {
 #[test]
 fn member_set_table_lists_and_edits_sets() {
     let (mut m, split) = building();
-    let id = member_set::create_member_set(&mut m, &split[0].iter().copied().collect(), Some("B1")).unwrap();
+    let id = groups::member_set::create_member_set(&mut m, &split[0].iter().copied().collect(), Some("B1")).unwrap();
     let ctx = Ctx::new(&m);
     let rows = schema::build_rows(&ctx, TableId::MemberSets);
     assert_eq!(rows.len(), 1);
@@ -175,7 +175,7 @@ fn member_set_table_lists_and_edits_sets() {
 #[test]
 fn navigator_design_nodes_select_their_frames() {
     let (mut m, split) = building();
-    member_set::create_member_set(&mut m, &split[0].iter().copied().collect(), Some("B1")).unwrap();
+    groups::member_set::create_member_set(&mut m, &split[0].iter().copied().collect(), Some("B1")).unwrap();
     let steel = m.sections.find("BEAM").map(|_| m.frames.len()).unwrap();
     // A general section is outside the AISC 360-16 scope (angles are covered).
     let general = m.sections.insert(FrameSection::new(
@@ -307,7 +307,7 @@ fn optimisable() -> Model {
         m.frames[f].auto_select = Some(list);
     }
     let all: BTreeSet<FrameId> = m.frames.ids().collect();
-    member_set::generate_member_sets(&mut m, &all);
+    groups::member_set::generate_member_sets(&mut m, &all);
     m
 }
 

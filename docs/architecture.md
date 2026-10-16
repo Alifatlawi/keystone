@@ -2,7 +2,7 @@
 
 Keystone will grow from about 70k lines today to several hundred thousand: more analysis types, many design codes, loads by code, reports, an iPad app and a Python API. This document fixes the structure that growth goes into, the rules that keep it healthy, and the steps that move today's code there.
 
-Status (2026-10-16): plan agreed; restructure scheduled right after Phase 7, before Phase 8.
+Status (2026-10-16): **restructure complete** (steps 0–8; the remaining CI work of step 9 continues separately). Done: step 1 (keystone-design by material and code), step 2 (keystone-solver), step 3 (keystone-core by concept; keystone-loads with combinations and notional loads; keystone-library skeleton), step 4 (keystone-io), step 5 (keystone-app split into dialogs, tables, panels, viewport, drawing and design folders), step 6 (keystone-render), step 7 (keystone-session, used by the desktop app, the CLI and the iPad bridge) and step 8 (`data/` with its sourcing rules, the `verification/` runner with expected results; the session gained autosave with crash recovery and the anonymised performance report). The temporary compat re-exports of the old module paths are removed: every crate imports from the new paths. The trees below show the code as it is; "later" marks what is planned but not there yet.
 
 ## 1. Rules
 
@@ -36,10 +36,11 @@ Keystone/
     keystone-cli/            command line
     keystone-ffi/            Swift bindings (UniFFI) for the iPad app
     keystone-python/         (Phase 9) Python API (pyo3)
+    keystone-bench/          benchmark suite (generated models, timings in bench/history.jsonl)
   apps/
     ipad/                    Xcode project, SwiftUI app
-  data/                      section tables, material tables, code tables (with SOURCES.md)
-  verification/              benchmark models + expected results + runner
+  data/                      section tables, material tables, code tables (with SOURCES.md); empty until Phase 8
+  verification/              benchmark models + expected/<model>.json; runner: keystone-session/tests/verification.rs
   docs/
     architecture.md          this file
     roadmap.md
@@ -56,107 +57,170 @@ src/
   lib.rs
   ids.rs, pvec.rs, units.rs
   model/        mod.rs (Model), joint.rs, frame.rs, area.rs, grid.rs, options.rs
-  properties/   material.rs, section/ (shapes, properties, outline), shell.rs
-  loads/        patterns.rs, joint.rs, frame.rs, area.rs, cases.rs, combos.rs,
+  properties/   mod.rs, material.rs, section.rs (shapes, properties, outline), shell.rs
+  loads/        mod.rs, patterns.rs, joint.rs, frame.rs, area.rs, cases.rs, combos.rs,
                 spectrum.rs, time_function.rs
-  groups/       member_set.rs (later groups.rs, selections.rs)
-  edit/         move.rs, replicate.rs, divide.rs, merge.rs, extrude.rs, join.rs, delete.rs, mesh.rs
+  groups/       mod.rs, member_set.rs              later groups.rs, selections.rs
+  edit/         mod.rs, move_objects.rs, replicate.rs, divide.rs, merge.rs, extrude.rs,
+                join.rs, delete.rs, mesh.rs, tests.rs
   check/        mod.rs (Issue, Severity, QuickFix), geometry.rs, connectivity.rs,
-                mesh_quality.rs, definitions.rs
-  templates/    one file per template
+                mesh_quality.rs, definitions.rs, tests.rs
+  templates/    mod.rs, one file per template (blank, continuous_beam, portal_frame_2d,
+                pratt_truss_2d, slab_building, space_frame)
 ```
-`combo_gen.rs` and `notional.rs` move to `keystone-loads` (they apply codes, not model structure).
+Paths: `keystone_core::check::check`, `keystone_core::edit::{divide_frame, mesh::divide_area, …}`, `keystone_core::groups::member_set::create_member_set`, `keystone_core::properties::shell::ShellSection` (the common types are also re-exported at the crate root). The combination generators and notional loads live in `keystone-loads` (they apply codes, not model structure).
 
-### 2.2 keystone-loads (new)
+### 2.2 keystone-loads
 
 ```
 src/
   lib.rs
-  combinations/ en1990.rs, asce7.rs, (later sbc301.rs, ecp201.rs), common.rs
+  combinations/ mod.rs, common.rs, en1990.rs, asce7.rs, tests.rs   (later sbc301.rs, ecp201.rs)
   notional.rs
+  later:
   seismic/      common.rs (storeys, mass, periods, accidental torsion)
-                asce7/, en1998/, (later sbc301/, ecp201/)
+                asce7/, en1998/, (sbc301/, ecp201/)
   wind/         common.rs, asce7/, en1991_1_4/, …
   snow/         asce7/, en1991_1_3/, …
   area_to_frame.rs   one-way, two-way, tributary distribution
 ```
+`keystone-library` is a skeleton (`lib.rs` only); the section and material tables move into it in Phase 8.
 
 ### 2.3 keystone-solver
 
 ```
 src/
   lib.rs, error.rs
-  elements/     frame.rs, shell/ (membrane.rs, plate.rs, mod.rs)   later link.rs, solid.rs, cable.rs
-  assembly/     dofmap.rs (incl. diaphragms, later constraints), assemble.rs
-  linalg/       skyline.rs, ordering.rs        later sparse.rs (supernodal), eigen.rs
-  analysis/     linear_static.rs, pdelta.rs, direct_analysis.rs, modal.rs, spectrum.rs,
-                time_history/ (modal.rs, direct.rs), frame_mesh.rs, combos.rs
+  elements/     mod.rs, frame.rs, shell/ (mod.rs, membrane.rs, plate.rs)   later link.rs, solid.rs, cable.rs
+  assembly/     mod.rs, dofmap.rs (incl. diaphragms, later constraints), assemble.rs
+  linalg/       mod.rs, skyline.rs, ordering.rs, eigen.rs    later sparse.rs (supernodal)
+  analysis/     mod.rs, driver.rs (analyze), prepared.rs, loads.rs, linear_static.rs, pdelta.rs,
+                direct_analysis.rs, modal.rs, spectrum.rs, time_history.rs, frame_mesh.rs, combos.rs
                 later buckling.rs, nonlinear/, staged.rs, moving_load.rs
-  results/      static.rs, modal.rs, envelopes.rs, recovery.rs
+  results/      mod.rs, static_result.rs, modal.rs, envelopes.rs
 ```
+Public: `elements`, `linalg`, `results` (also glob re-exported at the root) and `analyze`, `gravity_joint_loads`, `pattern_joint_forces`, `AnalysisError`. `analysis` and `assembly` are private. Frame local axes are `keystone_solver::elements::frame::local_axes`; shell axes and resultant labels are in `keystone_solver::elements::shell`.
 
 ### 2.4 keystone-design
 
 ```
 src/
   lib.rs
-  common/       trace.rs, settings.rs (DesignSettings), member_rows.rs, member_sets.rs,
-                dispatch.rs, optimize.rs, serviceability/ (deflection.rs, drift.rs, settings.rs)
+  common/       mod.rs, status.rs (CheckStatus, EnvelopeSide), trace.rs, settings.rs (DesignSettings),
+                member_rows.rs, member_sets.rs, dispatch.rs, optimize.rs,
+                serviceability/ (mod.rs, deflection.rs, drift.rs, settings.rs)
   steel/
+    mod.rs
     section.rs  shared section geometry for steel checks
-    aisc360/    params.rs, classify.rs, tension.rs, compression.rs, flexure.rs, shear.rs,
-                interaction.rs, angles.rs (single/double angles, tees), check.rs, trace.rs
-    en1993/     params.rs, classify.rs, effective.rs, resistance.rs, buckling.rs, check.rs, sheet.rs
+    aisc360/    mod.rs, params.rs, classify.rs, tension.rs, compression.rs,
+                flexure/ (mod.rs, i_shapes.rs, tubes.rs, bars.rs), shear.rs, interaction.rs,
+                angles.rs (single/double angles, tees), check.rs, trace.rs
+    en1993/     mod.rs, params.rs, classify.rs, effective.rs, resistance.rs, buckling.rs, check.rs,
+                sheet/ (mod.rs, classification.rs, cross_section.rs, flexural.rs,
+                lateral_torsional.rs, interaction.rs)
   concrete/
+    mod.rs
     section.rs  shared strain-compatibility column section (SectionLaw)
-    aci318/     params.rs, beam.rs, column.rs, interaction.rs, check.rs, trace.rs
-    en1992/     params.rs, beam.rs, column.rs, section.rs, check.rs, trace.rs
+    diagram.rs  column interaction-diagram data (ColumnInteraction)
+    aci318/     mod.rs, params.rs, beam.rs, column.rs, check.rs, trace.rs (+ trace/tests.rs)
+    en1992/     mod.rs, params.rs, beam.rs, column.rs, section.rs, check.rs, trace.rs
 ```
-`strength.rs` (3,280 lines) splits into tension / compression / flexure / shear. `ec3/sheet.rs` (3,072 lines) splits per check family. Tests move to `tests/steel_aisc360_*.rs`, `tests/concrete_en1992_*.rs` and so on.
+Paths: the crate root re-exports the commonly used items (`check_steel_model`, `design_concrete_model`, `ConcreteResults`, `CheckStatus`, `EnvelopeSide`, `DesignSettings`, …); modules are reached by their full path (`keystone_design::common::trace`, `keystone_design::steel::en1993`, `keystone_design::concrete::aci318::BeamMode`). Tests are named by material and code: `tests/steel_aisc360_*.rs`, `tests/concrete_en1992_*.rs`, `tests/common_*.rs`.
 
 ### 2.5 keystone-io
 
 ```
 src/
   lib.rs
-  format/       ksm.rs (read/write), version.rs, migrations/ (v1_legacy.rs, …)
-  tables/       results.rs, design.rs, input.rs
-  import/       sections_csv.rs   later dxf.rs, ifc.rs, s2k.rs
-  export/       csv.rs, json.rs   later xlsx.rs
+  format/       mod.rs, ksm.rs (read/write), version.rs, migrations/ (mod.rs, v1_legacy.rs)
+  tables/       mod.rs, results.rs, design.rs        later input.rs
+  import/       mod.rs, sections_csv.rs              later dxf.rs, ifc.rs, s2k.rs
+  export/       mod.rs (placeholder)                 later csv.rs, json.rs, xlsx.rs
 ```
+`load_model`, `save_model`, `load_document`, … are re-exported at the crate root; tables are `keystone_io::tables::results::…` and `keystone_io::tables::design::…`.
 
-### 2.6 keystone-session (new)
+### 2.6 keystone-session
 
-What the desktop app's `State` holds today that is not UI, so the desktop, iPad, CLI and Python all share it:
+```
+src/
+  lib.rs        Session (model, path, dirty, history limit, selection, results, analysis job,
+                revisions, design), new / open / from_document_str / with_design,
+                replace_model, save_as, set_units, display_name, next_revision
+  history.rs    edit, undo, redo, jump_to, history (HistoryInfo), Changed
+  selection.rs  Selection (object ids), prune, to_edit
+  analysis.rs   analyze (synchronous), start_analysis / poll_analysis (background job), set_results
+  design.rs     DesignKind, DesignRun, RunOutput, run_design, member_count, RowSummary,
+                DesignSession (settings, steel/concrete runs, job, deflection and drift results),
+                run_design / start_design / design_to_start / poll_design / clear_design,
+                valid_run(s), row_of, check_deflections, check_drift
+  commands.rs   named commands: delete_selection, assign_restraint, assign_frame_section,
+                assign_shell_section, remove_unused_joints, add_area, join_frames,
+                create_member_set, dissolve_member_sets, generate_member_sets
+  recovery.rs   Autosave (enabled, interval, dir), autosave_tick / autosave_due_in / wait_autosave,
+                write_recovery_now, delete_recovery, recovery_path, check_recovery,
+                unsaved_recoveries, restore_recovery, discard_recovery, format_time
+  profile.rs    Timings, Stage, peak_rss_bytes, profile_summary (anonymised performance report),
+                Session::performance_timings / performance_report
+tests/          session.rs, recovery.rs, profile.rs, verification.rs (runs verification/*.ksm)
+```
+What the desktop app's `State` held that is not UI, so the desktop, iPad, CLI and Python all share it:
 - the model and its path / dirty flag;
 - undo history (structurally shared snapshots, descriptions, limit);
 - analysis results and the background analysis job;
-- design state: saved settings live in the model; the session holds the runs, results and serviceability results;
+- design state: the settings saved with the model, the steel and concrete runs, the design job and the serviceability results;
 - selection (as object ids, since every front end selects);
-- **commands:** every model-changing action as a function `fn(&mut Session, args) -> Result<Description>`, recorded in history. The desktop menu, iPad buttons, CLI and Python call these.
+- **commands:** every model-changing action goes through `Session::edit(description, closure)` (one undoable step) or a named command built on it, returning `Changed { description, results_cleared }` (or `None` when nothing changed, or a `CommandError` with the reason). The desktop menu, iPad buttons, CLI and Python call these.
 
-The desktop keeps camera, tools, windows, views, snaps and display options (pure UI state).
+Background jobs take a plain `notify` callback (the desktop passes "request a repaint"), so the crate has no UI dependency and builds for iOS (`cargo check -p keystone-session --target aarch64-apple-ios`).
 
-### 2.7 keystone-render (new)
+**Autosave and crash recovery (U1).** `Session::autosave` is off by default; the desktop app turns it on (`KeystoneApp::with_recovery`, 60 s or `KEYSTONE_AUTOSAVE_SECONDS`, 0 = off), the CLI and the iPad bridge leave it off. The app calls `autosave_tick` every frame: when the model has unsaved changes the recovery file lacks and the interval has passed, a background thread serialises an O(1) clone of the model and writes it atomically (temporary file, rename). The recovery file is plain `.ksm` text: `.<name>.ksm.recovery` beside a saved model, or `untitled-<pid>-<n>.ksm.recovery` in the per-user recovery folder (`KEYSTONE_RECOVERY_DIR`, else `~/Library/Application Support/Keystone/Recovery` on macOS/iPadOS, `%LOCALAPPDATA%\Keystone\Recovery` on Windows, `$XDG_DATA_HOME/keystone/recovery` elsewhere). It is deleted on save (old and new path), when the model is closed after Save or Discard, and on Discard of a recovery offer; a deletion drops a write still in flight. On opening a model whose recovery file is newer (`check_recovery`), or on start-up with an unsaved model's file from a process that no longer runs (`unsaved_recoveries`), the app asks "Restore unsaved changes from <time>?"; an unreadable recovery file is ignored with a status message.
 
-Today `crates/keystone-app/src/render/` uses `eframe::egui_wgpu` types plus app types (`Selection`, `ColorMode`, `Visibility`, `Camera`). Target: depends on `wgpu`, `glam` and keystone-core/solver/design only. It takes a plain `SceneInput` (model, results, colours per object, visibility mask, clip planes, camera matrices) and draws into any wgpu texture. Desktop wraps it in an egui paint callback; the iPad draws it into a `CAMetalLayer`.
+**Performance report (U6).** `profile::profile_summary(model, timings)` gives counts (objects, loads, cases by type), analysis size, time per stage, peak memory and the platform, never names, coordinates, sections or load values. `Session::performance_report` fills it from the last analysis (`analysis` stage, equations, profile, modes, P-Delta iterations, warnings) and the valid design runs; the app shows it under Tools > Performance report… with Copy JSON and Save…. `keystone-bench` uses the same `Timings` and `profile_summary`, so benchmark records and user reports have the same fields.
+
+The desktop keeps camera, tools, windows, views, snaps, display options, the status line and the design windows (pure UI state). Its `State` holds `session: Session` plus those fields and dereferences to the session, so `state.model` and `state.selection` read the session; the `State` wrappers (`edit`, `undo`, `apply`, `run_analysis`, …) call the session and then update the status line and result view. The CLI (`run`, `design`, `check`) and the iPad bridge (`KeystoneModel` wraps a `Mutex<Session>`) use the same session for loading, analysis and design.
+
+### 2.7 keystone-render
+
+```
+src/
+  lib.rs          ViewRenderer (try_new, render_window, free_window, end_frame), GfxCaps,
+                  RenderedView, GfxStats, globals
+  input.rs        SceneInput and its parts: ColorMode, RenderSelection, VisibilityMask,
+                  ClipPlanes, CameraMatrices, ViewColors, GridLine, Ray
+  scene.rs        GPU scene (SceneResults, selection flags and keys)
+  mesh_builder.rs CPU-side frame/shell geometry (no GPU calls)
+  pipeline.rs, targets.rs   wgpu pipelines, offscreen MSAA colour + reverse-Z depth targets
+  picking.rs      CPU ray and box picking (BVH over frames and areas)
+  screen.rs       toolkit-free screen point and rectangle for box selection
+  colormap.rs     result colour maps
+```
+Depends on `wgpu` (the exact version eframe uses), `glam`, `bytemuck` and keystone-core/solver only; no egui. A front end describes each view with a plain `SceneInput` (model, results, selection, visibility mask, clip planes, camera matrices, colours) and gets a texture back. The desktop registers it with egui and draws labels, joints, loads and diagrams as painter overlays (`keystone-app/src/render_glue.rs` builds the `SceneInput`); the iPad can draw it into a `CAMetalLayer`.
 
 ### 2.8 keystone-app (desktop UI only)
 
 ```
 src/
-  app.rs, lib.rs, main.rs
-  layout/       commands.rs, menus.rs, toolbars.rs, icons.rs, status_bar.rs, windows.rs, info_popup.rs
-  viewport/     mod.rs, camera.rs, input.rs, overlays.rs, labels.rs
-  panels/       navigator/ (data.rs, display.rs, views.rs, results.rs), properties.rs, inspector.rs
-  dialogs/      one file per dialog: grid.rs, materials.rs, frame_sections.rs, shell_sections.rs,
-                load_patterns.rs, load_cases.rs, combinations.rs, spectra.rs, time_functions.rs,
-                analysis_options.rs, …
-  tables/       editor.rs, parse.rs, paste.rs, schema/ (one file per table family)
-  drawing/      snaps.rs, work_plane.rs, guides.rs, expr.rs, ui.rs
-  design/       (today design_ui/) display.rs, props.rs, sheet.rs, windows.rs, service.rs, interaction.rs
-  views/        saved views, clipping, partial views
-  widgets.rs, util.rs
+  app.rs, lib.rs, main.rs, render_glue.rs, widgets.rs, util.rs
+  state.rs      State = Session + UI state (tool, camera, view, display, status, aids, design windows)
+  layout/       mod.rs, commands.rs, menus.rs, toolbars.rs, icons.rs, status_bar.rs, windows.rs,
+                info_popup.rs
+  viewport/     mod.rs, camera.rs, input.rs, overlays.rs, labels.rs, colors.rs, diagrams.rs,
+                grid.rs, results.rs
+  panels/       mod.rs, navigator/ (mod.rs, tree.rs, data.rs, display.rs, objects.rs, views.rs,
+                results.rs, commands.rs), properties.rs, inspector.rs
+  dialogs/      mod.rs, one file per dialog: about.rs, grid.rs, materials.rs, frame_sections.rs,
+                section_lists.rs, shell_sections.rs, diaphragms.rs, load_patterns.rs,
+                load_cases.rs, combinations.rs, combo_wizard.rs, notional_loads.rs, spectra.rs,
+                time_functions.rs, time_history_plot.rs, plots.rs, analysis_options.rs,
+                edit_dialogs.rs, model_check.rs, new_model.rs, history.rs, messages.rs,
+                performance.rs (Tools > Performance report…), recovery.rs (restore prompt)
+  tables/       mod.rs, editor.rs, editor_ui.rs, parse.rs, paste.rs, results.rs, results_window.rs,
+                schema/ (mod.rs, table_id.rs, columns.rs, rows.rs, cells.rs, objects.rs, edit.rs)
+  drawing/      mod.rs, snaps.rs, work_plane.rs, guides.rs, expr.rs, ui.rs, geometry.rs,
+                points.rs, paint.rs
+  design/       mod.rs, display.rs, props.rs, sheet.rs, summary.rs, table.rs, windows.rs,
+                service.rs, interaction.rs
+  views/        mod.rs, ui.rs (saved views, clipping, partial views)
 ```
 
 ## 3. Dependencies
@@ -172,7 +236,7 @@ Each crate may depend only on the crates listed for it.
 | keystone-design | core, library, solver, loads | no |
 | keystone-io | core, library, solver, loads, design | no |
 | keystone-report | core, solver, design, io | no |
-| keystone-session | core, library, solver, loads, design, io, report | no |
+| keystone-session | core, library, solver, loads, design, io, report (today: core, solver, design, io; + serde_json, libc on Unix for peak memory and local time) | no |
 | keystone-render | core, solver, design (+ wgpu, glam) | wgpu only, no egui or SwiftUI |
 | keystone-app | session, render and everything below (+ eframe/egui) | yes |
 | keystone-cli | session and everything below | no |
@@ -203,7 +267,7 @@ Everything up to keystone-session is "the engine": it builds for Mac, Windows, L
 | 5 | **keystone-app** big files split: `dialogs/`, `tables/schema/`, `panels/navigator/`, `viewport/`, `design/` | agent B (parallel with 1–4; app imports fixed after A's steps) | 0 |
 | 6 | **keystone-render** extracted from the app behind `SceneInput` | agent B | 5 |
 | 7 | **keystone-session** extracted from `State`; desktop, CLI and ffi switched to it | one agent | 4, 6 |
-| 8 | `data/`, `verification/` runner (`xtask verify`), `docs/decisions/` with the first records; README and roadmap updated | lead | 7 |
+| 8 | `data/`, `verification/` runner (a cargo test in keystone-session for now, `xtask verify` later), `docs/decisions/` with the first records; README and roadmap updated; with it, session autosave/recovery (U1) and the performance report (U6) | lead (done) | 7 |
 | 9 | CI: per-crate caching, the iOS engine build check (macOS, main and manual only), screenshot compare | lead | 8 |
 
 Steps 1–4 run sequentially in one worktree, because each updates imports in the crates above. Step 5 runs in parallel because it only touches app files. Step 7 is the riskiest (it changes how the app holds state), so it comes last, alone.

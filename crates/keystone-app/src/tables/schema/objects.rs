@@ -1,0 +1,318 @@
+//! Row keys, the model objects behind rows, and reading and writing them.
+
+use super::*;
+
+/// Identifies the model object behind a row. Loads are stored in lists and are
+/// identified by their position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RowKey {
+    Joint(JointId),
+    Frame(FrameId),
+    Area(AreaId),
+    MemberSet(MemberSetId),
+    Material(MaterialId),
+    Section(SectionId),
+    Shell(ShellSectionId),
+    Pattern(PatternId),
+    JointLoad(usize),
+    FrameLoad(usize),
+    AreaLoad(usize),
+    Case(CaseId),
+    Combo(ComboId),
+    /// A row of a result table.
+    Result(usize),
+}
+
+/// A joint, frame or area that a row is about (for selection).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ObjRef {
+    Joint(JointId),
+    Frame(FrameId),
+    Area(AreaId),
+}
+
+impl ObjRef {
+    pub fn is_selected(self, sel: &crate::state::Selection) -> bool {
+        match self {
+            Self::Joint(j) => sel.joints.contains(&j),
+            Self::Frame(f) => sel.frames.contains(&f),
+            Self::Area(a) => sel.areas.contains(&a),
+        }
+    }
+
+    pub fn set_selected(self, sel: &mut crate::state::Selection, on: bool) {
+        fn set<T: Ord>(s: &mut BTreeSet<T>, v: T, on: bool) {
+            if on {
+                s.insert(v);
+            } else {
+                s.remove(&v);
+            }
+        }
+        match self {
+            Self::Joint(j) => set(&mut sel.joints, j, on),
+            Self::Frame(f) => set(&mut sel.frames, f, on),
+            Self::Area(a) => set(&mut sel.areas, a, on),
+        }
+    }
+}
+
+/// A copy of the object behind a row.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Obj {
+    Joint(Joint),
+    Frame(Frame),
+    Area(Area),
+    MemberSet(MemberSet),
+    Material(Material),
+    Section(FrameSection),
+    Shell(ShellSection),
+    Pattern(LoadPattern),
+    JointLoad(JointLoad),
+    FrameLoad(FrameLoad),
+    AreaLoad(AreaLoad),
+    Case(LoadCase),
+    Combo(Combination),
+}
+
+/// One displayed row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub key: RowKey,
+    /// The joint, frame or area the row is about.
+    pub obj: Option<ObjRef>,
+    pub cells: Vec<String>,
+}
+
+/// Read access to the model with fast name lookups for the large arenas.
+pub struct Ctx<'a> {
+    pub model: &'a Model,
+    pub units: UnitSystem,
+    joints: OnceCell<HashMap<&'a str, JointId>>,
+    frames: OnceCell<HashMap<&'a str, FrameId>>,
+    areas: OnceCell<HashMap<&'a str, AreaId>>,
+}
+
+fn index<I: EntityId, T: Named>(arena: &Arena<I, T>) -> HashMap<&str, I> {
+    let mut map = HashMap::with_capacity(arena.len());
+    for (id, v) in arena.iter() {
+        map.entry(v.name()).or_insert(id);
+    }
+    map
+}
+
+impl<'a> Ctx<'a> {
+    pub fn new(model: &'a Model) -> Self {
+        Self {
+            model,
+            units: model.display_units,
+            joints: OnceCell::new(),
+            frames: OnceCell::new(),
+            areas: OnceCell::new(),
+        }
+    }
+
+    pub fn joint(&self, name: &str) -> Option<JointId> {
+        self.joints
+            .get_or_init(|| index(&self.model.joints))
+            .get(name.trim())
+            .copied()
+    }
+
+    pub fn frame(&self, name: &str) -> Option<FrameId> {
+        self.frames
+            .get_or_init(|| index(&self.model.frames))
+            .get(name.trim())
+            .copied()
+    }
+
+    pub fn area(&self, name: &str) -> Option<AreaId> {
+        self.areas
+            .get_or_init(|| index(&self.model.areas))
+            .get(name.trim())
+            .copied()
+    }
+
+    /// The row of a named table with this name.
+    pub fn find(&self, t: TableId, name: &str) -> Option<RowKey> {
+        let m = self.model;
+        let n = name.trim();
+        match t {
+            TableId::Joints => self.joint(n).map(RowKey::Joint),
+            TableId::Frames => self.frame(n).map(RowKey::Frame),
+            TableId::Areas => self.area(n).map(RowKey::Area),
+            TableId::MemberSets => m.member_sets.find(n).map(RowKey::MemberSet),
+            TableId::Materials => m.materials.find(n).map(RowKey::Material),
+            TableId::FrameSections => m.sections.find(n).map(RowKey::Section),
+            TableId::ShellSections => m.shell_sections.find(n).map(RowKey::Shell),
+            TableId::Patterns => m.patterns.find(n).map(RowKey::Pattern),
+            TableId::Cases => m.cases.find(n).map(RowKey::Case),
+            TableId::Combos => m.combos.find(n).map(RowKey::Combo),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn joint_or_err(&self, name: &str) -> Result<JointId, String> {
+        self.joint(name)
+            .ok_or_else(|| format!("there is no joint '{}'", name.trim()))
+    }
+}
+
+// ---- objects ------------------------------------------------------------------
+
+/// The table a row key belongs to.
+pub fn table_of(key: RowKey) -> Option<TableId> {
+    Some(match key {
+        RowKey::Joint(_) => TableId::Joints,
+        RowKey::Frame(_) => TableId::Frames,
+        RowKey::Area(_) => TableId::Areas,
+        RowKey::MemberSet(_) => TableId::MemberSets,
+        RowKey::Material(_) => TableId::Materials,
+        RowKey::Section(_) => TableId::FrameSections,
+        RowKey::Shell(_) => TableId::ShellSections,
+        RowKey::Pattern(_) => TableId::Patterns,
+        RowKey::JointLoad(_) => TableId::JointLoads,
+        RowKey::FrameLoad(_) => TableId::FrameLoads,
+        RowKey::AreaLoad(_) => TableId::AreaLoads,
+        RowKey::Case(_) => TableId::Cases,
+        RowKey::Combo(_) => TableId::Combos,
+        RowKey::Result(_) => return None,
+    })
+}
+
+pub fn get(m: &Model, key: RowKey) -> Option<Obj> {
+    Some(match key {
+        RowKey::Joint(id) => Obj::Joint(m.joints.get(id)?.clone()),
+        RowKey::Frame(id) => Obj::Frame(m.frames.get(id)?.clone()),
+        RowKey::Area(id) => Obj::Area(m.areas.get(id)?.clone()),
+        RowKey::MemberSet(id) => Obj::MemberSet(m.member_sets.get(id)?.clone()),
+        RowKey::Material(id) => Obj::Material(m.materials.get(id)?.clone()),
+        RowKey::Section(id) => Obj::Section(m.sections.get(id)?.clone()),
+        RowKey::Shell(id) => Obj::Shell(m.shell_sections.get(id)?.clone()),
+        RowKey::Pattern(id) => Obj::Pattern(m.patterns.get(id)?.clone()),
+        RowKey::JointLoad(k) => Obj::JointLoad(m.joint_loads.get(k)?.clone()),
+        RowKey::FrameLoad(k) => Obj::FrameLoad(m.frame_loads.get(k)?.clone()),
+        RowKey::AreaLoad(k) => Obj::AreaLoad(m.area_loads.get(k)?.clone()),
+        RowKey::Case(id) => Obj::Case(m.cases.get(id)?.clone()),
+        RowKey::Combo(id) => Obj::Combo(m.combos.get(id)?.clone()),
+        RowKey::Result(_) => return None,
+    })
+}
+
+/// Writes an edited object back to its row.
+pub fn put(m: &mut Model, key: RowKey, obj: Obj) {
+    fn set<T>(slot: Option<&mut T>, v: T) {
+        if let Some(s) = slot {
+            *s = v;
+        }
+    }
+    match (key, obj) {
+        (RowKey::Joint(id), Obj::Joint(v)) => set(m.joints.get_mut(id), v),
+        (RowKey::Frame(id), Obj::Frame(v)) => set(m.frames.get_mut(id), v),
+        (RowKey::Area(id), Obj::Area(v)) => set(m.areas.get_mut(id), v),
+        (RowKey::MemberSet(id), Obj::MemberSet(v)) => set(m.member_sets.get_mut(id), v),
+        (RowKey::Material(id), Obj::Material(v)) => set(m.materials.get_mut(id), v),
+        (RowKey::Section(id), Obj::Section(v)) => set(m.sections.get_mut(id), v),
+        (RowKey::Shell(id), Obj::Shell(v)) => set(m.shell_sections.get_mut(id), v),
+        (RowKey::Pattern(id), Obj::Pattern(v)) => set(m.patterns.get_mut(id), v),
+        (RowKey::JointLoad(k), Obj::JointLoad(v)) => set(m.joint_loads.get_mut(k), v),
+        (RowKey::FrameLoad(k), Obj::FrameLoad(v)) => set(m.frame_loads.get_mut(k), v),
+        (RowKey::AreaLoad(k), Obj::AreaLoad(v)) => set(m.area_loads.get_mut(k), v),
+        (RowKey::Case(id), Obj::Case(v)) => set(m.cases.get_mut(id), v),
+        (RowKey::Combo(id), Obj::Combo(v)) => set(m.combos.get_mut(id), v),
+        _ => {}
+    }
+}
+
+/// Adds a new object; returns its row key.
+pub fn insert(m: &mut Model, obj: Obj) -> RowKey {
+    match obj {
+        Obj::Joint(v) => RowKey::Joint(m.joints.insert(v)),
+        Obj::Frame(v) => RowKey::Frame(m.frames.insert(v)),
+        Obj::Area(v) => RowKey::Area(m.areas.insert(v)),
+        Obj::MemberSet(v) => RowKey::MemberSet(m.member_sets.insert(v)),
+        Obj::Material(v) => RowKey::Material(m.materials.insert(v)),
+        Obj::Section(v) => RowKey::Section(m.sections.insert(v)),
+        Obj::Shell(v) => RowKey::Shell(m.shell_sections.insert(v)),
+        Obj::Pattern(v) => RowKey::Pattern(m.patterns.insert(v)),
+        Obj::JointLoad(v) => {
+            m.joint_loads.push(v);
+            RowKey::JointLoad(m.joint_loads.len() - 1)
+        }
+        Obj::FrameLoad(v) => {
+            m.frame_loads.push(v);
+            RowKey::FrameLoad(m.frame_loads.len() - 1)
+        }
+        Obj::AreaLoad(v) => {
+            m.area_loads.push(v);
+            RowKey::AreaLoad(m.area_loads.len() - 1)
+        }
+        Obj::Case(v) => RowKey::Case(m.cases.insert(v)),
+        Obj::Combo(v) => RowKey::Combo(m.combos.insert(v)),
+    }
+}
+
+/// The joint, frame or area a row is about.
+pub fn obj_ref(key: RowKey, obj: &Obj) -> Option<ObjRef> {
+    match (key, obj) {
+        (RowKey::Joint(id), _) => Some(ObjRef::Joint(id)),
+        (RowKey::Frame(id), _) => Some(ObjRef::Frame(id)),
+        (RowKey::Area(id), _) => Some(ObjRef::Area(id)),
+        (_, Obj::JointLoad(l)) => Some(ObjRef::Joint(l.joint)),
+        (_, Obj::FrameLoad(l)) => Some(ObjRef::Frame(l.frame)),
+        (_, Obj::AreaLoad(l)) => Some(ObjRef::Area(l.area)),
+        _ => None,
+    }
+}
+
+/// The name of an object (a load is named by pattern and object).
+pub fn obj_name(m: &Model, obj: &Obj) -> String {
+    match obj {
+        Obj::Joint(v) => v.name.clone(),
+        Obj::Frame(v) => v.name.clone(),
+        Obj::Area(v) => v.name.clone(),
+        Obj::MemberSet(v) => v.name.clone(),
+        Obj::Material(v) => v.name.clone(),
+        Obj::Section(v) => v.name.clone(),
+        Obj::Shell(v) => v.name.clone(),
+        Obj::Pattern(v) => v.name.clone(),
+        Obj::Case(v) => v.name.clone(),
+        Obj::Combo(v) => v.name.clone(),
+        Obj::JointLoad(l) => format!(
+            "{}/{}",
+            m.patterns.name_of(l.pattern),
+            m.joints.name_of(l.joint)
+        ),
+        Obj::FrameLoad(l) => format!(
+            "{}/{}",
+            m.patterns.name_of(l.pattern),
+            m.frames.name_of(l.frame)
+        ),
+        Obj::AreaLoad(l) => format!(
+            "{}/{}",
+            m.patterns.name_of(l.pattern),
+            m.areas.name_of(l.area)
+        ),
+    }
+}
+
+/// Sets the name of a named object.
+pub(crate) fn set_name(obj: &mut Obj, name: String) {
+    match obj {
+        Obj::Joint(v) => v.name = name,
+        Obj::Frame(v) => v.name = name,
+        Obj::Area(v) => v.name = name,
+        Obj::MemberSet(v) => v.name = name,
+        Obj::Material(v) => v.name = name,
+        Obj::Section(v) => v.name = name,
+        Obj::Shell(v) => v.name = name,
+        Obj::Pattern(v) => v.name = name,
+        Obj::Case(v) => v.name = name,
+        Obj::Combo(v) => v.name = name,
+        Obj::JointLoad(_) | Obj::FrameLoad(_) | Obj::AreaLoad(_) => {}
+    }
+}
+
+/// Gives a new object of a named table the name `name` (already checked).
+pub fn rename_new(obj: &mut Obj, name: String) {
+    set_name(obj, name);
+}

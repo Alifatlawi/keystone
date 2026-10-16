@@ -10,7 +10,7 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use keystone_app::KeystoneApp;
-use keystone_app::table_editor::schema::{ResultTable, RowKey, TableId};
+use keystone_app::tables::schema::{ResultTable, RowKey, TableId};
 use keystone_core::*;
 use std::path::PathBuf;
 
@@ -296,7 +296,7 @@ fn ui_table_editor_selection_and_editing() {
     assert_eq!(h.state().state().model.joints[j2].position, before);
     assert_eq!(
         h.state().table_editor().cells(keys[2]).unwrap()[1],
-        keystone_io::tables::fmt_num(before[0])
+        keystone_io::tables::results::fmt_num(before[0])
     );
 
     // Copy the selected rows as tab-separated text.

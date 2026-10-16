@@ -9,7 +9,7 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use keystone_app::KeystoneApp;
-use keystone_app::navigator::{Class, Item, Node, Tab};
+use keystone_app::panels::navigator::{Class, Item, Node, Tab};
 use keystone_app::state::{ColorMode, DisplayMode, ResultView};
 use keystone_core::*;
 use std::path::PathBuf;

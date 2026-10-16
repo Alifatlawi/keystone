@@ -1,0 +1,25 @@
+//! Model preparation, assembly, solution and result recovery.
+//!
+//! Every joint DOF maps to a linear combination of equations ([`DofMap`]): a
+//! free DOF is one equation, a restrained or inactive DOF none, and a DOF tied
+//! to a rigid diaphragm three (the diaphragm master's UX, UY and RZ).
+//!
+//! The pieces: [`prepared`] builds the model, [`loads`] turns patterns into case
+//! loads, [`linear_static`], [`pdelta`], [`direct_analysis`] and [`modal`] solve,
+//! [`spectrum`] and [`time_history`] build on the modes, and [`driver`] runs a
+//! whole model.
+
+mod combos;
+mod direct_analysis;
+mod driver;
+mod frame_mesh;
+mod linear_static;
+mod loads;
+mod modal;
+mod pdelta;
+mod prepared;
+pub mod spectrum;
+mod time_history;
+
+pub(crate) use prepared::Prepared;
+pub use driver::{analyze, gravity_joint_loads, pattern_joint_forces};

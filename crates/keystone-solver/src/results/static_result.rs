@@ -1,0 +1,125 @@
+//! Results of one static case: displacements, reactions and member and area forces.
+
+use keystone_core::{AreaId, FrameId, JointId};
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+pub const FORCE_LABELS: [&str; 6] = ["P", "V2", "V3", "T", "M2", "M3"];
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FrameResult {
+    /// Station positions measured from joint i (not combined; identical for every result).
+    pub stations: Vec<f64>,
+    /// [P, V2, V3, T, M2, M3] at each station.
+    pub forces: Vec<[f64; 6]>,
+    /// Global translations at each station (for drawing the deflected shape).
+    pub deflections: Vec<[f64; 3]>,
+}
+
+/// Shell stress resultants per unit length at each joint of an area, local axes:
+/// [F11, F22, F12, M11, M22, M12, V13, V23].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AreaResult {
+    pub forces: Vec<[f64; 8]>,
+}
+
+/// Results of one static load case, one mode shape, or one side of a combination envelope.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StaticResult {
+    pub displacements: BTreeMap<JointId, [f64; 6]>,
+    /// Support reactions (restraints and springs), global axes.
+    pub reactions: BTreeMap<JointId, [f64; 6]>,
+    pub frames: BTreeMap<FrameId, FrameResult>,
+    pub areas: BTreeMap<AreaId, AreaResult>,
+    /// Sum of reactions [Fx, Fy, Fz, Mx, My, Mz] about the global origin.
+    pub base_reaction: [f64; 6],
+}
+
+impl StaticResult {
+    /// All combinable values in a fixed order.
+    pub fn flatten(&self) -> Vec<f64> {
+        let mut v = Vec::new();
+        for d in self.displacements.values() {
+            v.extend_from_slice(d);
+        }
+        for r in self.reactions.values() {
+            v.extend_from_slice(r);
+        }
+        for f in self.frames.values() {
+            for s in &f.forces {
+                v.extend_from_slice(s);
+            }
+            for d in &f.deflections {
+                v.extend_from_slice(d);
+            }
+        }
+        for a in self.areas.values() {
+            for f in &a.forces {
+                v.extend_from_slice(f);
+            }
+        }
+        v.extend_from_slice(&self.base_reaction);
+        v
+    }
+
+    /// Same structure as `self` with values taken from `values` (inverse of [`flatten`]).
+    pub fn with_values(&self, values: &[f64]) -> Self {
+        let mut out = self.clone();
+        let mut it = values.iter().copied();
+        let mut fill = |slot: &mut [f64]| {
+            for x in slot {
+                *x = it.next().expect("value count mismatch");
+            }
+        };
+        for d in out.displacements.values_mut() {
+            fill(d);
+        }
+        for r in out.reactions.values_mut() {
+            fill(r);
+        }
+        for f in out.frames.values_mut() {
+            for s in &mut f.forces {
+                fill(s);
+            }
+            for d in &mut f.deflections {
+                fill(d);
+            }
+        }
+        for a in out.areas.values_mut() {
+            for f in &mut a.forces {
+                fill(f);
+            }
+        }
+        fill(&mut out.base_reaction);
+        out
+    }
+
+    /// Zeroes values that are pure round-off: smaller than `relative` times the
+    /// largest value of the same kind (translations, rotations, forces, moments).
+    pub fn clean_roundoff(&mut self, relative: f64) {
+        let chop = |values: &mut dyn Iterator<Item = &mut f64>| {
+            let mut v: Vec<&mut f64> = values.collect();
+            let max = v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+            for x in v.iter_mut() {
+                if x.abs() <= relative * max {
+                    **x = 0.0;
+                }
+            }
+        };
+        chop(&mut self.displacements.values_mut().flat_map(|d| d[..3].iter_mut()));
+        chop(&mut self.displacements.values_mut().flat_map(|d| d[3..].iter_mut()));
+        chop(&mut self.reactions.values_mut().flat_map(|r| r[..3].iter_mut()).chain(self.base_reaction[..3].iter_mut()));
+        chop(&mut self.reactions.values_mut().flat_map(|r| r[3..].iter_mut()).chain(self.base_reaction[3..].iter_mut()));
+        chop(&mut self.frames.values_mut().flat_map(|f| f.forces.iter_mut().flat_map(|s| s[..3].iter_mut())));
+        chop(&mut self.frames.values_mut().flat_map(|f| f.forces.iter_mut().flat_map(|s| s[3..].iter_mut())));
+        chop(&mut self.frames.values_mut().flat_map(|f| f.deflections.iter_mut().flat_map(|d| d.iter_mut())));
+        chop(&mut self.areas.values_mut().flat_map(|a| a.forces.iter_mut().flat_map(|f| f[..3].iter_mut())));
+        chop(&mut self.areas.values_mut().flat_map(|a| a.forces.iter_mut().flat_map(|f| f[3..6].iter_mut())));
+        chop(&mut self.areas.values_mut().flat_map(|a| a.forces.iter_mut().flat_map(|f| f[6..].iter_mut())));
+    }
+
+    /// Largest absolute joint translation, useful for scaling plots.
+    pub fn max_translation(&self) -> f64 {
+        self.displacements.values().flat_map(|d| d[..3].iter()).fold(0.0, |m, v| m.max(v.abs()))
+    }
+}

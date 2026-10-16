@@ -1,0 +1,150 @@
+//! Entry points: run every case and combination of a model.
+
+use crate::analysis::combos::evaluate_combinations;
+use crate::error::AnalysisError;
+use crate::results::*;
+use super::prepared::Prepared;
+use super::time_history;
+use keystone_core::*;
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+/// Runs every load case and combination in the model.
+pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
+    let start = Instant::now();
+    let prepared = Prepared::new(model)?;
+    let mut warnings = prepared.warnings.clone();
+    let mut stats = AnalysisStats {
+        joints: prepared.joint_ids.len(),
+        frames: prepared.frame_ids.len(),
+        frame_elements: prepared.elements.len(),
+        areas: prepared.shells.len(),
+        equations: prepared.neq,
+        profile: 0,
+        pdelta_iterations: None,
+        elapsed_ms: 0.0,
+    };
+
+    let zero_axial = vec![0.0; prepared.elements.len()];
+    // Response spectrum and time history cases are evaluated after the others.
+    let solved = |c: &&LoadCase| !matches!(c.kind, LoadCaseKind::ResponseSpectrum { .. } | LoadCaseKind::LinearTimeHistory { .. });
+    let needs_pdelta = model.cases.values().filter(solved).any(|c| c.uses_pdelta());
+    let needs_base = model.cases.values().filter(solved).any(|c| !c.uses_pdelta());
+
+    let base = if needs_base { Some(prepared.factorize(&zero_axial, None, &mut warnings, false)?) } else { None };
+    if let Some(b) = &base {
+        stats.profile = b.matrix.profile();
+    }
+    // With the direct analysis method the static P-Delta state carries the
+    // reduced stiffness; modal cases keep the unreduced one (`pdelta_modal`).
+    let (pdelta, pdelta_modal) = if needs_pdelta {
+        let opts = model.options.p_delta.as_ref().ok_or_else(|| {
+            AnalysisError::InvalidModel("a load case uses P-Delta stiffness but no P-Delta loads are defined".into())
+        })?;
+        let (axial, iterations, scales) = prepared.pdelta_axial_forces(opts, &mut warnings)?;
+        stats.pdelta_iterations = Some(iterations);
+        let modal_pdelta = model.cases.values().any(|c| matches!(c.kind, LoadCaseKind::Modal { use_pdelta: true, .. }));
+        let unreduced = if scales.is_some() && modal_pdelta {
+            Some(prepared.factorize(&axial, None, &mut warnings, true)?)
+        } else {
+            None
+        };
+        let f = prepared.factorize(&axial, scales, &mut warnings, true)?;
+        stats.profile = stats.profile.max(f.matrix.profile());
+        (Some(f), unreduced)
+    } else {
+        (None, None)
+    };
+    let pdelta_for_modal = pdelta_modal.as_ref().or(pdelta.as_ref());
+
+    let mut cases = BTreeMap::new();
+    for (id, case) in model.cases.iter() {
+        let pick = |use_pdelta: bool| if use_pdelta { pdelta.as_ref().unwrap() } else { base.as_ref().unwrap() };
+        let result = match &case.kind {
+            LoadCaseKind::LinearStatic { loads, use_pdelta } => {
+                let state = pick(*use_pdelta);
+                let case_loads = prepared.case_loads(loads, &mut warnings, &case.name);
+                CaseResult::Static(prepared.solve_static(state, &case_loads))
+            }
+            LoadCaseKind::Modal { modes, use_pdelta } => {
+                let state = if *use_pdelta { pdelta_for_modal.unwrap() } else { base.as_ref().unwrap() };
+                CaseResult::Modal(prepared.modal(state, *modes, &mut warnings, &case.name)?)
+            }
+            LoadCaseKind::ResponseSpectrum { .. } | LoadCaseKind::LinearTimeHistory { .. } => continue,
+        };
+        cases.insert(id, result);
+    }
+
+    // Response spectrum cases use the modal results computed above.
+    for (id, case) in model.cases.iter() {
+        if let LoadCaseKind::ResponseSpectrum { modal_case, loads, modal_combination, directional_combination, damping } = &case.kind {
+            let Some(CaseResult::Modal(modal)) = cases.get(modal_case) else {
+                return Err(AnalysisError::Spectrum(format!("case '{}': its modal case has no results", case.name)));
+            };
+            let r = crate::analysis::spectrum::response_spectrum(
+                model,
+                &case.name,
+                modal,
+                loads,
+                *modal_combination,
+                *directional_combination,
+                *damping,
+            )?;
+            cases.insert(id, CaseResult::Spectrum(r));
+        }
+    }
+
+    // Time history cases (modal superposition uses the modal results above).
+    for (id, case) in model.cases.iter() {
+        let LoadCaseKind::LinearTimeHistory { method, loads, steps, dt } = &case.kind else { continue };
+        let r = match *method {
+            TimeHistoryMethod::ModalSuperposition { modal_case, damping } => {
+                let Some(CaseResult::Modal(modal)) = cases.get(&modal_case) else {
+                    return Err(AnalysisError::TimeHistory(format!("case '{}': its modal case has no results", case.name)));
+                };
+                let modal_pdelta = model.cases.get(modal_case).is_some_and(|c| c.uses_pdelta());
+                let state = if modal_pdelta { pdelta_for_modal } else { base.as_ref() };
+                let axial = state.map_or(zero_axial.as_slice(), |s| s.axial.as_slice());
+                prepared.time_history_modal(&case.name, modal, axial, loads, damping, *steps, *dt, &mut warnings)?
+            }
+            TimeHistoryMethod::DirectIntegration { damping, gamma, beta, alpha } => {
+                let params = time_history::Newmark { gamma, beta, alpha, damping };
+                prepared.time_history_direct(&case.name, loads, params, *steps, *dt, &mut warnings)?
+            }
+        };
+        cases.insert(id, CaseResult::TimeHistory(r));
+    }
+
+    let combos = evaluate_combinations(model, &cases)?;
+    stats.elapsed_ms = start.elapsed().as_secs_f64() * 1e3;
+    warnings.dedup();
+    Ok(AnalysisResults { cases, combos, warnings, stats })
+}
+
+/// Gravity load (positive downward) that `pattern` puts on every joint: its
+/// joint loads plus the equivalent joint loads (fixed-end forces) of its frame
+/// and area loads and self weight. These are the `Yi` from which notional
+/// loads are computed (AISC 360-16 C2.2b). Joints without load are left out.
+pub fn gravity_joint_loads(model: &Model, pattern: PatternId) -> Result<Vec<(JointId, f64)>, AnalysisError> {
+    let prepared = Prepared::new(model)?;
+    let mut scratch = Vec::new();
+    let y = prepared.gravity_joint_loads(pattern, &mut scratch, "gravity");
+    Ok(prepared.joint_ids.iter().copied().zip(y).filter(|(_, v)| *v != 0.0).collect())
+}
+
+/// Joint forces [Fx, Fy, Fz] of one pattern as the analysis applies them,
+/// including the notional loads derived from a gravity pattern (joints with
+/// joint loads only; member and area loads are not included).
+pub fn pattern_joint_forces(model: &Model, pattern: PatternId) -> Result<Vec<(JointId, [f64; 3])>, AnalysisError> {
+    let prepared = Prepared::new(model)?;
+    let mut scratch = Vec::new();
+    let loads = prepared.case_loads(&[PatternFactor { pattern, factor: 1.0 }], &mut scratch, "pattern");
+    Ok(prepared
+        .joint_ids
+        .iter()
+        .copied()
+        .zip(loads.joint)
+        .map(|(j, f)| (j, [f[0], f[1], f[2]]))
+        .filter(|(_, f)| f.iter().any(|v| *v != 0.0))
+        .collect())
+}

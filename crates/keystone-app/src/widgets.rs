@@ -38,9 +38,9 @@ enum Typed {
 pub fn formula_value(ui: &mut Ui, value: &mut f64, suffix: &str, speed: f64) -> Response {
     let params = parameters(ui.ctx());
     let typed: std::cell::RefCell<Option<Typed>> = Default::default();
-    let mut dv = DragValue::new(value).speed(speed).max_decimals(6).custom_parser(|text| match crate::expr::eval(text, &params) {
+    let mut dv = DragValue::new(value).speed(speed).max_decimals(6).custom_parser(|text| match crate::drawing::expr::eval(text, &params) {
         Ok(v) => {
-            if !crate::expr::is_plain_number(text) {
+            if !crate::drawing::expr::is_plain_number(text) {
                 *typed.borrow_mut() = Some(Typed::Formula(text.trim().to_string(), v));
             }
             Some(v)
@@ -66,7 +66,7 @@ pub fn formula_value(ui: &mut Ui, value: &mut f64, suffix: &str, speed: f64) -> 
             r = r.on_hover_text(format!("'{text}' was not applied: {e}"));
         }
         Some(Typed::Formula(text, v)) if !r.has_focus() => {
-            r = r.on_hover_text(format!("{text} = {}", keystone_io::tables::fmt_num(v)));
+            r = r.on_hover_text(format!("{text} = {}", keystone_io::tables::results::fmt_num(v)));
         }
         _ => {}
     }
@@ -132,5 +132,5 @@ pub fn numbered_name<I: EntityId, T: Named>(items: &Arena<I, T>, prefix: &str) -
 }
 
 pub fn format_list(values: &[f64], q: Quantity, units: &UnitSystem) -> String {
-    values.iter().map(|&v| keystone_io::tables::fmt_num(units.to_display(q, v))).collect::<Vec<_>>().join(", ")
+    values.iter().map(|&v| keystone_io::tables::results::fmt_num(units.to_display(q, v))).collect::<Vec<_>>().join(", ")
 }
