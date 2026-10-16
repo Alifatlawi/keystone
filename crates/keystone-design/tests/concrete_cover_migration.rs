@@ -45,7 +45,7 @@ fn concrete_frame() -> (Model, Vec<ResultSource>) {
 fn legacy_settings(m: &Model) -> ConcreteDesignSettings {
     let mut frames = m.frames.iter().map(|(id, _)| id);
     let first = frames.next().unwrap();
-    let beam = m.frames.iter().map(|(id, _)| id).last().unwrap();
+    let beam = m.frames.iter().map(|(id, _)| id).next_back().unwrap();
     let mut s = ConcreteDesignSettings::default();
     s.defaults.cover_top = 0.045;
     s.defaults.cover_bottom = 0.052;

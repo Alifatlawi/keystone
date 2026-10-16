@@ -531,7 +531,7 @@ impl ConcreteDesignParams {
     /// Reading a file: parameters without a nominal cover keep their axis
     /// distances, except the former defaults, which become the (exactly
     /// equivalent) default nominal cover.
-    fn from_file(mut self) -> Self {
+    fn read_from_file(mut self) -> Self {
         if self.nominal_cover.is_none() && self.has_former_default_cover() {
             self.nominal_cover = Some(NominalCover::uniform(DEFAULT_NOMINAL_COVER));
         }
@@ -541,7 +541,7 @@ impl ConcreteDesignParams {
     /// Writing a file: the default nominal cover with the former default
     /// axis distances is written in the old form (no `nominal_cover`), so
     /// files of unchanged models stay as they were.
-    fn to_file(mut self) -> Self {
+    fn written_to_file(mut self) -> Self {
         if self.nominal_cover == Some(NominalCover::uniform(DEFAULT_NOMINAL_COVER)) && self.has_former_default_cover() {
             self.nominal_cover = None;
         }
@@ -572,8 +572,8 @@ struct ConcreteDesignSettingsFile {
 impl From<ConcreteDesignSettingsFile> for ConcreteDesignSettings {
     fn from(f: ConcreteDesignSettingsFile) -> Self {
         Self {
-            defaults: f.defaults.from_file(),
-            overrides: f.overrides.into_iter().map(|(k, p)| (k, p.from_file())).collect(),
+            defaults: f.defaults.read_from_file(),
+            overrides: f.overrides.into_iter().map(|(k, p)| (k, p.read_from_file())).collect(),
             ec2: f.ec2,
         }
     }
@@ -582,8 +582,8 @@ impl From<ConcreteDesignSettingsFile> for ConcreteDesignSettings {
 impl From<ConcreteDesignSettings> for ConcreteDesignSettingsFile {
     fn from(s: ConcreteDesignSettings) -> Self {
         Self {
-            defaults: s.defaults.to_file(),
-            overrides: s.overrides.into_iter().map(|(k, p)| (k, p.to_file())).collect(),
+            defaults: s.defaults.written_to_file(),
+            overrides: s.overrides.into_iter().map(|(k, p)| (k, p.written_to_file())).collect(),
             ec2: s.ec2,
         }
     }
