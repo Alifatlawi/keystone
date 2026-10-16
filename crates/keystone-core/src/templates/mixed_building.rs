@@ -250,7 +250,7 @@ pub fn mixed_building(p: &MixedBuilding) -> Model {
         let h = if k < podium { p.podium_heights[k] } else { p.steel_height };
         z.push(z[k] + h);
     }
-    m.grid = GridSystem { x: (0..=nx).map(|i| i as f64 * dx).collect(), y: (0..=ny).map(|j| j as f64 * dy).collect(), z: z.clone() };
+    m.grid = GridSystem { x: (0..=nx).map(|i| i as f64 * dx).collect(), y: (0..=ny).map(|j| j as f64 * dy).collect(), z: z.clone(), ..Default::default() };
 
     let mut ids = vec![vec![vec![JointId(0); storeys + 1]; ny + 1]; nx + 1];
     for (i, plane) in ids.iter_mut().enumerate() {

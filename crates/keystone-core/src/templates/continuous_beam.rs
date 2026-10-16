@@ -9,7 +9,7 @@ pub fn continuous_beam(spans: &[f64]) -> Model {
     for s in spans {
         x.push(x.last().unwrap() + s);
     }
-    m.grid = GridSystem { x: x.clone(), y: vec![0.0], z: vec![0.0] };
+    m.grid = GridSystem { x: x.clone(), y: vec![0.0], z: vec![0.0], ..Default::default() };
     let joints: Vec<JointId> = x.iter().map(|&xi| m.add_joint([xi, 0.0, 0.0])).collect();
     for (k, &j) in joints.iter().enumerate() {
         m.joints[j].restraint = if k == 0 { restraint::PINNED } else { restraint::ROLLER_Z };

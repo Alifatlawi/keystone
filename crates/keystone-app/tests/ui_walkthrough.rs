@@ -135,7 +135,7 @@ fn ui_response_spectrum() {
 /// uniform area load and a rigid diaphragm on the slab joints.
 fn slab_model() -> Model {
     let mut m = Model::new("Slab on columns");
-    m.grid = GridSystem { x: vec![0.0, 6.0], y: vec![0.0, 5.0], z: vec![0.0, 3.5] };
+    m.grid = GridSystem { x: vec![0.0, 6.0], y: vec![0.0, 5.0], z: vec![0.0, 3.5], ..Default::default() };
     let mat = m.materials.insert(Material::concrete("C30", 30.0e6));
     let col = m.sections.insert(FrameSection::new("COL400", mat, SectionShape::Rectangle { depth: 0.4, width: 0.4 }));
     let beam = m.sections.insert(FrameSection::new("B300x500", mat, SectionShape::Rectangle { depth: 0.5, width: 0.3 }));

@@ -143,7 +143,7 @@ fn change_labels_by_pattern() {
 #[test]
 fn quick_draw_frames_braces_beams_and_areas() {
     let (mut m, sec, ss) = base();
-    m.grid = crate::model::GridSystem { x: vec![0.0, 6.0], y: vec![0.0, 8.0], z: vec![0.0, 4.0] };
+    m.grid = crate::model::GridSystem { x: vec![0.0, 6.0], y: vec![0.0, 8.0], z: vec![0.0, 4.0], ..Default::default() };
     let elev = GridPlane { axis: 1, level: 0.0 };
     let cell = grid_cell_at(&m.grid, elev, [3.0, 0.0, 2.0]).unwrap();
     // Columns and beam by segments; drawing one twice adds nothing.
