@@ -172,6 +172,33 @@ fn group_commands_are_undo_steps_and_selections_are_not() {
 }
 
 #[test]
+fn group_edits_keep_the_analysis_results() {
+    let mut s = Session::new(templates::with_legacy_test_combinations(templates::portal_frame_2d(2, 6.0, 2, 3.5)));
+    s.analyze().unwrap();
+    let frames: Vec<FrameId> = s.model.frames.ids().collect();
+    let c = s.create_group("G1", &ObjectSet { frames: [frames[0]].into(), ..Default::default() }).unwrap().unwrap();
+    assert!(!c.results_cleared);
+    let g = s.model.groups.find("G1").unwrap();
+    s.add_to_group(g, &ObjectSet { frames: [frames[1]].into(), ..Default::default() }).unwrap();
+    s.set_group_color(g, [9, 9, 9]).unwrap();
+    let mut rule = SelectionRule::one(FRAMES, Condition::InGroup(g));
+    rule.name = "IN G1".into();
+    s.save_selection_rule(None, &rule).unwrap();
+    assert!(s.results.is_some());
+    // Undo and redo between states that differ only in groups keep them too.
+    s.undo();
+    s.undo();
+    s.redo();
+    assert!(s.results.is_some());
+    // A model change still clears them.
+    s.edit("Moved", |m| {
+        let j = m.joints.ids().last().unwrap();
+        m.joints[j].position[0] += 0.5;
+    });
+    assert!(s.results.is_none());
+}
+
+#[test]
 fn deleting_objects_removes_them_from_groups() {
     let mut s = verification("building.ksm");
     let col = s.model.sections.find("COL").unwrap();

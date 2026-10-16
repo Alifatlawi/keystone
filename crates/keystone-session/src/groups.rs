@@ -1,7 +1,8 @@
 //! Groups and rule-based selections in the session.
 //!
 //! Group and saved-rule edits are model changes: each is one undoable step
-//! (create, rename, recolour, delete, add or remove objects). Selecting by a
+//! (create, rename, recolour, delete, add or remove objects) that keeps the
+//! analysis results, which do not depend on groups. Selecting by a
 //! group or a rule only changes the selection, which is not an undo step
 //! (as with every other selection change).
 //!
@@ -137,7 +138,7 @@ impl Session {
     pub fn create_group(&mut self, name: &str, objects: &ObjectSet) -> CommandResult {
         let name = check_name(&self.model.groups, name, None, "Group")?;
         let n = objects.len();
-        Ok(self.edit(&format!("Created group {name} ({n} object(s))"), |m| {
+        Ok(self.edit_keeping_results(&format!("Created group {name} ({n} object(s))"), |m| {
             m.add_group(&name, objects);
         }))
     }
@@ -146,14 +147,14 @@ impl Session {
     pub fn rename_group(&mut self, id: GroupId, name: &str) -> CommandResult {
         let old = self.model.groups.get(id).ok_or_else(|| CommandError("The group no longer exists".into()))?.name.clone();
         let name = check_name(&self.model.groups, name, Some(id), "Group")?;
-        Ok(self.edit(&format!("Renamed group {old} to {name}"), |m| m.groups[id].name = name.clone()))
+        Ok(self.edit_keeping_results(&format!("Renamed group {old} to {name}"), |m| m.groups[id].name = name.clone()))
     }
 
     /// Gives group `id` the colour `color`.
     pub fn set_group_color(&mut self, id: GroupId, color: [u8; 3]) -> CommandResult {
         let g = self.model.groups.get(id).ok_or_else(|| CommandError("The group no longer exists".into()))?;
         let name = g.name.clone();
-        Ok(self.edit(&format!("Changed the colour of group {name}"), |m| m.groups[id].color = color))
+        Ok(self.edit_keeping_results(&format!("Changed the colour of group {name}"), |m| m.groups[id].color = color))
     }
 
     /// Deletes groups (their objects stay).
@@ -162,7 +163,7 @@ impl Session {
         if names.is_empty() {
             return Ok(None);
         }
-        Ok(self.edit(&format!("Deleted group(s) {}", names.join(", ")), |m| {
+        Ok(self.edit_keeping_results(&format!("Deleted group(s) {}", names.join(", ")), |m| {
             for &id in ids {
                 m.groups.remove(id);
             }
@@ -176,7 +177,7 @@ impl Session {
         if n == 0 {
             return Err(CommandError(format!("Nothing to add: the objects are in group {name} already")));
         }
-        Ok(self.edit(&format!("Added {n} object(s) to group {name}"), |m| {
+        Ok(self.edit_keeping_results(&format!("Added {n} object(s) to group {name}"), |m| {
             m.add_to_group(id, objects);
         }))
     }
@@ -188,7 +189,7 @@ impl Session {
         if n == 0 {
             return Err(CommandError(format!("None of the objects is in group {name}")));
         }
-        Ok(self.edit(&format!("Removed {n} object(s) from group {name}"), |m| {
+        Ok(self.edit_keeping_results(&format!("Removed {n} object(s) from group {name}"), |m| {
             m.remove_from_group(id, objects);
         }))
     }
@@ -224,7 +225,7 @@ impl Session {
         let mut rule = rule.clone();
         rule.name = name.clone();
         let description = if id.is_some() { format!("Changed saved selection {name}") } else { format!("Saved selection {name}") };
-        Ok(self.edit(&description, |m| match id {
+        Ok(self.edit_keeping_results(&description, |m| match id {
             Some(id) => m.selection_rules[id] = rule,
             None => {
                 m.selection_rules.insert(rule);
@@ -238,7 +239,7 @@ impl Session {
         if names.is_empty() {
             return Ok(None);
         }
-        Ok(self.edit(&format!("Deleted saved selection(s) {}", names.join(", ")), |m| {
+        Ok(self.edit_keeping_results(&format!("Deleted saved selection(s) {}", names.join(", ")), |m| {
             for &id in ids {
                 m.selection_rules.remove(id);
             }
