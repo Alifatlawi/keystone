@@ -273,7 +273,7 @@ impl Windows {
     /// Title of window `k` ("3D View", "Plan  Z = 3.5 m", ...).
     pub fn title(&self, state: &State, k: usize) -> String {
         let view = if k == self.active { state.view } else { self.windows[k].view };
-        view.title(&state.model.grid, &state.units())
+        view.title(&state.model, &state.units())
     }
 
     /// Partial view and clipping of window `k` (the active one from the state).

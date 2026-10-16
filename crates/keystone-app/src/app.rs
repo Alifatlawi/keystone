@@ -199,6 +199,11 @@ impl KeystoneApp {
         (&mut d.groups, &mut d.select_by, &mut d.rules, &mut self.state)
     }
 
+    /// The File › New model window.
+    pub fn new_model_window(&mut self) -> &mut crate::NewModelDialog {
+        &mut self.dialogs.new_model
+    }
+
     /// The Storeys, Section cuts and Storey response windows, with the state.
     pub fn building_windows(&mut self) -> (&mut crate::StoreysDialog, &mut crate::SectionCutsDialog, &mut crate::StoreyPlot, &mut State) {
         let d = &mut self.dialogs;

@@ -18,6 +18,7 @@
 //! [`Model::storeys`]; left out of the file when there are none.
 
 pub mod levels;
+pub mod stack;
 
 use crate::ids::*;
 use crate::model::Model;
@@ -36,6 +37,11 @@ pub struct Storey {
     /// The rigid diaphragm of the storey's floor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diaphragm: Option<DiaphragmId>,
+    /// Name of the master storey this one is similar to (ETABS "similar
+    /// to"): drawing with "similar floors" on one of them draws on all of
+    /// them. A storey others are similar to is their master.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub similar_to: Option<String>,
 }
 
 impl Named for Storey {
@@ -45,6 +51,11 @@ impl Named for Storey {
 }
 
 impl Storey {
+    /// A storey with no diaphragm and no master.
+    pub fn new(name: impl Into<String>, elevation: f64, height: f64) -> Self {
+        Self { name: name.into(), elevation, height, diaphragm: None, similar_to: None }
+    }
+
     /// Elevation of the storey's bottom (the floor below or the base), m.
     pub fn bottom(&self) -> f64 {
         self.elevation - self.height
@@ -158,10 +169,40 @@ pub fn generate(model: &Model, source: &StoreySource, base: Option<f64>) -> Resu
     let mut storeys = Vec::with_capacity(elevations.len());
     let mut below = base;
     for (k, &z) in elevations.iter().enumerate() {
-        storeys.push(Storey { name: format!("Storey {}", k + 1), elevation: z, height: z - below, diaphragm: diaphragm_at(model, z, tol) });
+        storeys.push(Storey { diaphragm: diaphragm_at(model, z, tol), ..Storey::new(format!("Storey {}", k + 1), z, z - below) });
         below = z;
     }
     Ok(GeneratedStoreys { base, storeys, notes })
+}
+
+/// The storeys drawn on together with storey `k` of `storeys` (bottom up)
+/// when drawing on similar floors: its master and the other storeys similar
+/// to the same master, without `k` itself.
+pub fn similar_group(storeys: &[Storey], k: usize) -> Vec<usize> {
+    let Some(me) = storeys.get(k) else { return Vec::new() };
+    let master = me.similar_to.clone().unwrap_or_else(|| me.name.clone());
+    (0..storeys.len())
+        .filter(|&i| i != k && (storeys[i].name == master || storeys[i].similar_to.as_deref() == Some(master.as_str())))
+        .collect()
+}
+
+/// Checks the "similar to" references of `storeys`: each names another
+/// storey of the list that is not itself similar to a third one.
+pub fn check_similar(storeys: &[Storey]) -> Result<(), String> {
+    for s in storeys {
+        let Some(m) = &s.similar_to else { continue };
+        if *m == s.name {
+            return Err(format!("Storey {} cannot be similar to itself", s.name));
+        }
+        match storeys.iter().find(|t| t.name == *m) {
+            None => return Err(format!("Storey {} is similar to {m}, which does not exist", s.name)),
+            Some(t) if t.similar_to.is_some() => {
+                return Err(format!("Storey {} is similar to {m}, which is itself similar to another storey: choose the master", s.name));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
 }
 
 impl Model {
@@ -188,6 +229,19 @@ impl Model {
         for s in storeys {
             self.storeys.insert(s);
         }
+    }
+
+    /// Floor levels from the bottom up: the base (bottom of the lowest
+    /// storey) and the storey elevations; empty without storeys.
+    pub fn floor_levels(&self) -> Vec<f64> {
+        let st = self.storeys_bottom_up();
+        let Some((_, first)) = st.first() else { return Vec::new() };
+        std::iter::once(first.bottom()).chain(st.iter().map(|(_, s)| s.elevation)).collect()
+    }
+
+    /// The storey (index from the bottom) whose floor is at elevation `z`.
+    pub fn storey_with_floor_at(&self, z: f64, tol: f64) -> Option<usize> {
+        self.storeys_bottom_up().iter().position(|(_, s)| (s.elevation - z).abs() <= tol)
     }
 
     /// The storey diaphragm, when it still exists.
@@ -255,5 +309,26 @@ mod tests {
         assert!(text.contains("\"storeys\""));
         let back: Model = serde_json::from_str(&text).unwrap();
         assert_eq!(back, m);
+    }
+
+    #[test]
+    fn storeys_written_before_similar_floors_load_unchanged() {
+        // A storey as files wrote it before "similar to" existed.
+        let old = r#"{"name":"Storey 1","elevation":3.5,"height":3.5}"#;
+        let s: Storey = serde_json::from_str(old).unwrap();
+        assert_eq!(s, Storey::new("Storey 1", 3.5, 3.5));
+        assert_eq!(serde_json::to_string(&s).unwrap(), old, "written back the same");
+        let mut m = Storey::new("Level 2", 7.0, 3.5);
+        m.similar_to = Some("Level 1".into());
+        let text = serde_json::to_string(&m).unwrap();
+        assert!(text.contains("similar_to"));
+        assert_eq!(serde_json::from_str::<Storey>(&text).unwrap(), m);
+        // Floor levels: the base and the storey elevations.
+        let mut model = templates::space_frame(1, 6.0, 1, 5.0, 2, 3.5);
+        assert!(model.floor_levels().is_empty(), "no storeys, no floor levels");
+        model.set_storeys(generate(&model, &StoreySource::GridZ, None).unwrap().storeys);
+        assert_eq!(model.floor_levels(), vec![0.0, 3.5, 7.0]);
+        assert_eq!(model.storey_with_floor_at(7.0, 1e-6), Some(1));
+        assert_eq!(model.storey_with_floor_at(0.0, 1e-6), None);
     }
 }
