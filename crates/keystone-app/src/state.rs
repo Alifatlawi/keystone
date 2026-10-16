@@ -357,8 +357,11 @@ pub use keystone_render::ColorMode;
 /// SAP2000 "show values on diagram" at the controlling stations).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ValueLabels {
-    /// The largest positive and negative value of each member, area or support.
+    /// Extremes of each object in plan and elevation windows, extremes of the
+    /// model only in 3D windows (where per-object labels crowd the view).
     #[default]
+    Auto,
+    /// The largest positive and negative value of each member, area or support.
     ObjectExtremes,
     /// Only the largest positive and negative value of everything shown.
     GlobalExtremes,
@@ -367,10 +370,11 @@ pub enum ValueLabels {
 }
 
 impl ValueLabels {
-    pub const ALL: [ValueLabels; 3] = [Self::ObjectExtremes, Self::GlobalExtremes, Self::All];
+    pub const ALL: [ValueLabels; 4] = [Self::Auto, Self::ObjectExtremes, Self::GlobalExtremes, Self::All];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Auto => "Automatic (each object in plans, model in 3D)",
             Self::ObjectExtremes => "Extremes of each object",
             Self::GlobalExtremes => "Extremes of the model only",
             Self::All => "All values",
@@ -380,6 +384,7 @@ impl ValueLabels {
     /// Name used in saved views.
     pub fn key(self) -> &'static str {
         match self {
+            Self::Auto => "auto",
             Self::ObjectExtremes => "object_extremes",
             Self::GlobalExtremes => "global_extremes",
             Self::All => "all",
@@ -388,6 +393,15 @@ impl ValueLabels {
 
     pub fn from_key(key: &str) -> Self {
         Self::ALL.into_iter().find(|v| v.key() == key).unwrap_or_default()
+    }
+
+    /// The mode used in a window showing `view` ([`ValueLabels::Auto`] resolved).
+    pub fn resolve(self, view: ViewPlane) -> Self {
+        match self {
+            Self::Auto if view == ViewPlane::ThreeD => Self::GlobalExtremes,
+            Self::Auto => Self::ObjectExtremes,
+            m => m,
+        }
     }
 }
 

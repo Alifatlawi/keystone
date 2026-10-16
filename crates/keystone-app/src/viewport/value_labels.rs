@@ -69,7 +69,7 @@ pub(crate) fn pick(mode: ValueLabels, objects: &[Sides<'_>], envelope: bool, tol
     }
     let mut out: Vec<Pick> = match mode {
         ValueLabels::GlobalExtremes => extremes.into_iter().filter(|p| p.rank == 0).collect(),
-        ValueLabels::ObjectExtremes => extremes,
+        ValueLabels::ObjectExtremes | ValueLabels::Auto => extremes,
         ValueLabels::All => {
             // Without an envelope both sides are one result: a station once.
             let key = |p: &Pick| (p.obj, if envelope { p.side } else { 0 }, p.at);

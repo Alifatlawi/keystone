@@ -90,7 +90,7 @@ pub(crate) fn deformation_labels(
     let sides: Vec<value_labels::Sides> = objects.iter().map(|o| [o.values.as_slice(), o.values.as_slice()]).collect();
     let tol = 1e-6 * peak;
     if state.display.show_values {
-        let picks = value_labels::pick(state.display.value_labels, &sides, false, tol);
+        let picks = value_labels::pick(state.display.value_labels.resolve(state.view), &sides, false, tol);
         let labels = picks.iter().take(4000).map(|p| value_labels::Label { pos: objects[p.obj].points[p.at] + vec2(4.0, -4.0), anchor: Align2::LEFT_BOTTOM, text: text(p.value) });
         value_labels::place(painter, placed, labels, FontId::proportional(10.5), pal.deformed, pal.background.gamma_multiply(0.6));
     }
@@ -170,7 +170,7 @@ pub(crate) fn contour_labels(
     let sides: Vec<value_labels::Sides> = objects.values.iter().map(|v| [v.as_slice(), v.as_slice()]).collect();
     let tol = 1e-6 * peak;
     if state.display.show_values {
-        let picks = value_labels::pick(state.display.value_labels, &sides, false, tol);
+        let picks = value_labels::pick(state.display.value_labels.resolve(state.view), &sides, false, tol);
         let labels = picks
             .iter()
             .take(4000)
