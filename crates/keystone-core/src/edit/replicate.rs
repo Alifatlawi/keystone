@@ -1,6 +1,7 @@
 //! Replicating objects (linear, radial, mirror) with the affine transform they use.
 
 use super::*;
+use crate::model::{AxesReference, AxesTarget};
 
 /// `p' = origin + M (p - origin) + t`.
 #[derive(Debug, Clone, Copy)]
@@ -10,11 +11,15 @@ pub(super) struct Xform {
     t: V3,
     /// `true` for improper transforms (mirror).
     reflects: bool,
+    /// Scale of positions along Z about `origin` (1 except when copying a
+    /// storey to one of another height). Vectors (loads, offsets, axes) are
+    /// not scaled.
+    stretch: f64,
 }
 
 impl Xform {
     pub(super) fn translate(t: V3) -> Self {
-        Self { m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], origin: [0.0; 3], t, reflects: false }
+        Self { m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], origin: [0.0; 3], t, reflects: false, stretch: 1.0 }
     }
 
     pub(super) fn rotate(origin: V3, axis: Axis, angle_deg: f64) -> Self {
@@ -24,7 +29,7 @@ impl Xform {
             Axis::X => [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]],
             Axis::Y => [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]],
         };
-        Self { m, origin, t: [0.0; 3], reflects: false }
+        Self { m, origin, t: [0.0; 3], reflects: false, stretch: 1.0 }
     }
 
     pub(super) fn mirror(plane: MirrorPlane) -> Self {
@@ -35,7 +40,14 @@ impl Xform {
                 *v = if r == c { 1.0 } else { 0.0 } - 2.0 * n[r] * n[c];
             }
         }
-        Self { m, origin: plane.point, t: [0.0; 3], reflects: true }
+        Self { m, origin: plane.point, t: [0.0; 3], reflects: true, stretch: 1.0 }
+    }
+
+    /// Maps the storey from `from` (bottom, top) onto `to` (bottom, top):
+    /// positions are moved and stretched along Z, everything else is kept.
+    pub(super) fn storey(from: (f64, f64), to: (f64, f64)) -> Self {
+        let ratio = (to.1 - to.0) / (from.1 - from.0);
+        Self { stretch: ratio, origin: [0.0, 0.0, from.0], ..Self::translate([0.0, 0.0, to.0 - from.0]) }
     }
 
     pub(super) fn vector(&self, v: V3) -> V3 {
@@ -43,7 +55,9 @@ impl Xform {
     }
 
     pub(super) fn point(&self, p: V3) -> V3 {
-        add(add(self.origin, self.vector(sub(p, self.origin))), self.t)
+        let mut d = sub(p, self.origin);
+        d[2] *= self.stretch;
+        add(add(self.origin, self.vector(d)), self.t)
     }
 
     pub(super) fn is_translation(&self) -> bool {
@@ -176,12 +190,26 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
             }
             out.joints.insert(id);
             if opts.copy_joint_assignments {
+                // Copies join welds only: a copy in the original's body,
+                // equal, … constraint would tie the copies to the original.
+                let welds: Vec<ConstraintId> = src
+                    .constraints
+                    .iter()
+                    .copied()
+                    .filter(|&c| model.constraints.get(c).is_some_and(|c| matches!(c.kind, crate::model::ConstraintKind::Weld { .. })))
+                    .collect();
                 let j = &mut model.joints[id];
                 if existing.is_none() {
                     j.restraint = src.restraint;
                     j.spring = src.spring;
                     j.mass = src.mass;
                     j.diaphragm = src.diaphragm;
+                    j.constraints = welds;
+                    // Joint local axes are copied for translations only (a
+                    // rotated copy would need its angles transformed).
+                    if xf.is_translation() {
+                        j.local_axes = src.local_axes;
+                    }
                 } else {
                     for k in 0..6 {
                         j.restraint[k] |= src.restraint[k];
@@ -193,12 +221,18 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
                         }
                     }
                     j.diaphragm = j.diaphragm.or(src.diaphragm);
+                    for c in welds {
+                        if !j.constraints.contains(&c) {
+                            j.constraints.push(c);
+                        }
+                    }
                 }
             }
             if opts.copy_loads && existing.is_none() {
-                let jl: Vec<JointLoad> = model.joint_loads.iter().filter(|l| l.joint == old).cloned().collect();
+                // Generated loads belong to their load area, which is not copied.
+                let jl: Vec<JointLoad> = model.joint_loads.iter().filter(|l| l.joint == old && l.generated.is_none()).cloned().collect();
                 for l in jl {
-                    model.joint_loads.push(JointLoad { pattern: l.pattern, joint: id, values: xf.joint_values(l.values) });
+                    model.joint_loads.push(JointLoad::new(l.pattern, id, xf.joint_values(l.values)));
                 }
                 let jd: Vec<JointDisplacement> =
                     model.joint_displacements.iter().filter(|l| l.joint == old).cloned().collect();
@@ -224,12 +258,26 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
             };
             let nf = model.add_frame(ni, nj, src.section);
             let f = &mut model.frames[nf];
-            f.angle = angle;
+            f.angle = if src.axes_reference.is_some() { src.angle } else { angle };
             f.releases = src.releases;
             f.offsets = src.offsets;
+            f.modifiers = src.modifiers;
+            f.line_spring = src.line_spring;
+            f.insertion = src.insertion;
+            if !src.insertion.local {
+                f.insertion.offset_i = xf.vector(src.insertion.offset_i);
+                f.insertion.offset_j = xf.vector(src.insertion.offset_j);
+            }
+            f.axes_reference = src.axes_reference.map(|r| AxesReference {
+                plane: r.plane,
+                target: match r.target {
+                    AxesTarget::Vector(v) => AxesTarget::Vector(xf.vector(v)),
+                    AxesTarget::Point(p) => AxesTarget::Point(xf.point(p)),
+                },
+            });
             out.frames.insert(nf);
             if opts.copy_loads {
-                let fl: Vec<_> = model.frame_loads.iter().filter(|l| l.frame == fid).cloned().collect();
+                let fl: Vec<_> = model.frame_loads.iter().filter(|l| l.frame == fid && l.generated.is_none()).cloned().collect();
                 for l in fl {
                     for kind in xform_frame_kind(&l.kind, xf) {
                         model.add_frame_load(l.pattern, nf, kind);
@@ -254,6 +302,8 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
                 continue;
             }
             let na = model.add_area(joints, src.section);
+            model.areas[na].modifiers = src.modifiers;
+            model.areas[na].springs = src.springs;
             out.areas.insert(na);
             if opts.copy_loads {
                 let al: Vec<_> = model.area_loads.iter().filter(|l| l.area == aid).cloned().collect();

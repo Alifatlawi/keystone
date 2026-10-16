@@ -36,6 +36,7 @@ fn settings() -> ConcreteDesignSettings {
         column_layout: Some(ColumnLayout::Rectangular { bars_along_3: 3, bars_along_2: 4 }),
         bar_diameter: 0.025,
         cover_side: 0.06,
+        nominal_cover: None,
         ..Default::default()
     };
     ConcreteDesignSettings { defaults, ..Default::default() }

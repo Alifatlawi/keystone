@@ -172,13 +172,24 @@ mod tests {
             .contains("has no")
         );
         assert!(set_cell(&ctx, TableId::FrameSections, None, &mut obj, 5, "", None).is_ok());
+        // Corner radius column: tubes only.
+        assert!(set_cell(&ctx, TableId::FrameSections, None, &mut obj, 7, "10 mm", None).is_err());
+        set_cell(&ctx, TableId::FrameSections, None, &mut obj, 2, "tube", None).unwrap();
+        set_cell(&ctx, TableId::FrameSections, None, &mut obj, 7, "16 mm", None).unwrap();
+        let Obj::Section(s) = &obj else { panic!() };
+        assert!(
+            matches!(s.shape, SectionShape::Tube { corner_radius, .. } if (corner_radius - 0.016).abs() < 1e-12)
+        );
+        assert!(validate(&ctx, &obj).is_ok());
         set_cell(&ctx, TableId::FrameSections, None, &mut obj, 3, "-1", None).unwrap();
         assert!(validate(&ctx, &obj).is_err());
     }
 
     #[test]
     fn combination_items() {
-        let m = templates::space_frame(1, 6.0, 1, 5.0, 1, 3.5);
+        let mut m = templates::space_frame(1, 6.0, 1, 5.0, 1, 3.5);
+        // The fixed combinations of the templates before T-E (see legacy_test_combinations).
+        templates::legacy_test_combinations(&mut m);
         let ctx = Ctx::new(&m);
         let (id, _) = m.combos.iter().next().unwrap();
         let key = RowKey::Combo(id);
@@ -284,6 +295,58 @@ mod tests {
         delete_rows(&mut m, &[RowKey::Joint(j)]);
         assert!(m.frames.len() < frames);
         assert!(m.joint_loads.iter().all(|l| l.joint != j));
+    }
+
+    #[test]
+    fn storey_and_section_cut_tables() {
+        let mut m = templates::slab_building(1, 6.0, 1, 5.0, 2, 3.5, 1);
+        assert!(!TableId::Storeys.is_shown(&m) && !TableId::SectionCuts.is_shown(&m) && !TableId::GeneratedLoads.is_shown(&m));
+        m.storeys.insert(Storey { name: "L1".into(), elevation: 3.5, height: 3.5, diaphragm: None, similar_to: None });
+        let g = m.add_group("CORE", &Default::default());
+        m.section_cuts.insert(SectionCut::horizontal("BASE", 0.0));
+        assert!(TableId::Storeys.is_shown(&m) && TableId::SectionCuts.is_shown(&m));
+        let ctx = Ctx::new(&m);
+        // Storeys: elevation, height and diaphragm are edited and checked.
+        let rows = build_rows(&ctx, TableId::Storeys);
+        assert_eq!(rows[0].cells, vec!["L1", "3.5", "3.5", ""]);
+        let key = rows[0].key;
+        let mut obj = get(&m, key).unwrap();
+        set_cell(&ctx, TableId::Storeys, Some(key), &mut obj, 2, "4000 mm", None).unwrap();
+        let Obj::Storey(s) = &obj else { panic!() };
+        assert_eq!(s.height, 4.0);
+        set_cell(&ctx, TableId::Storeys, Some(key), &mut obj, 2, "-1", None).unwrap();
+        assert!(validate(&ctx, &obj).unwrap_err().contains("height"));
+        // Section cuts: a plane cut turned into a group cut and back.
+        let key = build_rows(&ctx, TableId::SectionCuts)[0].key;
+        let mut obj = get(&m, key).unwrap();
+        assert_eq!(cells(&ctx, &obj)[1], "Plane");
+        set_cell(&ctx, TableId::SectionCuts, Some(key), &mut obj, 6, "1.75", None).unwrap();
+        assert!(set_cell(&ctx, TableId::SectionCuts, Some(key), &mut obj, 2, "CORE", None).unwrap_err().contains("plane cut"));
+        set_cell(&ctx, TableId::SectionCuts, Some(key), &mut obj, 1, "Group", None).unwrap();
+        let Obj::SectionCut(c) = &obj else { panic!() };
+        assert_eq!(c.definition, CutDefinition::Group { group: g, reverse: false });
+        set_cell(&ctx, TableId::SectionCuts, Some(key), &mut obj, 3, "yes", None).unwrap();
+        assert_eq!(cells(&ctx, &obj)[2], "CORE");
+        set_cell(&ctx, TableId::SectionCuts, Some(key), &mut obj, 1, "Plane", None).unwrap();
+        set_cell(&ctx, TableId::SectionCuts, Some(key), &mut obj, 9, "0", None).unwrap();
+        assert!(validate(&ctx, &obj).unwrap_err().contains("normal"));
+        // New rows and deleting them.
+        let new = new_default(&ctx, TableId::Storeys, None).unwrap();
+        let Obj::Storey(s) = &new else { panic!() };
+        assert_eq!((s.elevation, s.height), (7.0, 3.5));
+        let mut m2 = m.clone();
+        delete_rows(&mut m2, &[key]);
+        assert!(m2.section_cuts.is_empty());
+        // Generated loads are read-only.
+        m.wind = Some(keystone_core::loads::wind::WindLoads::new(keystone_core::loads::wind::WindCode::En1991_1_4(Default::default())));
+        let ctx = Ctx::new(&m);
+        assert!(TableId::GeneratedLoads.is_shown(&m) && !TableId::GeneratedLoads.can_add() && !TableId::GeneratedLoads.can_delete());
+        let rows = build_rows(&ctx, TableId::GeneratedLoads);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].cells[0], "Wind");
+        let mut obj = get(&m, rows[0].key).unwrap();
+        assert!(set_cell(&ctx, TableId::GeneratedLoads, Some(rows[0].key), &mut obj, 1, "x", None).is_err());
+        assert!(TableId::Storeys.keeps_results() && !TableId::Joints.keeps_results());
     }
 
     #[test]

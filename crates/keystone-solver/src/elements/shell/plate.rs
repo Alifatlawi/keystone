@@ -49,7 +49,13 @@ impl ShellElement {
             let (_, dx, dy, det) = self.cartesian(xi, eta);
             let bb = Self::bending_b(&dx, &dy);
             let bs = self.shear_b(xi, eta);
-            k += bb.transpose() * self.db * bb * det + bs.transpose() * bs * (self.ds * det);
+            match self.ds_scale {
+                None => k += bb.transpose() * self.db * bb * det + bs.transpose() * bs * (self.ds * det),
+                Some(s) => {
+                    let d = nalgebra::Matrix2::new(s[0], 0.0, 0.0, s[1]);
+                    k += bb.transpose() * self.db * bb * det + bs.transpose() * d * bs * (self.ds * det)
+                }
+            }
         }
         k
     }

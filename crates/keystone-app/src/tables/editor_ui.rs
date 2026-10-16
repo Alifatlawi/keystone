@@ -96,14 +96,14 @@ impl TableEditor {
                         .id_salt("table_editor_tabs")
                         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| self.tabs(ui, &available));
+                            ui.horizontal(|ui| self.tabs(ui, &available, &state.model));
                         });
                 });
             });
         });
     }
 
-    fn tabs(&mut self, ui: &mut Ui, available: &[ResultTable]) {
+    fn tabs(&mut self, ui: &mut Ui, available: &[ResultTable], model: &keystone_core::Model) {
         ui.spacing_mut().item_spacing.x = 2.0;
         let current = self.table.category();
         for cat in Category::ALL {
@@ -141,7 +141,7 @@ impl TableEditor {
                 }
                 v
             }
-            c => c.tables().to_vec(),
+            c => c.tables().iter().copied().filter(|t| t.is_shown(model) || *t == self.table).collect(),
         };
         for t in tabs {
             let selected = t == self.table;
@@ -169,6 +169,29 @@ impl TableEditor {
                 .changed()
             {
                 self.view_dirty = true;
+            }
+            let m = &state.session.model;
+            if !m.groups.is_empty() || !m.selection_rules.is_empty() || self.object_filter.is_some() {
+                let current = self.object_filter.and_then(|f| f.label(m)).unwrap_or_else(|| "All objects".into());
+                let mut chosen = None;
+                egui::ComboBox::from_id_salt("table_object_filter")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(self.object_filter.is_none(), "All objects").clicked() {
+                            chosen = Some(None);
+                        }
+                        let options = m.groups.ids().map(ObjectFilter::Group).chain(m.selection_rules.ids().map(ObjectFilter::Saved));
+                        for f in options {
+                            if ui.selectable_label(self.object_filter == Some(f), f.label(m).unwrap_or_default()).clicked() {
+                                chosen = Some(Some(f));
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Show only rows about the objects of a group or a saved rule-based selection");
+                if let Some(f) = chosen {
+                    self.object_filter = f;
+                }
             }
             if let TableId::Result(r) = t {
                 if r.per_source() {

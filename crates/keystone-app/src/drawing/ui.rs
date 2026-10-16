@@ -353,7 +353,9 @@ fn grid_line_name(axis: usize, k: usize, value: f64, units: &keystone_core::Unit
 /// Coordinate entry in the status bar while a drawing tool is active:
 /// `x, y, z` or `@dx, dy, dz` (formulas allowed), Enter places the point.
 pub fn command_bar(ui: &mut Ui, s: &mut State) {
-    let drawing = matches!(s.tool, Tool::DrawFrame | Tool::DrawJoint | Tool::DrawArea) || s.aids.picking.is_some();
+    let drawing = matches!(s.tool, Tool::DrawFrame | Tool::DrawJoint | Tool::DrawArea | Tool::DrawOpening)
+        || (s.tool == Tool::DrawLoadArea && !s.floor.cells)
+        || s.aids.picking.is_some();
     if !drawing {
         return;
     }

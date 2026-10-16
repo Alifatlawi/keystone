@@ -47,9 +47,9 @@ impl Default for DesignDisplay {
     }
 }
 
-/// Key (frame, source, results revision, design revision), record (with
-/// "detailed" flag) and header of a re-traced member.
-pub(crate) type SheetCache = ((FrameId, ResultSource, u64, u64), Option<(CheckTrace, bool)>, sheet::Header);
+/// Key (frame, source (`None`: the governing one), results revision, design
+/// revision), record (with "detailed" flag) and header of a traced member.
+pub(crate) type SheetCache = ((FrameId, Option<ResultSource>, u64, u64), Option<(CheckTrace, bool)>, sheet::Header);
 
 /// The check sheet window.
 #[derive(Default)]
@@ -175,6 +175,10 @@ pub fn update(state: &mut State, ctx: &egui::Context) {
         }
         DesignPoll::Running => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
         DesignPoll::Stopped => state.status = "The design stopped unexpectedly".into(),
+        DesignPoll::Cancelled { kind } => {
+            let kept = if state.session.valid_run(kind).is_some() { "the previous results are kept" } else { "no results" };
+            state.status = format!("{} cancelled: {kept}", kind.title());
+        }
         DesignPoll::Idle => {}
     }
     display::update_colors(state);

@@ -13,14 +13,29 @@
 //! * autosave to a recovery file and crash recovery ([`recovery`], off
 //!   unless a front end enables it: the desktop app does, the CLI does not).
 //!
+//! [`review`] reviews the model as a checking engineer would (equilibrium,
+//! load sanity, mass and modes, stability, hand checks, hygiene) and builds
+//! the design criteria and assumptions record ([`Session::model_review`],
+//! [`Session::design_basis`]).
+//!
+//! [`openings`] adds polygon areas (any number of corners, checked and
+//! meshed automatically) and openings ([`Session::add_opening`],
+//! [`Session::add_opening_in_areas`]).
+//!
 //! [`profile`] builds the anonymised performance report of the open model
 //! (counts and timings of the last analysis and design runs).
 //!
 //! Every change to the model goes through the session: [`Session::edit`]
 //! applies a closure as one undoable step with a description, and the named
-//! commands in [`commands`] (delete, assign, join, member sets, …) are built
-//! on it. Undo and redo ([`Session::undo`], [`Session::redo`],
-//! [`Session::jump_to`]) restore snapshots. Each returns a [`Changed`] that
+//! commands in [`commands`] (delete, assign, join, member sets, …) and the
+//! seismic and wind load commands ([`Session::generate_seismic_loads`],
+//! [`Session::generate_wind_loads`]) and the floor load area commands
+//! ([`Session::add_load_areas`], updated automatically before an analysis
+//! when stale) are built on it, as are the group and saved-selection
+//! commands ([`Session::create_group`], [`Session::save_selection_rule`], …;
+//! selecting by a group or a rule changes only the selection, which is not
+//! an undo step). Undo and redo ([`Session::undo`],
+//! [`Session::redo`], [`Session::jump_to`]) restore snapshots. Each returns a [`Changed`] that
 //! says what happened, so every front end reports, invalidates and marks the
 //! model dirty the same way.
 //!
@@ -29,18 +44,40 @@
 
 pub mod analysis;
 pub mod commands;
+pub mod constraints;
+pub mod demo;
 pub mod design;
+mod floor_loads;
+mod groups;
 mod history;
+pub mod modelling;
+pub mod openings;
 pub mod profile;
 pub mod recovery;
+pub mod review;
+mod seismic;
 mod selection;
+mod storeys;
+mod wind;
 
 pub use analysis::AnalysisJob;
 pub use commands::{CommandError, CommandResult};
+pub use constraints::ConstraintAssign;
 pub use design::{DesignKind, DesignRun, DesignSession, RunOutput};
+pub use floor_loads::FloorLoadsUpdated;
+pub use groups::SelectMode;
 pub use history::{Changed, HistoryInfo};
+pub use modelling::LabelTargets;
+pub use openings::OpeningShape;
 pub use recovery::{Autosave, AutosaveEvent, Recovery, RecoveryCheck};
+pub use review::{DesignBasis, ModelReview, ReviewItem, ReviewOptions};
+pub use seismic::SeismicGenerated;
 pub use selection::Selection;
+pub use storeys::ObjectMark;
+pub use wind::WindGenerated;
+/// New models from templates get their code combinations here (see
+/// `keystone_core::templates`).
+pub use keystone_loads::combinations::with_code_combinations;
 
 use keystone_core::{Model, UnitSystem};
 use keystone_design::DesignSettings;
@@ -79,6 +116,9 @@ pub struct Session {
     pub results: Option<Arc<AnalysisResults>>,
     /// The analysis running in the background.
     pub job: Option<AnalysisJob>,
+    /// Error of the last analysis with the model revision it ran on (see
+    /// [`Session::analysis_error`]).
+    analysis_error: Option<(u64, keystone_solver::AnalysisError)>,
     /// Changes whenever the model is replaced or edited.
     pub model_rev: u64,
     /// Changes whenever new analysis results arrive.
@@ -89,6 +129,11 @@ pub struct Session {
     pub design: DesignSession,
     /// Recovery-file settings and the background writer (see [`recovery`]).
     pub autosave: Autosave,
+    /// The front end's workspace saved with the model (the desktop app:
+    /// saved views, guide lines, the work plane), opaque to the engine;
+    /// `None` writes nothing, so files without one are unchanged. Set it
+    /// with [`Session::set_workspace`].
+    pub workspace: Option<serde_json::Value>,
 }
 
 impl Session {
@@ -104,11 +149,13 @@ impl Session {
             selection: Selection::default(),
             results: None,
             job: None,
+            analysis_error: None,
             model_rev: next_revision(),
             results_rev: next_revision(),
             generation: next_revision(),
             design: DesignSession::default(),
             autosave: Autosave::default(),
+            workspace: None,
         }
     }
 
@@ -119,13 +166,28 @@ impl Session {
         let mut s = Self::new(Model::default());
         s.replace_model(doc.model, Some(path.to_path_buf()));
         s.design.settings = doc.design;
+        s.workspace = doc.workspace;
         Ok(s)
     }
 
-    /// A session on a model read from `.ksm` text (with its design settings).
+    /// A session on a model read from `.ksm` text (with its design settings
+    /// and workspace).
     pub fn from_document_str(text: &str) -> Result<Self, IoError> {
         let doc = keystone_io::document_from_str(text)?;
-        Ok(Self::with_design(doc.model, doc.design))
+        let mut s = Self::with_design(doc.model, doc.design);
+        s.workspace = doc.workspace;
+        Ok(s)
+    }
+
+    /// Replaces the front end's workspace; a change is an unsaved change of
+    /// the model file (not an undo step). Returns true when it changed.
+    pub fn set_workspace(&mut self, workspace: Option<serde_json::Value>) -> bool {
+        if self.workspace == workspace {
+            return false;
+        }
+        self.workspace = workspace;
+        self.dirty = true;
+        true
     }
 
     /// A session on `model` with the given design settings.
@@ -148,13 +210,10 @@ impl Session {
 
     /// [`Session::replace_model`] without touching recovery files.
     fn reset(&mut self, model: Model, path: Option<PathBuf>) {
-        let units = self.model.display_units;
         let limit = self.history_limit;
+        // The new model keeps its own display units (the New model window sets them).
         *self = Self::new(model);
         self.history_limit = limit;
-        if path.is_none() {
-            self.model.display_units = units;
-        }
         self.history[0].description = match path.as_ref().and_then(|p| p.file_name()) {
             Some(name) => format!("Opened {}", name.to_string_lossy()),
             None => "New model".into(),
@@ -168,7 +227,7 @@ impl Session {
     pub fn save_as(&mut self, path: impl AsRef<Path>) -> Result<(), IoError> {
         let path = path.as_ref();
         self.design.settings.prune(&self.model);
-        keystone_io::save_document(path, &self.model, &self.design.settings)?;
+        keystone_io::save_document_with(path, &self.model, &self.design.settings, self.workspace.as_ref())?;
         let old = self.recovery_path();
         self.path = Some(path.to_path_buf());
         self.dirty = false;
@@ -178,7 +237,7 @@ impl Session {
 
     /// The model as `.ksm` text, with its design settings.
     pub fn to_document_string(&self) -> Result<String, IoError> {
-        keystone_io::document_to_string(&self.model, &self.design.settings)
+        keystone_io::document_to_string_with(&self.model, &self.design.settings, self.workspace.as_ref())
     }
 
     /// File name of the model, or its title when it has no file yet.

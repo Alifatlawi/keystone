@@ -1,5 +1,6 @@
 //! Model-editing operations: move, replicate (linear / radial / mirror), divide,
-//! join, merge, extrude and delete. Everything is SI and operates on [`Model`] in place.
+//! join, merge, extrude, delete and floor editing (storey heights, insert and
+//! delete storeys, copy a storey). Everything is SI and operates on [`Model`] in place.
 //!
 //! Conventions
 //! * Replication skips a frame (or area) when an identical one already exists
@@ -18,17 +19,30 @@ use crate::AreaLoadKind;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod mesh;
+pub mod quick_draw;
+mod align;
+mod area_edge;
+mod connect;
 mod delete;
+mod labels;
+mod trim;
 mod divide;
 mod extrude;
+mod floors;
 mod join;
 mod merge;
 mod move_objects;
 mod replicate;
 
+pub use align::*;
+pub use area_edge::*;
+pub use connect::*;
 pub use delete::*;
+pub use labels::*;
+pub use trim::*;
 pub use divide::*;
 pub use extrude::*;
+pub use floors::*;
 pub use join::*;
 pub use merge::*;
 pub use move_objects::*;
@@ -156,3 +170,6 @@ fn angle_for_e2(pi: V3, pj: V3, e2: V3) -> Option<f64> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tools_tests;

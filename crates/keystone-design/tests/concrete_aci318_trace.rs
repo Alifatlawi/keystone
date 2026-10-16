@@ -81,6 +81,8 @@ fn check_params() -> ConcreteDesignParams {
             bars_along_2: 3,
         }),
         bar_diameter: 0.025,
+        // Bar centres 60 mm from the faces (axis distances given).
+        nominal_cover: None,
         ..Default::default()
     }
 }
@@ -293,6 +295,7 @@ fn trace_from_json(v: &serde_json::Value) -> CheckTrace {
     let f = |v: &serde_json::Value| v.as_f64().unwrap();
     CheckTrace {
         title: s(&v["title"]),
+        edition: v.get("edition").and_then(|e| e.as_str()).map(|e| e.parse().unwrap()),
         sections: v["sections"]
             .as_array()
             .unwrap()

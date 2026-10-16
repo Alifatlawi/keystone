@@ -15,7 +15,7 @@ use keystone_app::tables::schema::{ResultTable, TableId};
 use keystone_core::*;
 use keystone_loads::notional;
 use keystone_design::concrete::aci318::{BeamBars, BeamMode};
-use keystone_design::{CheckStatus, ConcreteCode, SteelCodeChoice};
+use keystone_design::{CheckStatus, CodeEdition, CodeFamily, ConcreteCode, DesignStandard, SteelCodeChoice};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -50,6 +50,8 @@ fn harness(m: Model) -> Harness<'static, KeystoneApp> {
 /// general section (not supported).
 fn steel_building() -> Model {
     let mut m = templates::space_frame(3, 6.0, 2, 5.0, 3, 3.5);
+    // The fixed combinations of the templates before T-E (see legacy_test_combinations).
+    templates::legacy_test_combinations(&mut m);
     let steel = m.materials.find("STEEL").unwrap();
     let light = m.sections.insert(FrameSection::new(
         "W-LIGHT",
@@ -89,6 +91,8 @@ fn steel_building() -> Model {
 /// The slab building with concrete columns and beams.
 fn concrete_building() -> Model {
     let mut m = templates::slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2);
+    // The fixed combinations of the templates before T-E (see legacy_test_combinations).
+    templates::legacy_test_combinations(&mut m);
     let conc = m.materials.find("CONC").unwrap();
     for (name, shape) in [("COL", SectionShape::Rectangle { depth: 0.45, width: 0.45 }), ("BEAM", SectionShape::Rectangle { depth: 0.55, width: 0.3 })] {
         let id = m.sections.find(name).unwrap();
@@ -231,6 +235,9 @@ fn check_beams(s: &mut State) {
     let p = &mut s.design.settings.concrete.defaults;
     p.beam_mode = BeamMode::Check;
     p.beam_bars = BeamBars { top_count: 3, top_diameter: 0.016, bottom_count: 3, bottom_diameter: 0.016, stirrup_legs: 2, stirrup_spacing: 0.2 };
+    // Bar centres 60 mm from the faces, given as axis distances (with the
+    // default nominal cover of 40 mm, Ø16 bars would sit at 58 mm).
+    p.nominal_cover = None;
 }
 
 #[test]
@@ -254,9 +261,10 @@ fn ec2_concrete_design_and_beam_utilisation() {
     let lines = design_ui::sheet::lines(&trace, &s.units());
     assert!(lines.iter().any(|l| matches!(l, design_ui::sheet::Line::Title(_, c) if c.starts_with("EN 1992-1-1 6.2"))));
     assert!(design_ui::sheet::record(&s, column).is_some_and(|(t, _)| t.sections.iter().any(|x| x.heading.contains("radial"))));
-    // The table lists the code.
+    // The table lists the code with its edition and NDP set; the trace carries the edition.
     let (_, rows) = design_ui::table::build(&s, &s.units());
-    assert!(rows.iter().all(|(_, cells)| cells.contains(&"EN 1992-1-1".to_string())));
+    assert!(rows.iter().all(|(_, cells)| cells.contains(&"EN 1992-1-1:2004 + NDPs: recommended".to_string())));
+    assert_eq!(trace.edition, Some(keystone_design::CodeEdition::EN_1992_1_1_2004));
 
     // Beam check mode: ratios for beams, coloured by them, labelled with them.
     check_beams(&mut s);
@@ -273,6 +281,45 @@ fn ec2_concrete_design_and_beam_utilisation() {
         let label = design_ui::display::label_text(&s.units(), beams[0]).unwrap();
         assert!(!label.starts_with("T "), "check mode labels show the ratio: {label}");
     }
+}
+
+/// Selects AISC 360-22 for the steel design.
+fn use_aisc_22(s: &mut State) {
+    s.design.settings.set_standard(DesignStandard::of(CodeEdition::AISC_360_22)).unwrap();
+}
+
+#[test]
+fn aisc_360_22_design_and_check_sheet_show_the_edition() {
+    let mut s = State::new(steel_building());
+    analyse(&mut s);
+    // The edition selector lists both AISC 360 editions; 360-16 stays the default.
+    assert_eq!(
+        keystone_design::common::registry::editions_of(CodeFamily::Aisc360).collect::<Vec<_>>(),
+        [CodeEdition::AISC_360_16, CodeEdition::AISC_360_22]
+    );
+    assert_eq!(s.design.settings.steel_standard().edition, CodeEdition::AISC_360_16);
+    let res = s.results.clone().unwrap();
+    let run16 = design_ui::run_design(DesignKind::Steel, &s.model, &res, s.results_rev, &s.design.settings);
+    use_aisc_22(&mut s);
+    let run = design_ui::run_design(DesignKind::Steel, &s.model, &res, s.results_rev, &s.design.settings);
+    assert_eq!(run.code, "AISC 360-22 LRFD");
+    assert_eq!(run.standard, "AISC 360-22 LRFD");
+    // Same ratios as 360-16 for this building (compact I-shapes, round HSS, angles).
+    let ratios = |r: &design_ui::DesignRun| r.rows.iter().map(|x| x.ratio).collect::<Vec<_>>();
+    assert_eq!(ratios(&run), ratios(&run16));
+    let (beam, _) = {
+        s.design.steel = Some(run);
+        governing(&s, DesignKind::Steel)
+    };
+    let (trace, detailed) = design_ui::sheet::record(&s, beam).expect("a calculation record");
+    assert!(detailed && trace.title.starts_with("AISC 360-22 LRFD"), "{}", trace.title);
+    assert_eq!(trace.edition, Some(CodeEdition::AISC_360_22));
+    let lines = design_ui::sheet::lines(&trace, &s.units());
+    // Clause tags are short on the sheet ("F2-1") and qualified by the edition on hover.
+    assert!(lines.iter().any(|l| matches!(l, design_ui::sheet::Line::Title(_, c) if c.starts_with("F2"))));
+    assert!(trace.clause_refs().all(|r| r.to_string().starts_with("AISC 360-22 ")));
+    let (_, rows) = design_ui::table::build(&s, &s.units());
+    assert!(rows.iter().all(|(_, cells)| cells.contains(&"AISC 360-22 LRFD".to_string())));
 }
 
 #[test]
@@ -415,6 +462,7 @@ fn design_ec3_preferences_and_check() {
     let s = h.state().state();
     let run = design_ui::valid_run(s, DesignKind::Steel).unwrap();
     assert_eq!(run.code, "EN 1993-1-1");
+    assert_eq!(run.standard, "EN 1993-1-1:2005 + NDPs: recommended (modified)", "γM1 = 1.1 differs from the recommended set");
     assert!(run.rows.iter().filter(|r| r.is_checked()).count() > 20);
     shot(&mut h, "design_05_ec3_ratios");
 }
@@ -491,6 +539,35 @@ fn design_check_sheets() {
         s.design_ui.sheet.frame = None;
     }
     h.run_steps(2);
+}
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn design_aisc360_22_preferences_and_check_sheet() {
+    let mut h = harness(steel_building());
+    {
+        let s = h.state_mut().state_mut();
+        use_aisc_22(s);
+        design_ui::windows::open_preferences(s, DesignKind::Steel);
+        view_3d(s);
+    }
+    h.run_steps(3);
+    // The 360-22 bracing offsets of E4(d)/(e) are offered with the edition.
+    h.get_by_label("Bracing offset ya (m)");
+    shot(&mut h, "design_37_aisc22_preferences");
+    h.state_mut().state_mut().design_ui.prefs = None;
+    analyse(h.state_mut().state_mut());
+    design(&mut h, DesignKind::Steel);
+    assert_eq!(design_ui::valid_run(h.state().state(), DesignKind::Steel).unwrap().standard, "AISC 360-22 LRFD");
+    let (beam, _) = governing(h.state().state(), DesignKind::Steel);
+    {
+        let s = h.state_mut().state_mut();
+        s.selection.frames.insert(beam);
+        design_ui::sheet::open(s, beam);
+    }
+    h.run_steps(4);
+    h.get_by_label("Copy as text");
+    shot(&mut h, "design_38_aisc22_check_sheet_beam");
 }
 
 #[test]
@@ -592,6 +669,7 @@ fn design_ec2_concrete_preferences_colours_and_sheets() {
     analyse(h.state_mut().state_mut());
     design(&mut h, DesignKind::Concrete);
     assert_eq!(design_ui::valid_run(h.state().state(), DesignKind::Concrete).unwrap().code, "EN 1992-1-1");
+    assert_eq!(design_ui::valid_run(h.state().state(), DesignKind::Concrete).unwrap().standard, "EN 1992-1-1:2004 + NDPs: recommended (modified)");
     shot(&mut h, "design_19_ec2_solid");
     let (beam, column) = governing(h.state().state(), DesignKind::Concrete);
     {
@@ -760,7 +838,10 @@ fn concrete_columns_have_interaction_diagrams() {
 
 /// The steel building doubled in each direction: many members to label.
 fn dense_steel_building() -> Model {
-    templates::space_frame(6, 5.0, 4, 5.0, 6, 3.5)
+    let mut m = templates::space_frame(6, 5.0, 4, 5.0, 6, 3.5);
+    // The fixed combinations of the templates before T-E (see legacy_test_combinations).
+    templates::legacy_test_combinations(&mut m);
+    m
 }
 
 #[test]

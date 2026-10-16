@@ -139,14 +139,14 @@ pub fn model_from_template(name: String) -> Result<Arc<KeystoneModel>, EngineErr
 
 /// The template models of the command line `keystone new <template>`.
 pub fn template(name: &str) -> Option<Model> {
-    Some(match name {
+    Some(keystone_session::with_code_combinations(match name {
         "beam" => templates::continuous_beam(&[6.0, 8.0, 6.0]),
         "portal" => templates::portal_frame_2d(3, 6.0, 4, 3.5),
         "truss" => templates::pratt_truss_2d(8, 3.0, 3.0),
         "slab" => templates::slab_building(3, 6.0, 2, 5.0, 3, 3.5, 4),
         "building" => templates::space_frame(3, 6.0, 3, 6.0, 5, 3.5),
         _ => return None,
-    })
+    }))
 }
 
 impl KeystoneModel {
@@ -162,8 +162,9 @@ impl KeystoneModel {
     }
 }
 
-fn analysis_error(e: AnalysisError) -> EngineError {
-    EngineError::Analysis(e.to_string())
+/// The analysis error with its likely cause and what to do, as one paragraph.
+fn analysis_error(model: &keystone_core::Model, e: AnalysisError) -> EngineError {
+    EngineError::Analysis(e.message(model).full_text())
 }
 
 fn ms_since(t: Instant) -> f64 {
@@ -192,7 +193,10 @@ impl KeystoneModel {
     pub fn run_analysis(&self) -> Result<AnalysisSummary, EngineError> {
         let start = Instant::now();
         let mut s = self.lock();
-        let results = s.analyze().map_err(analysis_error)?;
+        let results = match s.analyze() {
+            Ok(r) => r,
+            Err(e) => return Err(analysis_error(&s.model, e)),
+        };
         let mut summary = analysis_summary(&s.model, &results);
         summary.total_ms = ms_since(start);
         Ok(summary)
@@ -205,7 +209,9 @@ impl KeystoneModel {
         let mut analysis_ms = 0.0;
         if s.results.is_none() {
             let t = Instant::now();
-            s.analyze().map_err(analysis_error)?;
+            if let Err(e) = s.analyze() {
+                return Err(analysis_error(&s.model, e));
+            }
             analysis_ms = ms_since(t);
         }
         let t = Instant::now();
@@ -270,7 +276,7 @@ fn analysis_summary(m: &Model, r: &AnalysisResults) -> AnalysisSummary {
         max_displacement_source: source,
         base_reactions,
         periods,
-        warnings: r.warnings.clone(),
+        warnings: r.warnings.iter().map(|w| w.full_text()).collect(),
         solver_ms: r.stats.elapsed_ms,
         total_ms: 0.0,
     }

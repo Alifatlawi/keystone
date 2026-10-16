@@ -59,6 +59,8 @@ pub fn join_collinear_frames(model: &mut Model, frames: &BTreeSet<FrameId>) -> u
             && fa.offsets.j == 0.0
             && fb.offsets.i == 0.0
             && fa.offsets.rigid_factor == fb.offsets.rigid_factor
+            && fa.same_assignments(fb)
+            && fa.insertion.offset_j == fb.insertion.offset_i
             && temperatures(model, a) == temperatures(model, b);
         if !compatible {
             continue;
@@ -110,7 +112,7 @@ pub fn join_collinear_frames(model: &mut Model, frames: &BTreeSet<FrameId>) -> u
                 FrameLoadKind::Temperature { .. } if k > 0 => continue,
                 FrameLoadKind::Temperature { delta } => FrameLoadKind::Temperature { delta },
             };
-            loads.push(crate::loads::FrameLoad { pattern: l.pattern, frame: head, kind });
+            loads.push(crate::loads::FrameLoad { pattern: l.pattern, frame: head, kind, generated: l.generated });
         }
         let loads = merge_continuous_loads(loads);
         model.frame_loads.retain(|l| !members.contains(&l.frame));
@@ -124,6 +126,7 @@ pub fn join_collinear_frames(model: &mut Model, frames: &BTreeSet<FrameId>) -> u
         f.joint_j = last.joint_j;
         f.releases.j = last.releases.j;
         f.offsets.j = last.offsets.j;
+        f.insertion.offset_j = last.insertion.offset_j;
         model.frame_loads.extend(loads);
         removed += rest.len();
     }
@@ -139,7 +142,8 @@ pub fn join_collinear_frames(model: &mut Model, frames: &BTreeSet<FrameId>) -> u
             let jt = &model.joints[j];
             let assigned = jt.is_supported()
                 || jt.spring.iter().chain(&jt.mass).any(|&v| v != 0.0)
-                || jt.diaphragm.is_some();
+                || jt.diaphragm.is_some()
+                || !jt.constraints.is_empty();
             !used.contains(&j) && !assigned
         })
         .collect();
@@ -186,7 +190,7 @@ pub(super) fn merge_continuous_loads(mut loads: Vec<crate::loads::FrameLoad>) ->
     for l in loads {
         if let FrameLoadKind::Distributed { direction, start, end, value_start, value_end } = l.kind {
             let mut merged = false;
-            for prev in out.iter_mut().filter(|p| p.pattern == l.pattern) {
+            for prev in out.iter_mut().filter(|p| p.pattern == l.pattern && p.generated == l.generated) {
                 let FrameLoadKind::Distributed { direction: d0, start: s0, end: e0, value_start: v0, value_end: v1 } = &mut prev.kind else {
                     continue;
                 };

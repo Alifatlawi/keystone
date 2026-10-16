@@ -62,11 +62,52 @@ pub fn objects(m: &Model, entry: Entry) -> Selection {
                     s.frames = set.frames.iter().copied().collect();
                 }
             }
-            Item::Section(_) | Item::ShellSection(_) | Item::Case(_) | Item::Combo(_) | Item::Spectrum(_) | Item::TimeFunction(_) => {}
+            Item::Group(id) => from_objects(&mut s, m, &m.group_objects(id)),
+            Item::SavedSelection(id) => {
+                // Without design results (the tree does not see them); a click
+                // on the row uses them.
+                if let Some(r) = m.selection_rules.get(id) {
+                    from_objects(&mut s, m, &r.evaluate(m, &Default::default()));
+                }
+            }
+            Item::LoadArea(id) => {
+                s.load_areas.insert(id);
+                if let Some(a) = m.load_areas.get(id) {
+                    s.joints = a.joints.iter().copied().collect();
+                }
+            }
+            Item::Storey(id) => {
+                if let Some(k) = m.storeys_bottom_up().iter().position(|(sid, _)| *sid == id) {
+                    let o = crate::views::storey_objects(m, k + 1);
+                    (s.joints, s.frames, s.areas) = (o.joints, o.frames, o.areas);
+                }
+            }
+            Item::SectionCut(id) => {
+                if let Some(&keystone_core::CutDefinition::Group { group, .. }) = m.section_cuts.get(id).map(|c| &c.definition) {
+                    from_objects(&mut s, m, &m.group_objects(group));
+                }
+            }
+            Item::Section(_)
+            | Item::ShellSection(_)
+            | Item::Case(_)
+            | Item::Combo(_)
+            | Item::Spectrum(_)
+            | Item::TimeFunction(_)
+            | Item::Seismic
+            | Item::Wind => {}
         },
     }
     s.prune(m);
     s
+}
+
+/// Fills `s` with the joints, frames (member sets as their frames), areas and
+/// floor load areas of a group or rule result.
+fn from_objects(s: &mut Selection, m: &Model, o: &keystone_core::groups::ObjectSet) {
+    s.joints = o.joints.clone();
+    s.frames = o.frames_with_sets(m);
+    s.areas = o.areas.clone();
+    s.load_areas = o.load_areas.clone();
 }
 
 /// The frames a design node stands for: steel or concrete frames, frames in
@@ -212,6 +253,7 @@ pub(crate) fn delete(state: &mut State, entry: Entry) {
                 state.status = format!("Deleted {n} unused item(s); {kept} in use kept");
             }
         }
+        Entry::Item(item @ (Item::LoadArea(_) | Item::Seismic | Item::Wind | Item::Storey(_) | Item::SectionCut(_))) => delete_definition(state, item),
         Entry::Item(item) => {
             let name = item.name(m).unwrap_or_default().to_string();
             if in_use(m, item) {
@@ -250,6 +292,14 @@ fn remove(m: &mut Model, item: Item) {
         }
         Item::Diaphragm(id) => m.delete_diaphragm(id),
         Item::MemberSet(id) => m.delete_member_set(id),
+        Item::Group(id) => {
+            m.groups.remove(id);
+        }
+        Item::SavedSelection(id) => {
+            m.selection_rules.remove(id);
+        }
+        // Deleted through their session commands (see `delete`).
+        Item::LoadArea(_) | Item::Seismic | Item::Wind | Item::Storey(_) | Item::SectionCut(_) => {}
         Item::Pattern(id) => m.delete_pattern(id),
         Item::Case(id) => m.delete_case(id),
         Item::Combo(id) => m.delete_combo(id),
@@ -259,5 +309,33 @@ fn remove(m: &mut Model, item: Item) {
         Item::TimeFunction(id) => {
             m.time_functions.remove(id);
         }
+    }
+}
+
+/// Deletes a floor load area, storey or section cut, or removes the seismic
+/// or wind loads with their generated patterns and cases, through the
+/// session commands (one undo step each).
+fn delete_definition(state: &mut State, item: Item) {
+    let name = item.name(&state.model).unwrap_or_default().to_string();
+    let changed = match item {
+        Item::LoadArea(id) => state.session.delete_load_areas(&[id].into()),
+        Item::Seismic => state.session.remove_seismic_loads(),
+        Item::Wind => state.session.remove_wind_loads(),
+        Item::Storey(id) => {
+            let list: Vec<keystone_core::Storey> = state.model.storeys.iter().filter(|(s, _)| *s != id).map(|(_, s)| s.clone()).collect();
+            let r = state.session.set_storeys(list);
+            state.apply(r);
+            return;
+        }
+        Item::SectionCut(id) => {
+            let r = state.session.delete_section_cuts(&[id]);
+            state.apply(r);
+            return;
+        }
+        _ => return,
+    };
+    match changed {
+        Some(c) => state.after_change(c),
+        None => state.status = format!("{} {name}: nothing to delete", item.noun()),
     }
 }

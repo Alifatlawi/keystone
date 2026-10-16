@@ -57,7 +57,7 @@ pub fn shear_areas(sec: &SteelSection, eta: f64) -> (f64, f64) {
             let hw = d - 2.0 * tf;
             (a - 2.0 * bf * tf + tw * tf, a - hw * tw)
         }
-        SteelShape::Tube { d, b, tf, tw } => {
+        SteelShape::Tube { d, b, tf, tw, .. } => {
             if (tf - tw).abs() <= 1e-9 * tf.max(tw) {
                 // (f) RHS of uniform thickness: A·h/(b + h) parallel to the depth,
                 // A·b/(b + h) parallel to the width.
@@ -89,7 +89,7 @@ pub fn shear_buckling_scope(sec: &SteelSection, eta: f64) -> Result<(), String> 
         SteelShape::I { d, tf, tw, .. } | SteelShape::Channel { d, tf, tw, .. } => {
             vec![("web", (d - 2.0 * tf) / tw)]
         }
-        SteelShape::Tube { d, b, tf, tw } => vec![
+        SteelShape::Tube { d, b, tf, tw, .. } => vec![
             ("webs", (d - 2.0 * tf) / tw),
             ("flanges", (b - 2.0 * tw) / tf),
         ],
@@ -201,7 +201,7 @@ pub(crate) fn shear_area_moduli(
             (rect(1.0, tw, d - 2.0 * tf, d), rect(2.0, tf, bf, bf))
         }
         SteelShape::Channel { d, tf, tw, .. } => (rect(1.0, tw, d - 2.0 * tf, d), w_z),
-        SteelShape::Tube { d, b, tf, tw } => (
+        SteelShape::Tube { d, b, tf, tw, .. } => (
             rect(2.0, tw, d - 2.0 * tf, d),
             rect(2.0, tf, b - 2.0 * tw, b),
         ),
@@ -309,7 +309,7 @@ pub fn section_check(
                 // 6.2.9.1(6): exponents α = 2 and β = 5n ≥ 1.
                 biaxial(my, mn_y_rd, mz, mn_z_rd, 2.0, (5.0 * n).max(1.0)).max(n)
             }
-            SteelShape::Tube { d, b, tf, tw } => {
+            SteelShape::Tube { d, b, tf, tw, .. } => {
                 // 6.2.9.1(5) for RHS: aw = (A − 2btf)/A, af = (A − 2htw)/A, each ≤ 0.5.
                 let aw = ((a - 2.0 * b * tf) / a).min(0.5);
                 let af = ((a - 2.0 * d * tw) / a).min(0.5);
@@ -361,11 +361,11 @@ pub fn section_check(
     let mut governing = axial;
     if shear_2 > governing {
         governing = shear_2;
-        clause = "6.2.6 shear V2".into();
+        clause = "6.2.6 shear Vz".into();
     }
     if shear_3 > governing {
         governing = shear_3;
-        clause = "6.2.6 shear V3".into();
+        clause = "6.2.6 shear Vy".into();
     }
     if bending > governing {
         governing = bending;

@@ -40,8 +40,23 @@ pub fn show(ui: &mut Ui, app: &mut KeystoneApp) {
             ui.add_sized([250.0, ui.available_height()], egui::Label::new(RichText::new(cursor).monospace()).truncate())
                 .on_hover_text("Pointer position: in plan and elevation the point on the view plane, in 3D the snap point or the point on the work plane");
             ui.separator();
+            if !app.state.model.storeys.is_empty() {
+                use keystone_core::edit::FloorScope;
+                let mut scope = app.state.floor_scope;
+                egui::ComboBox::from_id_salt("floor_scope").selected_text(scope.label()).show_ui(ui, |ui| {
+                    for s in FloorScope::ALL {
+                        ui.selectable_value(&mut scope, s, s.label());
+                    }
+                })
+                .response
+                .on_hover_text("Where drawing adds objects: on this floor only, also on the similar floors (Define › Storeys: Similar to) or on all floors");
+                app.state.floor_scope = scope;
+                ui.label("Draw on");
+                ui.separator();
+            }
             ui.label(app.windows.describe_active(&app.state));
             ui.separator();
+            design_progress(ui, app);
             if app.state.results.is_some() {
                 ui.label(RichText::new("Analysed").color(egui::Color32::from_rgb(70, 180, 100)));
                 ui.separator();
@@ -51,6 +66,31 @@ pub fn show(ui: &mut Ui, app: &mut KeystoneApp) {
             });
         });
     });
+}
+
+/// Progress of a running design with its Cancel button (right to left:
+/// the button, then the bar).
+fn design_progress(ui: &mut Ui, app: &mut KeystoneApp) {
+    let Some(p) = app.state.session.design_progress() else {
+        if let Some(kind) = app.state.session.design.busy_with() {
+            if ui.small_button("Cancel").on_hover_text(format!("Do not start the {} design after the analysis", kind.noun())).clicked() {
+                app.state.session.cancel_design();
+                app.state.status = format!("{} cancelled", kind.title());
+            }
+            ui.label(format!("{}: waiting for the analysis", kind.title()));
+            ui.separator();
+        }
+        return;
+    };
+    let cancel = ui.add_enabled(!p.cancelling, egui::Button::new("Cancel").small());
+    if cancel.on_hover_text("Stop the design; the previous design results are kept").clicked() {
+        app.state.session.cancel_design();
+    }
+    let text = if p.cancelling { "Cancelling…".to_string() } else { format!("{} / {} members", p.done, p.total) };
+    ui.add(egui::ProgressBar::new(p.fraction()).text(text).desired_width(170.0))
+        .on_hover_text(p.describe());
+    ui.label(p.kind.title());
+    ui.separator();
 }
 
 #[cfg(test)]

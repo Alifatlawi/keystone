@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Strength design basis (AISC 360-16 B3.1 / B3.2).
+/// Strength design basis (AISC 360 B3.1 / B3.2, the same in 360-16 and 360-22).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum DesignMethod {
     /// Load and resistance factor design: available strength = φ·Rn.
@@ -114,6 +114,20 @@ pub struct SteelDesignParams {
     pub angle_compression: AngleCompression,
     /// Single angles: the connected leg (E5).
     pub angle_connected_leg: AngleLeg,
+    /// AISC 360-22 E4(d): offset ya (m) from the shear centre, along local 2,
+    /// of lateral bracing that restrains minor-axis buckling of a doubly
+    /// symmetric I-member (e.g. girts on one flange: d/2). 0 = bracing at the
+    /// shear centre. Not used by AISC 360-16. Not written when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub bracing_offset_minor: f64,
+    /// AISC 360-22 E4(e): offset xa (m) from the shear centre, along local 3,
+    /// of lateral bracing that restrains major-axis buckling. Not written when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub bracing_offset_major: f64,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 impl Default for SteelDesignParams {
@@ -131,6 +145,8 @@ impl Default for SteelDesignParams {
             shear_lag_factor: 1.0,
             angle_compression: AngleCompression::PlanarTruss,
             angle_connected_leg: AngleLeg::Vertical,
+            bracing_offset_minor: 0.0,
+            bracing_offset_major: 0.0,
         }
     }
 }
@@ -156,6 +172,8 @@ impl SteelDesignParams {
             "minor unbraced length ratio",
         )?;
         nonneg(self.unbraced_length_ratio_ltb, "LTB unbraced length ratio")?;
+        nonneg(self.bracing_offset_minor, "bracing offset ya")?;
+        nonneg(self.bracing_offset_major, "bracing offset xa")?;
         if let Some(cb) = self.cb {
             if !(cb > 0.0 && cb.is_finite()) {
                 return Err("Cb must be positive".into());

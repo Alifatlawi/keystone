@@ -23,6 +23,8 @@ pub fn available(m: &Model, r: &AnalysisResults) -> Vec<ResultTable> {
             }
             ResultTable::SpectrumModes => any(&|c| r.spectrum(c).is_some()),
             ResultTable::JointTimeHistories => any(&|c| r.time_history(c).is_some()),
+            ResultTable::SectionCuts => has_static && !m.section_cuts.is_empty(),
+            ResultTable::StoreyResults | ResultTable::StoreyProperties => has_static && !m.storeys.is_empty(),
             // Needs the design runs: see `available_in`.
             ResultTable::Design => false,
         })
@@ -37,6 +39,22 @@ pub fn available_in(state: &crate::state::State) -> Vec<ResultTable> {
         v.push(ResultTable::Design);
     }
     v
+}
+
+/// The section cut and storey tables, from the state's cached post-processing.
+pub fn post(state: &crate::state::State, u: &UnitSystem, t: ResultTable) -> (Vec<String>, Vec<Row>) {
+    let m = &state.model;
+    let table = match t {
+        ResultTable::SectionCuts => tables::section_cut_forces(m, &state.post.cuts(&state.session), u),
+        ResultTable::StoreyResults | ResultTable::StoreyProperties => match state.post.storeys(&state.session).as_ref() {
+            Some(sr) if t == ResultTable::StoreyResults => tables::storey_forces(m, sr, u),
+            Some(sr) => tables::storey_properties(m, sr, u),
+            None => tables::Table { name: "Storeys", headers: Vec::new(), rows: Vec::new() },
+        },
+        _ => tables::Table { name: "", headers: Vec::new(), rows: Vec::new() },
+    };
+    let rows = table.rows.into_iter().enumerate().map(|(k, cells)| Row { key: RowKey::Result(k), obj: None, cells }).collect();
+    (table.headers, rows)
 }
 
 /// The design results table.
@@ -76,7 +94,9 @@ pub fn build(
         ResultTable::ModalParticipation => (tables::modal_participation(m, r), None),
         ResultTable::SpectrumModes => (tables::spectrum_modes(m, r), None),
         ResultTable::JointTimeHistories => (tables::joint_time_histories(m, r, None, u), Some(2)),
-        ResultTable::Design => (tables::Table { name: "Design", headers: Vec::new(), rows: Vec::new() }, None),
+        ResultTable::Design | ResultTable::SectionCuts | ResultTable::StoreyResults | ResultTable::StoreyProperties => {
+            (tables::Table { name: "", headers: Vec::new(), rows: Vec::new() }, None)
+        }
     };
     let lookup: Option<HashMap<&str, ObjRef>> = obj_col.map(|_| match t {
         ResultTable::FrameForces => m

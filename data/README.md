@@ -5,11 +5,11 @@ grades, and design- and load-code coefficients (architecture rule 5: code data a
 
 | Folder | Holds | Read by |
 |---|---|---|
-| [`sections/`](sections/README.md) | steel section tables (AISC, European, regional), later rebar sizes | `keystone-library` (Phase 8) |
-| [`materials/`](materials/README.md) | material grades: steel, concrete, rebar, with the code they come from | `keystone-library` (Phase 8) |
-| [`codes/`](codes/README.md) | coefficient tables of design and load codes (seismic zones, wind speeds, factors) | `keystone-loads`, `keystone-design` |
+| [`sections/`](sections/README.md) | section tables in the Keystone table format: built in only when the licence allows (today Keystone's own solid bars); producer tables (AISC, European, regional) are imported by users into their own library folder | `keystone-library` |
+| [`materials/`](materials/README.md) | material grades: concrete classes, reinforcing steel and structural steel, with the standard, edition and clause of every row | `keystone-library` (`materials`) |
+| [`codes/`](codes/README.md) | coefficient tables of design and load codes (seismic zones, wind speeds, factors) and the NDP sets of the Eurocodes per edition and annex | `keystone-loads`, `keystone-design` (`common::ndp`) |
 
-The folders are empty for now; the built-in section library moves here in Phase 8.
+`sections/` holds the built-in section tables (see its README for the format, the import of user tables and the accuracy of the computed properties); `codes/` holds the recommended NDP sets of EN 1993-1-1:2005 and EN 1992-1-1:2004; `materials/` holds the material library (EN, ACI/ASTM, SBC, ECP, BS grades; see its README).
 
 ## Rules
 
@@ -25,7 +25,9 @@ The folders are empty for now; the built-in section library moves here in Phase 
 3. **Units are SI** (N, m, Pa, kg) unless the file header says otherwise; derived properties are
    recomputed by the program and checked against the tabulated values in tests, never trusted
    blindly.
-4. **Plain text formats** (CSV or JSON), one table per file, so changes are reviewable in a diff.
+4. **Plain text formats** (CSV or JSON; TOML for small keyed parameter sets such as the NDP sets in
+   `codes/`, where a comment can cite the clause of each value), one table per file, so changes
+   are reviewable in a diff.
 5. **Tests pin the data:** each table has a test that loads it, checks a few rows against the
    source by hand and checks derived properties against the tabulated ones.
 

@@ -63,6 +63,86 @@ pub enum Tool {
     DrawFrame,
     DrawJoint,
     DrawArea,
+    /// Openings: a polygon of corners, or a rectangle from two opposite
+    /// corners ([`State::opening_rect`]).
+    DrawOpening,
+    /// Floor load areas: pick cells bounded by frames, or corner joints.
+    DrawLoadArea,
+    /// Quick draw on the grid of a plan or elevation (see [`QuickTool`]).
+    QuickDraw,
+}
+
+/// What a click on the grid draws with [`Tool::QuickDraw`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuickKind {
+    /// A frame on the grid line segment under the pointer.
+    #[default]
+    Frames,
+    /// Braces in the grid cell under the pointer.
+    Braces,
+    /// Secondary beams in the grid cell under the pointer.
+    Beams,
+    /// An area in the grid cell under the pointer.
+    Areas,
+}
+
+impl QuickKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Frames => "frames",
+            Self::Braces => "braces",
+            Self::Beams => "secondary beams",
+            Self::Areas => "areas",
+        }
+    }
+}
+
+/// The quick draw tool and its options.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuickTool {
+    pub kind: QuickKind,
+    pub brace: keystone_core::edit::quick_draw::BraceKind,
+    /// Number of secondary beams per cell.
+    pub beams: usize,
+    /// Secondary beams parallel to the first in-plane axis (X in plan and
+    /// in XZ elevations, Y in YZ elevations), else to the second.
+    pub along_u: bool,
+    /// Braces and secondary beams get pinned ends (moment releases).
+    pub pinned: bool,
+}
+
+impl Default for QuickTool {
+    fn default() -> Self {
+        Self { kind: QuickKind::Frames, brace: Default::default(), beams: 2, along_u: true, pinned: true }
+    }
+}
+
+/// The floor load area tool: how areas are picked and what new ones get.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FloorTool {
+    /// Pick the cell of frames around the pointer (else corner joints one by one).
+    pub cells: bool,
+    /// Corner joints picked so far (corner mode).
+    pub draft: Vec<JointId>,
+    /// Distribution and loads of new load areas.
+    pub distribution: Distribution,
+    pub loads: Vec<LoadAreaLoad>,
+}
+
+impl Default for FloorTool {
+    fn default() -> Self {
+        Self { cells: true, draft: Vec::new(), distribution: Distribution::TwoWay, loads: Vec::new() }
+    }
+}
+
+/// Name of the floor level at elevation `z`: a storey's name, or "Base" at
+/// the bottom of the lowest storey (`None` without storeys or off the levels).
+pub fn level_name(model: &Model, z: f64) -> Option<String> {
+    let tol = model.merge_tolerance().max(1e-6);
+    if let Some(k) = model.storey_with_floor_at(z, tol) {
+        return Some(model.storeys_bottom_up()[k].1.name.clone());
+    }
+    model.storey_base().filter(|b| (b - z).abs() <= tol).map(|_| "Base".to_string())
 }
 
 /// Which part of the model is shown and drawn on.
@@ -96,28 +176,34 @@ impl ViewPlane {
         }
     }
 
-    /// Window title, e.g. "Plan  Z = 3.5 m" or "Elevation XZ  Y = 0 m".
-    pub fn title(&self, grid: &GridSystem, units: &UnitSystem) -> String {
+    /// Window title, e.g. "Plan  Z = 3.5 m", "Plan  Level 2  Z = 7 m" (a
+    /// storey's floor) or "Elevation XZ  Y = 0 m".
+    pub fn title(&self, model: &Model, units: &UnitSystem) -> String {
+        let grid = &model.grid;
         let fmt = |v: f64| keystone_io::tables::results::fmt_num(units.to_display(Quantity::Length, v));
         let len = units.length.label();
         match (self, self.coordinate(grid)) {
-            (Self::Plan(_), Some((_, v))) => format!("Plan  Z = {} {len}", fmt(v)),
+            (Self::Plan(_), Some((_, v))) => match level_name(model, v) {
+                Some(name) => format!("Plan  {name}  Z = {} {len}", fmt(v)),
+                None => format!("Plan  Z = {} {len}", fmt(v)),
+            },
             (Self::ElevationXZ(_), Some((_, v))) => format!("Elevation XZ  Y = {} {len}", fmt(v)),
             (Self::ElevationYZ(_), Some((_, v))) => format!("Elevation YZ  X = {} {len}", fmt(v)),
             _ => "3D View".into(),
         }
     }
 
-    pub fn label(&self, grid: &GridSystem, units: &UnitSystem) -> String {
+    pub fn label(&self, model: &Model, units: &UnitSystem) -> String {
         let fmt = |v: f64| keystone_io::tables::results::fmt_num(units.to_display(Quantity::Length, v));
-        match self.coordinate(grid) {
+        match self.coordinate(&model.grid) {
             None => "3D view".into(),
             Some((axis, v)) => {
                 let kind = match self {
                     Self::Plan(_) => "Plan",
                     _ => "Elevation",
                 };
-                format!("{kind} {}={} {}", ["X", "Y", "Z"][axis], fmt(v), units.length.label())
+                let name = if axis == 2 { level_name(model, v).map(|n| format!(" {n}")).unwrap_or_default() } else { String::new() };
+                format!("{kind}{name} {}={} {}", ["X", "Y", "Z"][axis], fmt(v), units.length.label())
             }
         }
     }
@@ -180,6 +266,14 @@ pub struct DisplayOptions {
     pub show_supports: bool,
     /// How frames and areas are coloured.
     pub color_mode: ColorMode,
+    /// Floor load areas are drawn (outline and light fill).
+    pub show_load_areas: bool,
+    /// Floor load areas are coloured by the frame (or joints) that carry each part.
+    pub tributary_map: bool,
+    /// The analysis mesh of meshed areas is drawn, coloured by element quality.
+    pub show_mesh: bool,
+    /// Section cuts are drawn, with their forces while results are shown.
+    pub show_section_cuts: bool,
 }
 
 /// How frames and areas are coloured in the model windows.
@@ -202,6 +296,10 @@ impl Default for DisplayOptions {
             show_areas: true,
             show_supports: true,
             color_mode: ColorMode::Section,
+            show_load_areas: true,
+            tributary_map: false,
+            show_mesh: false,
+            show_section_cuts: true,
         }
     }
 }
@@ -215,13 +313,18 @@ pub struct State {
     pub display: DisplayOptions,
     pub result_view: ResultView,
     pub status: String,
-    pub messages: Vec<String>,
+    /// Messages of the last analysis or command (see `dialogs::messages`).
+    pub messages: Vec<keystone_core::Message>,
     pub show_messages: bool,
+    /// A command a window asked for, run by the app after the windows.
+    pub run_command: Option<crate::layout::commands::Cmd>,
     pub draw_from: Option<[f64; 3]>,
     pub active_section: Option<SectionId>,
     pub active_shell_section: Option<ShellSectionId>,
-    /// Corner points picked so far with the area tool.
+    /// Corner points picked so far with the area or opening tool.
     pub area_draft: Vec<[f64; 3]>,
+    /// The opening tool draws rectangles (two opposite corners) instead of polygons.
+    pub opening_rect: bool,
     pub fit_requested: bool,
     /// Screen rectangle of the model view in the last frame.
     pub viewport_rect: egui::Rect,
@@ -250,6 +353,24 @@ pub struct State {
     pub aids: crate::drawing::DrawingAids,
     /// Design display and windows (the settings and runs are in the session).
     pub design_ui: crate::design::DesignUi,
+    /// The floor load area tool and the defaults of new load areas.
+    pub floor: FloorTool,
+    /// The quick draw tool's options.
+    pub quick: QuickTool,
+    /// Select › Intersecting line: the next drag in a model window draws a
+    /// line and selects the frames and areas it crosses.
+    pub select_line: bool,
+    /// Draw › Section cut: the next drag in a plan or elevation window draws
+    /// a line through which a planar section cut is made.
+    pub draw_cut: bool,
+    /// Section cut and storey results of the current results (on demand).
+    pub post: crate::building::PostCache,
+    /// Signature of the saved views, guides and work plane last written into
+    /// the session (see `views::file`).
+    pub(crate) workspace_signature: Option<crate::views::file::WorkspaceSignature>,
+    /// Drawing also draws on the similar floors or all floors (ETABS "one /
+    /// similar / all stories"); see [`State::drawing`].
+    pub floor_scope: keystone_core::edit::FloorScope,
 }
 
 impl std::ops::Deref for State {
@@ -275,7 +396,7 @@ impl State {
     pub fn with_session(session: Session) -> Self {
         let active_section = session.model.sections.first_id();
         let active_shell_section = session.model.shell_sections.first_id();
-        Self {
+        let mut s = Self {
             session,
             tool: Tool::Select,
             camera: Camera::default(),
@@ -285,10 +406,12 @@ impl State {
             status: "Ready".into(),
             messages: Vec::new(),
             show_messages: false,
+            run_command: None,
             draw_from: None,
             active_section,
             active_shell_section,
             area_draft: Vec::new(),
+            opening_rect: false,
             fit_requested: true,
             viewport_rect: egui::Rect::NOTHING,
             display_mode: DisplayMode::Extruded,
@@ -304,7 +427,16 @@ impl State {
             saved_views: Vec::new(),
             aids: Default::default(),
             design_ui: Default::default(),
-        }
+            floor: FloorTool::default(),
+            quick: QuickTool::default(),
+            select_line: false,
+            draw_cut: false,
+            post: Default::default(),
+            workspace_signature: None,
+            floor_scope: Default::default(),
+        };
+        s.load_workspace();
+        s
     }
 
     /// Replaces the whole model (new / open), resetting history, results and
@@ -337,6 +469,15 @@ impl State {
         }
     }
 
+    /// An edit made in a table: tables whose rows the analysis does not use
+    /// (storeys, section cuts) keep the analysis results.
+    pub fn edit_table(&mut self, t: crate::tables::schema::TableId, description: &str, f: impl FnOnce(&mut Model)) {
+        let changed = if t.keeps_results() { self.session.edit_keeping_results(description, f) } else { self.session.edit(description, f) };
+        if let Some(c) = changed {
+            self.after_change(c);
+        }
+    }
+
     /// Shows the outcome of a session command: the change in the status line,
     /// or why it was refused.
     pub fn apply(&mut self, result: CommandResult) {
@@ -349,7 +490,7 @@ impl State {
 
     /// UI follow-up of a model change: drawing sections that still exist,
     /// result display and status line.
-    fn after_change(&mut self, c: Changed) {
+    pub(crate) fn after_change(&mut self, c: Changed) {
         if self.active_section.is_none_or(|s| !self.session.model.sections.contains(s)) {
             self.active_section = self.session.model.sections.first_id();
         }
@@ -415,10 +556,43 @@ impl State {
             .collect();
     }
 
+    /// Runs a drawing command and copies what it drew to the floors of
+    /// [`State::floor_scope`], in the same undo step.
+    pub fn drawing(&mut self, f: impl FnOnce(&mut State)) {
+        let mark = self.session.object_mark();
+        let rev = self.session.model_rev;
+        f(self);
+        if self.session.model_rev != rev {
+            if let Some(c) = self.session.copy_drawn_to_floors(&mark, self.floor_scope) {
+                self.after_change(c);
+            }
+        }
+    }
+
+    /// The storey whose floor the active plan view shows, as (index from
+    /// the bottom, name).
+    pub fn plan_storey(&self) -> Option<(usize, String)> {
+        let (axis, z) = self.view.coordinate(&self.model.grid)?;
+        if axis != 2 {
+            return None;
+        }
+        let tol = self.model.merge_tolerance().max(1e-6);
+        let k = self.model.storey_with_floor_at(z, tol)?;
+        Some((k, self.model.storeys_bottom_up()[k].1.name.clone()))
+    }
+
     /// Creates an area from the corner points picked with the area tool.
     pub fn finish_area(&mut self) {
+        self.drawing(|s| s.finish_area_now());
+    }
+
+    fn finish_area_now(&mut self) {
         let points = std::mem::take(&mut self.area_draft);
         if points.len() < 3 {
+            return;
+        }
+        if self.tool == Tool::DrawOpening {
+            self.add_opening(&points);
             return;
         }
         let Some(section) = self.active_shell_section else {
@@ -429,7 +603,81 @@ impl State {
         self.apply(r);
     }
 
+    /// Adds an opening through `points` and reports the areas it cuts.
+    pub fn add_opening(&mut self, points: &[[f64; 3]]) {
+        match self.session.add_opening(points) {
+            Ok((id, cut, changed)) => {
+                if let Some(c) = changed {
+                    self.after_change(c);
+                }
+                self.selection.clear();
+                self.selection.openings.insert(id);
+                if cut.is_empty() {
+                    self.status = "Added an opening that cuts no area (it lies outside every area or not in their plane)".into();
+                }
+            }
+            Err(e) => self.status = e.to_string(),
+        }
+    }
+
+    /// True while the area or opening tool has corners picked.
+    pub fn drafting_polygon(&self) -> bool {
+        matches!(self.tool, Tool::DrawArea | Tool::DrawOpening) && !self.area_draft.is_empty()
+    }
+
+    /// Adds floor load areas with the tool's distribution and loads, and
+    /// reports the distribution's warnings in the messages.
+    pub fn add_floor_areas(&mut self, corners: &[Vec<JointId>]) {
+        let (distribution, loads) = (self.floor.distribution, self.floor.loads.clone());
+        match self.session.add_load_areas(corners, distribution, &loads) {
+            Ok((ids, up)) => {
+                if let Some(c) = up.changed {
+                    self.after_change(c);
+                }
+                self.selection.load_areas = ids.into_iter().collect();
+                self.report_floor_messages(&up.generation);
+                if loads.is_empty() {
+                    self.status.push_str(" (no loads yet: set them in Define › Floor load areas…)");
+                }
+            }
+            Err(e) => self.status = e.to_string(),
+        }
+    }
+
+    /// Creates a load area from the corner joints picked with the tool.
+    pub fn finish_floor_polygon(&mut self) {
+        let corners = std::mem::take(&mut self.floor.draft);
+        if corners.len() >= 3 {
+            self.add_floor_areas(&[corners]);
+        }
+    }
+
+    /// Puts the warnings of a floor load distribution into the messages
+    /// window (opened when there are any).
+    pub fn report_floor_messages(&mut self, g: &keystone_loads::area_to_frame::Generation) {
+        let msgs: Vec<keystone_core::Message> = g.messages().into_iter().map(|m| m.linked(&self.session.model)).collect();
+        if !msgs.is_empty() {
+            self.messages = msgs;
+            self.show_messages = true;
+        }
+    }
+
+    /// Regenerates the floor loads (Update): one undo step when they changed.
+    pub fn update_floor_loads(&mut self) {
+        let up = self.session.update_floor_loads("Updated floor loads");
+        match up.changed {
+            Some(c) => self.after_change(c),
+            None => self.status = "Floor loads are up to date".into(),
+        }
+        self.report_floor_messages(&up.generation);
+    }
+
     pub fn run_analysis(&mut self, ctx: &egui::Context) {
+        if let Some(up) = self.session.update_floor_loads_if_stale() {
+            if let Some(c) = up.changed {
+                self.after_change(c);
+            }
+        }
         let ctx = ctx.clone();
         if self.session.start_analysis(move || ctx.request_repaint()) {
             self.status = "Analysing…".into();
@@ -443,16 +691,24 @@ impl State {
             Ok(results) => {
                 let s = &results.stats;
                 let areas = if s.areas > 0 { format!(", {} areas", s.areas) } else { String::new() };
-                self.messages.push(format!(
+                use keystone_core::Message;
+                self.messages.push(Message::info(format!(
                     "Analysis complete: {} joints, {} frames{areas}, {} equations, {:.1} ms",
                     s.joints, s.frames, s.equations, s.elapsed_ms
-                ));
+                )));
                 if let Some(n) = s.pdelta_iterations {
-                    self.messages.push(format!("P-Delta converged in {n} iterations"));
+                    self.messages.push(Message::info(format!("P-Delta converged in {n} iterations")));
                 }
-                self.messages.extend(results.warnings.iter().map(|w| format!("Warning: {w}")));
-                self.status = self.messages[0].clone();
-                self.show_messages = !results.warnings.is_empty();
+                if !results.mesh.is_empty() {
+                    self.messages.push(Message::info(results.mesh.summary.message()));
+                }
+                self.messages.extend(results.warnings.iter().cloned());
+                self.status = self.messages[0].text.clone();
+                let warned = results.warnings.iter().any(|w| w.severity != keystone_core::message::Severity::Info);
+                if warned {
+                    self.status.push_str(&format!(" ({} warning(s): see Analyze › Show messages)", results.warnings.len()));
+                }
+                self.show_messages = warned;
                 let model = &self.session.model;
                 self.result_view = model
                     .cases
@@ -463,8 +719,9 @@ impl State {
                     .unwrap_or(ResultView::None);
             }
             Err(e) => {
-                self.messages.push(format!("Analysis failed: {e}"));
-                self.status = self.messages[0].clone();
+                let m = e.message(&self.session.model);
+                self.status = format!("Analysis failed: {}", m.text);
+                self.messages.push(m);
                 self.show_messages = true;
             }
         }

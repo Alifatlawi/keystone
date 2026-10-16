@@ -28,11 +28,13 @@
 //! continuous straight member, have different sections, or are rotated
 //! differently about their axes.
 
+use crate::common::dispatch::Traces;
 use crate::common::status::EnvelopeSide;
 use crate::steel::aisc360::check::MemberCheck;
+use crate::steel::aisc360::edition::Spec;
 use crate::steel::en1993::Ec3MemberCheck;
 use crate::steel::en1993::params::{Ec3DesignSettings, Ec3Params};
-use crate::common::settings::{DesignCode, SteelDesignSettings};
+use crate::common::settings::SteelDesignSettings;
 use crate::steel::aisc360::params::SteelDesignParams;
 use crate::common::trace::CheckTrace;
 use keystone_core::{
@@ -42,6 +44,7 @@ use keystone_solver::{
     AnalysisResults, AnalysisStats, CaseResult, ComboResult, FrameResult, SpectrumResult,
     StaticResult,
 };
+use rayon::prelude::*;
 use std::collections::BTreeMap;
 
 /// A member set prepared for design: the set as one frame of a copy of the
@@ -109,10 +112,14 @@ impl SetMember {
                 rigid_factor: first.offsets.rigid_factor,
             },
             auto_select: first.auto_select,
+            insertion: first.insertion,
+            modifiers: first.modifiers,
+            axes_reference: first.axes_reference,
+            line_spring: first.line_spring,
         });
         let axes = |m: &Model, f: FrameId| {
             let (a, b) = m.frame_endpoints(f);
-            keystone_solver::elements::frame::local_axes(a, b, m.frames[f].angle)
+            keystone_solver::elements::frame::local_axes(a, b, m.frames[f].local_angle(a, b))
         };
         let set_axes = axes(&virt, frame).ok_or("the set has zero length")?;
         let mut signs = Vec::with_capacity(layout.pieces.len());
@@ -215,6 +222,8 @@ impl SetMember {
                 reactions: BTreeMap::new(),
                 frames,
                 areas: BTreeMap::new(),
+                generated_reactions: BTreeMap::new(),
+                constraint_forces: BTreeMap::new(),
                 base_reaction: [0.0; 6],
             }
         };
@@ -259,6 +268,7 @@ impl SetMember {
             combos,
             warnings: Vec::new(),
             stats: AnalysisStats::default(),
+            mesh: Default::default(),
         }
     }
 
@@ -302,8 +312,19 @@ impl SetMember {
         sources: &[ResultSource],
         params: &SteelDesignParams,
     ) -> MemberCheck {
+        self.check_aisc_with(results, sources, params, Traces::Keep, Spec::V16)
+    }
+
+    fn check_aisc_with(
+        &self,
+        results: &AnalysisResults,
+        sources: &[ResultSource],
+        params: &SteelDesignParams,
+        traces: Traces,
+        spec: Spec,
+    ) -> MemberCheck {
         let r = self.results(results, sources);
-        crate::steel::aisc360::check::check_frame(&self.model, self.frame, &r, sources, params)
+        crate::steel::aisc360::check::check_frame_with(&self.model, self.frame, &r, sources, params, traces, spec)
     }
 
     /// EN 1993-1-1 check of the whole set.
@@ -313,8 +334,18 @@ impl SetMember {
         sources: &[ResultSource],
         params: &Ec3Params,
     ) -> Ec3MemberCheck {
+        self.check_ec3_with(results, sources, params, Traces::Keep)
+    }
+
+    fn check_ec3_with(
+        &self,
+        results: &AnalysisResults,
+        sources: &[ResultSource],
+        params: &Ec3Params,
+        traces: Traces,
+    ) -> Ec3MemberCheck {
         let r = self.results(results, sources);
-        crate::steel::en1993::check::check_frame(&self.model, self.frame, &r, sources, params)
+        crate::steel::en1993::check::check_frame_with(&self.model, self.frame, &r, sources, params, traces)
     }
 
     /// AISC 360-16 record at station `index` of the set's diagram.
@@ -327,9 +358,23 @@ impl SetMember {
         index: usize,
         params: &SteelDesignParams,
     ) -> Option<CheckTrace> {
+        self.trace_aisc_at_in(model, results, source, side, index, params, Spec::V16)
+    }
+
+    /// [`Self::trace_aisc_at`] to the AISC 360 edition `spec`.
+    #[allow(clippy::too_many_arguments)]
+    fn trace_aisc_at_in(
+        &self,
+        model: &Model,
+        results: &AnalysisResults,
+        source: ResultSource,
+        side: EnvelopeSide,
+        index: usize,
+        params: &SteelDesignParams,
+        spec: Spec,
+    ) -> Option<CheckTrace> {
         let r = self.results(results, &[source]);
-        let t =
-            crate::steel::aisc360::check::trace_frame_at(&self.model, self.frame, &r, source, side, index, params)?;
+        let t = crate::steel::aisc360::check::trace_frame_at_in(&self.model, self.frame, &r, source, side, index, params, spec)?;
         Some(self.relabel(model, t))
     }
 
@@ -400,7 +445,7 @@ impl SetMember {
 }
 
 /// What the set machinery needs from a code's member check.
-trait SetCheck: Clone {
+trait SetCheck: Clone + Send + Sync {
     fn assign(&mut self, frame: FrameId, name: String);
     fn notes_mut(&mut self) -> &mut Vec<String>;
     fn trace_mut(&mut self) -> Option<&mut CheckTrace>;
@@ -461,87 +506,118 @@ fn is_steel(model: &Model, f: &keystone_core::Frame) -> bool {
 }
 
 /// Checks `frames` with sets designed once and shared by their frames.
+///
+/// The sets are prepared and checked first (in parallel, each from its first
+/// frame in `frames`), then every frame (in parallel). Each check depends only
+/// on its own member, so the results are those of checking the frames one by
+/// one, in the order of `frames`.
 fn design_frames<C: SetCheck>(
     model: &Model,
-    frames: impl Iterator<Item = FrameId>,
-    single: impl Fn(FrameId) -> C,
-    whole: impl Fn(&SetMember) -> C,
+    frames: &[FrameId],
+    single: impl Fn(FrameId) -> C + Sync,
+    whole: impl Fn(&SetMember) -> C + Sync,
 ) -> Vec<C> {
     let index = model.member_set_index();
-    let mut sets: BTreeMap<MemberSetId, Result<(SetMember, C), String>> = BTreeMap::new();
-    frames
-        .map(|f| {
-            let Some(&set) = index.get(&f) else {
-                return single(f);
-            };
-            let entry = sets.entry(set).or_insert_with(|| {
-                let m = set_member_of(model, f).expect("frame is in a set")?;
-                let c = whole(&m);
-                Ok((m, c))
-            });
-            match entry {
-                Ok((m, c)) => m.for_frame(model, c, f),
-                Err(reason) => {
-                    let mut c = single(f);
-                    c.notes_mut().push(fallback_note(model, f, reason));
-                    c
-                }
+    let mut firsts: Vec<(MemberSetId, FrameId)> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for &f in frames {
+        if let Some(&set) = index.get(&f) {
+            if seen.insert(set) {
+                firsts.push((set, f));
             }
+        }
+    }
+    let sets: BTreeMap<MemberSetId, Result<(SetMember, C), String>> = firsts
+        .into_par_iter()
+        .map(|(set, f)| {
+            let checked = set_member_of(model, f).expect("frame is in a set").map(|m| {
+                let c = whole(&m);
+                (m, c)
+            });
+            (set, checked)
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .collect();
+    frames
+        .par_iter()
+        .map(|&f| {
+            crate::common::progress::member(|| {
+                let Some(set) = index.get(&f) else {
+                    return single(f);
+                };
+                match &sets[set] {
+                    Ok((m, c)) => m.for_frame(model, c, f),
+                    Err(reason) => {
+                        let mut c = single(f);
+                        c.notes_mut().push(fallback_note(model, f, reason));
+                        c
+                    }
+                }
+            })
         })
         .collect()
 }
 
-fn steel_frames(model: &Model) -> impl Iterator<Item = FrameId> + '_ {
+fn steel_frames(model: &Model) -> Vec<FrameId> {
     model
         .frames
         .iter()
         .filter(|(_, f)| is_steel(model, f))
         .map(|(id, _)| id)
+        .collect()
 }
 
-/// AISC 360-16 checks of every steel frame, member sets designed as one member.
+/// The AISC 360 edition of the settings (AISC 360-16 unless AISC 360-22 is selected).
+fn aisc_spec(settings: &SteelDesignSettings) -> Spec {
+    Spec::of(settings.edition()).unwrap_or_default()
+}
+
+/// AISC 360 checks (the edition of `settings`) of every steel frame, member
+/// sets designed as one member; members in parallel, results in frame order.
 pub fn check_model_aisc(
     model: &Model,
     results: &AnalysisResults,
     sources: &[ResultSource],
     settings: &SteelDesignSettings,
 ) -> Vec<MemberCheck> {
-    design_frames(
-        model,
-        steel_frames(model),
-        |f| crate::steel::aisc360::check::check_frame(model, f, results, sources, settings.params_for(f)),
-        |m| {
-            m.check_aisc(
-                results,
-                sources,
-                m.params(&settings.overrides, &settings.defaults),
-            )
-        },
-    )
+    check_model_aisc_with(model, results, sources, settings, Traces::Keep, aisc_spec(settings))
 }
 
-/// EN 1993-1-1 checks of every steel frame, member sets designed as one member.
+pub(crate) fn check_model_aisc_with(
+    model: &Model,
+    results: &AnalysisResults,
+    sources: &[ResultSource],
+    settings: &SteelDesignSettings,
+    traces: Traces,
+    spec: Spec,
+) -> Vec<MemberCheck> {
+    check_frames_aisc(model, &steel_frames(model), results, sources, settings, traces, spec)
+}
+
+/// EN 1993-1-1 checks of every steel frame, member sets designed as one
+/// member; members in parallel, results in frame order.
 pub fn check_model_ec3(
     model: &Model,
     results: &AnalysisResults,
     sources: &[ResultSource],
     settings: &Ec3DesignSettings,
 ) -> Vec<Ec3MemberCheck> {
-    design_frames(
-        model,
-        steel_frames(model),
-        |f| crate::steel::en1993::check::check_frame(model, f, results, sources, settings.params_for(f)),
-        |m| {
-            m.check_ec3(
-                results,
-                sources,
-                m.params(&settings.overrides, &settings.defaults),
-            )
-        },
-    )
+    check_model_ec3_with(model, results, sources, settings, Traces::Keep)
 }
 
-/// AISC 360-16 check of one frame (its whole set when it is in one).
+pub(crate) fn check_model_ec3_with(
+    model: &Model,
+    results: &AnalysisResults,
+    sources: &[ResultSource],
+    settings: &Ec3DesignSettings,
+    traces: Traces,
+) -> Vec<Ec3MemberCheck> {
+    check_frames_ec3(model, &steel_frames(model), results, sources, settings, traces)
+}
+
+/// AISC 360 check (the edition of `settings`) of one frame (its whole set
+/// when it is in one).
 pub fn check_frame_aisc(
     model: &Model,
     frame: FrameId,
@@ -549,19 +625,19 @@ pub fn check_frame_aisc(
     sources: &[ResultSource],
     settings: &SteelDesignSettings,
 ) -> MemberCheck {
-    design_frames(
-        model,
-        std::iter::once(frame),
-        |f| crate::steel::aisc360::check::check_frame(model, f, results, sources, settings.params_for(f)),
-        |m| {
-            m.check_aisc(
-                results,
-                sources,
-                m.params(&settings.overrides, &settings.defaults),
-            )
-        },
-    )
-    .remove(0)
+    check_frame_aisc_with(model, frame, results, sources, settings, Traces::Keep, aisc_spec(settings))
+}
+
+pub(crate) fn check_frame_aisc_with(
+    model: &Model,
+    frame: FrameId,
+    results: &AnalysisResults,
+    sources: &[ResultSource],
+    settings: &SteelDesignSettings,
+    traces: Traces,
+    spec: Spec,
+) -> MemberCheck {
+    check_frames_aisc(model, &[frame], results, sources, settings, traces, spec).remove(0)
 }
 
 /// EN 1993-1-1 check of one frame (its whole set when it is in one).
@@ -572,19 +648,51 @@ pub fn check_frame_ec3(
     sources: &[ResultSource],
     settings: &Ec3DesignSettings,
 ) -> Ec3MemberCheck {
+    check_frame_ec3_with(model, frame, results, sources, settings, Traces::Keep)
+}
+
+pub(crate) fn check_frame_ec3_with(
+    model: &Model,
+    frame: FrameId,
+    results: &AnalysisResults,
+    sources: &[ResultSource],
+    settings: &Ec3DesignSettings,
+    traces: Traces,
+) -> Ec3MemberCheck {
+    check_frames_ec3(model, &[frame], results, sources, settings, traces).remove(0)
+}
+
+fn check_frames_aisc(
+    model: &Model,
+    frames: &[FrameId],
+    results: &AnalysisResults,
+    sources: &[ResultSource],
+    settings: &SteelDesignSettings,
+    traces: Traces,
+    spec: Spec,
+) -> Vec<MemberCheck> {
     design_frames(
         model,
-        std::iter::once(frame),
-        |f| crate::steel::en1993::check::check_frame(model, f, results, sources, settings.params_for(f)),
-        |m| {
-            m.check_ec3(
-                results,
-                sources,
-                m.params(&settings.overrides, &settings.defaults),
-            )
-        },
+        frames,
+        |f| crate::steel::aisc360::check::check_frame_with(model, f, results, sources, settings.params_for(f), traces, spec),
+        |m| m.check_aisc_with(results, sources, m.params(&settings.overrides, &settings.defaults), traces, spec),
     )
-    .remove(0)
+}
+
+fn check_frames_ec3(
+    model: &Model,
+    frames: &[FrameId],
+    results: &AnalysisResults,
+    sources: &[ResultSource],
+    settings: &Ec3DesignSettings,
+    traces: Traces,
+) -> Vec<Ec3MemberCheck> {
+    design_frames(
+        model,
+        frames,
+        |f| crate::steel::en1993::check::check_frame_with(model, f, results, sources, settings.params_for(f), traces),
+        |m| m.check_ec3_with(results, sources, m.params(&settings.overrides, &settings.defaults), traces),
+    )
 }
 
 /// Governing ratio and status of one frame (its whole set when it is in
@@ -596,16 +704,9 @@ pub fn steel_ratio(
     sources: &[ResultSource],
     settings: &SteelDesignSettings,
 ) -> (crate::CheckStatus, f64) {
-    match settings.code {
-        DesignCode::Aisc360_16 => {
-            let c = check_frame_aisc(model, frame, results, sources, settings);
-            (c.status, c.ratio)
-        }
-        DesignCode::En1993_1_1 => {
-            let c = check_frame_ec3(model, frame, results, sources, &settings.ec3);
-            (c.status, c.ratio)
-        }
-    }
+    // Only the ratio is needed: no calculation record.
+    let checks = (settings.engine().check_frame)(model, frame, results, sources, settings, Traces::Skip);
+    checks.status_ratio(0).unwrap_or((crate::CheckStatus::NoResults, 0.0))
 }
 
 /// Output stations of a frame for the steel design, as the check sees them:
@@ -632,7 +733,7 @@ pub fn steel_frame_result(
 }
 
 /// The steel check record of a frame at one station of
-/// [`steel_frame_result`], with the code and parameters of `settings`.
+/// [`steel_frame_result`], with the code edition and parameters of `settings`.
 pub fn trace_steel_at(
     model: &Model,
     frame: FrameId,
@@ -642,24 +743,32 @@ pub fn trace_steel_at(
     index: usize,
     settings: &SteelDesignSettings,
 ) -> Option<CheckTrace> {
-    match (set_member_of(model, frame), settings.code) {
-        (Some(Ok(m)), DesignCode::Aisc360_16) => m.trace_aisc_at(
+    (settings.engine().trace_at)(model, frame, results, source, side, index, settings)
+}
+
+/// [`trace_steel_at`] for AISC 360-16 or AISC 360-22 (`spec`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn trace_aisc_steel_at(
+    model: &Model,
+    frame: FrameId,
+    results: &AnalysisResults,
+    source: ResultSource,
+    side: EnvelopeSide,
+    index: usize,
+    settings: &SteelDesignSettings,
+    spec: Spec,
+) -> Option<CheckTrace> {
+    match set_member_of(model, frame) {
+        Some(Ok(m)) => m.trace_aisc_at_in(
             model,
             results,
             source,
             side,
             index,
             m.params(&settings.overrides, &settings.defaults),
+            spec,
         ),
-        (Some(Ok(m)), DesignCode::En1993_1_1) => m.trace_ec3_at(
-            model,
-            results,
-            source,
-            side,
-            index,
-            m.params(&settings.ec3.overrides, &settings.ec3.defaults),
-        ),
-        (_, DesignCode::Aisc360_16) => crate::steel::aisc360::check::trace_frame_at(
+        _ => crate::steel::aisc360::check::trace_frame_at_in(
             model,
             frame,
             results,
@@ -667,8 +776,31 @@ pub fn trace_steel_at(
             side,
             index,
             settings.params_for(frame),
+            spec,
         ),
-        (_, DesignCode::En1993_1_1) => crate::steel::en1993::check::trace_frame_at(
+    }
+}
+
+/// [`trace_steel_at`] for EN 1993-1-1:2005.
+pub(crate) fn trace_ec3_steel_at(
+    model: &Model,
+    frame: FrameId,
+    results: &AnalysisResults,
+    source: ResultSource,
+    side: EnvelopeSide,
+    index: usize,
+    settings: &SteelDesignSettings,
+) -> Option<CheckTrace> {
+    match set_member_of(model, frame) {
+        Some(Ok(m)) => m.trace_ec3_at(
+            model,
+            results,
+            source,
+            side,
+            index,
+            m.params(&settings.ec3.overrides, &settings.ec3.defaults),
+        ),
+        _ => crate::steel::en1993::check::trace_frame_at(
             model,
             frame,
             results,

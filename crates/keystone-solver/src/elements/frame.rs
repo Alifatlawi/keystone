@@ -6,12 +6,23 @@
 //! the shear area is non-zero (Timoshenko beam). End releases are condensed out
 //! statically; rigid end zones are handled by a kinematic offset transformation.
 //!
+//! An eccentric element (insertion point other than the centroid, or joint
+//! offsets) sits away from its joints: `eccentricity` holds the global vectors
+//! from each joint to the element end, and [`FrameElement::transformation`]
+//! includes the rigid links between them (u_end = u_joint + θ_joint × r), so
+//! every user of the transformation (stiffness, loads, end forces, reactions)
+//! connects the element eccentrically. End forces and section forces are then
+//! those of the element's own (centroid) axis, at its ends.
+//!
 //! "End forces" are the forces acting *on* the element at its joints, in local
 //! axes. Section forces follow the usual frame convention: P (tension +), V2,
 //! V3, T, M2, M3 act on the positive face of the cut in the positive local
 //! directions, so a simply supported beam under gravity has positive M3.
 
 use nalgebra::{Matrix3, SMatrix, SVector, Vector3};
+
+mod foundation;
+pub use foundation::{Foundation, FoundationResults};
 
 pub type Mat12 = SMatrix<f64, 12, 12>;
 pub type Vec12 = SVector<f64, 12>;
@@ -136,6 +147,11 @@ pub struct FrameElement {
     pub rot: Matrix3<f64>,
     pub props: ElementProps,
     pub releases: [bool; 12],
+    /// Global vectors from joint i and joint j to the element's ends (rigid
+    /// links), `None` when the element is on the joint line.
+    pub eccentricity: Option<[[f64; 3]; 2]>,
+    /// Elastic foundation (line springs) along the flexible part.
+    pub foundation: Option<Foundation>,
 }
 
 impl FrameElement {
@@ -147,11 +163,20 @@ impl FrameElement {
         self.rigid_i > 0.0 || self.rigid_j > 0.0
     }
 
-    /// Global → local transformation for all 12 DOFs.
+    /// Joint DOFs (global) → element end DOFs (local) for all 12 DOFs: the
+    /// rotation, and for an eccentric element the rigid links before it.
     pub fn transformation(&self) -> Mat12 {
         let mut t = Mat12::zeros();
         for b in 0..4 {
             t.fixed_view_mut::<3, 3>(3 * b, 3 * b).copy_from(&self.rot);
+        }
+        if let Some(ecc) = &self.eccentricity {
+            // u_end = u_joint − r × θ_joint: the translation rows of each end
+            // get −R·[r]× in their rotation columns.
+            for (n, r) in ecc.iter().enumerate() {
+                let skew = Mat3::new(0.0, -r[2], r[1], r[2], 0.0, -r[0], -r[1], r[0], 0.0);
+                t.fixed_view_mut::<3, 3>(6 * n, 6 * n + 3).copy_from(&(-(self.rot * skew)));
+            }
         }
         t
     }
@@ -159,71 +184,12 @@ impl FrameElement {
     /// Elastic + geometric stiffness of the flexible part (length `flex_length`).
     /// `axial` is the axial force, tension positive.
     fn flexible_stiffness(&self, axial: f64) -> Mat12 {
-        let l = self.flex_length();
-        let p = &self.props;
-        let mut k = Mat12::zeros();
-        let a = p.ea / l;
-        k[(0, 0)] = a;
-        k[(6, 6)] = a;
-        k[(0, 6)] = -a;
-        k[(6, 0)] = -a;
-        let t = p.gj / l;
-        k[(3, 3)] = t;
-        k[(9, 9)] = t;
-        k[(3, 9)] = -t;
-        k[(9, 3)] = -t;
-        bending_block(&mut k, [1, 5, 7, 11], p.ei33, p.gas2, l, 1.0);
-        bending_block(&mut k, [2, 4, 8, 10], p.ei22, p.gas3, l, -1.0);
-        if axial != 0.0 {
-            geometric_block(&mut k, [1, 5, 7, 11], axial, l, 1.0);
-            geometric_block(&mut k, [2, 4, 8, 10], axial, l, -1.0);
-        }
-        k
+        span_stiffness(&self.props, self.flex_length(), axial)
     }
 
     /// Fixed-end forces of the flexible part, in flexible-end coordinates.
     fn flexible_fixed_end_forces(&self, loads: &ElemLoads) -> Vec12 {
-        let mut f = Vec12::zeros();
-        let lf = self.flex_length();
-        let ai = self.rigid_i;
-        let hi = self.length - self.rigid_j;
-        let closed = self.rigid_j <= 0.0;
-        let int = |dir: usize, g: &dyn Fn(f64) -> f64| loads.integrate(dir, ai, hi, closed, |s| g(s - ai));
-
-        f[0] = -int(0, &|s| (lf - s) / lf);
-        f[6] = -int(0, &|s| s / lf);
-        f[0] += loads.thermal_force;
-        f[6] -= loads.thermal_force;
-
-        let plane = |dir: usize, ei: f64, gas: f64| -> [f64; 4] {
-            if ei <= 0.0 {
-                return [0.0; 4];
-            }
-            let shear = |a: f64| if gas > 0.0 { a / gas } else { 0.0 };
-            // Cantilever fixed at i: tip displacement and rotation due to span loads.
-            let v_load = int(dir, &|a| a * a * (3.0 * lf - a) / (6.0 * ei) + shear(a));
-            let th_load = int(dir, &|a| a * a / (2.0 * ei));
-            let f11 = lf.powi(3) / (3.0 * ei) + shear(lf);
-            let f12 = lf * lf / (2.0 * ei);
-            let f22 = lf / ei;
-            let det = f11 * f22 - f12 * f12;
-            let vj = -(f22 * v_load - f12 * th_load) / det;
-            let mj = -(-f12 * v_load + f11 * th_load) / det;
-            let total = int(dir, &|_| 1.0);
-            let moment = int(dir, &|a| a);
-            [-vj - total, -mj - vj * lf - moment, vj, mj]
-        };
-        let [vi, mi, vj, mj] = plane(1, self.props.ei33, self.props.gas2);
-        f[1] = vi;
-        f[5] = mi;
-        f[7] = vj;
-        f[11] = mj;
-        let [vi, mi, vj, mj] = plane(2, self.props.ei22, self.props.gas3);
-        f[2] = vi;
-        f[4] = -mi;
-        f[8] = vj;
-        f[10] = -mj;
-        f
+        span_fixed_end_forces(&self.props, loads, self.rigid_i, self.length - self.rigid_j, self.flex_length(), self.rigid_j <= 0.0)
     }
 
     /// Kinematic map from joint DOFs to flexible-end DOFs (local axes).
@@ -256,8 +222,13 @@ impl FrameElement {
 
     /// Stiffness and fixed-end forces at the joints, in local axes.
     pub fn local_matrices(&self, axial: f64, loads: &ElemLoads) -> (Mat12, Vec12) {
-        let mut k = self.flexible_stiffness(axial);
-        let mut f = if loads.is_empty() { Vec12::zeros() } else { self.flexible_fixed_end_forces(loads) };
+        let (mut k, mut f) = match &self.foundation {
+            None => {
+                let k = self.flexible_stiffness(axial);
+                (k, if loads.is_empty() { Vec12::zeros() } else { self.flexible_fixed_end_forces(loads) })
+            }
+            Some(fd) => foundation::condense_chain(&self.chain(fd, axial, loads), None),
+        };
         condense(&mut k, &mut f, &self.releases);
         if self.has_offsets() {
             let t = self.offset_transform();
@@ -346,6 +317,71 @@ impl FrameElement {
     }
 }
 
+/// Elastic + geometric stiffness of a span of length `l` (local axes).
+fn span_stiffness(p: &ElementProps, l: f64, axial: f64) -> Mat12 {
+    let mut k = Mat12::zeros();
+    let a = p.ea / l;
+    k[(0, 0)] = a;
+    k[(6, 6)] = a;
+    k[(0, 6)] = -a;
+    k[(6, 0)] = -a;
+    let t = p.gj / l;
+    k[(3, 3)] = t;
+    k[(9, 9)] = t;
+    k[(3, 9)] = -t;
+    k[(9, 3)] = -t;
+    bending_block(&mut k, [1, 5, 7, 11], p.ei33, p.gas2, l, 1.0);
+    bending_block(&mut k, [2, 4, 8, 10], p.ei22, p.gas3, l, -1.0);
+    if axial != 0.0 {
+        geometric_block(&mut k, [1, 5, 7, 11], axial, l, 1.0);
+        geometric_block(&mut k, [2, 4, 8, 10], axial, l, -1.0);
+    }
+    k
+}
+
+/// Fixed-end forces (forces on the element at its ends, local axes) of a
+/// flexible span of length `lf` from `ai` to `hi` (positions of the loads):
+/// point loads at `hi` count only when `closed`.
+fn span_fixed_end_forces(props: &ElementProps, loads: &ElemLoads, ai: f64, hi: f64, lf: f64, closed: bool) -> Vec12 {
+    let mut f = Vec12::zeros();
+    let int = |dir: usize, g: &dyn Fn(f64) -> f64| loads.integrate(dir, ai, hi, closed, |s| g(s - ai));
+
+    f[0] = -int(0, &|s| (lf - s) / lf);
+    f[6] = -int(0, &|s| s / lf);
+    f[0] += loads.thermal_force;
+    f[6] -= loads.thermal_force;
+
+    let plane = |dir: usize, ei: f64, gas: f64| -> [f64; 4] {
+        if ei <= 0.0 {
+            return [0.0; 4];
+        }
+        let shear = |a: f64| if gas > 0.0 { a / gas } else { 0.0 };
+        // Cantilever fixed at i: tip displacement and rotation due to span loads.
+        let v_load = int(dir, &|a| a * a * (3.0 * lf - a) / (6.0 * ei) + shear(a));
+        let th_load = int(dir, &|a| a * a / (2.0 * ei));
+        let f11 = lf.powi(3) / (3.0 * ei) + shear(lf);
+        let f12 = lf * lf / (2.0 * ei);
+        let f22 = lf / ei;
+        let det = f11 * f22 - f12 * f12;
+        let vj = -(f22 * v_load - f12 * th_load) / det;
+        let mj = -(-f12 * v_load + f11 * th_load) / det;
+        let total = int(dir, &|_| 1.0);
+        let moment = int(dir, &|a| a);
+        [-vj - total, -mj - vj * lf - moment, vj, mj]
+    };
+    let [vi, mi, vj, mj] = plane(1, props.ei33, props.gas2);
+    f[1] = vi;
+    f[5] = mi;
+    f[7] = vj;
+    f[11] = mj;
+    let [vi, mi, vj, mj] = plane(2, props.ei22, props.gas3);
+    f[2] = vi;
+    f[4] = -mi;
+    f[8] = vj;
+    f[10] = -mj;
+    f
+}
+
 fn bending_block(k: &mut Mat12, idx: [usize; 4], ei: f64, gas: f64, l: f64, s: f64) {
     if ei <= 0.0 {
         return;
@@ -426,6 +462,8 @@ mod tests {
             rot: Matrix3::identity(),
             props: ElementProps { ea: 1e9, gj: 1e6, ei33: 2e7, ei22: 1e7, ..Default::default() },
             releases: [false; 12],
+            eccentricity: None,
+            foundation: None,
         }
     }
 
@@ -455,6 +493,32 @@ mod tests {
         // Vertical column: local 2 is +X.
         let r = local_axes([0.0; 3], [0.0, 0.0, 3.0], 0.0).unwrap();
         assert!((r.row(1) - Vector3::x().transpose()).norm() < 1e-12);
+    }
+
+    #[test]
+    fn eccentric_stiffness_is_rigid_body_free() {
+        // Rigid links of different length at each end, inclined member, P-Delta terms.
+        let (ri, rj) = ([0.1, -0.2, 0.3], [0.0, 0.25, -0.15]);
+        let (qi, qj) = (ri, [3.0 + rj[0], 2.0 + rj[1], 1.0 + rj[2]]);
+        let mut e = element((Vector3::from(qj) - Vector3::from(qi)).norm());
+        e.rot = local_axes(qi, qj, 30.0).unwrap();
+        e.eccentricity = Some([ri, rj]);
+        let k = e.global_stiffness(-1e5);
+        assert!((k - k.transpose()).abs().max() < 1e-6 * k.abs().max());
+        // A rigid rotation of the joints (θ about an axis through the origin,
+        // u = θ × p at each joint) is a rigid motion of the eccentric element too.
+        let theta = Vector3::new(0.01, -0.02, 0.015);
+        let p = [Vector3::new(0.0, 0.0, 0.0), Vector3::new(3.0, 2.0, 1.0)];
+        let mut u = Vec12::zeros();
+        for (n, pn) in p.iter().enumerate() {
+            let v = theta.cross(pn);
+            for d in 0..3 {
+                u[6 * n + d] = v[d];
+                u[6 * n + 3 + d] = theta[d];
+            }
+        }
+        let kel = e.global_stiffness(0.0);
+        assert!((kel * u).norm() < 1e-6 * kel.abs().max(), "{}", (kel * u).norm());
     }
 
     #[test]

@@ -3,6 +3,9 @@
 use keystone_core::*;
 use keystone_solver::*;
 
+mod parity;
+use parity::analyze;
+
 fn assert_close(actual: f64, expected: f64, rel: f64, what: &str) {
     let err = (actual - expected).abs() / expected.abs().max(1e-300);
     assert!(err <= rel, "{what}: got {actual:.6e}, expected {expected:.6e} (rel err {err:.2e})");
@@ -20,6 +23,7 @@ fn material(m: &mut Model, e: f64, nu: f64) -> MaterialId {
         fy: 0.0,
         fu: 0.0,
         fc: 0.0,
+        grade: None,
     })
 }
 

@@ -205,7 +205,7 @@ pub fn check_member_deflection(
         return out;
     };
     let (pi, pj) = model.frame_endpoints(frame_id);
-    let Some(rot) = local_axes(pi, pj, frame.angle) else {
+    let Some(rot) = local_axes(pi, pj, frame.local_angle(pi, pj)) else {
         out.status = CheckStatus::NotSupported("zero-length frame".into());
         return out;
     };

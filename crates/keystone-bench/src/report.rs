@@ -10,7 +10,8 @@ use keystone_core::Model;
 pub use keystone_session::profile::{derived_ms, profile_summary};
 use serde_json::{Map, Value, json};
 
-/// One benchmark result line: the model's name and target plus its profile summary.
+/// One benchmark result line: the model's name and target plus its profile
+/// summary (which has the equation solver and its factor size in `analysis`).
 pub fn bench_record(spec: &Spec, model: &Model, timings: &Timings) -> Value {
     let mut out = Map::new();
     out.insert("name".into(), json!(spec.name));
@@ -60,12 +61,18 @@ type Column = (&'static str, fn(&Value) -> String);
 
 /// Renders benchmark records (as produced by [`bench_record`]) as a text table.
 pub fn table(records: &[Value]) -> String {
-    let columns: [Column; 16] = [
+    let columns: [Column; 18] = [
         ("model", |r| r["name"].as_str().unwrap_or("?").to_string()),
         ("eq", |r| fmt_count(r["analysis"]["equations"].as_f64())),
         ("profile", |r| fmt_count(r["analysis"]["profile"].as_f64())),
         ("sky MB", |r| {
             r["analysis"]["skyline_mb"]
+                .as_f64()
+                .map_or("-".into(), |v| format!("{v:.0}"))
+        }),
+        ("solver", |r| r["analysis"]["solver"].as_str().unwrap_or("-").to_string()),
+        ("fact MB", |r| {
+            r["analysis"]["factor_mb"]
                 .as_f64()
                 .map_or("-".into(), |v| format!("{v:.0}"))
         }),

@@ -36,7 +36,7 @@ fn shot(h: &mut Harness<'_, KeystoneApp>, name: &str) {
 /// Two-bay, two-storey steel frame whose roof beams along X are split at
 /// mid-span, where secondary beams frame in: four beams of two frames each.
 fn building() -> (Model, Vec<Vec<FrameId>>) {
-    let mut m = templates::space_frame(2, 6.0, 1, 5.0, 2, 3.5);
+    let mut m = keystone_core::templates::with_legacy_test_combinations(templates::space_frame(2, 6.0, 1, 5.0, 2, 3.5));
     let beam = m.sections.find("BEAM").unwrap();
     let roof: Vec<FrameId> = m
         .frames

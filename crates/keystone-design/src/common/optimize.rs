@@ -37,6 +37,7 @@ use keystone_core::{
     FrameId, MaterialKind, MemberSetId, Model, ResultSource, SectionId, SectionListId,
 };
 use keystone_solver::AnalysisResults;
+use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -350,7 +351,8 @@ impl Members {
             .1
     }
 
-    /// Status and ratio of every member (a member set is checked once).
+    /// Status and ratio of every member (a member set is checked once, from
+    /// its first frame in the list). Members are checked in parallel.
     fn ratios(
         &self,
         model: &Model,
@@ -358,25 +360,43 @@ impl Members {
         combos: &[ResultSource],
         settings: &SteelDesignSettings,
     ) -> BTreeMap<FrameId, (CheckStatus, f64)> {
-        let mut out = BTreeMap::new();
-        let mut sets: BTreeMap<MemberSetId, (CheckStatus, f64)> = BTreeMap::new();
-        for &(f, _) in &self.list {
-            let set = designed_set(model, f);
-            let r = match set.and_then(|s| sets.get(&s)) {
-                Some(r) => r.clone(),
-                None => check_ratio(model, f, results, combos, settings),
-            };
-            if let Some(s) = set {
-                sets.insert(s, r.clone());
+        let sets: Vec<Option<MemberSetId>> = self.list.par_iter().map(|&(f, _)| designed_set(model, f)).collect();
+        // The frames to check: every frame outside a set and the first of each set.
+        let mut seen = BTreeSet::new();
+        let checked: Vec<usize> =
+            (0..self.list.len()).filter(|&k| sets[k].is_none_or(|s| seen.insert(s))).collect();
+        let ratios: Vec<(CheckStatus, f64)> =
+            checked.par_iter().map(|&k| check_ratio(model, self.list[k].0, results, combos, settings)).collect();
+        let mut of_set: BTreeMap<MemberSetId, (CheckStatus, f64)> = BTreeMap::new();
+        let mut of_frame: BTreeMap<usize, (CheckStatus, f64)> = BTreeMap::new();
+        for (&k, r) in checked.iter().zip(ratios) {
+            match sets[k] {
+                Some(s) => {
+                    of_set.insert(s, r);
+                }
+                None => {
+                    of_frame.insert(k, r);
+                }
             }
-            out.insert(f, r);
         }
-        out
+        self.list
+            .iter()
+            .enumerate()
+            .map(|(k, &(f, _))| {
+                let r = match sets[k] {
+                    Some(s) => of_set[&s].clone(),
+                    None => of_frame.remove(&k).expect("checked"),
+                };
+                (f, r)
+            })
+            .collect()
     }
 
     /// The lightest passing section of each group with the forces of
     /// `results` (the heaviest of the list when none passes, and those groups'
-    /// frames in the second value).
+    /// frames in the second value). Groups are disjoint and each is tried on
+    /// `current` with only its own sections changed, so they are selected in
+    /// parallel.
     fn select(
         &self,
         current: &Model,
@@ -385,32 +405,40 @@ impl Members {
         settings: &SteelDesignSettings,
         target: f64,
     ) -> (BTreeMap<FrameId, SectionId>, Vec<FrameId>) {
-        let mut trial = current.clone();
+        let picks: Vec<(SectionId, bool)> = self
+            .groups
+            .par_iter()
+            .map(|group| {
+                let mut trial = current.clone();
+                let cands = &self.lists[&self.list_of(group[0])];
+                let pick = cands.iter().map(|c| c.0).find(|&s| {
+                    for &f in group {
+                        trial.frames[f].section = s;
+                    }
+                    let mut checked = BTreeSet::new();
+                    group.iter().all(|&f| {
+                        if let Some(set) = designed_set(&trial, f) {
+                            if !checked.insert(set) {
+                                return true;
+                            }
+                        }
+                        let (status, ratio) = check_ratio(&trial, f, results, combos, settings);
+                        within(&status, ratio, target)
+                    })
+                });
+                match pick {
+                    Some(s) => (s, true),
+                    None => (cands.last().expect("non-empty list").0, false),
+                }
+            })
+            .collect();
         let mut chosen = BTreeMap::new();
         let mut no_passing = Vec::new();
-        for group in &self.groups {
-            let cands = &self.lists[&self.list_of(group[0])];
-            let pick = cands.iter().map(|c| c.0).find(|&s| {
-                for &f in group {
-                    trial.frames[f].section = s;
-                }
-                let mut checked = BTreeSet::new();
-                group.iter().all(|&f| {
-                    if let Some(set) = designed_set(&trial, f) {
-                        if !checked.insert(set) {
-                            return true;
-                        }
-                    }
-                    let (status, ratio) = check_ratio(&trial, f, results, combos, settings);
-                    within(&status, ratio, target)
-                })
-            });
-            let pick = pick.unwrap_or_else(|| {
+        for (group, (pick, passed)) in self.groups.iter().zip(picks) {
+            if !passed {
                 no_passing.extend(group.iter().copied());
-                cands.last().expect("non-empty list").0
-            });
+            }
             for &f in group {
-                trial.frames[f].section = current.frames[f].section;
                 chosen.insert(f, pick);
             }
         }

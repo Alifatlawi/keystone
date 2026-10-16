@@ -49,6 +49,24 @@ macro_rules! aci {
     };
 }
 
+use crate::common::dispatch::ConcreteResults;
+use crate::common::edition::CodeEdition;
+use crate::common::registry::{ConcreteEngine, Engine, Registration};
+
+/// The edition this module implements.
+pub const EDITION: CodeEdition = CodeEdition::ACI_318_19;
+
+/// Registration of ACI 318-19 in [`crate::common::registry`].
+pub const REGISTRATION: Registration = Registration {
+    edition: EDITION,
+    title: "ACI 318-19 Building Code Requirements for Structural Concrete",
+    engine: Engine::Concrete(ConcreteEngine {
+        design_model: |m, r, c, s, t| ConcreteResults::Aci318_19(check::design_model_with(m, r, c, s, t)),
+        design_frame: |m, f, r, c, s, t| ConcreteResults::Aci318_19(vec![check::design_frame_with(m, f, r, c, s.params_for(f), t)]),
+        trace_at: |m, f, r, src, side, k, s| trace::trace_frame_at(m, f, r, src, side, k, s.params_for(f)),
+    }),
+};
+
 pub mod beam;
 pub mod check;
 pub mod column;
@@ -71,5 +89,5 @@ pub use column::{
 pub use trace::trace_frame_at;
 pub use params::{
     BeamBars, BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteDesignSettings,
-    ConcreteMaterial, ConcreteMemberType, Confinement, beta1, phi_from_strain,
+    ConcreteMaterial, ConcreteMemberType, Confinement, NominalCover, RebarStrength, beta1, phi_from_strain,
 };

@@ -1,7 +1,7 @@
 //! Model-editing mesh operations: dividing areas and splitting frames at joints.
 
 use crate::ids::*;
-use crate::loads::FrameLoadKind;
+use crate::loads::{FrameLoad, FrameLoadKind};
 use crate::model::{EndOffsets, Model, Releases, distance};
 use std::collections::BTreeSet;
 
@@ -51,18 +51,23 @@ pub fn divide_area_with(model: &mut Model, id: AreaId, nx: usize, ny: usize, spl
         }
     }
     let loads: Vec<_> = model.area_loads.iter().filter(|l| l.area == id).cloned().collect();
+    let groups = model.groups_of(crate::groups::group::ObjectRef::Area(id));
     model.delete_areas(&BTreeSet::from([id]));
     let mut out = Vec::with_capacity(nx * ny);
     for i in 0..nx {
         for j in 0..ny {
             let joints = vec![grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]];
             let a = model.add_area(joints, area.section);
+            model.areas[a].modifiers = area.modifiers;
+            model.areas[a].springs = area.springs;
+            model.areas[a].mesh = area.mesh;
             for l in &loads {
                 model.add_area_load(l.pattern, a, l.kind.clone());
             }
             out.push(a);
         }
     }
+    model.groups_add_areas(&groups, &out);
     if split_frames {
         for j in new_joints {
             split_frames_at_joint(model, j);
@@ -104,14 +109,23 @@ pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> Frame
         f.joint_j = j;
         f.releases = Releases { i: original.releases.i, j: [false; 6] };
         f.offsets = EndOffsets { i: original.offsets.i, j: 0.0, rigid_factor: original.offsets.rigid_factor };
+        // Joint offsets vary linearly along the member, so both pieces keep
+        // the centroid line where it was.
+        f.insertion.offset_j = lerp(original.insertion.offset_i, original.insertion.offset_j, t);
     }
     let second = model.add_frame(j, original.joint_j, original.section);
     model.member_sets_after_split(fid, second, original.joint_i, original.joint_j);
+    model.groups_after_split(fid, second);
     {
         let f = &mut model.frames[second];
         f.angle = original.angle;
         f.releases = Releases { i: [false; 6], j: original.releases.j };
         f.offsets = EndOffsets { i: 0.0, j: original.offsets.j, rigid_factor: original.offsets.rigid_factor };
+        f.insertion = original.insertion;
+        f.insertion.offset_i = lerp(original.insertion.offset_i, original.insertion.offset_j, t);
+        f.modifiers = original.modifiers;
+        f.axes_reference = original.axes_reference;
+        f.line_spring = original.line_spring;
     }
     let _ = len;
     let mut moved = Vec::new();
@@ -124,7 +138,7 @@ pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> Frame
                 if e > t {
                     let a = s.max(t);
                     moved.push((
-                        l.pattern,
+                        (l.pattern, l.generated),
                         FrameLoadKind::Distributed {
                             direction: *direction,
                             start: (a - t) / (1.0 - t),
@@ -146,21 +160,22 @@ pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> Frame
             }
             FrameLoadKind::Point { direction, at, value } => {
                 if *at > t {
-                    moved.push((l.pattern, FrameLoadKind::Point { direction: *direction, at: (*at - t) / (1.0 - t), value: *value }));
+                    moved.push(((l.pattern, l.generated), FrameLoadKind::Point { direction: *direction, at: (*at - t) / (1.0 - t), value: *value }));
                     *at = -1.0;
                 } else {
                     *at /= t;
                 }
             }
-            FrameLoadKind::Temperature { delta } => moved.push((l.pattern, FrameLoadKind::Temperature { delta: *delta })),
+            FrameLoadKind::Temperature { delta } => moved.push(((l.pattern, l.generated), FrameLoadKind::Temperature { delta: *delta })),
         }
     }
     model.frame_loads.retain(|l| {
         !(l.frame == fid
             && matches!(l.kind, FrameLoadKind::Distributed { end, .. } | FrameLoadKind::Point { at: end, .. } if end < 0.0))
     });
-    for (pattern, kind) in moved {
-        model.add_frame_load(pattern, second, kind);
+    // Generated loads keep their mark on both pieces.
+    for ((pattern, generated), kind) in moved {
+        model.frame_loads.push(FrameLoad { pattern, frame: second, kind, generated });
     }
     second
 }

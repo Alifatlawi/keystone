@@ -1,6 +1,7 @@
 //! Load directions and frame loads.
 
 use crate::ids::{FrameId, PatternId};
+use super::load_area::GeneratedBy;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,4 +62,14 @@ pub struct FrameLoad {
     pub pattern: PatternId,
     pub frame: FrameId,
     pub kind: FrameLoadKind,
+    /// Set on loads a generator wrote (floor load areas); regenerating
+    /// replaces them. `None` for the user's own loads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated: Option<GeneratedBy>,
+}
+
+impl FrameLoad {
+    pub fn new(pattern: PatternId, frame: FrameId, kind: FrameLoadKind) -> Self {
+        Self { pattern, frame, kind, generated: None }
+    }
 }

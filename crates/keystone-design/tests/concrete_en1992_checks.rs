@@ -261,7 +261,8 @@ fn concrete_beam() -> (Model, ResultSource) {
 }
 
 fn b500() -> ConcreteDesignParams {
-    ConcreteDesignParams { fy: 500.0e6, fyt: 500.0e6, ..Default::default() }
+    // Bar centres given as axis distances (60 mm unless a test sets them), as the hand values assume.
+    ConcreteDesignParams { fy: 500.0e6, fyt: 500.0e6, nominal_cover: None, ..Default::default() }
 }
 
 #[test]

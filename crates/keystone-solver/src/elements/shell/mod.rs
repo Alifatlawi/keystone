@@ -77,6 +77,8 @@ pub struct ShellElement {
     dm: Matrix3<f64>,
     db: Matrix3<f64>,
     ds: f64,
+    /// Transverse shear modifiers [v13, v23] of an area (None: both 1).
+    ds_scale: Option<[f64; 2]>,
     membrane: bool,
     plate: bool,
     alpha: f64,
@@ -129,6 +131,7 @@ impl ShellElement {
             dm: iso * (factor * t * props.membrane_modifier),
             db: iso * (factor * t.powi(3) / 12.0 * props.bending_modifier),
             ds: 5.0 / 6.0 * g * t * props.bending_modifier,
+            ds_scale: None,
             membrane: props.membrane,
             plate: props.plate,
             alpha: props.alpha,
@@ -143,6 +146,27 @@ impl ShellElement {
         }
         el.warping = zmax / el.area.sqrt();
         Some(el)
+    }
+
+    /// Applies an area's stiffness modifiers (membrane f11, f22, f12; bending
+    /// m11, m22, m12; transverse shear v13, v23) and its mass and weight
+    /// factors. A constitutive term coupling components i and j is scaled by
+    /// √(mᵢ·mⱼ) (see `keystone_core::ShellModifiers`).
+    pub fn apply_modifiers(&mut self, membrane: [f64; 3], bending: [f64; 3], shear: [f64; 2], mass: f64, weight: f64) {
+        let scale = |d: &mut Matrix3<f64>, f: [f64; 3]| {
+            for i in 0..3 {
+                for j in 0..3 {
+                    d[(i, j)] *= (f[i] * f[j]).sqrt();
+                }
+            }
+        };
+        scale(&mut self.dm, membrane);
+        scale(&mut self.db, bending);
+        if shear != [1.0, 1.0] {
+            self.ds_scale = Some(shear);
+        }
+        self.mass_per_area *= mass;
+        self.weight_per_area *= weight;
     }
 
     fn is_triangle(&self) -> bool {
@@ -245,6 +269,19 @@ impl ShellElement {
         }
     }
 
+    /// ∫Nᵢ dA of each distinct node (the share of a uniform pressure each
+    /// node takes; a triangle's collapsed fourth node folds into its third).
+    pub fn node_weights(&self) -> Vec<f64> {
+        let mut w = vec![0.0; self.nodes];
+        for &(xi, eta) in &GAUSS_POINTS {
+            let (n, _, _, det) = self.cartesian(xi, eta);
+            for node in 0..4 {
+                w[node.min(self.nodes - 1)] += n[node] * det;
+            }
+        }
+        w
+    }
+
     /// Global → local transformation for all element DOFs.
     pub fn transformation(&self) -> DMatrix<f64> {
         let nd = 6 * self.nodes;
@@ -293,7 +330,11 @@ impl ShellElement {
             }
             if self.plate {
                 let m = self.db * (Self::bending_b(&dx, &dy) * up);
-                let v = self.shear_b(xi, eta) * up * self.ds;
+                let mut v = self.shear_b(xi, eta) * up * self.ds;
+                if let Some(s) = self.ds_scale {
+                    v[0] *= s[0];
+                    v[1] *= s[1];
+                }
                 r[3..6].copy_from_slice(m.as_slice());
                 r[6..8].copy_from_slice(v.as_slice());
             }

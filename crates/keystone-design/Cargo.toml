@@ -1,6 +1,6 @@
 [package]
 name = "keystone-design"
-description = "Keystone member design checks: steel members to AISC 360-16 (LRFD and ASD)"
+description = "Keystone member design checks: steel members to AISC 360-16 and 360-22 (LRFD and ASD) and EN 1993-1-1, concrete frames to ACI 318-19 and EN 1992-1-1"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,9 @@ rust-version.workspace = true
 [dependencies]
 keystone-core.workspace = true
 keystone-solver.workspace = true
+rayon.workspace = true
 serde.workspace = true
+toml = "1"
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -31,6 +31,7 @@ fn tube(d: f64, b: f64, t: f64, fy: f64, fu: f64) -> SteelSection {
         width: b,
         flange_thickness: t,
         web_thickness: t,
+        corner_radius: 0.0,
     };
     SteelSection::new(&shape, &steel(fy, fu)).unwrap()
 }
@@ -596,4 +597,34 @@ fn class4_bending_effective_modulus_is_below_elastic() {
     )
     .unwrap();
     assert!(effective_properties(&ch).is_err());
+}
+
+#[test]
+fn rounded_rhs_uses_the_same_flats_and_the_rounded_gross_section() {
+    // Class 4 RHS 400 × 200 × 4 (S355): c/t = (200 − 12)/4 = 47 > 42ε, with
+    // and without an outside corner radius of 2t.
+    let section = |r: f64| {
+        let shape = SectionShape::Tube {
+            depth: 0.4,
+            width: 0.2,
+            flange_thickness: 0.004,
+            web_thickness: 0.004,
+            corner_radius: r,
+        };
+        SteelSection::new(&shape, &steel(355.0, 490.0)).unwrap()
+    };
+    let (sq, rd) = (section(0.0), section(0.008));
+    // Table 5.2 c = b − 3t whatever the radius: the same classification.
+    let a = classify_compression(&sq);
+    assert_eq!(a.class, SectionClass::Class4);
+    assert_eq!(a, classify_compression(&rd));
+    assert_eq!(classify_bending_y(&sq), classify_bending_y(&rd));
+    // The effective-width losses are those of the flats, taken off the
+    // rounded gross section.
+    let (ea, eb) = (effective_properties(&sq).unwrap(), effective_properties(&rd).unwrap());
+    assert_close(rd.area() - eb.aeff, sq.area() - ea.aeff, 1e-9, "area loss");
+    assert_close(rd.props.s33 - eb.weff_y, sq.props.s33 - ea.weff_y, 1e-9, "Weff,y loss");
+    assert!(rd.area() < sq.area() && rd.props.s33 < sq.props.s33);
+    assert!(eb.weff_y < rd.props.s33 && eb.weff_y < ea.weff_y);
+    assert!(eb.weff_z <= rd.props.s22 && eb.weff_z < ea.weff_z);
 }

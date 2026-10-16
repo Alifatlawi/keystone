@@ -31,6 +31,26 @@
 //! other than through the Anet/A ratio, Annex A (Method 1), 6.3.4, and
 //! built-up members (6.4). See the individual modules for the simplifications.
 
+use crate::common::dispatch::SteelCheckResults;
+use crate::common::edition::CodeEdition;
+use crate::common::registry::{Engine, Registration, SteelEngine};
+
+/// The edition this module implements (first-generation Eurocode 3).
+pub const EDITION: CodeEdition = CodeEdition::EN_1993_1_1_2005;
+
+/// Registration of EN 1993-1-1:2005 in [`crate::common::registry`].
+pub const REGISTRATION: Registration = Registration {
+    edition: EDITION,
+    title: "EN 1993-1-1:2005 Eurocode 3: Design of steel structures, Part 1-1: General rules and rules for buildings",
+    engine: Engine::Steel(SteelEngine {
+        check_model: |m, r, c, s, t| SteelCheckResults::En1993_1_1(crate::common::member_sets::check_model_ec3_with(m, r, c, &s.ec3, t)),
+        check_frame: |m, f, r, c, s, t| {
+            SteelCheckResults::En1993_1_1(vec![crate::common::member_sets::check_frame_ec3_with(m, f, r, c, &s.ec3, t)])
+        },
+        trace_at: crate::common::member_sets::trace_ec3_steel_at,
+    }),
+};
+
 pub mod buckling;
 pub mod check;
 pub mod classify;
@@ -53,5 +73,5 @@ pub use classify::{
     classify_bending_z, classify_compression, epsilon,
 };
 pub use effective::{EffectiveProperties, PlateReduction, effective_properties};
-pub use params::{Ec3DesignSettings, Ec3Params, HollowSectionProcess, LtbMethod};
+pub use params::{Ec3DesignSettings, Ec3Ndp, Ec3Params, HollowSectionProcess, LtbMethod};
 pub use resistance::{SectionCheck, SectionResistance, section_check, section_resistance};

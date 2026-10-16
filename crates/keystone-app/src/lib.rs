@@ -1,6 +1,7 @@
 //! Keystone desktop application (library part, shared by the binary and UI tests).
 
 pub mod app;
+pub mod building;
 pub mod design;
 mod dialogs;
 pub mod drawing;
@@ -15,3 +16,11 @@ pub mod views;
 mod widgets;
 
 pub use app::KeystoneApp;
+pub use dialogs::groups::GroupsDialog;
+pub use dialogs::select_by::{Property, SelectBy, SelectByDialog};
+pub use dialogs::selection_rules::RulesDialog;
+pub use dialogs::section_cuts::SectionCutsDialog;
+pub use dialogs::storey_plot::StoreyPlot;
+pub use dialogs::floor_stack::{FloorStackInput, StackMode};
+pub use dialogs::storeys::{Pending as StoreyAction, SourcePick, StoreysDialog};
+pub use dialogs::NewModelDialog;

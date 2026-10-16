@@ -7,8 +7,11 @@ use super::icons::Icon;
 use super::windows::WindowArrangement;
 use crate::app::{KeystoneApp, Pending};
 use crate::design::{self, DesignKind};
-use crate::state::{DisplayMode, ResultView, State, Tool, ViewPlane};
+use crate::state::{DisplayMode, QuickKind, ResultView, State, Tool, ViewPlane};
 use eframe::egui::{Context, Key, KeyboardShortcut, Modifiers};
+use crate::dialogs::select_by::SelectBy;
+use keystone_core::groups::ObjectKind;
+use keystone_core::edit::FloorScope;
 use keystone_core::{ResultSource, restraint};
 
 /// Identifies a command; the discriminant indexes [`COMMANDS`].
@@ -35,6 +38,15 @@ pub enum Cmd {
     MergeJoints,
     Extrude,
     RemoveUnusedJoints,
+    Disconnect,
+    Connect,
+    AlignJoints,
+    AddPointToAreaEdge,
+    AddOpening,
+    DeleteOpenings,
+    TrimExtend,
+    ChangeLabels,
+    CopyStorey,
     // View
     View3D,
     ViewPlan,
@@ -75,11 +87,16 @@ pub enum Cmd {
     MemberSets,
     ShellSections,
     Diaphragms,
+    JointConstraints,
+    Storeys,
     LoadPatterns,
     LoadCases,
     Combinations,
     ComboWizard,
     NotionalLoads,
+    SeismicLoads,
+    WindLoads,
+    FloorLoadAreas,
     Spectra,
     TimeFunctions,
     Groups,
@@ -90,6 +107,10 @@ pub enum Cmd {
     ToolJoint,
     ToolFrame,
     ToolArea,
+    ToolOpening,
+    ToolOpeningRect,
+    ToolLoadArea,
+    DrawSectionCut,
     SnapJoints,
     SnapGrid,
     SnapEndsMid,
@@ -100,6 +121,13 @@ pub enum Cmd {
     SnapGuides,
     WorkPlane,
     QuickDraw,
+    QuickFrames,
+    QuickBraces,
+    QuickBeams,
+    QuickAreas,
+    DrawOnOne,
+    DrawOnSimilar,
+    DrawOnAll,
     // Select
     SelectAll,
     ClearSelection,
@@ -109,6 +137,16 @@ pub enum Cmd {
     SelectByShellSection,
     SelectSupports,
     SelectGroup,
+    SelectRule,
+    SelectCoordinates,
+    SelectPlane,
+    SelectLabel,
+    SelectProperty,
+    SelectIntersecting,
+    SelectAllJoints,
+    SelectAllFrames,
+    SelectAllAreas,
+    SelectAllLoadAreas,
     // Assign
     SupportFixed,
     SupportPinned,
@@ -116,13 +154,21 @@ pub enum Cmd {
     SupportFree,
     AssignSection,
     AssignShellSection,
+    AreaMesh,
     AutoSelectList,
     PropertyModifiers,
     InsertionPoint,
+    FrameLocalAxes,
+    JointLocalAxes,
+    AssignConstraints,
+    LineSprings,
+    AreaSprings,
+    FloorAreasFromSelection,
     // Analyze
     AnalysisOptions,
     Run,
     CheckModel,
+    ModelReview,
     Messages,
     Buckling,
     // Display
@@ -134,11 +180,18 @@ pub enum Cmd {
     ShowShellForces,
     Tables,
     TimeHistoryPlot,
+    StoreyPlot,
+    SectionCutTable,
+    StoreyTable,
     ShowJoints,
     JointLabels,
     FrameLabels,
     SectionLabels,
     LocalAxes,
+    ShowLoadAreas,
+    TributaryMap,
+    ShowMesh,
+    ShowSectionCuts,
     // Design
     SteelPreferences,
     SteelCombos,
@@ -310,6 +363,12 @@ fn has_design(s: &State, kind: DesignKind) -> bool {
 fn one_designed_frame(s: &State) -> bool {
     s.selection.frames.len() == 1 && s.selection.frames.iter().all(|&f| design::row_of(s, f).is_some())
 }
+fn has_storey_results(s: &State) -> bool {
+    s.results.is_some() && !s.model.storeys.is_empty()
+}
+fn has_cut_results(s: &State) -> bool {
+    s.results.is_some() && !s.model.section_cuts.is_empty()
+}
 fn has_shell_results(s: &State) -> bool {
     has_static_results(s) && !s.model.areas.is_empty()
 }
@@ -351,7 +410,7 @@ fn level(view: ViewPlane) -> usize {
 /// Shows only the objects of the active plan or elevation and turns the window to 3D.
 fn show_only_plane(app: &mut KeystoneApp) {
     let s = &mut app.state;
-    let title = s.view.title(&s.model.grid, &s.units());
+    let title = s.view.title(&s.model, &s.units());
     let set = crate::views::plane_objects(&s.model, s.view);
     s.visibility.show_only(&s.session.model, &set);
     s.view = ViewPlane::ThreeD;
@@ -360,6 +419,19 @@ fn show_only_plane(app: &mut KeystoneApp) {
     s.camera.pitch = default.pitch;
     s.fit_requested = true;
     s.status = format!("3D view of {title}");
+}
+
+/// The active window shows the plan at elevation `z` (a Z grid line; one is
+/// added when the floor has none).
+pub(crate) fn plan_at(app: &mut KeystoneApp, z: f64) {
+    let tol = app.state.model.merge_tolerance().max(1e-6);
+    if !app.state.model.grid.z.iter().any(|&g| (g - z).abs() <= tol) {
+        app.state.edit("Added a Z grid line at the floor", keystone_core::edit::ensure_level_lines);
+    }
+    if let Some(k) = app.state.model.grid.z.iter().position(|&g| (g - z).abs() <= tol) {
+        app.set_view(ViewPlane::Plan(k));
+        app.state.fit_requested = true;
+    }
 }
 
 /// Shows only storey `k` of the grid in the active window.
@@ -407,9 +479,22 @@ fn generate_member_sets(app: &mut KeystoneApp, _: &Context) {
     app.state.apply(r);
 }
 
+/// Select › All of type: every object of `kind` (replacing the selection).
+fn select_all_of(app: &mut KeystoneApp, kind: ObjectKind) {
+    let rule = keystone_core::groups::SelectionRule::all_of(&[kind]);
+    let objects = app.state.session.evaluate_rule(&rule);
+    crate::dialogs::groups::select(&mut app.state, &objects, keystone_session::SelectMode::Replace, &kind.label().to_lowercase());
+}
+
 fn open_table(app: &mut KeystoneApp, table: crate::tables::schema::TableId) {
     app.table_editor.open = true;
     app.table_editor.set_table(table);
+}
+
+/// Draw › Quick draw …: the quick draw tool with what it draws.
+fn quick(app: &mut KeystoneApp, kind: QuickKind) {
+    app.set_tool(Tool::QuickDraw);
+    app.state.quick.kind = kind;
 }
 
 fn zoom(app: &mut KeystoneApp, factor: f64) {
@@ -454,6 +539,31 @@ pub static COMMANDS: &[Command] = &[
         let change = a.state.session.remove_unused_joints();
         a.state.apply(Ok(change));
     }),
+    c(Disconnect, "Disconnect joints", "Give every frame and area at the selected joints its own joint (the objects no longer share it)").when(has_joints_selected).run(|a, _| {
+        let joints = a.state.selection.joints.clone();
+        let r = a.state.session.disconnect_joints(&joints);
+        a.state.apply(r);
+    }),
+    c(Connect, "Connect joints", "Merge the selected joints that are at the same place (undoes Disconnect)").when(has_joints_selected).run(|a, _| {
+        let joints = a.state.selection.joints.clone();
+        let r = a.state.session.connect_joints(&joints);
+        a.state.apply(r);
+    }),
+    c(AlignJoints, "Align joints…", "Move the selected joints onto a coordinate, a line or a plane").when(has_joints_selected).run(|a, _| a.dialogs.modelling.open_align(&a.state)),
+    c(AddPointToAreaEdge, "Add point to area edge", "Make the selected joints that lie on edges of the selected areas corners of those areas, so the areas connect to them").when(|s| has_joints_selected(s) && has_areas_selected(s)).run(|a, _| {
+        let (areas, joints) = (a.state.selection.areas.clone(), a.state.selection.joints.clone());
+        let r = a.state.session.add_points_to_area_edges(&areas, &joints);
+        a.state.apply(r);
+    }),
+    c(AddOpening, "Add opening to selected areas…", "A rectangular or circular opening centred in each selected area (cut out of every area it overlaps)").when(has_areas_selected).run(|a, _| a.dialogs.add_opening.open()),
+    c(DeleteOpenings, "Delete selected openings", "Delete the selected openings (their corner joints stay)").when(|s| !s.selection.openings.is_empty()).run(|a, _| {
+        let ids = a.state.selection.openings.clone();
+        let r = a.state.session.delete_openings(&ids);
+        a.state.apply(r);
+    }),
+    c(TrimExtend, "Trim/extend frames…", "Move the near end of the selected frames to where they meet a target frame").when(|s| s.selection.frames.len() >= 2).run(|a, _| a.dialogs.modelling.open_trim(&a.state)),
+    c(ChangeLabels, "Change labels…", "Rename the selected joints, frames or areas: prefix and numbers, in creation order or by position").when(has_selection).run(|a, _| a.dialogs.modelling.open_labels(&a.state)),
+    c(CopyStorey, "Copy storey to storeys…", "Copy the frames and areas of one storey (its floor and the columns below) to other storeys, stretched to their heights").when(|s| !s.model.storeys.is_empty()).run(|a, _| a.dialogs.storeys.open_copy()),
     // ---- View ----
     c(View3D, "3D view", "Three-dimensional view").short("3D").icon(Icon::View3D).check(|a| a.state.view == ViewPlane::ThreeD).run(|a, _| a.set_view(ViewPlane::ThreeD)),
     c(ViewPlan, "Plan (XY)", "Plan view at a grid level").short("XY").icon(Icon::ViewXY).check(|a| matches!(a.state.view, ViewPlane::Plan(_))).run(|a, _| {
@@ -521,21 +631,48 @@ pub static COMMANDS: &[Command] = &[
     c(MemberSets, "Member sets…", "Frames designed together as one continuous member, in the table editor").run(|a, _| open_table(a, crate::tables::schema::TableId::MemberSets)),
     c(ShellSections, "Shell sections…", "Define shell sections").short("Shell sections").icon(Icon::ShellSections).run(|a, _| a.dialogs.shell_sections.open = true),
     c(Diaphragms, "Diaphragms…", "Define rigid floor diaphragms").short("Diaphragms").icon(Icon::Diaphragm).run(|a, _| a.dialogs.diaphragms.open()),
+    c(JointConstraints, "Joint constraints…", "Define body, diaphragm, plate, rod, beam, equal, local and weld constraints that tie joints together").run(|a, _| a.dialogs.constraints.open_define(&a.state)),
+    c(Storeys, "Storeys (floors)…", "The floors of the building: names, heights and elevations (the model moves with them), insert, delete and copy storeys, similar storeys; generated from a typical floor stack, the grid, the diaphragms or elevations").run(|a, _| a.dialogs.storeys.open()),
     c(LoadPatterns, "Load patterns…", "Define load patterns").short("Load patterns").icon(Icon::LoadPatterns).run(|a, _| a.dialogs.patterns.open()),
     c(LoadCases, "Load cases…", "Define load cases").short("Load cases").icon(Icon::LoadCases).run(|a, _| a.dialogs.cases.open = true),
     c(Combinations, "Load combinations…", "Define load combinations").short("Combinations").icon(Icon::Combinations).run(|a, _| a.dialogs.combos.open = true),
     c(ComboWizard, "Combination wizard…", "Generate EN 1990 or ASCE 7 load combinations from action categories").run(|a, _| a.dialogs.combo_wizard.open()),
     c(NotionalLoads, "Notional loads…", "Generate AISC 360-16 notional load patterns (0.002·Yi) from the gravity patterns").run(|a, _| a.dialogs.notional.open()),
+    c(SeismicLoads, "Seismic loads…", "Generate equivalent lateral force patterns by ASCE 7-22 (12.8) or EN 1998-1 (4.3.3.2) from the mass source").run(|a, _| a.dialogs.seismic.open()),
+    c(WindLoads, "Wind loads…", "Generate wind storey force patterns for buildings by ASCE 7-22 (Chapters 26-27) or EN 1991-1-4 (7.2.2)").run(|a, _| a.dialogs.wind.open()),
+    c(FloorLoadAreas, "Floor load areas…", "Floor loads carried to the beams around each area (one-way, two-way or tributary), for floors modelled without shells").run(|a, _| a.dialogs.floor_loads.open()),
     c(Spectra, "Response spectrum functions…", "Define response spectrum functions").short("Response spectra").icon(Icon::Spectrum).run(|a, _| a.dialogs.spectra.open = true),
     c(TimeFunctions, "Time functions…", "Define time functions and ground motion records").run(|a, _| a.dialogs.time_functions.open()),
-    planned(Groups, "Groups…"),
-    planned(SectionCuts, "Section cuts…"),
+    c(Groups, "Groups…", "Named groups of objects: create from the selection, rename, colour, select, show or hide").run(|a, _| a.dialogs.groups.open_at(None)),
+    c(SectionCuts, "Section cuts…", "Resultant forces through a cut by group or by plane, for every load case and combination").run(|a, _| a.dialogs.section_cuts.open_at(&a.state, None)),
     c(Parameters, "Parameters…", "Named numbers usable in numeric fields, e.g. span/2 + 0.3").run(|a, _| a.aids.parameters = true),
     // ---- Draw ----
     c(ToolSelect, "Select objects", "Select objects by clicking or dragging a window").short("Select").tool_key(Key::S).icon(Icon::Select).check(|a| a.state.tool == Tool::Select).run(|a, _| a.set_tool(Tool::Select)),
     c(ToolJoint, "Add joint", "Add joints at snap points").short("Joint").tool_key(Key::J).icon(Icon::DrawJoint).check(|a| a.state.tool == Tool::DrawJoint).run(|a, _| a.set_tool(Tool::DrawJoint)),
     c(ToolFrame, "Draw frame", "Draw frames between snap points; right-click ends a chain").short("Frame").tool_key(Key::F).icon(Icon::DrawFrame).check(|a| a.state.tool == Tool::DrawFrame).run(|a, _| a.set_tool(Tool::DrawFrame)),
-    c(ToolArea, "Draw area", "Draw shell areas by picking 3 or 4 corners; right-click or Enter finishes a triangle").short("Area").tool_key(Key::A).icon(Icon::DrawArea).check(|a| a.state.tool == Tool::DrawArea).run(|a, _| a.set_tool(Tool::DrawArea)),
+    c(ToolArea, "Draw area", "Draw shell areas by picking their corners (any number; concave shapes too); Enter, right-click or the first corner finishes. Areas with more than 4 corners get the automatic mesh").short("Area").tool_key(Key::A).icon(Icon::DrawArea).check(|a| a.state.tool == Tool::DrawArea).run(|a, _| a.set_tool(Tool::DrawArea)),
+    c(ToolOpening, "Draw opening (polygon)", "Draw an opening by picking its corners; it is cut out of every area it overlaps (Enter, right-click or the first corner finishes)").tool_key(Key::O).check(|a| a.state.tool == Tool::DrawOpening && !a.state.opening_rect).run(|a, _| {
+        a.set_tool(Tool::DrawOpening);
+        a.state.opening_rect = false;
+    }),
+    c(ToolOpeningRect, "Draw opening (rectangle)", "Draw a rectangular opening by two opposite corners; it is cut out of every area it overlaps").check(|a| a.state.tool == Tool::DrawOpening && a.state.opening_rect).run(|a, _| {
+        a.set_tool(Tool::DrawOpening);
+        a.state.opening_rect = true;
+    }),
+    c(ToolLoadArea, "Draw floor load area", "Floor load areas: click inside a cell of beams (or pick the corner joints); its load goes to the beams around it").short("Floor load area").tool_key(Key::L).icon(Icon::DrawLoadArea).check(|a| a.state.tool == Tool::DrawLoadArea).run(|a, _| {
+        a.set_tool(Tool::DrawLoadArea);
+        if a.state.floor.loads.is_empty() {
+            a.dialogs.floor_loads.open();
+        }
+    }),
+    c(DrawSectionCut, "Draw section cut", "Drag a line in a plan or elevation window: a section cut through the objects it crosses (over the window's depth)").when(is_2d_view).check(|a| a.state.draw_cut).run(|a, _| {
+        let on = !a.state.draw_cut;
+        a.set_tool(Tool::Select);
+        a.state.draw_cut = on;
+        if on {
+            a.state.status = "Drag a line across the objects to cut; the side summed is to the left of the line's direction".into();
+        }
+    }),
     c(SnapJoints, "Snap to joints", "Drawing tools snap to existing joints").short("Snap to joints").icon(Icon::SnapJoints).check(|a| a.state.snap.joints).run(|a, _| a.state.snap.joints = !a.state.snap.joints),
     c(SnapGrid, "Snap to grid points", "Drawing tools snap to grid line intersections").short("Snap to grid").icon(Icon::SnapGrid).check(|a| a.state.snap.grid).run(|a, _| a.state.snap.grid = !a.state.snap.grid),
     c(SnapEndsMid, "Snap to frame ends and midpoints", "Drawing tools snap to frame end points and midpoints").short("Snap to ends and midpoints").icon(Icon::SnapEndsMid).check(|a| a.state.snap.ends_mid).run(|a, _| a.state.snap.ends_mid = !a.state.snap.ends_mid),
@@ -545,7 +682,14 @@ pub static COMMANDS: &[Command] = &[
     c(SnapAreaMid, "Snap to area edge midpoints", "Drawing tools snap to the midpoints of area edges").short("Snap to edge midpoints").icon(Icon::SnapAreaMid).check(|a| a.state.snap.area_mid).run(|a, _| a.state.snap.area_mid = !a.state.snap.area_mid),
     c(SnapGuides, "Snap to guide lines", "Drawing tools snap to guide lines and their crossings").short("Snap to guides").icon(Icon::SnapGuides).check(|a| a.state.snap.guides).run(|a, _| a.state.snap.guides = !a.state.snap.guides),
     c(WorkPlane, "Work plane…", "Plane for free points in 3D windows; rounding of free points").check(|a| a.aids.work_plane).run(|a, _| a.aids.work_plane = !a.aids.work_plane),
-    planned(QuickDraw, "Quick draw in grid cells"),
+    c(QuickDraw, "Quick draw", "Quick draw on the grid of a plan or elevation: frames on grid lines, braces, secondary beams or areas in grid cells").short("Quick draw").tool_key(Key::Q).icon(Icon::QuickDraw).check(|a| a.state.tool == Tool::QuickDraw).run(|a, _| a.set_tool(Tool::QuickDraw)),
+    c(QuickFrames, "Quick draw frames", "Click a grid line in a plan or elevation: a frame between the two grid intersections").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Frames).run(|a, _| quick(a, QuickKind::Frames)),
+    c(QuickBraces, "Quick draw braces", "Click a grid cell in an elevation: X, V, inverted V or single diagonal braces").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Braces).run(|a, _| quick(a, QuickKind::Braces)),
+    c(QuickBeams, "Quick draw secondary beams", "Click a grid cell in a plan: beams framing into its edges (the girders are not split; the analysis connects them)").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Beams).run(|a, _| quick(a, QuickKind::Beams)),
+    c(QuickAreas, "Quick draw areas", "Click a grid cell: an area on its four corners").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Areas).run(|a, _| quick(a, QuickKind::Areas)),
+    c(DrawOnOne, "Draw on this floor only", "Drawing adds objects only where you draw").check(|a| a.state.floor_scope == FloorScope::One).run(|a, _| a.state.floor_scope = FloorScope::One),
+    c(DrawOnSimilar, "Draw on similar floors", "Objects drawn on a storey are also drawn on its master and the storeys similar to it (the Similar to column of the storey table)").when(|s| !s.model.storeys.is_empty()).check(|a| a.state.floor_scope == FloorScope::Similar).run(|a, _| a.state.floor_scope = FloorScope::Similar),
+    c(DrawOnAll, "Draw on all floors", "Objects drawn on a storey are also drawn on every other storey").when(|s| !s.model.storeys.is_empty()).check(|a| a.state.floor_scope == FloorScope::All).run(|a, _| a.state.floor_scope = FloorScope::All),
     // ---- Select ----
     c(SelectAll, "Select all in view", "Select every object shown in the active window").short("Select all").key(Modifiers::COMMAND, Key::A).icon(Icon::SelectAll).run(|a, _| {
         a.state.select_all();
@@ -581,7 +725,24 @@ pub static COMMANDS: &[Command] = &[
         s.selection.clear();
         s.selection.joints = s.model.joints.iter().filter(|(_, j)| j.is_supported()).map(|(id, _)| id).collect();
     }),
-    planned(SelectGroup, "By group…"),
+    c(SelectGroup, "By group…", "Select the objects of one or more groups").run(|a, _| a.dialogs.select_by.open_at(&a.state, SelectBy::Group)),
+    c(SelectRule, "Rule-based selection…", "Select, show or filter by a rule: object kinds and conditions on properties, geometry, groups, loads and design, joined by and/or; save it with the model").run(|a, _| a.dialogs.rules.open_new(&a.state)),
+    c(SelectCoordinates, "By coordinate range / 3D box…", "Select the objects inside a box of X, Y and Z ranges").run(|a, _| a.dialogs.select_by.open_at(&a.state, SelectBy::Coordinates)),
+    c(SelectPlane, "In plane…", "Select the objects lying in a plane: through three selected joints, the work plane or the view plane").run(|a, _| a.dialogs.select_by.open_at(&a.state, SelectBy::Plane)),
+    c(SelectLabel, "By label…", "Select objects by name, with wildcards (* and ?)").run(|a, _| a.dialogs.select_by.open_at(&a.state, SelectBy::Label)),
+    c(SelectProperty, "By property…", "Select frames by frame section, areas by shell section, or both by material").run(|a, _| a.dialogs.select_by.open_at(&a.state, SelectBy::Property)),
+    c(SelectIntersecting, "Intersecting line", "Drag a line in a model window: the frames and areas it crosses are selected").check(|a| a.state.select_line).run(|a, _| {
+        let on = !a.state.select_line;
+        a.set_tool(Tool::Select);
+        a.state.select_line = on;
+        if on {
+            a.state.status = "Drag a line across the frames and areas to select (Shift or Ctrl adds)".into();
+        }
+    }),
+    c(SelectAllJoints, "All joints", "Select every joint").run(|a, _| select_all_of(a, ObjectKind::Joint)),
+    c(SelectAllFrames, "All frames", "Select every frame").run(|a, _| select_all_of(a, ObjectKind::Frame)),
+    c(SelectAllAreas, "All areas", "Select every area").run(|a, _| select_all_of(a, ObjectKind::Area)),
+    c(SelectAllLoadAreas, "All floor load areas", "Select every floor load area").run(|a, _| select_all_of(a, ObjectKind::LoadArea)),
     // ---- Assign ----
     c(SupportFixed, "Fixed support", "Restrain all six degrees of freedom of the selected joints").short("Fixed support").icon(Icon::SupportFixed).when(has_joints_selected).run(|a, _| restrain(a, restraint::FIXED, "fixed supports")),
     c(SupportPinned, "Pinned support", "Restrain the translations of the selected joints").short("Pinned support").icon(Icon::SupportPinned).when(has_joints_selected).run(|a, _| restrain(a, restraint::PINNED, "pinned supports")),
@@ -601,9 +762,28 @@ pub static COMMANDS: &[Command] = &[
             a.state.apply(Ok(change));
         }
     }),
+    c(AreaMesh, "Area mesh…", "How the selected areas (or all areas by default) are divided into shell elements at analysis time").run(|a, _| a.dialogs.area_mesh.open(&a.state)),
     c(AutoSelectList, "Auto-select list…", "Give the selected frames an auto-select section list for steel optimisation").when(has_frames_selected).run(|a, _| a.section_lists.open_assign(&a.state)),
-    planned(PropertyModifiers, "Property modifiers…"),
-    planned(InsertionPoint, "Insertion point…"),
+    c(PropertyModifiers, "Property modifiers…", "Stiffness, mass and weight modifiers of the selected frames and areas (multiplied with their sections' own)").when(|s| has_frames_selected(s) || has_areas_selected(s)).run(|a, _| a.dialogs.modelling.open_modifiers(&a.state)),
+    c(InsertionPoint, "Insertion point…", "Cardinal point and joint offsets of the selected frames: where the section sits relative to its joints").when(has_frames_selected).run(|a, _| a.dialogs.modelling.open_insertion(&a.state)),
+    c(FrameLocalAxes, "Frame local axes…", "Rotation angle or advanced orientation (a reference vector or point) of the selected frames").when(has_frames_selected).run(|a, _| a.dialogs.modelling.open_frame_axes(&a.state)),
+    c(JointLocalAxes, "Joint local axes…", "Local axes of the selected joints: their supports and springs act along them (inclined supports)").when(has_joints_selected).run(|a, _| a.dialogs.modelling.open_joint_axes(&a.state)),
+    c(AssignConstraints, "Constraints…", "Add the selected joints to a joint constraint, or remove them from one").when(has_joints_selected).run(|a, _| a.dialogs.constraints.open_assign(&a.state)),
+    c(LineSprings, "Line springs…", "Elastic foundation along the selected frames (stiffness per unit length, local or global directions)").when(has_frames_selected).run(|a, _| a.dialogs.constraints.open_line_springs(&a.state)),
+    c(AreaSprings, "Area springs…", "Elastic foundation under the selected areas (stiffness per unit area, normal and in plane)").when(has_areas_selected).run(|a, _| a.dialogs.constraints.open_area_springs(&a.state)),
+    c(FloorAreasFromSelection, "Floor load areas in cells of selected frames", "Create a floor load area in every closed cell the selected frames bound (with the floor load tool's distribution and loads)").when(has_frames_selected).run(|a, _| {
+        let frames = a.state.selection.frames.clone();
+        let (cells, msgs) = keystone_loads::area_to_frame::cells_of_frames(&a.state.model, &frames);
+        if cells.is_empty() {
+            a.state.status = msgs.first().map_or("The selected frames bound no closed cell".into(), |m| format!("No floor load area: {m}"));
+            return;
+        }
+        a.state.add_floor_areas(&cells);
+        if !msgs.is_empty() {
+            a.state.messages.extend(msgs.into_iter().map(|m| keystone_core::Message::warning(format!("Cell skipped: {m}")).linked(&a.state.session.model)));
+            a.state.show_messages = true;
+        }
+    }),
     // ---- Analyze ----
     c(AnalysisOptions, "Analysis options…", "Degrees of freedom, P-Delta and solver settings").run(|a, _| a.dialogs.options.open()),
     c(Run, "Run analysis", "Run the analysis").short("Run").key(Modifiers::NONE, Key::F5).icon(Icon::Run).when(idle).run(|a, ctx| {
@@ -613,6 +793,7 @@ pub static COMMANDS: &[Command] = &[
         }
     }),
     c(CheckModel, "Check model…", "List problems in the model (duplicates, unconnected objects, supports, mesh quality) and select them").run(|_, ctx| crate::dialogs::model_check::open(ctx)),
+    c(ModelReview, "Model review…", "Review the model as a checking engineer would: applied loads against reactions, load intensities, mass and modes, stability, hand checks, hygiene; with the design criteria and assumptions").run(|_, ctx| crate::dialogs::model_review::open(ctx)),
     c(Messages, "Show messages", "Show the messages of the last analysis or check").when(|s| !s.messages.is_empty()).run(|a, _| a.state.show_messages = true),
     planned(Buckling, "Buckling analysis"),
     // ---- Display ----
@@ -628,11 +809,28 @@ pub static COMMANDS: &[Command] = &[
     c(ShowShellForces, "Shell force contours", "Contours of shell forces and moments").when(has_shell_results).check(|a| matches!(a.state.result_view, ResultView::AreaForces(..))).run(|a, _| show_result(a, |s| ResultView::AreaForces(s, 3))),
     c(Tables, "Results tables…", "Results tables with filtering and CSV export").short("Tables").icon(Icon::Tables).when(has_results).run(|a, _| a.tables.open = true),
     c(TimeHistoryPlot, "Time history plot…", "Plot responses of a time history case").when(has_time_history).run(|a, _| a.dialogs.time_history_plot.open = true),
+    c(StoreyPlot, "Storey response plot…", "Storey shear and drift ratio against height for a load case or combination").when(has_storey_results).run(|a, _| a.dialogs.storey_plot.open = true),
+    c(SectionCutTable, "Section cut forces", "Forces of every section cut for every load case and combination, in the table editor").when(has_cut_results).run(|a, _| open_table(a, crate::tables::schema::TableId::Result(crate::tables::schema::ResultTable::SectionCuts))),
+    c(StoreyTable, "Storey results", "Storey shears, overturning moments, drifts and stiffness, and storey masses with centres of mass and rigidity, in the table editor").when(has_storey_results).run(|a, _| open_table(a, crate::tables::schema::TableId::Result(crate::tables::schema::ResultTable::StoreyResults))),
     c(ShowJoints, "Joints", "Draw joints as dots").check(|a| a.state.display.show_joints).run(|a, _| a.state.display.show_joints = !a.state.display.show_joints),
     c(JointLabels, "Joint labels", "Show joint names").check(|a| a.state.display.joint_labels).run(|a, _| a.state.display.joint_labels = !a.state.display.joint_labels),
     c(FrameLabels, "Frame and area labels", "Show frame and area names").check(|a| a.state.display.frame_labels).run(|a, _| a.state.display.frame_labels = !a.state.display.frame_labels),
     c(SectionLabels, "Section names", "Show the section of each frame and area").check(|a| a.state.display.section_labels).run(|a, _| a.state.display.section_labels = !a.state.display.section_labels),
     c(LocalAxes, "Frame local axes", "Show local axis arrows on frames").check(|a| a.state.display.local_axes).run(|a, _| a.state.display.local_axes = !a.state.display.local_axes),
+    c(ShowLoadAreas, "Floor load areas", "Draw floor load areas (outline and light fill)").check(|a| a.state.display.show_load_areas).run(|a, _| a.state.display.show_load_areas = !a.state.display.show_load_areas),
+    c(TributaryMap, "Floor load tributary map", "Colour each floor load area by the beam that carries each part").check(|a| a.state.display.tributary_map).run(|a, _| {
+        a.state.display.tributary_map = !a.state.display.tributary_map;
+        if a.state.display.tributary_map {
+            a.state.display.show_load_areas = true;
+        }
+    }),
+    c(ShowMesh, "Analysis mesh", "Draw the analysis mesh of meshed areas, coloured by element quality").check(|a| a.state.display.show_mesh).run(|a, _| {
+        a.state.display.show_mesh = !a.state.display.show_mesh;
+        if a.state.display.show_mesh {
+            a.state.result_view = ResultView::None;
+        }
+    }),
+    c(ShowSectionCuts, "Section cuts", "Draw the section cuts, labelled with their forces while a result is shown").check(|a| a.state.display.show_section_cuts).run(|a, _| a.state.display.show_section_cuts = !a.state.display.show_section_cuts),
     // ---- Design ----
     c(SteelPreferences, "Steel design preferences…", "Steel design code (AISC 360-16 LRFD/ASD, EN 1993-1-1 with NDPs) and default member parameters").run(|a, _| design::windows::open_preferences(&mut a.state, DesignKind::Steel)),
     c(SteelCombos, "Select steel design combinations…", "Load combinations the steel design checks").run(|a, _| design::windows::open_combinations(&mut a.state, DesignKind::Steel)),

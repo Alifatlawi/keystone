@@ -1,133 +1,18 @@
-//! Actions, generated combinations, the combination engine shared by the
-//! codes, and adding generated combinations to a model.
+//! Actions, generated combinations and the combination engine shared by the
+//! codes: action groups (cases acting together or as alternatives) and the
+//! directional combination of seismic cases.
 
-use keystone_core::ComboId;
-use keystone_core::{Combination, ComboItem, ComboType, NotionalDirection, ResultSource};
-use keystone_core::Model;
+use keystone_core::{Combination, ComboId, ComboItem, ComboType, ResultSource};
 use std::collections::HashSet;
-use super::*;
+
+
+pub use keystone_core::loads::combination_settings::{
+    ActionGroup, ActionRelation, Asce7Options, CaseAction, CombinationCode, CombinationSettings, En1990Options, En1990Params,
+    PlanDirection, Psi, SeismicDirections, UlsMethod,
+};
+pub use keystone_core::{ActionCategory, ImposedCategory, SnowSite};
 
 // ---- actions ---------------------------------------------------------------------------------
-
-/// EN 1990 Table A1.1 category of an imposed (live) load.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ImposedCategory {
-    A,
-    B,
-    C,
-    D,
-    E,
-    F,
-    G,
-    H,
-}
-
-impl ImposedCategory {
-    pub const ALL: [ImposedCategory; 8] = [Self::A, Self::B, Self::C, Self::D, Self::E, Self::F, Self::G, Self::H];
-
-    pub fn index(self) -> usize {
-        self as usize
-    }
-
-    pub fn letter(self) -> &'static str {
-        ["A", "B", "C", "D", "E", "F", "G", "H"][self.index()]
-    }
-
-    pub fn description(self) -> &'static str {
-        [
-            "A residential",
-            "B offices",
-            "C congregation areas",
-            "D shopping areas",
-            "E storage",
-            "F traffic, vehicles <= 30 kN",
-            "G traffic, vehicles 30-160 kN",
-            "H roofs",
-        ][self.index()]
-    }
-}
-
-/// Site altitude class for the snow combination factors of EN 1990.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SnowSite {
-    /// Altitude of 1000 m a.s.l. or less.
-    Low,
-    /// Altitude above 1000 m a.s.l. (or Finland, Iceland, Norway, Sweden).
-    High,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ActionCategory {
-    /// Dead load (EN G, ASCE D).
-    Permanent,
-    Prestress,
-    /// Imposed load of an EN 1990 category (ASCE: roof category H is Lr, others L).
-    Imposed(ImposedCategory),
-    /// ASCE live load L (EN 1990: treated as category B).
-    Live,
-    /// ASCE roof live load Lr (EN 1990: treated as category H).
-    RoofLive,
-    Snow(SnowSite),
-    Wind,
-    Temperature,
-    /// Seismic action (static case or response spectrum / time history case).
-    Seismic,
-    /// Accidental design action (EN 1990 only).
-    Accidental,
-    /// Other variable action (EN 1990: own factors; ASCE: rain R).
-    Other,
-    /// Notional load (AISC 360-16 C2.2b) derived from the gravity action
-    /// `gravity`, acting in `direction`. In ASCE combinations it takes the
-    /// factor of its gravity action, in both signs; EN 1990 leaves it out.
-    Notional { gravity: ResultSource, direction: NotionalDirection },
-}
-
-impl ActionCategory {
-    /// Whether the action is normally applied in both directions.
-    pub fn default_both_signs(self) -> bool {
-        matches!(self, Self::Wind | Self::Seismic | Self::Temperature | Self::Notional { .. })
-    }
-
-    pub fn label(self) -> String {
-        match self {
-            Self::Permanent => "Permanent (G)".into(),
-            Self::Prestress => "Prestress (P)".into(),
-            Self::Imposed(c) => format!("Imposed {}", c.description()),
-            Self::Live => "Live (L)".into(),
-            Self::RoofLive => "Roof live (Lr)".into(),
-            Self::Snow(SnowSite::Low) => "Snow (<= 1000 m)".into(),
-            Self::Snow(SnowSite::High) => "Snow (> 1000 m)".into(),
-            Self::Wind => "Wind (W)".into(),
-            Self::Temperature => "Temperature (T)".into(),
-            Self::Seismic => "Seismic (E)".into(),
-            Self::Accidental => "Accidental (A)".into(),
-            Self::Other => "Other variable".into(),
-            Self::Notional { direction, .. } => format!("Notional (N{})", direction.label()),
-        }
-    }
-
-    /// Every category offered in a picker.
-    pub fn all() -> Vec<ActionCategory> {
-        let mut v = vec![Self::Permanent, Self::Prestress];
-        v.extend(ImposedCategory::ALL.map(Self::Imposed));
-        v.extend([
-            Self::Live,
-            Self::RoofLive,
-            Self::Snow(SnowSite::Low),
-            Self::Snow(SnowSite::High),
-            Self::Wind,
-            Self::Temperature,
-            Self::Seismic,
-            Self::Accidental,
-            Self::Other,
-        ]);
-        v
-    }
-
-    pub(super) fn is_alternative_kind(self) -> bool {
-        matches!(self, Self::Wind | Self::Temperature | Self::Seismic | Self::Accidental)
-    }
-}
 
 /// One load case (or combination) entering the generated combinations.
 #[derive(Debug, Clone, PartialEq)]
@@ -137,11 +22,31 @@ pub struct Action {
     pub category: ActionCategory,
     /// Generate the action with both signs (wind, seismic, temperature).
     pub both_signs: bool,
+    /// The action group the case belongs to (name and relation); cases of
+    /// one group form one action, acting together or as alternatives.
+    pub group: Option<(String, ActionRelation)>,
+    /// Horizontal direction of a seismic case, for the directional combination.
+    pub direction: Option<PlanDirection>,
 }
 
 impl Action {
     pub fn new(name: &str, source: ResultSource, category: ActionCategory) -> Self {
-        Self { name: name.to_string(), source, category, both_signs: category.default_both_signs() }
+        Self { name: name.to_string(), source, category, both_signs: category.default_both_signs(), group: None, direction: None }
+    }
+
+    pub fn in_group(mut self, name: &str, relation: ActionRelation) -> Self {
+        self.group = Some((name.to_string(), relation));
+        self
+    }
+
+    pub fn with_direction(mut self, d: PlanDirection) -> Self {
+        self.direction = Some(d);
+        self
+    }
+
+    pub fn with_signs(mut self, both: bool) -> Self {
+        self.both_signs = both;
+        self
     }
 }
 
@@ -150,13 +55,21 @@ impl Action {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GeneratedCombo {
     pub combo: Combination,
-    /// Envelope group: "ULS", "SLS", "LRFD" or "ASD".
+    /// Envelope group: "ULS", "SLS", "LRFD", "ASD", "LRFD Ω0" or "ASD Ω0".
     pub group: String,
 }
+
+/// Raw id of the first auxiliary combination; ids from here up in the items
+/// of [`Generated::combos`] refer to [`Generated::aux`] until
+/// [`add_to_model`] puts them into the model.
+pub const AUX_BASE: u32 = 0xFFF0_0000;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Generated {
     pub combos: Vec<GeneratedCombo>,
+    /// Auxiliary combinations the generated ones refer to (the SRSS of the
+    /// seismic directions), as `ComboId(AUX_BASE + index)`.
+    pub aux: Vec<Combination>,
     pub warnings: Vec<String>,
 }
 
@@ -167,6 +80,11 @@ impl Generated {
 
     pub fn count_in(&self, group: &str) -> usize {
         self.combos.iter().filter(|g| g.group == group).count()
+    }
+
+    /// The auxiliary combination behind a placeholder id.
+    pub fn aux_of(&self, id: ComboId) -> Option<&Combination> {
+        id.0.checked_sub(AUX_BASE).and_then(|k| self.aux.get(k as usize))
     }
 }
 
@@ -213,6 +131,7 @@ pub(super) fn expression(terms: &[Term]) -> String {
 
 pub(super) struct Sink {
     pub(super) out: Vec<GeneratedCombo>,
+    pub(super) aux: Vec<Combination>,
     pub(super) seen: HashSet<(String, Vec<(ResultSource, i64)>)>,
     pub(super) max: usize,
     pub(super) truncated: bool,
@@ -226,6 +145,7 @@ impl Sink {
     pub(super) fn new(max: usize) -> Self {
         Self {
             out: Vec::new(),
+            aux: Vec::new(),
             seen: HashSet::new(),
             max: max.max(1),
             truncated: false,
@@ -240,6 +160,18 @@ impl Sink {
         self.group = group.into();
         self.tag = tag.into();
         self.prefix = prefix.into();
+    }
+
+    /// Adds an auxiliary combination (reusing an identical one); returns its placeholder source.
+    pub(super) fn aux(&mut self, name: String, kind: ComboType, items: Vec<ComboItem>) -> ResultSource {
+        let k = match self.aux.iter().position(|c| c.kind == kind && c.items == items) {
+            Some(k) => k,
+            None => {
+                self.aux.push(Combination { name, kind, items });
+                self.aux.len() - 1
+            }
+        };
+        ResultSource::Combo(ComboId(AUX_BASE + k as u32))
     }
 
     /// Adds a combination; returns false once the limit is reached.
@@ -278,25 +210,53 @@ impl Sink {
                 self.max, self.estimated
             ));
         }
-        Generated { combos: self.out, warnings }
+        Generated { combos: self.out, aux: self.aux, warnings }
     }
 }
 
-/// One option of a variable-action group: an action in one direction.
+/// One term of an option: a case with its coefficient (sign, or 0.3 of a
+/// seismic direction) and label.
 #[derive(Debug, Clone)]
-pub(super) struct Opt {
+pub(super) struct OptTerm {
     pub(super) source: ResultSource,
-    pub(super) sign: f64,
+    pub(super) coef: f64,
     pub(super) label: String,
 }
 
-/// A variable action (or a set of mutually exclusive alternatives).
+/// One option of a variable action: the cases that act in it.
+#[derive(Debug, Clone)]
+pub(super) struct Opt {
+    pub(super) terms: Vec<OptTerm>,
+}
+
+impl Opt {
+    pub(super) fn single(source: ResultSource, coef: f64, label: &str) -> Self {
+        Self { terms: vec![OptTerm { source, coef, label: label.to_string() }] }
+    }
+
+    /// The option's terms with the factor `f`.
+    pub(super) fn scaled(&self, f: f64) -> Vec<Term> {
+        self.terms.iter().map(|t| term(t.source, t.coef * f, &t.label)).collect()
+    }
+
+    fn times(&self, f: f64) -> Opt {
+        Opt { terms: self.terms.iter().map(|t| OptTerm { coef: t.coef * f, ..t.clone() }).collect() }
+    }
+
+    fn joined(&self, other: &Opt) -> Opt {
+        Opt { terms: self.terms.iter().chain(&other.terms).cloned().collect() }
+    }
+}
+
+/// A variable action (one case, cases acting together, or alternatives).
 #[derive(Debug, Clone)]
 pub(super) struct Group {
     pub(super) cat: ActionCategory,
     pub(super) psi: Psi,
     pub(super) gamma_q: f64,
     pub(super) options: Vec<Opt>,
+    /// Common horizontal direction of the cases (seismic).
+    pub(super) direction: Option<PlanDirection>,
 }
 
 impl Group {
@@ -319,12 +279,148 @@ pub(super) fn labels(actions: &[Action], base: &dyn Fn(&Action) -> String) -> Ve
         .collect()
 }
 
+#[derive(PartialEq)]
+enum Key {
+    Named(String),
+    /// Ungrouped cases of an alternative kind, by category and (seismic) direction.
+    Category(ActionCategory, Option<PlanDirection>),
+    Single(usize),
+}
+
+/// Sorts the actions accepted by `keep` into variable actions:
+/// * cases of a named group with relation "together" form one action whose
+///   option holds all of them (and its negative when any case has both signs);
+/// * cases of a named group with relation "alternatives", and ungrouped cases
+///   of an alternative kind (wind, temperature, seismic, accidental) of one
+///   category, form one action whose options are the cases (in both signs
+///   where set);
+/// * every other case is an action of its own.
+///
+/// `warnings` receives a note when a group mixes categories (its first
+/// case's category and factors are used).
+pub(super) fn build_groups(
+    actions: &[Action],
+    labs: &[String],
+    keep: &dyn Fn(ActionCategory) -> bool,
+    psi: &dyn Fn(ActionCategory) -> Psi,
+    gamma_q: f64,
+    warnings: &mut Vec<String>,
+) -> Vec<Group> {
+    struct Building<'a> {
+        key: Key,
+        together: bool,
+        members: Vec<(&'a Action, &'a str)>,
+    }
+    let mut building: Vec<Building> = Vec::new();
+    for (k, (a, lab)) in actions.iter().zip(labs).enumerate() {
+        if !keep(a.category) {
+            continue;
+        }
+        let (key, together) = match &a.group {
+            Some((name, rel)) => (Key::Named(name.clone()), *rel == ActionRelation::Together),
+            None if a.category.is_alternative_kind() => (Key::Category(a.category, a.direction), false),
+            None => (Key::Single(k), false),
+        };
+        match building.iter_mut().find(|b| b.key == key) {
+            Some(b) => b.members.push((a, lab)),
+            None => building.push(Building { key, together, members: vec![(a, lab)] }),
+        }
+    }
+    let mut groups = Vec::new();
+    for b in building {
+        let cat = b.members[0].0.category;
+        if let Key::Named(name) = &b.key {
+            if b.members.iter().any(|(a, _)| a.category != cat) {
+                warnings.push(format!(
+                    "Action group '{name}' mixes categories; the factors of {} (its first case) are used for all of its cases.",
+                    cat.label()
+                ));
+            }
+        }
+        let options = if b.together {
+            // One label for the whole group: "Q(B)[LIVE]".
+            let label = match &b.key {
+                Key::Named(name) => format!("{}[{name}]", b.members[0].1.split('[').next().unwrap_or_default()),
+                _ => b.members[0].1.to_string(),
+            };
+            let all = Opt { terms: b.members.iter().map(|(a, _)| OptTerm { source: a.source, coef: 1.0, label: label.clone() }).collect() };
+            if b.members.iter().any(|(a, _)| a.both_signs) { vec![all.clone(), all.times(-1.0)] } else { vec![all] }
+        } else {
+            b.members.iter().flat_map(|(a, l)| signed_options(a, l)).collect()
+        };
+        let d0 = b.members[0].0.direction;
+        let direction = if b.members.iter().all(|(a, _)| a.direction == d0) { d0 } else { None };
+        groups.push(Group { cat, psi: psi(cat), gamma_q, options, direction });
+    }
+    groups
+}
+
 pub(super) fn signed_options(a: &Action, label: &str) -> Vec<Opt> {
-    let mut v = vec![Opt { source: a.source, sign: 1.0, label: label.to_string() }];
+    let mut v = vec![Opt::single(a.source, 1.0, label)];
     if a.both_signs {
-        v.push(Opt { source: a.source, sign: -1.0, label: label.to_string() });
+        v.push(Opt::single(a.source, -1.0, label));
     }
     v
+}
+
+/// The options of the seismic action: the seismic groups as alternatives,
+/// or, with a directional rule and cases in both X and Y, every X option
+/// combined with every Y option (100 % + 30 % both ways, or their SRSS as an
+/// auxiliary combination). Groups without a direction stay alternatives.
+pub(super) fn seismic_options(groups: &[Group], rule: SeismicDirections, sink: &mut Sink) -> Vec<Opt> {
+    let of = |d: Option<PlanDirection>| -> Vec<&Opt> { groups.iter().filter(|g| g.direction == d).flat_map(|g| &g.options).collect() };
+    let (x, y) = (of(Some(PlanDirection::X)), of(Some(PlanDirection::Y)));
+    if rule == SeismicDirections::Alternatives || x.is_empty() || y.is_empty() {
+        return groups.iter().flat_map(|g| g.options.iter().cloned()).collect();
+    }
+    let mut out = Vec::new();
+    match rule {
+        SeismicDirections::Percent30 => {
+            for a in &x {
+                for b in &y {
+                    out.push(a.joined(&b.times(0.3)));
+                    out.push(a.times(0.3).joined(b));
+                }
+            }
+        }
+        SeismicDirections::Srss => {
+            // SRSS takes absolute values: one option per pair of cases, signs dropped.
+            let unsigned = |v: &[&Opt]| -> Vec<Opt> {
+                let mut u: Vec<Opt> = Vec::new();
+                for o in v {
+                    let pos = o.times(o.terms[0].coef.signum());
+                    if !u.iter().any(|w| same_terms(w, &pos)) {
+                        u.push(pos);
+                    }
+                }
+                u
+            };
+            let names = |o: &Opt| o.terms.iter().map(|t| t.label.clone()).collect::<Vec<_>>().join("+");
+            for a in unsigned(&x) {
+                for b in unsigned(&y) {
+                    let component = |o: &Opt, sink: &mut Sink| -> ResultSource {
+                        if o.terms.len() == 1 && o.terms[0].coef == 1.0 {
+                            return o.terms[0].source;
+                        }
+                        let items = o.terms.iter().map(|t| ComboItem { source: t.source, factor: t.coef }).collect();
+                        sink.aux(format!("SEISMIC SUM: {}", names(o)), ComboType::LinearAdd, items)
+                    };
+                    let (sa, sb) = (component(&a, sink), component(&b, sink));
+                    let label = format!("E(SRSS {}, {})", names(&a), names(&b));
+                    let items = vec![ComboItem { source: sa, factor: 1.0 }, ComboItem { source: sb, factor: 1.0 }];
+                    let src = sink.aux(format!("SEISMIC SRSS: {}, {}", names(&a), names(&b)), ComboType::Srss, items);
+                    out.push(Opt::single(src, 1.0, &label));
+                }
+            }
+        }
+        SeismicDirections::Alternatives => unreachable!(),
+    }
+    out.extend(groups.iter().filter(|g| g.direction.is_none()).flat_map(|g| g.options.iter().cloned()));
+    out
+}
+
+fn same_terms(a: &Opt, b: &Opt) -> bool {
+    a.terms.len() == b.terms.len() && a.terms.iter().zip(&b.terms).all(|(p, q)| p.source == q.source && (p.coef - q.coef).abs() < 1e-12)
 }
 
 /// Permanent and prestress terms with the given factors.
@@ -387,8 +483,6 @@ pub(super) struct Situation<'a> {
 pub(super) fn run(sink: &mut Sink, s: &Situation) {
     let n = s.groups.len();
     let acc_active: Vec<bool> = s.groups.iter().map(|g| (s.acc_factor)(g).abs() > 1e-12).collect();
-    let acc_term = |g: &Group, o: &Opt| term(o.source, o.sign * (s.acc_factor)(g), &o.label);
-    let lead_term = |g: &Group, o: &Opt| term(o.source, o.sign * (s.lead_factor)(g), &o.label);
     let leads: Vec<usize> =
         if s.lead { (0..n).filter(|&i| (s.lead_ok)(&s.groups[i]) && (s.lead_factor)(&s.groups[i]).abs() > 1e-12).collect() } else { Vec::new() };
     let lead_choices: Vec<Option<usize>> = if leads.is_empty() { vec![None] } else { leads.iter().map(|&i| Some(i)).collect() };
@@ -409,9 +503,9 @@ pub(super) fn run(sink: &mut Sink, s: &Situation) {
                 let mut terms = s.base.clone();
                 for (i, g) in s.groups.iter().enumerate() {
                     if Some(i) == lead_group {
-                        terms.push(lead_term(g, &g.options[lo]));
+                        terms.extend(g.options[lo].scaled((s.lead_factor)(g)));
                     } else if let Some(o) = choice[i] {
-                        terms.push(acc_term(g, &g.options[o]));
+                        terms.extend(g.options[o].scaled((s.acc_factor)(g)));
                     }
                 }
                 let ok = sink.push(terms);
@@ -431,45 +525,4 @@ pub(super) fn always(_: &Group) -> bool {
 
 pub(super) fn one(_: &Group) -> f64 {
     1.0
-}
-
-pub(super) const PREFIXES: [&str; 4] = ["ULS ", "SLS ", "LRFD ", "ASD "];
-
-/// True for names the generators produce (prefix and a colon, or an envelope).
-pub fn is_generated_name(name: &str) -> bool {
-    PREFIXES.iter().any(|p| name.starts_with(p) && (name.contains(": ") || name.ends_with(" ENVELOPE")))
-}
-
-/// Deletes the combinations a generator created earlier; returns how many.
-pub fn remove_generated(model: &mut Model) -> usize {
-    let ids: Vec<ComboId> = model.combos.iter().filter(|(_, c)| is_generated_name(&c.name)).map(|(id, _)| id).collect();
-    for &id in &ids {
-        model.delete_combo(id);
-    }
-    ids.len()
-}
-
-/// Adds the generated combinations, plus one envelope per group when requested.
-/// Returns the ids of the added combinations (envelopes last).
-pub fn add_to_model(model: &mut Model, generated: &Generated, envelope: bool) -> Vec<ComboId> {
-    let mut added = Vec::new();
-    let mut groups: Vec<(String, Vec<ComboId>)> = Vec::new();
-    for g in &generated.combos {
-        let mut c = g.combo.clone();
-        c.name = model.combos.unique_name(&c.name);
-        let id = model.combos.insert(c);
-        added.push(id);
-        match groups.iter_mut().find(|(n, _)| *n == g.group) {
-            Some((_, ids)) => ids.push(id),
-            None => groups.push((g.group.clone(), vec![id])),
-        }
-    }
-    if envelope {
-        for (group, ids) in groups.iter().filter(|(_, ids)| ids.len() > 1) {
-            let name = model.combos.unique_name(&format!("{group} ENVELOPE"));
-            let items: Vec<(ResultSource, f64)> = ids.iter().map(|&id| (ResultSource::Combo(id), 1.0)).collect();
-            added.push(model.add_combo(&name, ComboType::Envelope, &items));
-        }
-    }
-    added
 }

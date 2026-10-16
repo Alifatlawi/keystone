@@ -35,8 +35,12 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(JoinFrames),
             C(MergeJoints),
             C(Extrude),
+            C(CopyStorey),
             Sep,
-            C(RemoveUnusedJoints),
+            Sub("Edit joints", &[C(Disconnect), C(Connect), C(AlignJoints), C(RemoveUnusedJoints)]),
+            Sub("Edit frames", &[C(TrimExtend)]),
+            Sub("Edit areas", &[C(AddPointToAreaEdge), C(AddOpening), C(DeleteOpenings)]),
+            C(ChangeLabels),
         ],
     ),
     (
@@ -74,6 +78,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(ShowOnlySelection),
             C(HideSelection),
             C(ShowAll),
+            Sub("Plan at storey", &[Custom(storey_plans)]),
             Sub("Show only storey", &[Custom(storeys)]),
             C(ShowOnlyPlane),
             C(GuideLines),
@@ -92,12 +97,17 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(MemberSets),
             C(ShellSections),
             C(Diaphragms),
+            C(JointConstraints),
+            C(Storeys),
             Sep,
             C(LoadPatterns),
             C(LoadCases),
             C(Combinations),
             C(ComboWizard),
             C(NotionalLoads),
+            C(SeismicLoads),
+            C(WindLoads),
+            C(FloorLoadAreas),
             Sep,
             C(Spectra),
             C(TimeFunctions),
@@ -115,7 +125,12 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(ToolJoint),
             C(ToolFrame),
             C(ToolArea),
+            Sub("Opening", &[C(ToolOpening), C(ToolOpeningRect), C(AddOpening)]),
+            C(ToolLoadArea),
+            C(DrawSectionCut),
             C(QuickDraw),
+            Sub("Quick draw on the grid", &[C(QuickFrames), C(QuickBraces), C(QuickBeams), C(QuickAreas)]),
+            Sub("Draw on floors", &[C(DrawOnOne), C(DrawOnSimilar), C(DrawOnAll)]),
             Sep,
             Sub("Snap to", &[C(SnapJoints), C(SnapGrid), C(SnapEndsMid), C(SnapIntersections), C(SnapPerpendicular), C(SnapOnLine), C(SnapAreaMid), C(SnapGuides)]),
             C(WorkPlane),
@@ -136,7 +151,16 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(SelectBySection),
             C(SelectByShellSection),
             C(SelectSupports),
+            Sub("All of type", &[C(SelectAllJoints), C(SelectAllFrames), C(SelectAllAreas), C(SelectAllLoadAreas)]),
+            Sep,
             C(SelectGroup),
+            C(SelectProperty),
+            C(SelectLabel),
+            C(SelectCoordinates),
+            C(SelectPlane),
+            C(SelectIntersecting),
+            Sep,
+            C(SelectRule),
         ],
     ),
     (
@@ -145,14 +169,23 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             Sub("Joint supports", &[C(SupportFixed), C(SupportPinned), C(SupportRoller), C(SupportFree)]),
             C(AssignSection),
             C(AssignShellSection),
+            C(AreaMesh),
             C(AutoSelectList),
             C(PropertyModifiers),
             C(InsertionPoint),
+            C(FrameLocalAxes),
+            C(JointLocalAxes),
+            Sep,
+            Sub("Joint", &[C(AssignConstraints), C(JointLocalAxes)]),
+            Sub("Frame", &[C(LineSprings), C(InsertionPoint), C(FrameLocalAxes)]),
+            Sub("Area", &[C(AreaSprings), C(AreaMesh)]),
+            Sep,
+            C(FloorAreasFromSelection),
             Sep,
             Note("Releases, springs, masses and loads: inspector panel."),
         ],
     ),
-    ("Analyze", &[C(AnalysisOptions), C(Run), Sep, C(CheckModel), C(Messages), Sep, C(Buckling)]),
+    ("Analyze", &[C(AnalysisOptions), C(Run), Sep, C(CheckModel), C(ModelReview), C(Messages), Sep, C(Buckling)]),
     (
         "Display",
         &[
@@ -165,6 +198,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             Sep,
             C(Tables),
             C(TimeHistoryPlot),
+            Sub("Building", &[C(StoreyTable), C(StoreyPlot), C(SectionCutTable)]),
             Sep,
             Sub("Loads", &[Custom(load_patterns)]),
             C(ShowJoints),
@@ -172,6 +206,10 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(FrameLabels),
             C(SectionLabels),
             C(LocalAxes),
+            C(ShowLoadAreas),
+            C(TributaryMap),
+            C(ShowMesh),
+            C(ShowSectionCuts),
         ],
     ),
     (
@@ -228,15 +266,32 @@ fn saved_views(ui: &mut Ui, app: &mut KeystoneApp) {
     }
 }
 
-/// One entry per grid level: show only that storey in the active window.
+/// One entry per storey (Define › Storeys…, else the grid levels): show only
+/// that storey in the active window.
 fn storeys(ui: &mut Ui, app: &mut KeystoneApp) {
-    if app.state.model.grid.z.is_empty() {
-        ui.label(RichText::new("The grid has no Z levels").weak());
+    let n = crate::views::storey_ranges(&app.state.model).len();
+    if n == 0 {
+        ui.label(RichText::new("No storeys and no Z grid levels").weak());
         return;
     }
-    for k in 0..app.state.model.grid.z.len() {
+    for k in 0..n {
         if ui.button(crate::views::storey_label(&app.state.model, k)).clicked() {
             super::commands::show_only_storey(app, k);
+            ui.close();
+        }
+    }
+}
+
+/// One entry per storey (top first): the active window shows the plan at its floor.
+fn storey_plans(ui: &mut Ui, app: &mut KeystoneApp) {
+    let rows: Vec<(String, f64)> = app.state.model.storeys_bottom_up().into_iter().rev().map(|(_, s)| (s.name.clone(), s.elevation)).collect();
+    if rows.is_empty() {
+        ui.label(RichText::new("No storeys: Define › Storeys (floors)…").weak());
+        return;
+    }
+    for (name, z) in rows {
+        if ui.button(&name).clicked() {
+            super::commands::plan_at(app, z);
             ui.close();
         }
     }

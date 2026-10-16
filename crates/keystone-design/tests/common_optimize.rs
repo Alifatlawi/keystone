@@ -47,6 +47,8 @@ fn beam() -> (
     Vec<ResultSource>,
 ) {
     let mut m = templates::continuous_beam(&[8.0]);
+    // The fixed combinations of the templates before T-E (see legacy_test_combinations).
+    templates::legacy_test_combinations(&mut m);
     let (list, ids) = add_list(&mut m, "BEAMS");
     let f = m.frames.first_id().unwrap();
     m.frames[f].section = *ids.last().unwrap();
@@ -143,6 +145,8 @@ fn simply_supported_beam_ec3() {
 #[test]
 fn members_without_lists_are_untouched() {
     let mut m = templates::portal_frame_2d(2, 6.0, 2, 3.5);
+    // The fixed combinations of the templates before T-E (see legacy_test_combinations).
+    templates::legacy_test_combinations(&mut m);
     let (list, _) = add_list(&mut m, "BEAMS");
     let beam = m.sections.find("BEAM").unwrap();
     let beams: Vec<FrameId> = m
@@ -232,6 +236,8 @@ fn add_family(
 /// load; columns and beam both auto-select, starting from the heaviest.
 fn portal() -> (Model, Vec<ResultSource>) {
     let mut m = templates::portal_frame_2d(1, 8.0, 1, 4.0);
+    // The fixed combinations of the templates before T-E (see legacy_test_combinations).
+    templates::legacy_test_combinations(&mut m);
     let (cols, col_ids) = add_family(&mut m, "C", 12, [0.30, 0.30, 0.019, 0.011]);
     let (beams, beam_ids) = add_family(&mut m, "B", 12, [0.45, 0.19, 0.0146, 0.0094]);
     let col = m.sections.find("COL").unwrap();
@@ -433,6 +439,8 @@ fn members_without_a_passing_section_keep_the_heaviest() {
 fn group_by_list_gives_one_section_per_list() {
     // Two simply supported spans of 4 m and 10 m (moment hinge over the middle support).
     let mut m = templates::continuous_beam(&[4.0, 10.0]);
+    // The fixed combinations of the templates before T-E (see legacy_test_combinations).
+    templates::legacy_test_combinations(&mut m);
     let (list, ids) = add_list(&mut m, "BEAMS");
     let frames: Vec<FrameId> = m.frames.ids().collect();
     m.frames[frames[0]].releases.j[4] = true;

@@ -134,6 +134,46 @@ fn session_analysis_then_design() {
 }
 
 #[test]
+fn session_design_rebuilds_records_identical_to_a_full_run() {
+    let mut designed = 0;
+    for file in ["portal.ksm", "building.ksm", "slab.ksm"] {
+        let mut s = Session::open(verification_model(file)).expect("verification model");
+        let results = s.analyze().expect("analysis");
+        for kind in DesignKind::ALL {
+            if s.run_design(kind).is_err() {
+                continue;
+            }
+            let run = s.valid_run(kind).unwrap();
+            let settings = &s.design.settings;
+            // The engine's run with every record kept.
+            let records: Vec<Option<keystone_design::common::trace::CheckTrace>> = match kind {
+                DesignKind::Steel => {
+                    let full = keystone_design::check_steel_model(&s.model, &results, &run.sources, &settings.steel);
+                    (0..full.len()).map(|k| full.trace(k).cloned()).collect()
+                }
+                DesignKind::Concrete => {
+                    let full = keystone_design::design_concrete_model(
+                        &s.model,
+                        &results,
+                        &run.sources,
+                        settings.concrete_edition(),
+                        &settings.concrete,
+                    );
+                    (0..full.len()).map(|k| full.trace(k).cloned()).collect()
+                }
+            };
+            assert_eq!(records.len(), run.rows.len());
+            for (row, kept) in run.rows.iter().zip(&records) {
+                let rebuilt = run.trace(&s.model, &results, row.frame).map(|t| t.into_owned());
+                assert_eq!(&rebuilt, kept, "{file} {kind:?} frame {}", row.frame_name);
+                designed += kept.is_some() as usize;
+            }
+        }
+    }
+    assert!(designed > 40, "{designed} records compared");
+}
+
+#[test]
 fn session_background_analysis_and_design() {
     let mut s = Session::open(verification_model("portal.ksm")).expect("verification model");
     // Without results the design waits for an analysis it starts itself.
@@ -166,4 +206,27 @@ fn session_background_analysis_and_design() {
     }
     assert!(s.design.busy_with().is_none());
     assert_eq!(s.valid_run(DesignKind::Steel).map(|r| r.rows.len()), Some(28));
+}
+
+#[test]
+fn session_workspace_is_saved_with_the_model() {
+    let mut s = portal();
+    assert!(!s.set_workspace(None), "no workspace is no change");
+    assert!(!s.dirty);
+    let ws = serde_json::json!({ "views": [{ "name": "Front" }] });
+    assert!(s.set_workspace(Some(ws.clone())));
+    assert!(s.dirty, "a workspace change is an unsaved change");
+    let dir = std::env::temp_dir().join(format!("keystone-session-ws-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("portal.ksm");
+    s.save_as(&path).unwrap();
+    assert!(!s.dirty);
+    let opened = Session::open(&path).unwrap();
+    assert_eq!(opened.workspace, Some(ws));
+    assert_eq!(opened.model, s.model);
+    // A file without a workspace opens and writes without one.
+    let plain = Session::open(verification_model("portal.ksm")).unwrap();
+    assert!(plain.workspace.is_none());
+    assert!(!plain.to_document_string().unwrap().contains("workspace"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -15,7 +15,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Vec3};
 use crate::ColorMode;
 use keystone_core::{AreaId, FrameId, JointId, MaterialId, Model, SectionId, SectionProfile, ShellSectionId};
-use keystone_solver::FrameResult;
+use keystone_solver::{AnalysisMesh, FrameResult, MeshNodeId};
 use keystone_solver::elements::frame::local_axes;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -23,8 +23,10 @@ use std::ops::Range;
 /// Longitudinal subdivisions of every frame prototype (deflection samples − 1).
 pub const FRAME_SEGMENTS: u32 = 8;
 
-/// Corners closer than this to straight (in radians) get no longitudinal edge line.
-const CORNER_ANGLE: f64 = 0.17;
+/// Corners closer than this to straight (in radians) get no longitudinal edge
+/// line and are shaded smoothly: above the 15° steps of a rounded tube's
+/// corner arcs (a quarter of `PROFILE_SEGMENTS`), far below a plate corner.
+const CORNER_ANGLE: f64 = 0.3;
 
 /// One vertex of a prototype mesh.
 ///
@@ -363,14 +365,28 @@ pub fn section_prototype(profile: &SectionProfile, segments: u32) -> Prototype {
                 }
             }
         } else {
-            // Two vertices per edge and station so every wall has a flat normal.
+            // Two vertices per edge and station so every wall has a flat
+            // normal; at a point where the outline turns by no more than
+            // CORNER_ANGLE (the arcs of a rounded tube) both sides share the
+            // averaged normal so the curve shades smoothly.
             let idx = |i: usize, s: u32, end: u32| base + (i as u32 * stations + s) * 2 + end;
+            let point_normal = |k: usize, edge: usize| -> [f64; 3] {
+                let (na, nb) = (normals[(k + n - 1) % n], normals[k]);
+                let cos = (na[0] * nb[0] + na[1] * nb[1]).clamp(-1.0, 1.0);
+                if cos.acos() > CORNER_ANGLE {
+                    [0.0, normals[edge][0], normals[edge][1]]
+                } else {
+                    let (sy, sz) = (na[0] + nb[0], na[1] + nb[1]);
+                    let len = sy.hypot(sz).max(1e-300);
+                    [0.0, sy / len, sz / len]
+                }
+            };
             for i in 0..n {
                 let j = (i + 1) % n;
-                let nn = [0.0, normals[i][0], normals[i][1]];
+                let (ni, nj) = (point_normal(i, i), point_normal(j, i));
                 for s in 0..stations {
-                    out.vertices.push(vertex(pts[i], station_t(s), nn));
-                    out.vertices.push(vertex(pts[j], station_t(s), nn));
+                    out.vertices.push(vertex(pts[i], station_t(s), ni));
+                    out.vertices.push(vertex(pts[j], station_t(s), nj));
                 }
             }
             for i in 0..n {
@@ -636,9 +652,19 @@ pub struct SceneMeshes {
     pub frame_instances: Vec<FrameInstance>,
     pub slab: Prototype,
     pub area_instances: Vec<AreaInstance>,
-    /// Joint order used by [`AreaInstance::joint_idx`].
+    /// Joint order used by [`AreaInstance::joint_idx`]; indices past its end
+    /// are generated mesh joints (see `generated`).
     pub joints: Vec<JointId>,
+    /// Per area instance: the analysis mesh element it draws, or `NO_ELEMENT`
+    /// for an area drawn as one piece.
+    pub area_elements: Vec<u32>,
+    /// Generated mesh joint k (index `joints.len() + k`): an area and the
+    /// index of the joint among that area's mesh nodes, where its results are.
+    pub generated: Vec<(AreaId, u32)>,
 }
+
+/// [`SceneMeshes::area_elements`] of an area drawn as one piece.
+pub const NO_ELEMENT: u32 = u32::MAX;
 
 /// Builds the instanced meshes of a model with positions relative to `origin`.
 /// Frames or areas with missing joints/sections or degenerate geometry are skipped.
@@ -648,6 +674,12 @@ pub fn build_scene(model: &Model, origin: DVec3) -> SceneMeshes {
 
 /// [`build_scene`] leaving out switched-off classes and colouring by `style.colors`.
 pub fn build_scene_styled(model: &Model, origin: DVec3, style: &SceneStyle) -> SceneMeshes {
+    build_scene_meshed(model, origin, style, None)
+}
+
+/// [`build_scene_styled`] drawing the areas of `mesh` as their analysis mesh
+/// elements (so deflections and contours follow the mesh).
+pub fn build_scene_meshed(model: &Model, origin: DVec3, style: &SceneStyle, mesh: Option<&AnalysisMesh>) -> SceneMeshes {
     let pos = |j: JointId| model.joints.get(j).map(|jt| DVec3::from_array(jt.position));
     let mut by_section: BTreeMap<SectionId, Vec<FrameInstance>> = BTreeMap::new();
     for (id, f) in model.frames.iter() {
@@ -656,7 +688,15 @@ pub fn build_scene_styled(model: &Model, origin: DVec3, style: &SceneStyle) -> S
         }
         let (Some(pi), Some(pj)) = (pos(f.joint_i), pos(f.joint_j)) else { continue };
         let color = style.frame_color(model, id, f.section);
-        if let Some(inst) = FrameInstance::new(id, pi, pj, f.angle, origin, color) {
+        // The section at its true position (insertion point, joint offsets)
+        // and orientation (advanced local axes).
+        let (pi, pj, angle) = if f.insertion.is_eccentric() || f.axes_reference.is_some() {
+            let (a, b, angle) = model.frame_drawn_line(id);
+            (DVec3::from_array(a), DVec3::from_array(b), angle)
+        } else {
+            (pi, pj, f.angle)
+        };
+        if let Some(inst) = FrameInstance::new(id, pi, pj, angle, origin, color) {
             by_section.entry(f.section).or_default().push(inst);
         }
     }
@@ -676,13 +716,75 @@ pub fn build_scene_styled(model: &Model, origin: DVec3, style: &SceneStyle) -> S
     let joints: Vec<JointId> = model.joints.ids().collect();
     let joint_index: BTreeMap<JointId, u32> = joints.iter().enumerate().map(|(k, &j)| (j, k as u32)).collect();
     let mut area_instances = Vec::new();
+    let mut area_elements = Vec::new();
+    let mut generated: Vec<(AreaId, u32)> = vec![(AreaId(u32::MAX), 0); mesh.map_or(0, |m| m.generated.len())];
     for (id, a) in model.areas.iter() {
         let n = a.joints.len();
-        if !(3..=4).contains(&n) || !style.areas {
+        if let Some(m) = mesh.and_then(|m| m.areas.get(&id)).filter(|_| style.areas) {
+            let Some(section) = model.shell_sections.get(a.section) else { continue };
+            let color = area_color(model, id, style.colors).unwrap_or_else(|| shell_color(a.section));
+            let node_index: Vec<u32> = m
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(local, node)| match *node {
+                    MeshNodeId::Joint(j) => joint_index.get(&j).copied().unwrap_or(0),
+                    MeshNodeId::Generated(g) => {
+                        if generated[g as usize].0 .0 == u32::MAX {
+                            generated[g as usize] = (id, local as u32);
+                        }
+                        (joints.len() + g as usize) as u32
+                    }
+                })
+                .collect();
+            for (e, el) in m.elements.iter().enumerate() {
+                let mut inst = AreaInstance {
+                    p: [[0.0; 3]; 4],
+                    thickness: section.thickness as f32,
+                    color,
+                    object: id.0,
+                    joint_idx: [0; 4],
+                    _pad: 0,
+                };
+                for k in 0..4 {
+                    let local = el[k] as usize;
+                    inst.p[k] = (DVec3::from_array(m.positions[local]) - origin).as_vec3().to_array();
+                    inst.joint_idx[k] = node_index[local];
+                }
+                if inst.normal() == Vec3::ZERO {
+                    continue;
+                }
+                area_instances.push(inst);
+                area_elements.push(e as u32);
+            }
+            continue;
+        }
+        if n < 3 || !style.areas {
             continue;
         }
         let Some(section) = model.shell_sections.get(a.section) else { continue };
         let Some(points) = a.joints.iter().map(|&j| pos(j)).collect::<Option<Vec<_>>>() else { continue };
+        if n > 4 || (!model.openings.is_empty() && !model.area_openings(id).is_empty()) {
+            // A polygon area or an area with openings: triangles of the area
+            // less its openings.
+            let color = area_color(model, id, style.colors).unwrap_or_else(|| shell_color(a.section));
+            let corner_idx: Vec<u32> = a.joints.iter().map(|j| joint_index[j]).collect();
+            for t in area_triangles(model, id) {
+                let mut inst = AreaInstance { p: [[0.0; 3]; 4], thickness: section.thickness as f32, color, object: id.0, joint_idx: [0; 4], _pad: 0 };
+                for k in 0..4 {
+                    let v = DVec3::from_array(t[k.min(2)]);
+                    inst.p[k] = (v - origin).as_vec3().to_array();
+                    let near = (0..n).min_by(|&x, &y| points[x].distance_squared(v).total_cmp(&points[y].distance_squared(v))).unwrap_or(0);
+                    inst.joint_idx[k] = corner_idx[near];
+                }
+                if inst.normal() == Vec3::ZERO {
+                    continue;
+                }
+                area_instances.push(inst);
+                area_elements.push(NO_ELEMENT);
+            }
+            continue;
+        }
         let mut inst = AreaInstance {
             p: [[0.0; 3]; 4],
             thickness: section.thickness as f32,
@@ -700,9 +802,45 @@ pub fn build_scene_styled(model: &Model, origin: DVec3, style: &SceneStyle) -> S
             continue;
         }
         area_instances.push(inst);
+        area_elements.push(NO_ELEMENT);
     }
 
-    SceneMeshes { origin, batches, frame_instances, slab: slab_prototype(), area_instances, joints }
+    SceneMeshes { origin, batches, frame_instances, slab: slab_prototype(), area_instances, joints, area_elements, generated }
+}
+
+/// Triangles (corner positions, counter-clockwise seen from the area's
+/// normal) covering area `id` less the openings that cut it; any simple
+/// polygon, concave too. Empty for a degenerate area.
+pub fn area_triangles(model: &Model, id: AreaId) -> Vec<[[f64; 3]; 3]> {
+    let Some(a) = model.areas.get(id) else { return Vec::new() };
+    let Some(points) = a.joints.iter().map(|&j| model.joints.get(j).map(|x| x.position)).collect::<Option<Vec<_>>>() else {
+        return Vec::new();
+    };
+    let Some(plane) = keystone_core::polygon::PolygonPlane::of_polygon(&points) else { return Vec::new() };
+    let outer: Vec<[f64; 2]> = points.iter().map(|&p| plane.to2(p)).collect();
+    let cutters: Vec<Vec<[f64; 2]>> = model
+        .area_openings(id)
+        .into_iter()
+        .filter_map(|(o, _)| model.opening_points(o))
+        .map(|pts| pts.iter().map(|&p| plane.to2(p)).collect())
+        .collect();
+    let tol = model.merge_tolerance();
+    let regions = if cutters.is_empty() {
+        vec![keystone_solver::polygons::Region { outer, holes: Vec::new() }]
+    } else {
+        keystone_solver::polygons::difference(&outer, &cutters, tol)
+    };
+    // Corners map back to their joints' positions (exact for warped quads).
+    let to3 = |q: [f64; 2]| -> [f64; 3] {
+        match points.iter().find(|&&p| {
+            let r = plane.to2(p);
+            (r[0] - q[0]).abs() <= tol && (r[1] - q[1]).abs() <= tol
+        }) {
+            Some(&p) => p,
+            None => plane.to3(q),
+        }
+    };
+    regions.iter().flat_map(keystone_solver::polygons::triangulate).map(|t| t.map(to3)).collect()
 }
 
 // ---- results -------------------------------------------------------------------
@@ -756,7 +894,8 @@ mod tests {
     fn shapes() -> Vec<SectionShape> {
         vec![
             SectionShape::Rectangle { depth: 0.5, width: 0.3 },
-            SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.01, web_thickness: 0.008 },
+            SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.01, web_thickness: 0.008, corner_radius: 0.0 },
+            SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.008, web_thickness: 0.008, corner_radius: 0.016 },
             SectionShape::ISection { depth: 0.3, flange_width: 0.15, flange_thickness: 0.0107, web_thickness: 0.0071 },
             SectionShape::Channel { depth: 0.2, flange_width: 0.075, flange_thickness: 0.0115, web_thickness: 0.0085 },
             SectionShape::Tee { depth: 0.15, flange_width: 0.15, flange_thickness: 0.014, web_thickness: 0.01 },
@@ -893,6 +1032,30 @@ mod tests {
     }
 
     #[test]
+    fn rounded_tube_arcs_shade_smoothly_without_edge_lines() {
+        let shape = SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.008, web_thickness: 0.008, corner_radius: 0.016 };
+        let profile = shape.profile();
+        let proto = section_prototype(&profile, 3);
+        // Only the end outlines of the two loops: no longitudinal lines on the arcs.
+        let points: usize = profile.loops.iter().map(Vec::len).sum();
+        assert_eq!(proto.edge_indices.len(), 2 * 2 * points);
+        // Arc points carry one normal on both sides (no crease).
+        let arc_point = profile.loops[0][1];
+        let normals: Vec<Vec3> = proto
+            .vertices
+            .iter()
+            .filter(|v| v.n_local[0] == 0.0 && (v.yz[0] - arc_point[0] as f32).abs() < 1e-7 && (v.yz[1] - arc_point[1] as f32).abs() < 1e-7)
+            .map(|v| Vec3::from(v.n_local))
+            .collect();
+        assert!(normals.len() >= 2);
+        assert!(normals.iter().all(|n| (*n - normals[0]).length() < 1e-6));
+        // A square tube keeps its four longitudinal corner lines per loop.
+        let square = SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.008, web_thickness: 0.008, corner_radius: 0.0 }.profile();
+        let proto = section_prototype(&square, 3);
+        assert_eq!(proto.edge_indices.len(), 2 * 2 * 8 + 2 * 8 * 3);
+    }
+
+    #[test]
     fn triangulates_multiple_holes() {
         let outer = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [0.0, 4.0]];
         let hole = |y: f64| vec![[y, 1.0], [y, 3.0], [y + 2.0, 3.0], [y + 2.0, 1.0]];
@@ -937,6 +1100,33 @@ mod tests {
         assert_eq!(tri.p[3], tri.p[2]);
         assert_eq!(tri.joint_idx[3], tri.joint_idx[2]);
         assert_eq!(scene.joints[tri.joint_idx[1] as usize], js[1]);
+    }
+
+    #[test]
+    fn polygon_areas_and_openings_are_drawn_as_triangles_of_what_remains() {
+        let mut m = Model::new("slab");
+        let mat = m.materials.insert(Material::concrete("C", 30e6));
+        let ss = m.shell_sections.insert(ShellSection::new("S", mat, ShellKind::Shell, 0.2));
+        let l = [[0.0, 0.0, 3.0], [4.0, 0.0, 3.0], [4.0, 2.0, 3.0], [2.0, 2.0, 3.0], [2.0, 4.0, 3.0], [0.0, 4.0, 3.0]];
+        let js: Vec<JointId> = l.iter().map(|&p| m.add_joint(p)).collect();
+        let a = m.add_area(js, ss);
+        let area_of = |t: &[[f64; 3]; 3]| 0.5 * (DVec3::from(t[1]) - DVec3::from(t[0])).cross(DVec3::from(t[2]) - DVec3::from(t[0])).z;
+        let total: f64 = area_triangles(&m, a).iter().map(area_of).sum();
+        assert!((total - 12.0).abs() < 1e-9, "{total}");
+        let o: Vec<JointId> = [[0.5, 0.5, 3.0], [1.5, 0.5, 3.0], [1.5, 1.5, 3.0], [0.5, 1.5, 3.0]].iter().map(|&p| m.add_joint(p)).collect();
+        m.add_opening(o);
+        let tris = area_triangles(&m, a);
+        assert!(tris.iter().all(|t| area_of(t) > 0.0), "counter-clockwise from +3");
+        assert!((tris.iter().map(area_of).sum::<f64>() - 11.0).abs() < 1e-9);
+        let scene = build_scene(&m, DVec3::ZERO);
+        assert_eq!(scene.area_instances.len(), tris.len());
+        assert!(scene.area_instances.iter().all(|i| i.p[3] == i.p[2] && (i.normal() - Vec3::Z).length() < 1e-6));
+        // Picking: the opening is empty.
+        let pick = crate::picking::PickScene::from_model(&m);
+        let down = |x: f64, y: f64| crate::Ray { origin: DVec3::new(x, y, 10.0), dir: DVec3::NEG_Z };
+        assert!(pick.ray_pick(&down(1.0, 1.0), crate::picking::PickMode::Solid).is_none());
+        assert!(pick.ray_pick(&down(3.0, 1.0), crate::picking::PickMode::Solid).is_some());
+        assert!(pick.ray_pick(&down(3.0, 3.0), crate::picking::PickMode::Solid).is_none(), "outside the L");
     }
 
     #[test]

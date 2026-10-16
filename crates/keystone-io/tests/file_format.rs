@@ -25,6 +25,8 @@ const LEGACY: &str = include_str!("fixtures/format_v1_legacy.ksm");
 /// deletions, and every kind of load list.
 fn fixture_model() -> Model {
     let mut m = slab_building(1, 6.0, 1, 5.0, 1, 3.0, 2);
+    // The fixed combinations of the templates before T-E (see legacy_test_combinations).
+    keystone_core::templates::legacy_test_combinations(&mut m);
     let dead = m.patterns.find("DEAD").unwrap();
     let live = m.patterns.find("LIVE").unwrap();
     // Leave holes in the joint, frame and area id sequences.
@@ -134,4 +136,90 @@ fn legacy_files_still_load() {
     // Reading and writing a legacy file only adds the new defaulted options.
     let rewritten = keystone_io::from_str(&keystone_io::to_string(&model).unwrap()).unwrap();
     assert_eq!(rewritten, model);
+}
+
+#[test]
+fn polygon_areas_and_openings_round_trip() {
+    // A polygon area (meshed) with an opening, and an opening across two
+    // areas: written as an `openings` arena, read back identical; files
+    // without openings (the reference file) do not mention them.
+    let mut m = slab_building(1, 6.0, 1, 5.0, 1, 3.0, 2);
+    let ss = m.shell_sections.ids().next().unwrap();
+    let tol = m.merge_tolerance();
+    let l: Vec<JointId> = [[10.0, 0.0], [16.0, 0.0], [16.0, 3.0], [13.0, 3.0], [13.0, 6.0], [10.0, 6.0]]
+        .iter()
+        .map(|p| m.joint_at_or_add([p[0], p[1], 3.0], tol))
+        .collect();
+    let a = m.add_area(l, ss);
+    m.areas[a].mesh = Some(AreaMesh::new(MeshMethod::Auto { size: 0.5 }));
+    let o: Vec<JointId> = [[11.0, 1.0], [12.0, 1.0], [12.0, 2.0], [11.0, 2.0]].iter().map(|p| m.joint_at_or_add([p[0], p[1], 3.0], tol)).collect();
+    m.add_opening(o);
+    let text = keystone_io::to_string(&m).unwrap();
+    assert!(text.contains("\"openings\""));
+    let back = keystone_io::from_str(&text).unwrap();
+    assert_eq!(back, m);
+    assert_eq!(back.area_openings(a).len(), 1);
+    assert_eq!(keystone_io::to_string(&back).unwrap(), text);
+    assert!(!std::fs::read_to_string(FIXTURE_PATH).unwrap().contains("openings"));
+}
+
+#[test]
+fn tube_corner_radius_round_trips() {
+    // Square corners write no `corner_radius` (files stay as before) and old
+    // files without it read as square; a rounded tube keeps its radius.
+    let mut m = Model::new("tubes");
+    let steel = m.materials.insert(Material::steel("S355", 355.0e6, 490.0e6));
+    let tube = |r: f64| SectionShape::Tube {
+        depth: 0.2,
+        width: 0.1,
+        flange_thickness: 0.008,
+        web_thickness: 0.008,
+        corner_radius: r,
+    };
+    let square = m.sections.insert(FrameSection::new("SQ", steel, tube(0.0)));
+    let round = m.sections.insert(FrameSection::new("RD", steel, tube(0.016)));
+    let text = keystone_io::to_string(&m).unwrap();
+    assert_eq!(text.matches("corner_radius").count(), 1, "{text}");
+    let back = keystone_io::from_str(&text).unwrap();
+    assert_eq!(back, m);
+    assert_eq!(back.sections[square].shape, tube(0.0));
+    assert_eq!(back.sections[round].shape, tube(0.016));
+    assert!(back.sections[round].properties().area < back.sections[square].properties().area);
+    // Removing the field from the file gives square corners again.
+    let old = text.replace(",\n              \"corner_radius\": 0.016", "");
+    assert_ne!(old, text);
+    let back = keystone_io::from_str(&old).unwrap();
+    assert_eq!(back.sections[round].shape, tube(0.0));
+    // The reference file has no corner radius, so it is written as before.
+    assert!(!std::fs::read_to_string(FIXTURE_PATH).unwrap().contains("corner_radius"));
+}
+
+#[test]
+fn numbers_round_trip_to_the_last_bit() {
+    // Every f64 reads back exactly as written (serde_json's float_roundtrip
+    // parser; the default fast parser may be one bit off), so saving and
+    // opening a model never changes it.
+    let mut m = Model::new("bits");
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut value = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let v = f64::from_bits(x >> 2 | 0x3000_0000_0000_0000);
+        if x % 2 == 0 { v } else { -v * 1.0e3 }
+    };
+    let mut joints = Vec::new();
+    for _ in 0..2_000 {
+        let p = [value(), value(), value()];
+        joints.push(m.add_joint(p));
+    }
+    for j in [0.1 + 0.2, 1.0 / 3.0, 2.0f64.sqrt(), 1.0e-300, 123_456.789_012_345_67] {
+        m.add_joint([j, -j, j * 7.0]);
+    }
+    let text = keystone_io::to_string(&m).unwrap();
+    let back = keystone_io::from_str(&text).unwrap();
+    for (a, b) in m.joints.values().zip(back.joints.values()) {
+        assert_eq!(a.position.map(f64::to_bits), b.position.map(f64::to_bits), "{:?}", a.position);
+    }
+    assert_eq!(back, m);
 }

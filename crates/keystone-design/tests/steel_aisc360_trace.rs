@@ -278,6 +278,7 @@ fn trace_from_json(v: &serde_json::Value) -> CheckTrace {
     let f = |v: &serde_json::Value| v.as_f64().unwrap();
     CheckTrace {
         title: s(&v["title"]),
+        edition: v.get("edition").and_then(|e| e.as_str()).map(|e| e.parse().unwrap()),
         sections: v["sections"]
             .as_array()
             .unwrap()
@@ -669,12 +670,14 @@ fn all_passed_agrees_with_status_over_many_members() {
             width: 0.15,
             flange_thickness: 0.01,
             web_thickness: 0.01,
+            corner_radius: 0.0,
         },
         SectionShape::Tube {
             depth: 0.2,
             width: 0.2,
             flange_thickness: 0.005,
             web_thickness: 0.005,
+            corner_radius: 0.0,
         },
         SectionShape::Pipe {
             diameter: 0.219,
@@ -904,30 +907,50 @@ fn traced_strength_functions_equal_untraced_ones() {
             width: 0.15,
             flange_thickness: 0.01,
             web_thickness: 0.01,
+            corner_radius: 0.0,
         },
         SectionShape::Tube {
             depth: 0.15,
             width: 0.25,
             flange_thickness: 0.01,
             web_thickness: 0.01,
+            corner_radius: 0.0,
         },
         SectionShape::Tube {
             depth: 0.2,
             width: 0.2,
             flange_thickness: 0.006,
             web_thickness: 0.006,
+            corner_radius: 0.0,
         },
         SectionShape::Tube {
             depth: 0.2,
             width: 0.2,
             flange_thickness: 0.005,
             web_thickness: 0.005,
+            corner_radius: 0.0,
         },
         SectionShape::Tube {
             depth: 0.4,
             width: 0.2,
             flange_thickness: 0.006,
             web_thickness: 0.006,
+            corner_radius: 0.0,
+        },
+        // Rounded corners (ro = 2t): compact and slender.
+        SectionShape::Tube {
+            depth: 0.25,
+            width: 0.15,
+            flange_thickness: 0.01,
+            web_thickness: 0.01,
+            corner_radius: 0.02,
+        },
+        SectionShape::Tube {
+            depth: 0.2,
+            width: 0.2,
+            flange_thickness: 0.005,
+            web_thickness: 0.005,
+            corner_radius: 0.01,
         },
         SectionShape::Pipe {
             diameter: 0.219,

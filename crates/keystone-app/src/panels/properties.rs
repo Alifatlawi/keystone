@@ -131,7 +131,7 @@ pub(crate) struct AreaSummary {
 
 impl AreaSummary {
     pub(crate) fn new(model: &Model, areas: &[(AreaId, &Area)]) -> Self {
-        let value = |a: &(AreaId, &Area)| polygon_area(&model.area_points(a.0));
+        let value = |a: &(AreaId, &Area)| model.area_size(a.0);
         Self {
             n: areas.len(),
             section: Shared::of(areas, |a| a.1.section),
@@ -393,6 +393,9 @@ pub(crate) fn properties(ui: &mut Ui, state: &mut State) {
             }
         });
     }
+    if !sel.load_areas.is_empty() {
+        crate::panels::floor_loads::group(ui, state, &sel.load_areas);
+    }
     // Design overwrites of the selected frames (design settings, not model edits).
     if !sel.frames.is_empty() {
         crate::design::props::design_group(ui, state, &sel.frames);
@@ -441,6 +444,29 @@ fn joint_group(
                 changes.push(Change::JointDiaphragm(d));
             }
             ui.end_row();
+            text_row(
+                ui,
+                "Local axes",
+                joints.iter().map(|j| match j.rotation().and(j.local_axes) {
+                    None => "global".to_string(),
+                    Some(a) => format!("A {}°, B {}°, C {}°", fmt_angle(a[0]), fmt_angle(a[1]), fmt_angle(a[2])),
+                }),
+                "Supports and springs act along the joint's local axes (Assign › Joint local axes…)",
+            );
+            if !model.constraints.is_empty() || joints.iter().any(|j| !j.constraints.is_empty()) {
+                text_row(
+                    ui,
+                    "Constraints",
+                    joints.iter().map(|j| {
+                        if j.constraints.is_empty() {
+                            "none".to_string()
+                        } else {
+                            j.constraints.iter().map(|c| model.constraints.name_of(*c)).collect::<Vec<_>>().join(", ")
+                        }
+                    }),
+                    "Joint constraints this joint belongs to (Assign › Joint › Constraints…)",
+                );
+            }
         });
         ui.add_space(4.0);
         egui::Grid::new("props_joint_dofs").num_columns(4).spacing([8.0, 3.0]).show(ui, |ui| {
@@ -622,6 +648,32 @@ fn frame_group(
                 changes.push(Change::FrameRigid(v));
             }
             ui.end_row();
+            text_row(ui, "Insertion point", frames.iter().map(|f| insertion_text(&f.1.insertion)), "Assign › Insertion point…");
+            text_row(
+                ui,
+                "Modifiers",
+                frames.iter().map(|f| modifier_text(&PropertyModifiers::LABELS, f.1.modifiers.map(|m| m.to_array()).as_ref().map(|a| &a[..]))),
+                "Assigned property modifiers (Assign › Property modifiers…), on top of the section's",
+            );
+            if frames.iter().any(|f| f.1.line_spring.is_some()) {
+                text_row(
+                    ui,
+                    "Line springs",
+                    frames.iter().map(|f| line_spring_text(f.1.line_spring.as_ref(), units)),
+                    "Elastic foundation per unit length (Assign › Frame › Line springs…)",
+                );
+            }
+            if frames.iter().any(|f| f.1.axes_reference.is_some()) {
+                text_row(
+                    ui,
+                    "Local axes",
+                    frames.iter().map(|f| match f.1.axes_reference {
+                        None => "angle".to_string(),
+                        Some(r) => format!("{} plane by reference", if r.plane == AxesPlane::Plane12 { "1-2" } else { "1-3" }),
+                    }),
+                    "Assign › Frame local axes…",
+                );
+            }
             read_only(ui, "Length", s.length, Quantity::Length, units);
             ui.label("Joint I");
             ui.label(joint_name(model, s.joint_i));
@@ -652,6 +704,68 @@ fn frame_group(
             frame_results(ui, model, sel, res, src, units);
         }
     });
+}
+
+/// A read-only text row showing the value shared by every selected object,
+/// or "varies".
+fn text_row(ui: &mut Ui, label: &str, mut values: impl Iterator<Item = String>, hint: &str) {
+    ui.label(label);
+    let first = values.next().unwrap_or_default();
+    if values.all(|v| v == first) {
+        ui.label(first).on_hover_text(hint);
+    } else {
+        ui.label(varies_text()).on_hover_text(hint);
+    }
+    ui.end_row();
+}
+
+/// "k2 5000 kN/m², k3 2000 kN/m²" (or kX, kY, kZ), "none".
+fn line_spring_text(s: Option<&LineSpring>, units: &UnitSystem) -> String {
+    let Some(s) = s.filter(|s| !s.is_zero()) else { return "none".into() };
+    let names = if s.global { ["kX", "kY", "kZ"] } else { ["k1", "k2", "k3"] };
+    let parts: Vec<String> = (0..3)
+        .filter(|&k| s.stiffness[k] != 0.0)
+        .map(|k| format!("{} {} {}", names[k], fmt_num(units.to_display(Quantity::Pressure, s.stiffness[k])), Quantity::Pressure.label(units)))
+        .collect();
+    parts.join(", ")
+}
+
+/// "normal 50000 kN/m³, in plane 1000 kN/m³", "none".
+fn area_spring_text(s: Option<&AreaSpring>, units: &UnitSystem) -> String {
+    let Some(s) = s.filter(|s| !s.is_zero()) else { return "none".into() };
+    let q = Quantity::UnitWeight;
+    let mut parts = vec![format!("normal {} {}", fmt_num(units.to_display(q, s.normal)), q.label(units))];
+    if s.in_plane != 0.0 {
+        parts.push(format!("in plane {} {}", fmt_num(units.to_display(q, s.in_plane)), q.label(units)));
+    }
+    parts.join(", ")
+}
+
+fn fmt_angle(v: f64) -> String {
+    keystone_io::tables::results::fmt_num(v)
+}
+
+fn insertion_text(ins: &InsertionPoint) -> String {
+    let mut s = format!("{} {}", ins.cardinal.number(), ins.cardinal.label().to_lowercase());
+    if ins.offset_i != [0.0; 3] || ins.offset_j != [0.0; 3] {
+        s.push_str(" + joint offsets");
+    }
+    if ins.is_eccentric() && !ins.transform_stiffness {
+        s.push_str(" (drawing only)");
+    }
+    s
+}
+
+/// The factors that are not 1 ("I33 0.35"), or "none".
+fn modifier_text(labels: &[&str], values: Option<&[f64]>) -> String {
+    let Some(values) = values else { return "none".into() };
+    let parts: Vec<String> = labels
+        .iter()
+        .zip(values)
+        .filter(|(_, v)| **v != 1.0)
+        .map(|(l, v)| format!("{l} {}", keystone_io::tables::results::fmt_num(*v)))
+        .collect();
+    if parts.is_empty() { "none".into() } else { parts.join(", ") }
 }
 
 /// The member set of the selected frames (read-only; sets are edited with
@@ -729,6 +843,20 @@ fn area_group(ui: &mut Ui, model: &Model, areas: &[(AreaId, &Area)], changes: &m
             };
             ui.label(mat);
             ui.end_row();
+            text_row(
+                ui,
+                "Modifiers",
+                areas.iter().map(|a| modifier_text(&ShellModifiers::LABELS, a.1.modifiers.map(|m| m.to_array()).as_ref().map(|x| &x[..]))),
+                "Assigned stiffness modifiers (Assign › Property modifiers…), on top of the shell section's",
+            );
+            if areas.iter().any(|a| a.1.springs.is_some()) {
+                text_row(
+                    ui,
+                    "Area springs",
+                    areas.iter().map(|a| area_spring_text(a.1.springs.as_ref(), units)),
+                    "Elastic foundation per unit area (Assign › Area › Area springs…)",
+                );
+            }
             read_only(ui, "Area", s.area, Quantity::Area, units);
             if s.n > 1 {
                 read_only(ui, "Total area", Shared::One(s.total_area), Quantity::Area, units);
@@ -741,6 +869,21 @@ fn area_group(ui: &mut Ui, model: &Model, areas: &[(AreaId, &Area)], changes: &m
                 ui.label(varies_text());
             }
             ui.end_row();
+            // Analysis-time meshing (shown once any selected area is meshed).
+            let meshes = Shared::of(areas, |a| model.area_mesh(a.0));
+            if !matches!(meshes, Shared::One(m) if m.method.is_none()) {
+                ui.label("Mesh").on_hover_text("Assign › Area mesh…");
+                match meshes {
+                    Shared::One(m) => {
+                        let own = areas.iter().all(|a| a.1.mesh.is_some());
+                        ui.label(if own { m.describe() } else { format!("{} (model default)", m.describe()) });
+                    }
+                    _ => {
+                        ui.label(varies_text());
+                    }
+                }
+                ui.end_row();
+            }
         });
     });
 }

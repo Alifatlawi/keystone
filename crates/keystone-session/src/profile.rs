@@ -10,7 +10,7 @@
 
 use crate::Session;
 use keystone_core::{LoadCaseKind, MaterialKind, Model};
-use keystone_solver::CaseResult;
+use keystone_solver::{AnalysisStats, CaseResult};
 use serde_json::{Map, Value, json};
 use std::time::Instant;
 
@@ -33,6 +33,10 @@ pub struct Timings {
     pub equations: Option<usize>,
     /// Stored entries of the skyline matrix (its memory is 8 bytes each).
     pub profile: Option<usize>,
+    /// Equation solver the analysis used: "skyline" or "sparse".
+    pub solver: Option<String>,
+    /// Numbers stored by the largest factorisation (8 bytes each).
+    pub factor_entries: Option<usize>,
     /// Frame elements after the analysis split frame objects at interior joints.
     pub frame_elements: Option<usize>,
     /// Modes found by the modal case.
@@ -63,6 +67,15 @@ impl Timings {
 
     pub fn ms(&self, name: &str) -> Option<f64> {
         self.stages.iter().find(|s| s.name == name).map(|s| s.ms)
+    }
+
+    /// Notes the equation solver and factor size an analysis reported (the
+    /// largest factor of several analyses).
+    pub fn note_solver(&mut self, stats: &AnalysisStats) {
+        if !stats.solver.is_empty() {
+            self.solver = Some(stats.solver.to_string());
+        }
+        self.factor_entries = self.factor_entries.max(Some(stats.factor_entries));
     }
 
     /// Highest peak memory seen after any stage (or of the whole process).
@@ -197,6 +210,9 @@ pub fn profile_summary(model: &Model, timings: &Timings) -> Value {
             "mean_column_height": column_height,
             "frame_elements": timings.frame_elements,
             "modes": timings.modes,
+            "solver": timings.solver,
+            "factor_entries": timings.factor_entries,
+            "factor_mb": timings.factor_entries.map(|e| round(mb(e as u64 * 8), 1)),
         },
         "design_members": timings.design_members,
         "stages_ms": stages,
@@ -220,6 +236,7 @@ impl Session {
             t.equations = Some(s.equations);
             t.profile = Some(s.profile);
             t.frame_elements = Some(s.frame_elements);
+            t.note_solver(s);
             let modes: usize = r.cases.values().map(|c| if let CaseResult::Modal(m) = c { m.modes.len() } else { 0 }).sum();
             let modal = r.cases.values().any(|c| matches!(c, CaseResult::Modal(_)));
             t.modes = modal.then_some(modes);

@@ -1,56 +1,94 @@
-//! ASCE 7 strength (LRFD) and allowable-stress (ASD) basic combinations.
+//! ASCE 7-22 strength (LRFD, 2.3.1 and 2.3.6) and allowable-stress (ASD,
+//! 2.4.1 and 2.4.5) basic combinations.
 
 use keystone_core::{NotionalDirection, ResultSource};
 use super::*;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Asce7Options {
-    /// Strength design (LRFD) combinations, section 2.3.
-    pub lrfd: bool,
-    /// Allowable stress design combinations, section 2.4.
-    pub asd: bool,
-    /// Design spectral acceleration SDS for the vertical seismic effect 0.2 SDS D.
-    pub sds: f64,
-    /// Redundancy factor rho applied to the seismic action.
-    pub rho: f64,
-    /// Load factor on L in LRFD combinations 3, 4 and 5 (1.0; 0.5 where permitted).
-    pub live_factor: f64,
-    pub max_combos: usize,
-    /// Add the notional loads to every combination, not only to the
-    /// gravity-only ones (AISC 360-16 C2.2b(4): required when the ratio of
-    /// second-order to first-order drift exceeds 1.7, and wanted with the
-    /// τb = 1 option of C2.3(c)).
-    pub notional_in_all: bool,
-}
-
-impl Default for Asce7Options {
-    fn default() -> Self {
-        Self { lrfd: true, asd: true, sds: 0.0, rho: 1.0, live_factor: 1.0, max_combos: 500, notional_in_all: false }
-    }
-}
-
-/// An ASCE load alternative (one action in one direction).
-pub(super) fn asce_alts(actions: &[Action], pick: &dyn Fn(ActionCategory) -> bool) -> Vec<Opt> {
-    let labs = labels(actions, &|a| match a.category {
+/// The ASCE label of a category.
+fn asce_label(c: ActionCategory) -> String {
+    match c {
+        ActionCategory::Permanent => "D".into(),
         ActionCategory::RoofLive | ActionCategory::Imposed(ImposedCategory::H) => "Lr".into(),
         ActionCategory::Snow(_) => "S".into(),
         ActionCategory::Wind => "W".into(),
         ActionCategory::Seismic => "E".into(),
         ActionCategory::Other => "R".into(),
-        _ => "L".into(),
-    });
-    actions.iter().zip(&labs).filter(|(a, _)| pick(a.category)).flat_map(|(a, l)| signed_options(a, l)).collect()
+        ActionCategory::Temperature => "T".into(),
+        ActionCategory::Prestress => "P".into(),
+        ActionCategory::Accidental => "A".into(),
+        ActionCategory::Notional { direction, .. } => format!("N{}", direction.label()),
+        ActionCategory::Live | ActionCategory::Imposed(_) => "L".into(),
+    }
 }
 
-pub(super) fn or_none(v: &[Opt]) -> Vec<Option<Opt>> {
-    if v.is_empty() { vec![None] } else { v.iter().cloned().map(Some).collect() }
+fn is_live(c: ActionCategory) -> bool {
+    matches!(c, ActionCategory::Live | ActionCategory::Imposed(_)) && c != ActionCategory::Imposed(ImposedCategory::H)
 }
 
-pub(super) fn scaled(o: &Opt, f: f64) -> Term {
-    term(o.source, o.sign * f, &o.label)
+fn is_roof_or_rain(c: ActionCategory) -> bool {
+    matches!(c, ActionCategory::RoofLive | ActionCategory::Imposed(ImposedCategory::H) | ActionCategory::Other)
 }
 
-/// Generates the ASCE 7-22 LRFD (2.3) and ASD (2.4) basic combinations.
+/// The live load options: every live action is present; an action group of
+/// alternatives contributes one of its cases at a time.
+fn live_options(groups: &[Group]) -> Vec<Opt> {
+    let mut out = vec![Opt { terms: Vec::new() }];
+    for g in groups {
+        out = out.iter().flat_map(|o| g.options.iter().map(move |x| Opt { terms: o.terms.iter().chain(&x.terms).cloned().collect() })).collect();
+    }
+    out.retain(|o| !o.terms.is_empty());
+    out
+}
+
+fn flat(groups: &[Group]) -> Vec<Opt> {
+    groups.iter().flat_map(|g| g.options.iter().cloned()).collect()
+}
+
+/// One slot of a combination formula: the options of a load (with their
+/// factor) of which one is taken, alternatives of several loads taken
+/// together (as in "0.5(Lr or R) or 0.3S"), or nothing when there are none.
+struct Slot<'a> {
+    alts: Vec<(&'a [Opt], f64)>,
+    /// The combination exists only with one of these options.
+    required: bool,
+}
+
+fn alt(opts: &[Opt], factor: f64) -> (&[Opt], f64) {
+    (opts, factor)
+}
+
+fn req<'a>(alts: Vec<(&'a [Opt], f64)>) -> Slot<'a> {
+    Slot { alts, required: true }
+}
+
+fn opt<'a>(alts: Vec<(&'a [Opt], f64)>) -> Slot<'a> {
+    Slot { alts, required: false }
+}
+
+/// Every combination of `base` with one choice per slot; `out` gets each.
+/// Returns false once `out` asks to stop.
+fn expand(base: Vec<Term>, slots: &[Slot], out: &mut dyn FnMut(Vec<Term>) -> bool) -> bool {
+    let Some((first, rest)) = slots.split_first() else { return out(base) };
+    let choices: Vec<(&Opt, f64)> = first.alts.iter().flat_map(|(opts, f)| opts.iter().map(move |o| (o, *f))).collect();
+    if choices.is_empty() {
+        return if first.required { true } else { expand(base, rest, out) };
+    }
+    for (o, f) in choices {
+        let mut t = base.clone();
+        t.extend(o.scaled(f));
+        if !expand(t, rest, out) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Generates the ASCE 7-22 LRFD (2.3.1, 2.3.6) and ASD (2.4.1, 2.4.5) basic combinations.
+///
+/// Snow loads are the strength-level loads of ASCE 7-22 chapter 7, so S
+/// takes 1.0 where Lr and R take 1.6 (LRFD 3), 0.3 where they take 0.5
+/// (LRFD 2 and 4), 0.15 in the seismic combination 6, and 0.7 of the ASD
+/// factors of Lr and R in ASD 3, 4 and 6, and 0.1 in ASD 9.
 pub fn generate_asce7(actions: &[Action], opts: &Asce7Options) -> Generated {
     let mut sink = Sink::new(opts.max_combos);
     let mut warnings = Vec::new();
@@ -65,26 +103,27 @@ pub fn generate_asce7(actions: &[Action], opts: &Asce7Options) -> Generated {
     if !actions.iter().any(|a| a.category == ActionCategory::Permanent) {
         warnings.push("No permanent action (D) is defined.".to_string());
     }
+    if opts.seismic_directions == SeismicDirections::Srss {
+        warnings.push("ASCE 7-22 12.5.1.2 combines the directions 100 % + 30 %; the SRSS of the directions is an EN 1998-1 rule.".to_string());
+    }
+    let labs = labels(actions, &|a| asce_label(a.category));
+    let none_psi = |_: ActionCategory| Psi::new(0.0, 0.0, 0.0);
+    let mut class = |keep: &dyn Fn(ActionCategory) -> bool| build_groups(actions, &labs, keep, &none_psi, 1.0, &mut warnings);
+    let live_groups = class(&is_live);
+    let lr_r = flat(&class(&is_roof_or_rain));
+    let snow = flat(&class(&|c| matches!(c, ActionCategory::Snow(_))));
+    let wind = flat(&class(&|c| c == ActionCategory::Wind));
+    let quake_groups = class(&|c| c == ActionCategory::Seismic);
+    let live = live_options(&live_groups);
+    let quake = seismic_options(&quake_groups, opts.seismic_directions, &mut sink);
     let dead = |f: f64| -> Vec<Term> {
         actions.iter().filter(|a| a.category == ActionCategory::Permanent).map(|a| term(a.source, f, "D")).collect()
     };
-    let live = |f: f64| -> Vec<Term> {
-        actions
-            .iter()
-            .filter(|a| matches!(a.category, ActionCategory::Live | ActionCategory::Imposed(_)) && a.category != ActionCategory::Imposed(ImposedCategory::H))
-            .map(|a| term(a.source, f, "L"))
-            .collect()
-    };
-    let has_live = !live(1.0).is_empty();
-    let lr_s_r = asce_alts(actions, &|c| matches!(c, ActionCategory::RoofLive | ActionCategory::Imposed(ImposedCategory::H) | ActionCategory::Snow(_) | ActionCategory::Other));
-    let snow = asce_alts(actions, &|c| matches!(c, ActionCategory::Snow(_)));
-    let wind = asce_alts(actions, &|c| c == ActionCategory::Wind);
-    let quake = asce_alts(actions, &|c| c == ActionCategory::Seismic);
     let sds = opts.sds;
     let rho = opts.rho;
     let lf = opts.live_factor;
-    let cat = |t: &[Vec<Term>]| t.iter().flatten().cloned().collect::<Vec<Term>>();
-    let opt_term = |o: &Option<Opt>, f: f64| -> Vec<Term> { o.as_ref().map(|o| vec![scaled(o, f)]).unwrap_or_default() };
+    let has_live = !live.is_empty();
+    let has_roof_snow_rain = !lr_r.is_empty() || !snow.is_empty();
     // Notional loads (AISC 360-16 C2.2b): gravity-only combinations, or all of
     // them with `notional_in_all`, get one variant per direction and sign in
     // which every notional action takes the factor of its gravity action.
@@ -121,132 +160,126 @@ pub fn generate_asce7(actions: &[Action], opts: &Asce7Options) -> Generated {
         }
         out
     };
+    // Emits one numbered combination formula; false once the limit is reached.
+    let emit = |sink: &mut Sink, set: &str, n: &str, base: Vec<Term>, slots: &[Slot], gravity_only: bool| -> bool {
+        // "LRFD Ω0" combinations are named "LRFD 6Ω: …".
+        sink.begin(set, set, &format!("{} {n}", set.split(' ').next().unwrap_or(set)));
+        expand(base, slots, &mut |terms| variants(terms, gravity_only).into_iter().all(|t| sink.push(t)))
+    };
 
     if opts.lrfd {
-        let go_with = |sink: &mut Sink, n: &str, terms: Vec<Term>, gravity_only: bool| {
-            sink.begin("LRFD", "LRFD", &format!("LRFD {n}"));
-            variants(terms, gravity_only).into_iter().all(|t| sink.push(t))
-        };
-        let go = |sink: &mut Sink, n: &str, terms: Vec<Term>| go_with(sink, n, terms, false);
-        let grav = |sink: &mut Sink, n: &str, terms: Vec<Term>| go_with(sink, n, terms, true);
+        let set = "LRFD";
         'lrfd: {
-            if !grav(&mut sink, "1", dead(1.4)) {
+            // 1: 1.4D
+            if !emit(&mut sink, set, "1", dead(1.4), &[], true) {
                 break 'lrfd;
             }
-            // 2: 1.2D + 1.6L + 0.5(Lr or S or R)
-            if has_live || !lr_s_r.is_empty() {
-                for x in or_none(&lr_s_r) {
-                    if !grav(&mut sink, "2", cat(&[dead(1.2), live(1.6), opt_term(&x, 0.5)])) {
-                        break 'lrfd;
-                    }
-                }
+            // 2: 1.2D + 1.6L + 0.5(Lr or R) or 0.3S
+            if (has_live || has_roof_snow_rain)
+                && !emit(&mut sink, set, "2", dead(1.2), &[opt(vec![alt(&live, 1.6)]), opt(vec![alt(&lr_r, 0.5), alt(&snow, 0.3)])], true)
+            {
+                break 'lrfd;
             }
-            // 3: 1.2D + 1.6(Lr or S or R) + (L or 0.5W)
-            for x in &lr_s_r {
-                if has_live && !grav(&mut sink, "3", cat(&[dead(1.2), vec![scaled(x, 1.6)], live(lf)])) {
-                    break 'lrfd;
-                }
-                for w in &wind {
-                    if !go(&mut sink, "3", cat(&[dead(1.2), vec![scaled(x, 1.6)], vec![scaled(w, 0.5)]])) {
-                        break 'lrfd;
-                    }
-                }
+            // 3: 1.2D + 1.6(Lr or R) or 1.0S, + (L or 0.5W)
+            let x3 = vec![(lr_r.as_slice(), 1.6), (snow.as_slice(), 1.0)];
+            if has_live && !emit(&mut sink, set, "3", dead(1.2), &[req(x3.clone()), req(vec![alt(&live, lf)])], true) {
+                break 'lrfd;
             }
-            // 4: 1.2D + 1.0W + L + 0.5(Lr or S or R)
-            for w in &wind {
-                for x in or_none(&lr_s_r) {
-                    if !go(&mut sink, "4", cat(&[dead(1.2), vec![scaled(w, 1.0)], live(lf), opt_term(&x, 0.5)])) {
-                        break 'lrfd;
-                    }
-                }
+            if !emit(&mut sink, set, "3", dead(1.2), &[req(x3), req(vec![alt(&wind, 0.5)])], false) {
+                break 'lrfd;
             }
-            // 5: (1.2 + 0.2SDS)D + rho E + L + 0.2S
-            for e in &quake {
-                for s in or_none(&snow) {
-                    if !go(&mut sink, "5", cat(&[dead(1.2 + 0.2 * sds), vec![scaled(e, rho)], live(lf), opt_term(&s, 0.2)])) {
-                        break 'lrfd;
-                    }
-                }
+            // 4: 1.2D + 1.0W + L + 0.5(Lr or R) or 0.3S
+            if !emit(&mut sink, set, "4", dead(1.2), &[req(vec![alt(&wind, 1.0)]), opt(vec![alt(&live, lf)]), opt(vec![alt(&lr_r, 0.5), alt(&snow, 0.3)])], false) {
+                break 'lrfd;
             }
-            // 6: 0.9D + 1.0W
-            for w in &wind {
-                if !go(&mut sink, "6", cat(&[dead(0.9), vec![scaled(w, 1.0)]])) {
-                    break 'lrfd;
-                }
+            // 5: 0.9D + 1.0W
+            if !emit(&mut sink, set, "5", dead(0.9), &[req(vec![alt(&wind, 1.0)])], false) {
+                break 'lrfd;
             }
-            // 7: (0.9 - 0.2SDS)D + rho E
-            for e in &quake {
-                if !go(&mut sink, "7", cat(&[dead(0.9 - 0.2 * sds), vec![scaled(e, rho)]])) {
-                    break 'lrfd;
-                }
+            // 6 (2.3.6): 1.2D + Ev + Eh + L + 0.15S, Ev = 0.2 SDS D, Eh = ρ QE
+            if !emit(&mut sink, set, "6", dead(1.2 + 0.2 * sds), &[req(vec![alt(&quake, rho)]), opt(vec![alt(&live, lf)]), opt(vec![alt(&snow, 0.15)])], false) {
+                break 'lrfd;
             }
+            // 7 (2.3.6): 0.9D - Ev + Eh
+            emit(&mut sink, set, "7", dead(0.9 - 0.2 * sds), &[req(vec![alt(&quake, rho)])], false);
         }
     }
 
     if opts.asd && !sink.truncated {
-        let go_with = |sink: &mut Sink, n: &str, terms: Vec<Term>, gravity_only: bool| {
-            sink.begin("ASD", "ASD", &format!("ASD {n}"));
-            variants(terms, gravity_only).into_iter().all(|t| sink.push(t))
-        };
-        // Seismic terms follow ASCE 7 12.4.2.3 with E = rho*QE + 0.2*SDS*D (Ev included):
-        // 0.7*0.2 = 0.14 on D, 0.75*0.7*0.2 = 0.105 on D with the 0.75 companion-load factor
-        // (printed as 0.10 in the 7-16 text), 0.525 = 0.75*0.7 on E, and 0.6 - 0.14*SDS for uplift.
-        let go = |sink: &mut Sink, n: &str, terms: Vec<Term>| go_with(sink, n, terms, false);
-        let grav = |sink: &mut Sink, n: &str, terms: Vec<Term>| go_with(sink, n, terms, true);
+        let set = "ASD";
+        // Seismic terms follow 2.4.5 with E = rho*QE + 0.2*SDS*D (Ev included):
+        // 0.7*0.2 = 0.14 on D, 0.525*0.2 = 0.105 on D with the 0.75 companion-load factor,
+        // and 0.6 - 0.14*SDS for uplift.
         'asd: {
-            if !grav(&mut sink, "1", dead(1.0)) {
+            // 1: D
+            if !emit(&mut sink, set, "1", dead(1.0), &[], true) {
                 break 'asd;
             }
-            if has_live && !grav(&mut sink, "2", cat(&[dead(1.0), live(1.0)])) {
+            // 2: D + L
+            if has_live && !emit(&mut sink, set, "2", dead(1.0), &[req(vec![alt(&live, 1.0)])], true) {
                 break 'asd;
             }
-            for x in &lr_s_r {
-                if !grav(&mut sink, "3", cat(&[dead(1.0), vec![scaled(x, 1.0)]])) {
-                    break 'asd;
+            // 3: D + (Lr or R) or 0.7S
+            if !emit(&mut sink, set, "3", dead(1.0), &[req(vec![alt(&lr_r, 1.0), alt(&snow, 0.7)])], true) {
+                break 'asd;
+            }
+            // 4: D + 0.75L + 0.75(Lr or R) or 0.525S (0.75 x 0.7)
+            if (has_live || has_roof_snow_rain)
+                && !emit(&mut sink, set, "4", dead(1.0), &[opt(vec![alt(&live, 0.75)]), opt(vec![alt(&lr_r, 0.75), alt(&snow, 0.525)])], true)
+            {
+                break 'asd;
+            }
+            // 5: D + 0.6W
+            if !emit(&mut sink, set, "5", dead(1.0), &[req(vec![alt(&wind, 0.6)])], false) {
+                break 'asd;
+            }
+            // 6: D + 0.75L + 0.75(0.6W) + 0.75(Lr or R) or 0.525S
+            if !emit(&mut sink, set, "6", dead(1.0), &[req(vec![alt(&wind, 0.45)]), opt(vec![alt(&live, 0.75)]), opt(vec![alt(&lr_r, 0.75), alt(&snow, 0.525)])], false) {
+                break 'asd;
+            }
+            // 7: 0.6D + 0.6W
+            if !emit(&mut sink, set, "7", dead(0.6), &[req(vec![alt(&wind, 0.6)])], false) {
+                break 'asd;
+            }
+            // 8 (2.4.5): D + 0.7Ev + 0.7Eh
+            if !emit(&mut sink, set, "8", dead(1.0 + 0.14 * sds), &[req(vec![alt(&quake, 0.7 * rho)])], false) {
+                break 'asd;
+            }
+            // 9 (2.4.5): D + 0.525Ev + 0.525Eh + 0.75L + 0.1S
+            if !emit(&mut sink, set, "9", dead(1.0 + 0.105 * sds), &[req(vec![alt(&quake, 0.525 * rho)]), opt(vec![alt(&live, 0.75)]), opt(vec![alt(&snow, ASD9_SNOW)])], false) {
+                break 'asd;
+            }
+            // 10 (2.4.5): 0.6D - 0.7Ev + 0.7Eh
+            emit(&mut sink, set, "10", dead(0.6 - 0.14 * sds), &[req(vec![alt(&quake, 0.7 * rho)])], false);
+        }
+    }
+    // Seismic combinations with overstrength (12.4.3): Ω0·QE in place of ρ·QE.
+    if let Some(om) = opts.overstrength.filter(|_| !quake.is_empty() && !sink.truncated) {
+        'over: {
+            if opts.lrfd {
+                if !emit(&mut sink, "LRFD Ω0", "6Ω", dead(1.2 + 0.2 * sds), &[req(vec![alt(&quake, om)]), opt(vec![alt(&live, lf)]), opt(vec![alt(&snow, 0.15)])], false) {
+                    break 'over;
+                }
+                if !emit(&mut sink, "LRFD Ω0", "7Ω", dead(0.9 - 0.2 * sds), &[req(vec![alt(&quake, om)])], false) {
+                    break 'over;
                 }
             }
-            if has_live || !lr_s_r.is_empty() {
-                for x in or_none(&lr_s_r) {
-                    if !grav(&mut sink, "4", cat(&[dead(1.0), live(0.75), opt_term(&x, 0.75)])) {
-                        break 'asd;
-                    }
+            if opts.asd {
+                if !emit(&mut sink, "ASD Ω0", "8Ω", dead(1.0 + 0.14 * sds), &[req(vec![alt(&quake, 0.7 * om)])], false) {
+                    break 'over;
                 }
-            }
-            for w in &wind {
-                if !go(&mut sink, "5", cat(&[dead(1.0), vec![scaled(w, 0.6)]])) {
-                    break 'asd;
+                if !emit(&mut sink, "ASD Ω0", "9Ω", dead(1.0 + 0.105 * sds), &[req(vec![alt(&quake, 0.525 * om)]), opt(vec![alt(&live, 0.75)]), opt(vec![alt(&snow, ASD9_SNOW)])], false) {
+                    break 'over;
                 }
-            }
-            for e in &quake {
-                if !go(&mut sink, "5", cat(&[dead(1.0 + 0.14 * sds), vec![scaled(e, 0.7 * rho)]])) {
-                    break 'asd;
-                }
-            }
-            for w in &wind {
-                for x in or_none(&lr_s_r) {
-                    if !go(&mut sink, "6a", cat(&[dead(1.0), live(0.75), vec![scaled(w, 0.75 * 0.6)], opt_term(&x, 0.75)])) {
-                        break 'asd;
-                    }
-                }
-            }
-            for e in &quake {
-                for s in or_none(&snow) {
-                    if !go(&mut sink, "6b", cat(&[dead(1.0 + 0.105 * sds), live(0.75), vec![scaled(e, 0.525 * rho)], opt_term(&s, 0.75)])) {
-                        break 'asd;
-                    }
-                }
-            }
-            for w in &wind {
-                if !go(&mut sink, "7", cat(&[dead(0.6), vec![scaled(w, 0.6)]])) {
-                    break 'asd;
-                }
-            }
-            for e in &quake {
-                if !go(&mut sink, "8", cat(&[dead(0.6 - 0.14 * sds), vec![scaled(e, 0.7 * rho)]])) {
-                    break 'asd;
-                }
+                emit(&mut sink, "ASD Ω0", "10Ω", dead(0.6 - 0.14 * sds), &[req(vec![alt(&quake, 0.7 * om)])], false);
             }
         }
     }
     sink.finish(warnings)
 }
+
+/// Snow factor of ASD combination 9 (2.4.5): 0.1S in ASCE 7-22 (0.75S in
+/// 7-16, before snow loads became strength level). Source: ICC "Demystifying
+/// Loads, 2024 IBC / ASCE 7-22" (EC-85122); to be confirmed against the
+/// printed standard.
+const ASD9_SNOW: f64 = 0.1;

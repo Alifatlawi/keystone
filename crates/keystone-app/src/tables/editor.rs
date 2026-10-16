@@ -36,6 +36,27 @@ pub(crate) struct Cache {
     haystack: Option<Vec<String>>,
 }
 
+/// Rows of a group or saved selection only (the table editor's object filter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectFilter {
+    Group(GroupId),
+    Saved(SelectionRuleId),
+}
+
+impl ObjectFilter {
+    /// Menu text, or `None` when the group or saved selection is gone.
+    pub fn label(self, m: &Model) -> Option<String> {
+        match self {
+            Self::Group(id) => m.groups.get(id).map(|g| format!("Group {}", g.name)),
+            Self::Saved(id) => m.selection_rules.get(id).map(|r| format!("Selection {}", r.name)),
+        }
+    }
+}
+
+/// The object filter's objects with the filter and the model, results and
+/// design revisions they were evaluated for.
+type FilterObjects = ((Option<ObjectFilter>, u64, u64, u64), keystone_core::groups::ObjectSet);
+
 pub(crate) struct Editing {
     pub(crate) key: RowKey,
     pub(crate) col: usize,
@@ -81,6 +102,10 @@ pub struct TableEditor {
     pub(crate) remembered: HashMap<Category, TableId>,
     pub filter: String,
     pub selection_only: bool,
+    /// Only rows about objects of a group or a saved (rule-based) selection.
+    pub object_filter: Option<ObjectFilter>,
+    /// The filter's objects, with what they were evaluated for.
+    filter_objects: Option<FilterObjects>,
     /// Result tables list every output case instead of the one shown.
     pub all_cases: bool,
     pub(crate) sort: Option<(usize, bool)>,
@@ -113,6 +138,8 @@ impl Default for TableEditor {
             remembered: HashMap::new(),
             filter: String::new(),
             selection_only: false,
+            object_filter: None,
+            filter_objects: None,
             all_cases: false,
             sort: None,
             cache: None,
@@ -263,6 +290,11 @@ impl TableEditor {
                 let kinds = vec![ColKind::Fixed; h.len()];
                 (h, kinds, rows)
             }
+            TableId::Result(rt @ (ResultTable::SectionCuts | ResultTable::StoreyResults | ResultTable::StoreyProperties)) => {
+                let (h, rows) = results::post(state, &units, rt);
+                let kinds = vec![ColKind::Fixed; h.len()];
+                (h, kinds, rows)
+            }
             TableId::Result(rt) => match &state.results {
                 Some(r) => {
                     let (h, rows) = results::build(&state.model, r, &units, rt, key.source);
@@ -369,6 +401,8 @@ impl TableEditor {
         }
         let syncs = self.table.rows_are_objects() || (self.table.is_result() && c.has_obj);
         let local = &self.local_sel;
+        let filter = self.object_filter.and(self.filter_objects.as_ref()).map(|f| &f.1);
+        let has_obj = c.has_obj;
         let mut view: Vec<usize> = (0..c.rows.len())
             .filter(|&i| {
                 let r = &c.rows[i];
@@ -376,7 +410,16 @@ impl TableEditor {
                     Some(o) => o.is_selected(sel),
                     None => !syncs && local.contains(&r.key),
                 };
+                let in_filter = || match (filter, r.obj) {
+                    (None, _) => true,
+                    (Some(set), Some(ObjRef::Joint(j))) => set.joints.contains(&j),
+                    (Some(set), Some(ObjRef::Frame(f))) => set.frames.contains(&f),
+                    (Some(set), Some(ObjRef::Area(a))) => set.areas.contains(&a),
+                    // Tables not about objects are not filtered.
+                    (Some(_), None) => !has_obj,
+                };
                 (!self.selection_only || in_sel())
+                    && in_filter()
                     && (needle.is_empty()
                         || c.haystack.as_ref().is_some_and(|h| h[i].contains(&needle)))
             })
@@ -425,6 +468,20 @@ impl TableEditor {
         let key = self.cache_key(state);
         if self.cache.as_ref().is_none_or(|c| c.key != key) {
             self.rebuild(state, key);
+        }
+        if self.object_filter.is_some_and(|f| f.label(&state.model).is_none()) {
+            self.object_filter = None;
+        }
+        let fkey = (self.object_filter, state.model_rev, state.results_rev, state.design.rev);
+        if self.filter_objects.as_ref().is_none_or(|f| f.0 != fkey) {
+            let mut set = match self.object_filter {
+                None => Default::default(),
+                Some(ObjectFilter::Group(id)) => state.model.group_objects(id),
+                Some(ObjectFilter::Saved(id)) => state.session.saved_selection_objects(id),
+            };
+            set.frames = set.frames_with_sets(&state.model);
+            self.filter_objects = Some((fkey, set));
+            self.view_dirty = true;
         }
         if self.filter != self.filter_seen {
             self.filter_seen = self.filter.clone();
@@ -573,7 +630,7 @@ impl TableEditor {
                 ),
             )
         };
-        state.edit(&desc, |m| put(m, key, new));
+        state.edit_table(t, &desc, |m| put(m, key, new));
         Ok(true)
     }
 
@@ -698,7 +755,7 @@ impl TableEditor {
         } else {
             let mut keys = Vec::new();
             let ops = plan.ops;
-            state.edit(&summary, |m| keys = paste::apply(m, ops));
+            state.edit_table(t, &summary, |m| keys = paste::apply(m, ops));
             // Select the pasted rows and show the first added one.
             self.scroll_to_key = keys.iter().find(|k| k.1).or(keys.first()).map(|k| k.0);
             let keys: Vec<RowKey> = keys.into_iter().map(|k| k.0).collect();
@@ -736,7 +793,7 @@ impl TableEditor {
             Ok(objs) => {
                 let n = objs.len();
                 let mut keys = Vec::new();
-                state.edit(&format!("Added {n} row(s) to {}", t.title()), |m| {
+                state.edit_table(t, &format!("Added {n} row(s) to {}", t.title()), |m| {
                     keys = objs.into_iter().map(|o| insert(m, o)).collect()
                 });
                 if t.rows_are_objects() {
@@ -784,7 +841,7 @@ impl TableEditor {
         let t = self.table;
         if !keys.is_empty() {
             let n = keys.len();
-            state.edit(&format!("Deleted {n} row(s) from {}", t.title()), |m| {
+            state.edit_table(t, &format!("Deleted {n} row(s) from {}", t.title()), |m| {
                 delete_rows(m, &keys)
             });
             self.local_sel.clear();

@@ -56,12 +56,15 @@ impl FramePrim {
     }
 }
 
-/// An area for picking: 3 or 4 corners and a thickness centred on them.
+/// An area for picking: its corners and a thickness centred on them.
+/// `faces` are the triangles of a polygon area or an area with openings
+/// (empty: the corners fanned, for triangles and quadrilaterals).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AreaPrim {
     pub id: AreaId,
     pub corners: Vec<DVec3>,
     pub thickness: f64,
+    pub faces: Vec<[DVec3; 3]>,
 }
 
 impl AreaPrim {
@@ -71,19 +74,23 @@ impl AreaPrim {
         n.normalize_or_zero()
     }
 
-    /// Fan triangles of the corners shifted by `offset`.
-    fn face(&self, offset: DVec3) -> impl Iterator<Item = [DVec3; 3]> + '_ {
+    /// Triangles of the face shifted by `offset`.
+    fn face(&self, offset: DVec3) -> Vec<[DVec3; 3]> {
+        if !self.faces.is_empty() {
+            return self.faces.iter().map(|t| t.map(|v| v + offset)).collect();
+        }
         let p = &self.corners;
-        (1..p.len().saturating_sub(1)).map(move |k| [p[0] + offset, p[k] + offset, p[k + 1] + offset])
+        (1..p.len().saturating_sub(1)).map(move |k| [p[0] + offset, p[k] + offset, p[k + 1] + offset]).collect()
     }
 
     /// Triangles of the slab surface (`half` = half thickness; 0 = mid-surface only).
     fn triangles(&self, half: f64) -> Vec<[DVec3; 3]> {
         let h = self.normal() * half;
         if half == 0.0 {
-            return self.face(DVec3::ZERO).collect();
+            return self.face(DVec3::ZERO);
         }
-        let mut t: Vec<[DVec3; 3]> = self.face(h).chain(self.face(-h)).collect();
+        let mut t: Vec<[DVec3; 3]> = self.face(h);
+        t.extend(self.face(-h));
         let p = &self.corners;
         for k in 0..p.len() {
             let (a, b) = (p[k], p[(k + 1) % p.len()]);
@@ -246,7 +253,16 @@ impl PickScene {
             .frames
             .iter()
             .filter(|(id, _)| keep(ObjectRef::Frame(*id)))
-            .filter_map(|(id, f)| FramePrim::new(id, pos(f.joint_i)?, pos(f.joint_j)?, f.angle, *bounds.get(&f.section)?))
+            .filter_map(|(id, f)| {
+                let (a, b) = (pos(f.joint_i)?, pos(f.joint_j)?);
+                let bounds = *bounds.get(&f.section)?;
+                if f.insertion.is_eccentric() || f.axes_reference.is_some() {
+                    let (a, b, angle) = model.frame_drawn_line(id);
+                    FramePrim::new(id, DVec3::from_array(a), DVec3::from_array(b), angle, bounds)
+                } else {
+                    FramePrim::new(id, a, b, f.angle, bounds)
+                }
+            })
             .collect();
         let areas = model
             .areas
@@ -255,7 +271,12 @@ impl PickScene {
             .filter_map(|(id, a)| {
                 let thickness = model.shell_sections.get(a.section).map_or(0.0, |s| s.thickness);
                 let corners = a.joints.iter().map(|&j| pos(j)).collect::<Option<Vec<_>>>()?;
-                (corners.len() >= 3).then_some(AreaPrim { id, corners, thickness })
+                let faces = if corners.len() > 4 || (!model.openings.is_empty() && !model.area_openings(id).is_empty()) {
+                    crate::mesh_builder::area_triangles(model, id).into_iter().map(|t| t.map(DVec3::from_array)).collect()
+                } else {
+                    Vec::new()
+                };
+                (corners.len() >= 3).then_some(AreaPrim { id, corners, thickness, faces })
             })
             .collect();
         Self::new(frames, areas)
@@ -430,7 +451,7 @@ mod tests {
 
     fn slab(id: u32, z: f64, half: f64) -> AreaPrim {
         let c = [[-half, -half], [half, -half], [half, half], [-half, half]];
-        AreaPrim { id: AreaId(id), corners: c.iter().map(|p| DVec3::new(p[0], p[1], z)).collect(), thickness: 0.2 }
+        AreaPrim { id: AreaId(id), corners: c.iter().map(|p| DVec3::new(p[0], p[1], z)).collect(), thickness: 0.2, faces: Vec::new() }
     }
 
     fn down(x: f64, y: f64) -> Ray {
@@ -530,6 +551,7 @@ mod tests {
                 id: AreaId(1),
                 corners: vec![DVec3::new(0.0, 10.0, 0.0), DVec3::new(10.0, 10.0, 0.0), DVec3::new(10.0, 20.0, 0.0)],
                 thickness: 0.1,
+                faces: Vec::new(),
             }],
         );
         // Plan view, 10 px per metre, y up.

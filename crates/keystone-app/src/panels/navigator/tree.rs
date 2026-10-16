@@ -8,20 +8,34 @@ pub enum Category {
     Structure,
     Properties,
     Loading,
+    /// Storeys and section cuts (shown when the model has any).
+    Building,
     Functions,
     Design,
+    /// Groups and saved selections (shown when the model has any).
+    Organisation,
 }
 
 impl Category {
-    pub const ALL: [Category; 5] = [Category::Structure, Category::Properties, Category::Loading, Category::Functions, Category::Design];
+    pub const ALL: [Category; 7] = [
+        Category::Structure,
+        Category::Properties,
+        Category::Loading,
+        Category::Building,
+        Category::Functions,
+        Category::Design,
+        Category::Organisation,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Category::Structure => "Structure",
             Category::Properties => "Properties",
             Category::Loading => "Load definitions",
+            Category::Building => "Building",
             Category::Functions => "Functions",
             Category::Design => "Design",
+            Category::Organisation => "Groups and selections",
         }
     }
 
@@ -29,9 +43,21 @@ impl Category {
         match self {
             Category::Structure => &[Class::Joints, Class::Frames, Class::Areas],
             Category::Properties => &[Class::Materials, Class::Sections, Class::ShellSections, Class::Diaphragms],
-            Category::Loading => &[Class::Patterns, Class::Cases, Class::Combos],
+            Category::Loading => &[Class::Patterns, Class::Cases, Class::Combos, Class::LoadAreas, Class::SeismicLoads, Class::WindLoads],
+            Category::Building => &[Class::Storeys, Class::SectionCuts],
             Category::Functions => &[Class::Spectra, Class::TimeFunctions],
             Category::Design => &[Class::SteelDesign, Class::ConcreteDesign, Class::MemberSets, Class::DesignOverwrites, Class::DesignUnsupported],
+            Category::Organisation => &[Class::Groups, Class::SavedSelections],
+        }
+    }
+
+    /// Shown in the tree: the organisation folder only when the model has
+    /// groups or saved selections.
+    pub fn is_shown(self, m: &Model) -> bool {
+        match self {
+            Category::Organisation => !m.groups.is_empty() || !m.selection_rules.is_empty(),
+            Category::Building => !m.storeys.is_empty() || !m.section_cuts.is_empty(),
+            _ => true,
         }
     }
 }
@@ -60,6 +86,17 @@ pub enum Class {
     DesignOverwrites,
     /// Frames the design code does not cover (from the last design runs).
     DesignUnsupported,
+    Groups,
+    /// Saved rule-based selections.
+    SavedSelections,
+    /// Floor load areas (shown when the model has any).
+    LoadAreas,
+    /// The seismic load definition (shown when defined).
+    SeismicLoads,
+    /// The wind load definition (shown when defined).
+    WindLoads,
+    Storeys,
+    SectionCuts,
 }
 
 impl Class {
@@ -82,6 +119,13 @@ impl Class {
             Class::MemberSets => "Member sets",
             Class::DesignOverwrites => "Frames with overwrites",
             Class::DesignUnsupported => "Not supported by the code",
+            Class::Groups => "Groups",
+            Class::SavedSelections => "Saved selections",
+            Class::LoadAreas => "Floor load areas",
+            Class::SeismicLoads => "Seismic loads",
+            Class::WindLoads => "Wind loads",
+            Class::Storeys => "Storeys",
+            Class::SectionCuts => "Section cuts",
         }
     }
 
@@ -109,7 +153,31 @@ impl Class {
             Class::MemberSets => Icon::DrawFrame,
             Class::DesignOverwrites => Icon::Options,
             Class::DesignUnsupported => Icon::Help,
+            Class::Groups => Icon::SelectAll,
+            Class::SavedSelections => Icon::Select,
+            Class::LoadAreas => Icon::DrawLoadArea,
+            Class::SeismicLoads => Icon::Spectrum,
+            Class::WindLoads => Icon::LoadPatterns,
+            Class::Storeys => Icon::GridUp,
+            Class::SectionCuts => Icon::Divide,
         }
+    }
+
+    /// Shown in the tree: floor load areas, seismic and wind loads only when
+    /// the model has them.
+    pub fn is_shown(self, m: &Model) -> bool {
+        match self {
+            Class::LoadAreas => !m.load_areas.is_empty(),
+            Class::SeismicLoads => m.seismic.is_some(),
+            Class::WindLoads => m.wind.is_some(),
+            _ => true,
+        }
+    }
+
+    /// Classes whose items a generator made: shown, edited in their window,
+    /// never changed by hand in the tables.
+    pub(crate) fn is_generated(self) -> bool {
+        matches!(self, Class::SeismicLoads | Class::WindLoads)
     }
 
     pub(crate) fn is_geometry(self) -> bool {
@@ -138,6 +206,13 @@ impl Class {
             Class::SteelDesign => crate::design::member_count(m, crate::design::DesignKind::Steel),
             Class::ConcreteDesign => crate::design::member_count(m, crate::design::DesignKind::Concrete),
             Class::MemberSets => m.member_sets.len(),
+            Class::Groups => m.groups.len(),
+            Class::SavedSelections => m.selection_rules.len(),
+            Class::LoadAreas => m.load_areas.len(),
+            Class::SeismicLoads => usize::from(m.seismic.is_some()),
+            Class::WindLoads => usize::from(m.wind.is_some()),
+            Class::Storeys => m.storeys.len(),
+            Class::SectionCuts => m.section_cuts.len(),
             // Counted from the design state when drawn (see `row_text`).
             Class::DesignOverwrites | Class::DesignUnsupported => 0,
         }
@@ -173,6 +248,15 @@ pub enum Item {
     Spectrum(SpectrumId),
     TimeFunction(TimeFunctionId),
     MemberSet(MemberSetId),
+    Group(GroupId),
+    SavedSelection(SelectionRuleId),
+    LoadArea(LoadAreaId),
+    /// The seismic load definition.
+    Seismic,
+    /// The wind load definition.
+    Wind,
+    Storey(StoreyId),
+    SectionCut(SectionCutId),
 }
 
 impl Item {
@@ -191,6 +275,13 @@ impl Item {
             Item::Spectrum(_) => Class::Spectra,
             Item::TimeFunction(_) => Class::TimeFunctions,
             Item::MemberSet(_) => Class::MemberSets,
+            Item::Group(_) => Class::Groups,
+            Item::SavedSelection(_) => Class::SavedSelections,
+            Item::LoadArea(_) => Class::LoadAreas,
+            Item::Seismic => Class::SeismicLoads,
+            Item::Wind => Class::WindLoads,
+            Item::Storey(_) => Class::Storeys,
+            Item::SectionCut(_) => Class::SectionCuts,
         }
     }
 
@@ -210,6 +301,13 @@ impl Item {
             Item::Spectrum(id) => &m.spectra.get(id)?.name,
             Item::TimeFunction(id) => &m.time_functions.get(id)?.name,
             Item::MemberSet(id) => &m.member_sets.get(id)?.name,
+            Item::Group(id) => &m.groups.get(id)?.name,
+            Item::SavedSelection(id) => &m.selection_rules.get(id)?.name,
+            Item::LoadArea(id) => &m.load_areas.get(id)?.name,
+            Item::Seismic => m.seismic.as_ref()?.code.label(),
+            Item::Wind => m.wind.as_ref()?.code.label(),
+            Item::Storey(id) => &m.storeys.get(id)?.name,
+            Item::SectionCut(id) => &m.section_cuts.get(id)?.name,
         };
         Some(name)
     }
@@ -230,6 +328,13 @@ impl Item {
             Item::Spectrum(_) => "Spectrum function",
             Item::TimeFunction(_) => "Time function",
             Item::MemberSet(_) => "Member set",
+            Item::Group(_) => "Group",
+            Item::SavedSelection(_) => "Saved selection",
+            Item::LoadArea(_) => "Floor load area",
+            Item::Seismic => "Seismic loads",
+            Item::Wind => "Wind loads",
+            Item::Storey(_) => "Storey",
+            Item::SectionCut(_) => "Section cut",
         }
     }
 
@@ -244,7 +349,17 @@ impl Item {
             Item::Combo(id) => DefineItem::Combo(id),
             Item::Spectrum(id) => DefineItem::Spectrum(id),
             Item::TimeFunction(id) => DefineItem::TimeFunction(id),
-            Item::Joint(_) | Item::Frame(_) | Item::Area(_) | Item::MemberSet(_) => return None,
+            Item::Joint(_)
+            | Item::Frame(_)
+            | Item::Area(_)
+            | Item::MemberSet(_)
+            | Item::Group(_)
+            | Item::SavedSelection(_)
+            | Item::LoadArea(_)
+            | Item::Seismic
+            | Item::Wind
+            | Item::Storey(_)
+            | Item::SectionCut(_) => return None,
         })
     }
 }
@@ -364,6 +479,14 @@ pub(crate) fn class_groups(m: &Model, class: Class, needle: &str) -> Groups {
         Class::Spectra => flat(m.spectra.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::Spectrum(id), 0)).collect()),
         Class::TimeFunctions => flat(m.time_functions.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::TimeFunction(id), 0)).collect()),
         Class::MemberSets => flat(m.member_sets.iter().filter(|(_, x)| hit(&x.name)).map(|(id, x)| (Item::MemberSet(id), x.frames.len() as u32)).collect()),
+        Class::Groups => flat(m.groups.iter().filter(|(_, x)| hit(&x.name)).map(|(id, x)| (Item::Group(id), x.objects.len() as u32)).collect()),
+        Class::SavedSelections => flat(m.selection_rules.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::SavedSelection(id), 0)).collect()),
+        Class::LoadAreas => flat(m.load_areas.iter().filter(|(_, x)| hit(&x.name)).map(|(id, x)| (Item::LoadArea(id), x.loads.len() as u32)).collect()),
+        Class::SeismicLoads => flat(m.seismic.iter().filter(|s| hit(s.code.label())).map(|s| (Item::Seismic, s.patterns.len() as u32)).collect()),
+        Class::WindLoads => flat(m.wind.iter().filter(|w| hit(w.code.label())).map(|w| (Item::Wind, w.patterns.len() as u32)).collect()),
+        // Storeys from the bottom up.
+        Class::Storeys => flat(m.storeys_bottom_up().into_iter().filter(|(_, s)| hit(&s.name)).map(|(id, _)| (Item::Storey(id), 0)).collect()),
+        Class::SectionCuts => flat(m.section_cuts.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::SectionCut(id), 0)).collect()),
         Class::SteelDesign | Class::ConcreteDesign | Class::DesignOverwrites | Class::DesignUnsupported => Vec::new(),
     }
 }
@@ -377,12 +500,18 @@ pub(crate) fn build_tree(m: &Model, expanded: &HashSet<Node>, needle: &str) -> V
     let node = |depth: u8, n: Node, count: usize| Row { depth, entry: Entry::Node(n), count: count as u32 };
     let mut rows = Vec::new();
     for cat in Category::ALL {
+        if !cat.is_shown(m) {
+            continue;
+        }
         if !open(Node::Category(cat)) {
-            rows.push(node(0, Node::Category(cat), cat.classes().len()));
+            rows.push(node(0, Node::Category(cat), cat.classes().iter().filter(|c| c.is_shown(m)).count()));
             continue;
         }
         let mut body = Vec::new();
         for &class in cat.classes() {
+            if !class.is_shown(m) {
+                continue;
+            }
             if class.is_design_node() {
                 // No children; hidden while searching.
                 if !search {
@@ -417,7 +546,7 @@ pub(crate) fn build_tree(m: &Model, expanded: &HashSet<Node>, needle: &str) -> V
         if search && body.is_empty() {
             continue;
         }
-        rows.push(node(0, Node::Category(cat), cat.classes().len()));
+        rows.push(node(0, Node::Category(cat), cat.classes().iter().filter(|c| c.is_shown(m)).count()));
         rows.extend(body);
     }
     rows

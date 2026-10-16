@@ -10,7 +10,9 @@ use super::beam::{
 use super::column::{Ec2AxisInput, Ec2Slenderness, nominal_curvature};
 use super::params::{Ec2Material, Ec2Ndp};
 use super::trace::{beam_trace, column_trace};
+use crate::common::dispatch::Traces;
 use crate::common::status::{CheckStatus, EnvelopeSide};
+use rayon::prelude::*;
 use crate::concrete::aci318::check::{
     BeamGeometry, ColumnSetup, ConcreteGoverning, ConcreteMemberKind, Governed, ITEM_FLEX_NEG, ITEM_FLEX_POS,
     ITEM_SHEAR, beam_geometry, column_setup, frame_material, gather, governing_ratio, keep_larger, rec, resolve_kind,
@@ -169,7 +171,23 @@ pub fn design_frame(
     params: &ConcreteDesignParams,
     ndp: &Ec2Ndp,
 ) -> Ec2Design {
+    design_frame_with(model, frame, results, combos, params, ndp, Traces::Keep)
+}
+
+/// [`design_frame`], building the calculation record of the governing point or not.
+pub(crate) fn design_frame_with(
+    model: &Model,
+    frame: FrameId,
+    results: &AnalysisResults,
+    combos: &[ResultSource],
+    params: &ConcreteDesignParams,
+    ndp: &Ec2Ndp,
+    traces: Traces,
+) -> Ec2Design {
     let mut out = Ec2Design::empty(model, frame);
+    out.notes.extend(params.input_notes(model));
+    // Axis distances from the nominal cover, fy from the rebar grades.
+    let params = &params.resolved(model);
     let (shape, mat) = match ec2_material(model, frame, params, ndp) {
         Ok(v) => v,
         Err(e) => return out.unsupported(e),
@@ -181,19 +199,31 @@ pub fn design_frame(
         out.notes.push("fck below 12 MPa (C12/15), the lowest class of Table 3.1".into());
     }
     match kind {
-        ConcreteMemberKind::Beam => design_beam(model, out, &shape, results, combos, params, &mat, ndp),
-        ConcreteMemberKind::Column => design_column(model, out, &shape, results, combos, params, &mat, ndp),
+        ConcreteMemberKind::Beam => design_beam(model, out, &shape, results, combos, params, &mat, ndp, traces),
+        ConcreteMemberKind::Column => design_column(model, out, &shape, results, combos, params, &mat, ndp, traces),
     }
 }
 
-/// Designs every frame whose section material is concrete.
+/// Designs every frame whose section material is concrete, in parallel; the
+/// results are in frame order.
 pub fn design_model(
     model: &Model,
     results: &AnalysisResults,
     combos: &[ResultSource],
     settings: &ConcreteDesignSettings,
 ) -> Vec<Ec2Design> {
-    model
+    design_model_with(model, results, combos, settings, Traces::Keep)
+}
+
+/// [`design_model`], building the calculation records or not.
+pub(crate) fn design_model_with(
+    model: &Model,
+    results: &AnalysisResults,
+    combos: &[ResultSource],
+    settings: &ConcreteDesignSettings,
+    traces: Traces,
+) -> Vec<Ec2Design> {
+    let frames: Vec<FrameId> = model
         .frames
         .iter()
         .filter(|(_, f)| {
@@ -203,7 +233,11 @@ pub fn design_model(
                 .and_then(|s| model.materials.get(s.material))
                 .is_some_and(|m| m.kind == MaterialKind::Concrete)
         })
-        .map(|(id, _)| design_frame(model, id, results, combos, settings.params_for(id), &settings.ec2))
+        .map(|(id, _)| id)
+        .collect();
+    frames
+        .par_iter()
+        .map(|&id| crate::common::progress::member(|| design_frame_with(model, id, results, combos, settings.params_for(id), &settings.ec2, traces)))
         .collect()
 }
 
@@ -325,6 +359,7 @@ fn design_beam(
     params: &ConcreteDesignParams,
     mat: &Ec2Material,
     ndp: &Ec2Ndp,
+    traces: Traces,
 ) -> Ec2Design {
     let geo = match beam_geometry(shape, params) {
         Ok(g) => g,
@@ -493,7 +528,7 @@ fn design_beam(
             out.governing = Some(ConcreteGoverning { source: g.source, side: g.side, station: x, item: item.to_string(), forces, design: [-forces[0], 0.0, forces[5]] });
         }
     }
-    if let Some(g) = &out.governing {
+    if let Some(g) = out.governing.as_ref().filter(|_| traces.keep()) {
         out.trace = sides.iter().find(|s| s.0 == g.source && s.1 == g.side).and_then(|s| {
             let k = s.2.stations.iter().position(|&sx| sx == g.station)?;
             Some(beam_trace(model, results, out.frame, &geo, params, mat, ndp, (g.source, g.side, g.station), &s.2.forces[k], Some(&g.item)))
@@ -743,6 +778,7 @@ fn design_column(
     params: &ConcreteDesignParams,
     mat: &Ec2Material,
     ndp: &Ec2Ndp,
+    traces: Traces,
 ) -> Ec2Design {
     let setup = match ec2_column_setup(shape, params, mat, out.length) {
         Ok(s) => s,
@@ -914,7 +950,7 @@ fn design_column(
         overstressed = true;
     }
     out.status = if overstressed { CheckStatus::Overstressed } else { CheckStatus::Pass };
-    if let (Some((k, cap)), Some(g)) = (traced, &out.governing) {
+    if let (Some((k, cap)), Some(g), true) = (traced, &out.governing, traces.keep()) {
         let note = (params.column_mode == ColumnMode::Design).then(|| {
             "bar area from the design: the smallest steel area between As,min and As,max (9.5.2) that satisfies every \
              demand of the designed result sources"

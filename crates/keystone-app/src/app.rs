@@ -58,7 +58,7 @@ pub struct KeystoneApp {
 
 impl KeystoneApp {
     pub fn new(path: Option<PathBuf>) -> Self {
-        let mut state = State::new(templates::portal_frame_2d(3, 6.0, 4, 3.5));
+        let mut state = State::new(keystone_loads::combinations::with_code_combinations(templates::portal_frame_2d(3, 6.0, 4, 3.5)));
         let windows = Windows::new(&mut state);
         let mut app = Self {
             state,
@@ -105,12 +105,19 @@ impl KeystoneApp {
         match path {
             Some(p) => app.open_path(p),
             None => {
+                // Started without a file: an empty model and the New model window,
+                // so the engineer starts from their own grid, not an example.
+                app.state.replace_model(Model::new("Untitled"), None);
+                app.windows = Windows::new(&mut app.state);
                 let dir = app.state.session.autosave.dir.clone().or_else(recovery::default_recovery_dir);
+                let mut offered = false;
                 for found in dir.map(|d| recovery::unsaved_recoveries(&d)).unwrap_or_default() {
                     if app.offer_recovery(found) {
+                        offered = true;
                         break;
                     }
                 }
+                app.dialogs.new_model.open = !offered;
             }
         }
         app
@@ -184,6 +191,25 @@ impl KeystoneApp {
     }
 
     /// The docked table editor.
+    /// The Groups, Select by and Rule-based selection windows, with the state.
+    pub fn selection_windows(
+        &mut self,
+    ) -> (&mut crate::GroupsDialog, &mut crate::SelectByDialog, &mut crate::RulesDialog, &mut State) {
+        let d = &mut self.dialogs;
+        (&mut d.groups, &mut d.select_by, &mut d.rules, &mut self.state)
+    }
+
+    /// The File › New model window.
+    pub fn new_model_window(&mut self) -> &mut crate::NewModelDialog {
+        &mut self.dialogs.new_model
+    }
+
+    /// The Storeys, Section cuts and Storey response windows, with the state.
+    pub fn building_windows(&mut self) -> (&mut crate::StoreysDialog, &mut crate::SectionCutsDialog, &mut crate::StoreyPlot, &mut State) {
+        let d = &mut self.dialogs;
+        (&mut d.storeys, &mut d.section_cuts, &mut d.storey_plot, &mut self.state)
+    }
+
     pub fn table_editor(&self) -> &TableEditor {
         &self.table_editor
     }
@@ -211,11 +237,19 @@ impl KeystoneApp {
         self.info.menu.is_some()
     }
 
+    /// Opens the section library's import window on a table text, as
+    /// "Import table…" does after the file dialog.
+    pub fn import_section_table(&mut self, file_name: &str, text: &str) {
+        self.dialogs.sections.library.import_text(file_name, text);
+    }
+
     fn open_path(&mut self, path: PathBuf) {
         match keystone_io::load_document(&path) {
             Ok(doc) => {
                 self.state.replace_model(doc.model, Some(path.clone()));
                 self.state.design.settings = doc.design;
+                self.state.session.workspace = doc.workspace;
+                self.state.load_workspace();
                 self.state.status = format!("Opened {}", path.display());
                 self.offer_recovery(recovery::check_recovery(&path));
             }
@@ -273,19 +307,22 @@ impl KeystoneApp {
         let m = &self.state.model;
         let loads = m.joint_loads.len() + m.frame_loads.len() + m.area_loads.len();
         self.state.messages = vec![
-            format!("Model: {}", m.title),
-            format!("{} joints, {} frames, {} areas", m.joints.len(), m.frames.len(), m.areas.len()),
-            format!("{} materials, {} frame sections, {} shell sections", m.materials.len(), m.sections.len(), m.shell_sections.len()),
-            format!("{} load patterns with {loads} loads, {} load cases, {} combinations", m.patterns.len(), m.cases.len(), m.combos.len()),
-            format!("Grid: {} x {} x {} lines", m.grid.x.len(), m.grid.y.len(), m.grid.z.len()),
+            keystone_core::Message::info(format!("Model: {}", m.title)),
+            keystone_core::Message::info(format!("{} joints, {} frames, {} areas", m.joints.len(), m.frames.len(), m.areas.len())),
+            keystone_core::Message::info(format!("{} materials, {} frame sections, {} shell sections", m.materials.len(), m.sections.len(), m.shell_sections.len())),
+            keystone_core::Message::info(format!("{} load patterns with {loads} loads, {} load cases, {} combinations", m.patterns.len(), m.cases.len(), m.combos.len())),
+            keystone_core::Message::info(format!("Grid: {} x {} x {} lines", m.grid.x.len(), m.grid.y.len(), m.grid.z.len())),
         ];
         self.state.show_messages = true;
     }
 
     pub(crate) fn set_tool(&mut self, tool: Tool) {
         self.state.tool = tool;
+        self.state.select_line = false;
+        self.state.draw_cut = false;
         self.state.draw_from = None;
         self.state.area_draft.clear();
+        self.state.floor.draft.clear();
         if tool != Tool::Select && self.state.results.is_some() {
             self.state.result_view = ResultView::None;
         }
@@ -368,8 +405,11 @@ impl KeystoneApp {
         if !flying && pressed(Modifiers::NONE, Key::Backspace) {
             self.state.delete_selection();
         }
-        if self.state.tool == Tool::DrawArea && self.state.area_draft.len() >= 3 && pressed(Modifiers::NONE, Key::Enter) {
+        if self.state.drafting_polygon() && self.state.area_draft.len() >= 3 && pressed(Modifiers::NONE, Key::Enter) {
             self.state.finish_area();
+        }
+        if self.state.tool == Tool::DrawLoadArea && self.state.floor.draft.len() >= 3 && pressed(Modifiers::NONE, Key::Enter) {
+            self.state.finish_floor_polygon();
         }
         // Escape closes open menus and popups first (egui handles those).
         if !egui::Popup::is_any_open(ctx) && pressed(Modifiers::NONE, Key::Escape) {
@@ -379,6 +419,8 @@ impl KeystoneApp {
                 self.state.draw_from = None;
             } else if !self.state.area_draft.is_empty() {
                 self.state.area_draft.clear();
+            } else if !self.state.floor.draft.is_empty() {
+                self.state.floor.draft.clear();
             } else if self.state.tool != Tool::Select {
                 self.state.tool = Tool::Select;
             } else {
@@ -478,6 +520,7 @@ impl eframe::App for KeystoneApp {
         }
         self.state.gpu = self.gfx.is_some();
         self.state.poll_analysis();
+        self.state.sync_workspace();
         crate::design::update(&mut self.state, &ctx);
         crate::widgets::set_parameters(&ctx, &self.state.model.parameters);
         self.table_editor.take_escape(&ctx);
@@ -519,6 +562,13 @@ impl eframe::App for KeystoneApp {
         if let Some(m) = self.dialogs.show(&ctx, &mut self.state) {
             self.request(Pending::Replace(Box::new(m), None));
         }
+        // A command asked for by a window (a message's "Open …" button).
+        if let Some(id) = self.state.run_command.take() {
+            let c = crate::layout::commands::command(id);
+            if let (Some(f), true) = (c.execute, c.is_enabled(&self.state)) {
+                f(self, &ctx);
+            }
+        }
         self.edit.show(&ctx, &mut self.state);
         self.aids.show(&ctx, &mut self.state);
         self.section_lists.show(&ctx, &mut self.state);
@@ -530,6 +580,7 @@ impl eframe::App for KeystoneApp {
         crate::design::show_windows(&ctx, &mut self.state);
         info_popup::context_menu(&ctx, self);
         crate::dialogs::model_check::show(&ctx, &mut self.state);
+        crate::dialogs::model_review::show(&ctx, &mut self.state);
         self.confirm_window(&ctx);
         self.recovery_window(&ctx);
         self.autosave(&ctx);

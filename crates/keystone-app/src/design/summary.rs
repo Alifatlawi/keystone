@@ -26,12 +26,12 @@ fn available(method: DesignMethod) -> (&'static str, &'static str) {
     }
 }
 
-/// AISC 360-16 summary at the governing point.
-pub fn aisc(model: &Model, c: &MemberCheck) -> Option<CheckTrace> {
+/// AISC 360 summary (of the `edition` the run used) at the governing point.
+pub fn aisc(model: &Model, c: &MemberCheck, edition: keystone_design::CodeEdition) -> Option<CheckTrace> {
     let g = c.governing.as_ref()?;
     let cap = c.capacity.as_ref()?;
-    let mut t = CheckTrace::new(format!(
-        "AISC 360-16 {} - frame {} ({}), {}, x = {:.3} m",
+    let mut t = CheckTrace::for_edition(edition, format!(
+        "{edition} {} - frame {} ({}), {}, x = {:.3} m",
         c.method.label(),
         c.frame_name,
         c.section_name,
@@ -65,8 +65,11 @@ pub fn aisc(model: &Model, c: &MemberCheck) -> Option<CheckTrace> {
             s.value("E2", "Slenderness about 3", "Lc33/r33", "{Lc33}/r33", &[("Lc33", p.lc33, Length)], p.slenderness_33, Dimensionless);
             s.value("E2", "Slenderness about 2", "Lc22/r22", "{Lc22}/r22", &[("Lc22", p.lc22, Length)], p.slenderness_22, Dimensionless);
             s.value("E3-4", "Elastic buckling stress", "Fe", "min(Fe33, Fe22, Fe,t)", &[], p.fe, Stress);
-            s.value(&p.equation, "Critical stress", "Fcr", "{Fcr}", &[("Fcr", p.fcr, Stress)], p.fcr, Stress);
-            s.value("E3-1", "Nominal compressive strength", "Pn", "{Fcr}·{Ae}", &[("Fcr", p.fcr, Stress), ("Ae", p.ae, Area)], p.nominal, Force);
+            // 360-22 calls the stress of chapter E Fn (360-16: Fcr).
+            let spec = keystone_design::steel::aisc360::Spec::of(edition).unwrap_or_default();
+            let fs = spec.ch_e("Fcr");
+            s.value(&p.equation, &spec.ch_e("Critical stress"), &fs, &format!("{{{fs}}}"), &[(&fs, p.fcr, Stress)], p.fcr, Stress);
+            s.value("E3-1", "Nominal compressive strength", "Pn", &format!("{{{fs}}}·{{Ae}}"), &[(&fs, p.fcr, Stress), ("Ae", p.ae, Area)], p.nominal, Force);
             factor(s, "E1", "Available compressive strength", "Pc", p.nominal, p.phi, p.omega, p.available, Force);
         } else {
             let p = &cap.tension;
@@ -129,7 +132,7 @@ pub fn aisc(model: &Model, c: &MemberCheck) -> Option<CheckTrace> {
 /// EN 1993-1-1 summary of the governing cross-section and member checks.
 pub fn ec3(model: &Model, c: &Ec3MemberCheck) -> Option<CheckTrace> {
     let g = c.governing.as_ref()?;
-    let mut t = CheckTrace::new(format!(
+    let mut t = CheckTrace::for_edition(keystone_design::steel::en1993::EDITION, format!(
         "EN 1993-1-1 - frame {} ({}), {}, x = {:.3} m",
         c.frame_name,
         c.section_name,
@@ -143,7 +146,7 @@ pub fn ec3(model: &Model, c: &Ec3MemberCheck) -> Option<CheckTrace> {
         s.value("", "Axial force (tension +)", "NEd", "{N}", &[("N", f[0], Force)], f[0], Force);
         s.value("", "Bending moment about y-y", "My,Ed", "{M3}", &[("M3", f[5], Moment)], f[5], Moment);
         s.value("", "Bending moment about z-z", "Mz,Ed", "{M2}", &[("M2", f[4], Moment)], f[4], Moment);
-        s.value("", "Shear force along z (V2)", "Vz,Ed", "{V2}", &[("V2", f[1], Force)], f[1], Force);
+        s.value("", "Shear force along z", "Vz,Ed", "{V2}", &[("V2", f[1], Force)], f[1], Force);
     }
     if let Some(d) = &c.section {
         let r = &d.resistance;
@@ -154,9 +157,9 @@ pub fn ec3(model: &Model, c: &Ec3MemberCheck) -> Option<CheckTrace> {
         s.value("6.2.4", "Compression resistance", "Nc,Rd", "{A}·fy/γM0", &[("A", r.area_c, Area)], r.nc_rd, Force);
         s.value("6.2.5", "Bending resistance y-y", "Mc,y,Rd", "{Wy}·fy/γM0", &[("Wy", r.w_y, SectionModulus)], r.mc_y_rd, Moment);
         s.value("6.2.5", "Bending resistance z-z", "Mc,z,Rd", "{Wz}·fy/γM0", &[("Wz", r.w_z, SectionModulus)], r.mc_z_rd, Moment);
-        s.value("6.2.6", "Plastic shear resistance (V2)", "Vpl,z,Rd", "{Av}·(fy/√3)/γM0", &[("Av", r.av_2, Area)], r.vpl_2_rd, Force);
+        s.value("6.2.6", "Plastic shear resistance z", "Vpl,z,Rd", "{Av}·(fy/√3)/γM0", &[("Av", r.av_2, Area)], r.vpl_2_rd, Force);
         s.value("6.2.9", "Reduced moment resistance y-y", "MN,y,Rd", "{MN}", &[("MN", k.mn_y_rd, Moment)], k.mn_y_rd, Moment);
-        s.check("6.2.6", "Shear utilisation (V2)", "VEd/Vpl,Rd", k.shear_2, Comparison::LessOrEqual, 1.0);
+        s.check("6.2.6", "Shear utilisation z", "Vz,Ed/Vpl,z,Rd", k.shear_2, Comparison::LessOrEqual, 1.0);
         s.check("6.2.4", "Axial utilisation", "NEd/NRd", k.axial, Comparison::LessOrEqual, 1.0);
         s.check(&k.clause, "Cross-section utilisation", "ratio", k.ratio, Comparison::LessOrEqual, 1.0);
     }
@@ -191,7 +194,7 @@ pub fn ec3(model: &Model, c: &Ec3MemberCheck) -> Option<CheckTrace> {
 /// ACI 318-19 summary: required reinforcement of a beam or the capacity of a column.
 pub fn concrete(model: &Model, d: &ConcreteDesign) -> Option<CheckTrace> {
     let g = d.governing.as_ref()?;
-    let mut t = CheckTrace::new(format!("ACI 318-19 - frame {} ({}), {}, x = {:.3} m", d.frame_name, d.section_name, model.source_name(g.source), g.station));
+    let mut t = CheckTrace::for_edition(keystone_design::concrete::aci318::EDITION, format!("ACI 318-19 - frame {} ({}), {}, x = {:.3} m", d.frame_name, d.section_name, model.source_name(g.source), g.station));
     {
         let s = t.section("Governing point");
         s.note(format!("{} governs: combination {} ({} side), x = {:.3} m.", g.item, model.source_name(g.source), side(g.side), g.station));
@@ -244,18 +247,18 @@ pub fn concrete(model: &Model, d: &ConcreteDesign) -> Option<CheckTrace> {
 /// EN 1992-1-1 summary: required reinforcement or utilisation of a beam, the resistance of a column.
 pub fn ec2(model: &Model, d: &Ec2Design) -> Option<CheckTrace> {
     let g = d.governing.as_ref()?;
-    let mut t = CheckTrace::new(format!("EN 1992-1-1 - frame {} ({}), {}, x = {:.3} m", d.frame_name, d.section_name, model.source_name(g.source), g.station));
+    let mut t = CheckTrace::for_edition(keystone_design::concrete::en1992::EDITION, format!("EN 1992-1-1 - frame {} ({}), {}, x = {:.3} m", d.frame_name, d.section_name, model.source_name(g.source), g.station));
     {
         let s = t.section("Governing point");
         s.note(format!("{} governs: combination {} ({} side), x = {:.3} m.", g.item, model.source_name(g.source), side(g.side), g.station));
         s.value("", "Design axial force (compression +)", "NEd", "{NEd}", &[("NEd", g.design[0], Force)], g.design[0], Force);
-        s.value("", "Design moment about 3", "MEd3", "{MEd3}", &[("MEd3", g.design[2], Moment)], g.design[2], Moment);
-        s.value("", "Design moment about 2", "MEd2", "{MEd2}", &[("MEd2", g.design[1], Moment)], g.design[1], Moment);
+        s.value("", "Design moment about y-y", "My,Ed", "{My,Ed}", &[("My,Ed", g.design[2], Moment)], g.design[2], Moment);
+        s.value("", "Design moment about z-z", "Mz,Ed", "{Mz,Ed}", &[("Mz,Ed", g.design[1], Moment)], g.design[1], Moment);
     }
     if let Some(b) = &d.beam {
         let s = t.section("Beam reinforcement (envelope over all stations)");
-        s.value("9.2.1.1", "Required top steel (-M3)", "As,top", "{As}", &[("As", b.max_as_top, Area)], b.max_as_top, Area);
-        s.value("9.2.1.1", "Required bottom steel (+M3)", "As,bot", "{As}", &[("As", b.max_as_bottom, Area)], b.max_as_bottom, Area);
+        s.value("9.2.1.1", "Required top steel (−My)", "As,top", "{As}", &[("As", b.max_as_top, Area)], b.max_as_top, Area);
+        s.value("9.2.1.1", "Required bottom steel (+My)", "As,bot", "{As}", &[("As", b.max_as_bottom, Area)], b.max_as_bottom, Area);
         s.value("6.2.3", "Required shear links", "Asw/s", "{Asw/s}", &[("Asw/s", b.max_asw_s, AreaPerLength)], b.max_asw_s, AreaPerLength);
         if let Some(r) = b.ratio {
             s.check("6.1, 6.2", "Utilisation of the provided bars", "ratio", r, Comparison::LessOrEqual, 1.0);
@@ -265,7 +268,7 @@ pub fn ec2(model: &Model, d: &Ec2Design) -> Option<CheckTrace> {
         let s = t.section("Column resistance (6.1)");
         s.value("9.5.2", "Longitudinal steel", "As", "{n}·{Ab}", &[("n", c.bar_count as f64, Dimensionless), ("Ab", c.bar_area, Area)], c.as_total, Area);
         s.value("6.1", "Resistance in pure compression", "NRd,0", "{NRd,0}", &[("NRd,0", c.n_rd0, Force)], c.n_rd0, Force);
-        s.check("6.1", "N-M2-M3 utilisation", "ratio", c.ratio, Comparison::LessOrEqual, 1.0);
+        s.check("6.1", "N-My-Mz utilisation", "ratio", c.ratio, Comparison::LessOrEqual, 1.0);
     }
     if !d.notes.is_empty() {
         let s = t.section("Notes");

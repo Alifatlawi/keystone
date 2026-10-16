@@ -169,6 +169,8 @@ fn pinned_column_with_end_moments_is_magnified() {
             bars_along_2: 3,
         }),
         bar_diameter: 0.025,
+        // Bar centres 60 mm from the faces (axis distances given).
+        nominal_cover: None,
         ..Default::default()
     };
     let d = design_frame(&m, frame, &results, &[source], &params);
@@ -329,11 +331,15 @@ fn settings_round_trip_through_json() {
     let json = serde_json::to_string(&settings).unwrap();
     let back: ConcreteDesignSettings = serde_json::from_str(&json).unwrap();
     assert_eq!(back, settings);
+    // Parameters read on their own without a nominal cover keep the axis
+    // distances (settings read from files turn the former default axis
+    // distances into the equivalent nominal cover; see concrete_cover_migration.rs).
     let partial: ConcreteDesignParams = serde_json::from_str(r#"{"fy": 500e6}"#).unwrap();
     assert_eq!(
         partial,
         ConcreteDesignParams {
             fy: 500.0e6,
+            nominal_cover: None,
             ..Default::default()
         }
     );

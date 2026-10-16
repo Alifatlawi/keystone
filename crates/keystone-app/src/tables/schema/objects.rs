@@ -19,6 +19,10 @@ pub enum RowKey {
     AreaLoad(usize),
     Case(CaseId),
     Combo(ComboId),
+    Storey(StoreyId),
+    SectionCut(SectionCutId),
+    /// The seismic (0) or wind (1) load definition.
+    Generated(u8),
     /// A row of a result table.
     Result(usize),
 }
@@ -72,6 +76,10 @@ pub enum Obj {
     AreaLoad(AreaLoad),
     Case(LoadCase),
     Combo(Combination),
+    Storey(Storey),
+    SectionCut(SectionCut),
+    Seismic(Box<keystone_core::loads::seismic::SeismicLoads>),
+    Wind(Box<keystone_core::loads::wind::WindLoads>),
 }
 
 /// One displayed row.
@@ -147,6 +155,8 @@ impl<'a> Ctx<'a> {
             TableId::Patterns => m.patterns.find(n).map(RowKey::Pattern),
             TableId::Cases => m.cases.find(n).map(RowKey::Case),
             TableId::Combos => m.combos.find(n).map(RowKey::Combo),
+            TableId::Storeys => m.storeys.find(n).map(RowKey::Storey),
+            TableId::SectionCuts => m.section_cuts.find(n).map(RowKey::SectionCut),
             _ => None,
         }
     }
@@ -175,6 +185,9 @@ pub fn table_of(key: RowKey) -> Option<TableId> {
         RowKey::AreaLoad(_) => TableId::AreaLoads,
         RowKey::Case(_) => TableId::Cases,
         RowKey::Combo(_) => TableId::Combos,
+        RowKey::Storey(_) => TableId::Storeys,
+        RowKey::SectionCut(_) => TableId::SectionCuts,
+        RowKey::Generated(_) => TableId::GeneratedLoads,
         RowKey::Result(_) => return None,
     })
 }
@@ -194,6 +207,10 @@ pub fn get(m: &Model, key: RowKey) -> Option<Obj> {
         RowKey::AreaLoad(k) => Obj::AreaLoad(m.area_loads.get(k)?.clone()),
         RowKey::Case(id) => Obj::Case(m.cases.get(id)?.clone()),
         RowKey::Combo(id) => Obj::Combo(m.combos.get(id)?.clone()),
+        RowKey::Storey(id) => Obj::Storey(m.storeys.get(id)?.clone()),
+        RowKey::SectionCut(id) => Obj::SectionCut(m.section_cuts.get(id)?.clone()),
+        RowKey::Generated(0) => Obj::Seismic(Box::new(m.seismic.clone()?)),
+        RowKey::Generated(_) => Obj::Wind(Box::new(m.wind.clone()?)),
         RowKey::Result(_) => return None,
     })
 }
@@ -219,6 +236,8 @@ pub fn put(m: &mut Model, key: RowKey, obj: Obj) {
         (RowKey::AreaLoad(k), Obj::AreaLoad(v)) => set(m.area_loads.get_mut(k), v),
         (RowKey::Case(id), Obj::Case(v)) => set(m.cases.get_mut(id), v),
         (RowKey::Combo(id), Obj::Combo(v)) => set(m.combos.get_mut(id), v),
+        (RowKey::Storey(id), Obj::Storey(v)) => set(m.storeys.get_mut(id), v),
+        (RowKey::SectionCut(id), Obj::SectionCut(v)) => set(m.section_cuts.get_mut(id), v),
         _ => {}
     }
 }
@@ -248,6 +267,11 @@ pub fn insert(m: &mut Model, obj: Obj) -> RowKey {
         }
         Obj::Case(v) => RowKey::Case(m.cases.insert(v)),
         Obj::Combo(v) => RowKey::Combo(m.combos.insert(v)),
+        Obj::Storey(v) => RowKey::Storey(m.storeys.insert(v)),
+        Obj::SectionCut(v) => RowKey::SectionCut(m.section_cuts.insert(v)),
+        // Generated loads are not added in the tables (`TableId::can_add`).
+        Obj::Seismic(_) => RowKey::Generated(0),
+        Obj::Wind(_) => RowKey::Generated(1),
     }
 }
 
@@ -277,6 +301,10 @@ pub fn obj_name(m: &Model, obj: &Obj) -> String {
         Obj::Pattern(v) => v.name.clone(),
         Obj::Case(v) => v.name.clone(),
         Obj::Combo(v) => v.name.clone(),
+        Obj::Storey(v) => v.name.clone(),
+        Obj::SectionCut(v) => v.name.clone(),
+        Obj::Seismic(_) => "Seismic loads".into(),
+        Obj::Wind(_) => "Wind loads".into(),
         Obj::JointLoad(l) => format!(
             "{}/{}",
             m.patterns.name_of(l.pattern),
@@ -308,7 +336,9 @@ pub(crate) fn set_name(obj: &mut Obj, name: String) {
         Obj::Pattern(v) => v.name = name,
         Obj::Case(v) => v.name = name,
         Obj::Combo(v) => v.name = name,
-        Obj::JointLoad(_) | Obj::FrameLoad(_) | Obj::AreaLoad(_) => {}
+        Obj::Storey(v) => v.name = name,
+        Obj::SectionCut(v) => v.name = name,
+        Obj::JointLoad(_) | Obj::FrameLoad(_) | Obj::AreaLoad(_) | Obj::Seismic(_) | Obj::Wind(_) => {}
     }
 }
 

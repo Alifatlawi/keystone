@@ -18,7 +18,7 @@ fn default_shape(kind: &str) -> SectionShape {
             web_thickness: 0.01,
             separation: 0.01,
         },
-        "Tube" => SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.008, web_thickness: 0.008 },
+        "Tube" => SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.008, web_thickness: 0.008, corner_radius: 0.0 },
         "Pipe" => SectionShape::Pipe { diameter: 0.168, thickness: 0.007 },
         "Rectangle" => SectionShape::Rectangle { depth: 0.5, width: 0.3 },
         "Circle" => SectionShape::Circle { diameter: 0.4 },
@@ -43,6 +43,8 @@ pub struct SectionsDialog {
     pub(crate) selected: Option<SectionId>,
     pub(crate) draft: Option<FrameSection>,
     import: Option<SectionImport>,
+    /// The "Add from library…" window.
+    pub library: super::section_library::SectionLibraryWindow,
 }
 
 /// State of the "Import from CSV" window.
@@ -76,11 +78,15 @@ fn shape_fields(ui: &mut Ui, shape: &mut SectionShape, u: &UnitSystem) {
             widgets::quantity_row(ui, "Outside diameter", diameter, l, u);
             widgets::quantity_row(ui, "Wall thickness", thickness, l, u);
         }
-        SectionShape::Tube { depth, width, flange_thickness, web_thickness } => {
+        SectionShape::Tube { depth, width, flange_thickness, web_thickness, corner_radius } => {
             widgets::quantity_row(ui, "Depth", depth, l, u);
             widgets::quantity_row(ui, "Width", width, l, u);
             widgets::quantity_row(ui, "Flange thickness", flange_thickness, l, u);
             widgets::quantity_row(ui, "Web thickness", web_thickness, l, u);
+            widgets::quantity_row(ui, "Corner radius (outer)", corner_radius, l, u).on_hover_text(
+                "Outside corner radius; 0 = square corners. Cold-formed and AISC tubes: about 2× the wall \
+                 thickness. The inside radius is this less the wall thickness.",
+            );
         }
         SectionShape::ISection { depth, flange_width, flange_thickness, web_thickness }
         | SectionShape::Channel { depth, flange_width, flange_thickness, web_thickness }
@@ -116,6 +122,8 @@ fn shape_fields(ui: &mut Ui, shape: &mut SectionShape, u: &UnitSystem) {
 
 impl SectionsDialog {
     pub(crate) fn show(&mut self, ctx: &Context, state: &mut State) {
+        // The library window stays open when Frame sections is closed.
+        self.library.show(ctx, state);
         if !self.open {
             return;
         }
@@ -149,6 +157,9 @@ impl SectionsDialog {
                         } else {
                             state.status = "Define a material first".into();
                         }
+                    }
+                    if ui.button("Add from library…").clicked() {
+                        self.library.open(state);
                     }
                     if ui.button("Import from CSV...").clicked() {
                         self.start_import(state);

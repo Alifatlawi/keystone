@@ -52,6 +52,8 @@ pub struct ViewParams<'a> {
     pub visibility: &'a Visibility,
     /// Clip planes and section box of this window.
     pub clip: ClipState,
+    /// Draw meshed areas as this analysis mesh (with a key that changes with it).
+    pub mesh: Option<(&'a keystone_solver::AnalysisMesh, u64)>,
 }
 
 fn linear(c: Color32) -> [f32; 4] {
@@ -95,13 +97,14 @@ pub fn scene_input<'a>(p: &'a ViewParams<'a>) -> SceneInput<'a> {
             selected: linear(p.colors.selected),
         },
         grid: p.grid,
-        results: p.results.as_ref().map(|r| SceneResults { key: r.key, deform: r.deform, contour: r.contour }),
+        results: p.results.as_ref().map(|r| SceneResults { key: r.key, deform: r.deform, contour: r.contour, mesh_contour: r.mesh_contour }),
         deform_scale: p.deform_scale,
         contour_range: p.contour_range,
         fade: p.fade,
         style: &p.style,
         visibility: p.visibility.mask(),
         clip: ClipPlanes { planes, box_lo, box_hi },
+        mesh: p.mesh,
     }
 }
 
@@ -206,6 +209,7 @@ mod tests {
             joints: BTreeSet::new(),
             frames: [FrameId(1)].into_iter().collect(),
             areas: [AreaId(4)].into_iter().collect(),
+            ..Default::default()
         };
         let vis = Visibility::default();
         assert_eq!(selection_flags(&frames, &areas, &sel, &vis), vec![0, 1, 0, 0, 1]);
@@ -265,6 +269,7 @@ mod tests {
             style: Default::default(),
             visibility: &vis,
             clip: ClipState::default(),
+            mesh: None,
         };
         let caps = GfxCaps { srgb_view: true, msaa: 4 };
         let g = globals(&p, &caps, 12);

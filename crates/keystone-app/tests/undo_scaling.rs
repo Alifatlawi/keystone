@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 /// A regular space frame of `n` x `n` bays and `stories` storeys, built
 /// directly through the arenas (the naming helpers are linear per call).
 fn grid_model(n: usize, stories: usize) -> Model {
-    let mut m = blank(n, 6.0, n, 6.0, stories, 3.5);
+    let mut m = keystone_core::templates::with_legacy_test_combinations(blank(n, 6.0, n, 6.0, stories, 3.5));
     let section = m.sections.first_id().unwrap();
     let pattern = m.patterns.first_id().unwrap();
     let mut ids = vec![vec![vec![JointId(0); stories + 1]; n + 1]; n + 1];
@@ -35,11 +35,16 @@ fn grid_model(n: usize, stories: usize) -> Model {
             releases: Releases::NONE,
             offsets: EndOffsets::default(),
             auto_select: None,
+            insertion: Default::default(),
+            modifiers: None,
+            axes_reference: None,
+            line_spring: None,
         });
         m.frame_loads.push(FrameLoad {
             pattern,
             frame: f,
             kind: FrameLoadKind::uniform(LoadDirection::Gravity, 1.0e3),
+            generated: None,
         });
     };
     for i in 0..=n {

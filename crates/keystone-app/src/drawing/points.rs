@@ -12,19 +12,21 @@ pub fn place_point(state: &mut State, p: [f64; 3]) {
     }
     let tol = state.model.merge_tolerance();
     match state.tool {
-        Tool::Select => {}
+        Tool::Select | Tool::QuickDraw => {}
         Tool::DrawFrame => match state.draw_from {
             None => state.draw_from = Some(p),
             Some(from) if crate::util::same_point(from, p, tol) => {}
             Some(from) => {
                 if let Some(section) = state.active_section {
-                    state.edit("Drew frame", |m| {
-                        let tol = m.merge_tolerance();
-                        let i = m.joint_at_or_add(from, tol);
-                        let j = m.joint_at_or_add(p, tol);
-                        if m.frame_between(i, j).is_none() {
-                            m.add_frame(i, j, section);
-                        }
+                    state.drawing(|state| {
+                        state.edit("Drew frame", |m| {
+                            let tol = m.merge_tolerance();
+                            let i = m.joint_at_or_add(from, tol);
+                            let j = m.joint_at_or_add(p, tol);
+                            if m.frame_between(i, j).is_none() {
+                                m.add_frame(i, j, section);
+                            }
+                        })
                     });
                     state.draw_from = Some(p);
                 } else {
@@ -32,22 +34,66 @@ pub fn place_point(state: &mut State, p: [f64; 3]) {
                 }
             }
         },
-        Tool::DrawJoint => state.edit("Added joint", |m| {
-            let tol = m.merge_tolerance();
-            m.joint_at_or_add(p, tol);
+        Tool::DrawJoint => state.drawing(|state| {
+            state.edit("Added joint", |m| {
+                let tol = m.merge_tolerance();
+                m.joint_at_or_add(p, tol);
+            })
         }),
-        Tool::DrawArea => {
+        Tool::DrawLoadArea => {
+            if state.floor.cells {
+                return;
+            }
+            match state.model.joint_at(p, tol) {
+                Some(j) if state.floor.draft.len() >= 3 && state.floor.draft.first() == Some(&j) => state.finish_floor_polygon(),
+                Some(j) if !state.floor.draft.contains(&j) => state.floor.draft.push(j),
+                Some(_) => {}
+                None => state.status = "Floor load area corners are joints: snap to a joint".into(),
+            }
+        }
+        Tool::DrawOpening if state.opening_rect => match state.area_draft.first() {
+            None => state.area_draft.push(p),
+            Some(&a) if crate::util::same_point(a, p, tol) => {}
+            Some(&a) => match rectangle_corners(a, p, tol) {
+                Some(corners) => {
+                    state.area_draft.clear();
+                    state.add_opening(&corners);
+                }
+                None => state.status = "Opening: the two corners must differ in two directions".into(),
+            },
+        },
+        Tool::DrawArea | Tool::DrawOpening => {
+            // Any number of corners; Enter, right-click or the first corner finishes.
             let draft = &state.area_draft;
             if draft.len() >= 3 && crate::util::same_point(draft[0], p, tol) {
                 state.finish_area();
             } else if !draft.iter().any(|q| crate::util::same_point(*q, p, tol)) {
                 state.area_draft.push(p);
-                if state.area_draft.len() == 4 {
-                    state.finish_area();
-                }
             }
         }
     }
+}
+
+/// The corners of the rectangle with opposite corners `a` and `b`, in the
+/// plane of the two coordinate axes along which they differ most (a plan
+/// rectangle in a plan view, a wall opening in an elevation). `None` when
+/// they differ along fewer than two axes.
+pub fn rectangle_corners(a: [f64; 3], b: [f64; 3], tol: f64) -> Option<Vec<[f64; 3]>> {
+    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let mut axes = [0usize, 1, 2];
+    axes.sort_by(|&x, &y| d[y].abs().total_cmp(&d[x].abs()));
+    let (u, v) = (axes[0].min(axes[1]), axes[0].max(axes[1]));
+    if d[u].abs() <= tol || d[v].abs() <= tol {
+        return None;
+    }
+    let mut c1 = a;
+    c1[u] = b[u];
+    let mut c3 = a;
+    c3[v] = b[v];
+    let mut c2 = a;
+    c2[u] = b[u];
+    c2[v] = b[v];
+    Some(vec![a, c1, c2, c3])
 }
 
 fn pick_point(state: &mut State, p: [f64; 3]) {

@@ -9,32 +9,51 @@ use keystone_io::tables::results::fmt_num;
 
 mod about;
 mod analysis_options;
+mod area_mesh;
 mod combinations;
+pub(crate) mod constraints;
 pub(crate) mod combo_wizard;
 mod diaphragms;
 pub(crate) mod edit_dialogs;
+mod floor_loads;
+pub(crate) mod floor_stack;
 mod frame_sections;
 mod grid;
+pub(crate) mod groups;
 pub(crate) mod history;
 mod load_cases;
 mod load_patterns;
+pub(crate) mod material_library;
 mod materials;
 mod messages;
 pub(crate) mod model_check;
+pub(crate) mod modelling;
+pub(crate) mod model_review;
 mod new_model;
 mod notional_loads;
+pub(crate) mod openings;
 pub(crate) mod performance;
 mod plots;
 pub(crate) mod recovery;
+pub(crate) mod section_cuts;
+pub(crate) mod section_library;
 pub(crate) mod section_lists;
+pub(crate) mod select_by;
+pub(crate) mod selection_rules;
+mod seismic_loads;
 mod shell_sections;
+pub(crate) mod storey_plot;
+pub(crate) mod storeys;
 mod spectra;
 mod time_functions;
 mod time_history_plot;
+mod wind_loads;
 pub(crate) use about::*;
 pub use analysis_options::*;
+pub use area_mesh::*;
 pub use combinations::*;
 pub use diaphragms::*;
+pub use floor_loads::*;
 pub use frame_sections::*;
 pub use grid::*;
 pub use load_cases::*;
@@ -44,6 +63,8 @@ pub(crate) use messages::*;
 pub use new_model::*;
 pub use notional_loads::*;
 pub(crate) use plots::*;
+pub use seismic_loads::*;
+pub use wind_loads::*;
 pub use shell_sections::*;
 pub use spectra::*;
 pub use time_functions::*;
@@ -62,12 +83,36 @@ pub struct Dialogs {
     pub combos: CombosDialog,
     pub combo_wizard: crate::dialogs::combo_wizard::ComboWizard,
     pub notional: NotionalDialog,
+    pub seismic: SeismicDialog,
+    pub wind: WindDialog,
+    pub floor_loads: FloorLoadsDialog,
     pub options: OptionsDialog,
+    pub area_mesh: AreaMeshDialog,
+    /// Edit › Edit areas › Add opening to selected areas….
+    pub add_opening: openings::AddOpeningDialog,
+    /// Assign › Insertion point, Property modifiers, local axes; Edit › Align,
+    /// Trim/extend, Change labels.
+    pub modelling: modelling::ModellingDialogs,
+    /// Define › Joint constraints, Assign › Joint › Constraints, line and
+    /// area springs.
+    pub constraints: constraints::ConstraintDialogs,
     pub spectra: SpectraDialog,
     pub time_functions: TimeFunctionsDialog,
     pub time_history_plot: TimeHistoryPlot,
     /// Tools > Performance report… window.
     pub performance: performance::PerformanceReport,
+    /// Define › Groups… window.
+    pub groups: groups::GroupsDialog,
+    /// Select › By group / coordinates / plane / label / property window.
+    pub select_by: select_by::SelectByDialog,
+    /// Select › Rule-based selection… window.
+    pub rules: selection_rules::RulesDialog,
+    /// Define › Storeys… window.
+    pub storeys: storeys::StoreysDialog,
+    /// Define › Section cuts… window.
+    pub section_cuts: section_cuts::SectionCutsDialog,
+    /// Display › Storey response plot window.
+    pub storey_plot: storey_plot::StoreyPlot,
     pub about: bool,
 }
 
@@ -83,13 +128,29 @@ impl Dialogs {
         self.patterns.show(ctx, state);
         self.cases.show(ctx, state);
         self.combos.show(ctx, state);
+        if std::mem::take(&mut self.combos.open_wizard) {
+            self.combo_wizard.open();
+        }
         self.combo_wizard.show(ctx, state);
         self.notional.show(ctx, state);
+        self.seismic.show(ctx, state);
+        self.wind.show(ctx, state);
+        self.floor_loads.show(ctx, state);
         self.options.show(ctx, state);
+        self.area_mesh.show(ctx, state);
+        self.add_opening.show(ctx, state);
+        self.modelling.show(ctx, state);
+        self.constraints.show(ctx, state);
         self.spectra.show(ctx, state);
         self.time_functions.show(ctx, state);
         self.time_history_plot.show(ctx, state);
         self.performance.show(ctx, state);
+        self.groups.show(ctx, state);
+        self.select_by.show(ctx, state);
+        self.rules.show(ctx, state);
+        self.storeys.show(ctx, state);
+        self.section_cuts.show(ctx, state);
+        self.storey_plot.show(ctx, state);
         messages_window(ctx, state);
         if self.about {
             about_window(ctx, &mut self.about);

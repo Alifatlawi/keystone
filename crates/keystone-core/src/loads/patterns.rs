@@ -1,6 +1,7 @@
 //! Load patterns.
 
 use crate::ids::{Named, PatternId};
+use crate::loads::ActionCategory;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +99,22 @@ pub struct LoadPattern {
     /// Notional loads generated at analysis time from a gravity pattern.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notional: Option<NotionalLoad>,
+    /// Action category for the load combinations (EN 1990 imposed category,
+    /// snow site, …); `None` takes the default of the type
+    /// ([`ActionCategory::default_for`]). Left out of the file when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<ActionCategory>,
+}
+
+impl LoadPattern {
+    pub fn new(name: impl Into<String>, kind: PatternType, self_weight: f64) -> Self {
+        Self { name: name.into(), kind, self_weight, notional: None, action: None }
+    }
+
+    /// The action category of the pattern: the chosen one or the default of its type.
+    pub fn category(&self) -> ActionCategory {
+        self.action.unwrap_or(ActionCategory::default_for(self.kind))
+    }
 }
 
 impl Named for LoadPattern {

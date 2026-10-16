@@ -68,7 +68,7 @@ fn is_selected(h: &Harness<'_, KeystoneApp>, label: &str) -> bool {
 #[ignore = "renders with wgpu; run explicitly with --ignored"]
 fn ui_navigator_tree_and_selection_sync() {
     let mut h = harness();
-    load(&mut h, templates::slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2));
+    load(&mut h, keystone_core::templates::with_legacy_test_combinations(templates::slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2)));
     assert_eq!(h.state().navigator().tab, Tab::Data);
     shot(&mut h, "nav_01_data_tree");
 
@@ -286,7 +286,7 @@ fn ui_navigator_tree_and_selection_sync() {
 #[ignore = "renders with wgpu; run explicitly with --ignored"]
 fn ui_navigator_large_model() {
     let mut h = harness();
-    load(&mut h, templates::slab_building(10, 6.0, 10, 5.0, 8, 3.5, 2));
+    load(&mut h, keystone_core::templates::with_legacy_test_combinations(templates::slab_building(10, 6.0, 10, 5.0, 8, 3.5, 2)));
     let (n_frames, n_beams, last_beam) = {
         let m = &h.state().state().model;
         let beam = m.sections.find("BEAM").unwrap();

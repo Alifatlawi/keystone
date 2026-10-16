@@ -12,9 +12,9 @@ use nalgebra::DVector;
 
 impl<'a> Prepared<'a> {
     /// Lumped mass per joint DOF (global axes).
-    pub(crate) fn joint_masses(&self, warnings: &mut Vec<String>) -> Vec<[f64; 6]> {
+    pub(crate) fn joint_masses(&self, warnings: &mut Vec<Message>) -> Vec<[f64; 6]> {
         let src = &self.model.options.mass_source;
-        let nj = self.joint_ids.len();
+        let nj = self.node_count();
         let mut joint_mass = vec![[0.0; 6]; nj];
         if src.element_self_mass {
             for (e, el) in self.elements.iter().enumerate() {
@@ -35,9 +35,10 @@ impl<'a> Prepared<'a> {
             }
         }
         if src.joint_mass {
-            for (j, &jid) in self.joint_ids.iter().enumerate() {
+            for (j, mass) in joint_mass.iter_mut().enumerate() {
+                let m = self.node_mass(j);
                 for d in 0..6 {
-                    joint_mass[j][d] += self.model.joints[jid].mass[d];
+                    mass[d] += m[d];
                 }
             }
         }
@@ -76,12 +77,20 @@ impl<'a> Prepared<'a> {
                 }
             }
         }
+        // A joint tied to an edge passes its mass to the edge's joints.
+        for c in &self.edge_constraints {
+            let m = std::mem::take(&mut joint_mass[c.node]);
+            for d in 0..6 {
+                joint_mass[c.a][d] += (1.0 - c.t) * m[d];
+                joint_mass[c.b][d] += c.t * m[d];
+            }
+        }
         joint_mass
     }
 
     /// Lumped mass per equation. Diaphragm masters sit at the centre of mass, so
     /// the transformed mass matrix is diagonal.
-    pub(crate) fn mass_vector(&self, warnings: &mut Vec<String>) -> Vec<f64> {
+    pub(crate) fn mass_vector(&self, warnings: &mut Vec<Message>) -> Vec<f64> {
         let joint_mass = self.joint_masses(warnings);
         let mut m = vec![0.0; self.neq];
         for (j, masses) in joint_mass.iter().enumerate() {
@@ -94,18 +103,28 @@ impl<'a> Prepared<'a> {
         m
     }
 
-    pub(crate) fn modal(&self, state: &StiffnessState, modes: usize, warnings: &mut Vec<String>, case: &str) -> Result<ModalResult, AnalysisError> {
+    pub(crate) fn modal(&self, state: &StiffnessState, modes: usize, warnings: &mut Vec<Message>, case: &str) -> Result<ModalResult, AnalysisError> {
         let mass = self.mass_vector(warnings);
         if mass.iter().all(|&m| m == 0.0) {
-            warnings.push(format!("modal case '{case}': the model has no mass; no modes computed"));
+            warnings.push(
+                Message::warning(format!("Modal case '{case}': the model has no mass, so no modes were computed"))
+                    .cause("the mass source takes no element self mass and no load patterns, or the materials have zero mass density")
+                    .help("Set the mass source (Analyze › Analysis options…) or give the materials a mass per volume.")
+                    .open(Topic::AnalysisOptions),
+            );
         }
-        let sol = subspace_iteration(&state.matrix, &state.diag, &mass, modes)
+        let sol = subspace_iteration(&*state.matrix, &state.diag, &mass, modes)
             .map_err(|e| AnalysisError::Modal(format!("case '{case}': {e}")))?;
         if sol.eigenvalues.len() < modes {
-            warnings.push(format!(
-                "modal case '{case}': only {} modes exist (number of mass DOFs)",
-                sol.eigenvalues.len()
-            ));
+            warnings.push(
+                Message::warning(format!(
+                    "Modal case '{case}': only {} of the {modes} requested modes exist",
+                    sol.eigenvalues.len()
+                ))
+                .cause("the model has fewer degrees of freedom with mass than modes requested (a small model, or rigid diaphragms and restraints remove them)")
+                .help("Request fewer modes; the results of the modes found are complete.")
+                .open(Topic::LoadCases),
+            );
         }
 
         let influence = self.influence();
@@ -126,7 +145,7 @@ impl<'a> Prepared<'a> {
                 ratio[d] = if total_mass[d] > 0.0 { gamma[d] * gamma[d] / total_mass[d] } else { 0.0 };
                 cumulative[d] += ratio[d];
             }
-            let displacements: Vec<[f64; 6]> = (0..self.joint_ids.len())
+            let displacements: Vec<[f64; 6]> = (0..self.node_count())
                 .map(|j| std::array::from_fn(|d| self.dof[j][d].value(phi)))
                 .collect();
             let end_forces: Vec<Vec12> = self
@@ -141,7 +160,7 @@ impl<'a> Prepared<'a> {
                 .enumerate()
                 .map(|(s, sh)| sh.local_matrices(&empty.shells[s]).0 * self.shell_local_displacements(s, &displacements))
                 .collect();
-            let shape = self.recover(&displacements, &end_forces, &shell_forces, &empty);
+            let shape = self.recover(&displacements, &end_forces, &shell_forces, &empty, &state.axial);
             out.push(Mode {
                 period: if omega > 0.0 { 2.0 * std::f64::consts::PI / omega } else { f64::INFINITY },
                 frequency: omega / (2.0 * std::f64::consts::PI),
@@ -164,11 +183,11 @@ impl<'a> Prepared<'a> {
                 self.owners
                     .iter()
                     .map(|owner| {
-                        let (d, [x, y, z]) = match *owner {
-                            Owner::Joint(j, d) => (d, self.positions[j]),
-                            Owner::Master(m, d) => (d, self.masters[m].position),
+                        let (d, [x, y, z], rot): (usize, [f64; 3], Option<nalgebra::Matrix3<f64>>) = match *owner {
+                            Owner::Joint(j, d) => (d, self.positions[j], self.joint_rot[j]),
+                            Owner::Master(m, d) => (d, self.masters[m].position, self.masters[m].local.flatten()),
                         };
-                        match (dir, d) {
+                        let rigid = |d: usize| match (dir, d) {
                             (0..=2, _) if d == dir => 1.0,
                             (3, 1) => -z,
                             (3, 2) => y,
@@ -180,6 +199,14 @@ impl<'a> Prepared<'a> {
                             (5, 1) => x,
                             (5, 5) => 1.0,
                             _ => 0.0,
+                        };
+                        match rot {
+                            // A local DOF: the rigid-body motion along its axis.
+                            Some(r) => {
+                                let (base, l) = (d - d % 3, d % 3);
+                                (0..3).map(|g| r[(l, g)] * rigid(base + g)).sum()
+                            }
+                            None => rigid(d),
                         }
                     })
                     .collect()

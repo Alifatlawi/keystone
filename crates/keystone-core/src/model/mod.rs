@@ -13,16 +13,28 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 mod area;
+pub mod axes;
+mod area_mesh;
+pub mod constraints;
 mod frame;
 mod grid;
 mod joint;
 mod options;
+mod openings;
+pub mod section_cuts;
+pub mod storeys;
 
 pub use area::*;
+pub use axes::{AxesPlane, AxesReference, AxesTarget, CardinalPoint, InsertionPoint, LOCAL_DOF_LABELS};
+pub use area_mesh::*;
+pub use constraints::{AreaSpring, ConstraintAxis, ConstraintKind, JointConstraint, LineSpring};
 pub use frame::*;
 pub use grid::*;
 pub use joint::*;
 pub use options::*;
+pub use openings::{NetArea, Opening};
+pub use section_cuts::{CutAxes, CutDefinition, CutOrigin, SectionCut};
+pub use storeys::{Storey, StoreySource};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Model {
@@ -68,6 +80,45 @@ pub struct Model {
     /// (see [`crate::groups::member_set`]). Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Arena::is_empty")]
     pub member_sets: Arena<MemberSetId, crate::groups::member_set::MemberSet>,
+    /// Automatic seismic loads: the definition and the patterns and cases it
+    /// generated (see [`crate::loads::seismic`]). Left out of the file when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seismic: Option<crate::loads::seismic::SeismicLoads>,
+    /// Automatic wind loads: the definition and the patterns and cases it
+    /// generated (see [`crate::loads::wind`]). Left out of the file when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<crate::loads::wind::WindLoads>,
+    /// Floor load areas: surface loads distributed to the frames on their
+    /// edges (see [`crate::loads::LoadArea`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub load_areas: Arena<LoadAreaId, LoadArea>,
+    /// Groups: named sets of objects with a colour (see
+    /// [`crate::groups::group`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub groups: Arena<GroupId, crate::groups::group::Group>,
+    /// Saved rule-based selections (see [`crate::groups::rules`]). Left out
+    /// of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub selection_rules: Arena<SelectionRuleId, crate::groups::rules::SelectionRule>,
+    /// Storeys of the building (see [`storeys`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub storeys: Arena<StoreyId, Storey>,
+    /// Section cuts (see [`section_cuts`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub section_cuts: Arena<SectionCutId, SectionCut>,
+    /// Openings: polygons of joints cut out of every area they overlap (see
+    /// [`Opening`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub openings: Arena<OpeningId, Opening>,
+    /// Joint constraints (body, plate, rod, beam, equal, local, weld and
+    /// diaphragms of any axis; see [`constraints`]); joints list theirs in
+    /// [`Joint::constraints`]. Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub constraints: Arena<ConstraintId, JointConstraint>,
+    /// Saved settings of the combination wizard (see
+    /// [`crate::loads::combination_settings`]). Left out of the file when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combination_settings: Option<crate::loads::combination_settings::CombinationSettings>,
 }
 
 impl Default for Model {
@@ -114,6 +165,16 @@ impl Model {
             parameters: std::collections::BTreeMap::new(),
             section_lists: Arena::new(),
             member_sets: Arena::new(),
+            seismic: None,
+            wind: None,
+            load_areas: Arena::new(),
+            groups: Arena::new(),
+            selection_rules: Arena::new(),
+            storeys: Arena::new(),
+            section_cuts: Arena::new(),
+            openings: Arena::new(),
+            constraints: Arena::new(),
+            combination_settings: None,
         }
     }
 
@@ -137,16 +198,7 @@ impl Model {
 
     pub fn add_frame(&mut self, joint_i: JointId, joint_j: JointId, section: SectionId) -> FrameId {
         let name = self.frames.next_numeric_name();
-        self.frames.insert(Frame {
-            name,
-            joint_i,
-            joint_j,
-            section,
-            angle: 0.0,
-            releases: Releases::NONE,
-            offsets: EndOffsets::default(),
-            auto_select: None,
-        })
+        self.frames.insert(Frame::new(name, joint_i, joint_j, section))
     }
 
     /// Adds a frame between two points, reusing joints that already exist there.
@@ -172,6 +224,41 @@ impl Model {
     pub fn frame_endpoints(&self, id: FrameId) -> ([f64; 3], [f64; 3]) {
         let f = &self.frames[id];
         (self.joints[f.joint_i].position, self.joints[f.joint_j].position)
+    }
+
+    /// Rotation about local 1 (degrees) of frame `id` with its advanced axes
+    /// reference resolved (see [`Frame::local_angle`]).
+    pub fn frame_angle(&self, id: FrameId) -> f64 {
+        let (pi, pj) = self.frame_endpoints(id);
+        self.frames[id].local_angle(pi, pj)
+    }
+
+    /// Where the section of frame `id` sits relative to its joints, when it is
+    /// not centred on the joint line (see [`InsertionPoint`]); `None` for the
+    /// default insertion or a frame without length.
+    pub fn frame_eccentricity(&self, id: FrameId) -> Option<axes::FrameEccentricity> {
+        let f = &self.frames[id];
+        if f.insertion.is_default() {
+            return None;
+        }
+        let (pi, pj) = self.frame_endpoints(id);
+        let c = self.sections.get(f.section).map_or([0.0; 2], |s| s.shape.centroid_from_cardinal(f.insertion.cardinal));
+        axes::frame_eccentricity(pi, pj, f.angle, f.axes_reference.as_ref(), &f.insertion, c)
+    }
+
+    /// The line frame `id`'s section is drawn along (its centroid line: the
+    /// joints moved by the insertion point and joint offsets, whether or not
+    /// the analysis transforms the stiffness) and its rotation about local 1.
+    pub fn frame_drawn_line(&self, id: FrameId) -> ([f64; 3], [f64; 3], f64) {
+        let (pi, pj) = self.frame_endpoints(id);
+        match self.frame_eccentricity(id) {
+            None => (pi, pj, self.frames[id].local_angle(pi, pj)),
+            Some(e) => {
+                let a = std::array::from_fn(|k| pi[k] + e.offset_i[k]);
+                let b = std::array::from_fn(|k| pj[k] + e.offset_j[k]);
+                (a, b, self.frames[id].local_angle(a, b))
+            }
+        }
     }
 
     /// Geometric tolerance for merging joints, scaled to the model size.
@@ -206,6 +293,7 @@ impl Model {
         }
         self.frame_loads.retain(|l| !ids.contains(&l.frame));
         self.prune_member_sets(ids);
+        self.prune_groups();
     }
 
     pub fn delete_areas(&mut self, ids: &BTreeSet<AreaId>) {
@@ -213,6 +301,7 @@ impl Model {
             self.areas.remove(*id);
         }
         self.area_loads.retain(|l| !ids.contains(&l.area));
+        self.prune_groups();
     }
 
     /// Deletes joints and every frame and area connected to them.
@@ -227,11 +316,18 @@ impl Model {
         let areas: BTreeSet<AreaId> =
             self.areas.iter().filter(|(_, a)| a.joints.iter().any(|j| ids.contains(j))).map(|(id, _)| id).collect();
         self.delete_areas(&areas);
+        let load_areas: BTreeSet<LoadAreaId> =
+            self.load_areas.iter().filter(|(_, a)| a.joints.iter().any(|j| ids.contains(j))).map(|(id, _)| id).collect();
+        self.delete_load_areas(&load_areas);
+        let openings: BTreeSet<OpeningId> =
+            self.openings.iter().filter(|(_, o)| o.joints.iter().any(|j| ids.contains(j))).map(|(id, _)| id).collect();
+        self.delete_openings(&openings);
         for id in ids {
             self.joints.remove(*id);
         }
         self.joint_loads.retain(|l| !ids.contains(&l.joint));
         self.joint_displacements.retain(|l| !ids.contains(&l.joint));
+        self.prune_groups();
     }
 
     /// Removes joints that are not connected to any frame and carry no restraint or load.
@@ -241,12 +337,14 @@ impl Model {
             .values()
             .flat_map(|f| [f.joint_i, f.joint_j])
             .chain(self.areas.values().flat_map(|a| a.joints.iter().copied()))
+            .chain(self.load_areas.values().flat_map(|a| a.joints.iter().copied()))
+            .chain(self.openings.values().flat_map(|o| o.joints.iter().copied()))
             .collect();
         let loaded: BTreeSet<JointId> = self.joint_loads.iter().map(|l| l.joint).collect();
         let orphans: BTreeSet<JointId> = self
             .joints
             .iter()
-            .filter(|(id, j)| !used.contains(id) && !loaded.contains(id) && !j.is_supported())
+            .filter(|(id, j)| !used.contains(id) && !loaded.contains(id) && !j.is_supported() && j.constraints.is_empty())
             .map(|(id, _)| id)
             .collect();
         self.delete_joints(&orphans);
@@ -276,6 +374,17 @@ impl Model {
             pd.loads.retain(|pf| pf.pattern != id);
         }
         self.options.mass_source.patterns.retain(|pf| pf.pattern != id);
+        if let Some(s) = &mut self.seismic {
+            s.patterns.retain(|&p| p != id);
+        }
+        if let Some(w) = &mut self.wind {
+            w.patterns.retain(|&p| p != id);
+        }
+        let users: Vec<LoadAreaId> =
+            self.load_areas.iter().filter(|(_, a)| a.loads.iter().any(|l| l.pattern == id)).map(|(k, _)| k).collect();
+        for k in users {
+            self.load_areas[k].loads.retain(|l| l.pattern != id);
+        }
     }
 
     pub fn delete_case(&mut self, id: CaseId) {
@@ -290,10 +399,22 @@ impl Model {
         for (_, combo) in self.combos.iter_mut() {
             combo.items.retain(|it| it.source != ResultSource::Case(id));
         }
+        if let Some(s) = &mut self.seismic {
+            s.cases.retain(|&c| c != id);
+        }
+        if let Some(w) = &mut self.wind {
+            w.cases.retain(|&c| c != id);
+        }
+        if let Some(s) = &mut self.combination_settings {
+            s.remove_case(id);
+        }
     }
 
     pub fn delete_combo(&mut self, id: ComboId) {
         self.combos.remove(id);
+        if let Some(s) = &mut self.combination_settings {
+            s.remove_combo(id);
+        }
         for (_, combo) in self.combos.iter_mut() {
             combo.items.retain(|it| it.source != ResultSource::Combo(id));
         }
@@ -363,13 +484,78 @@ impl Model {
         }
     }
 
+    /// Deletes a joint constraint; its joints leave it.
+    pub fn delete_constraint(&mut self, id: ConstraintId) {
+        self.constraints.remove(id);
+        let members: Vec<JointId> = self.joints.iter().filter(|(_, j)| j.constraints.contains(&id)).map(|(k, _)| k).collect();
+        for k in members {
+            self.joints[k].constraints.retain(|&c| c != id);
+        }
+    }
+
+    /// Joints held by distributed springs: the joints of frames with line
+    /// springs and of areas with area springs (the foundation supports them).
+    pub fn spring_supported_joints(&self) -> BTreeSet<JointId> {
+        let mut out = BTreeSet::new();
+        for f in self.frames.values().filter(|f| f.line_spring.is_some_and(|s| !s.is_zero())) {
+            out.insert(f.joint_i);
+            out.insert(f.joint_j);
+        }
+        for a in self.areas.values().filter(|a| a.springs.is_some_and(|s| !s.is_zero())) {
+            out.extend(a.joints.iter().copied());
+        }
+        out
+    }
+
+    /// Whether anything supports the structure: a restraint or spring at a
+    /// joint, or a line or area spring.
+    pub fn has_supports(&self) -> bool {
+        self.joints.values().any(Joint::is_supported)
+            || self.frames.values().any(|f| f.line_spring.is_some_and(|s| !s.is_zero()))
+            || self.areas.values().any(|a| a.springs.is_some_and(|s| !s.is_zero()))
+    }
+
+    /// The joints of constraint `id`, in joint order.
+    pub fn constraint_joints(&self, id: ConstraintId) -> Vec<JointId> {
+        self.joints.iter().filter(|(_, j)| j.constraints.contains(&id)).map(|(k, _)| k).collect()
+    }
+
     pub fn add_area(&mut self, joints: Vec<JointId>, section: ShellSectionId) -> AreaId {
         let name = self.areas.next_numeric_name();
-        self.areas.insert(Area { name, joints, section })
+        self.areas.insert(Area { name, joints, section, mesh: None, modifiers: None, springs: None })
+    }
+
+    /// Adds a floor load area (no loads are generated yet).
+    pub fn add_load_area(&mut self, joints: Vec<JointId>, distribution: Distribution, loads: Vec<LoadAreaLoad>) -> LoadAreaId {
+        let name = self.load_areas.next_numeric_name();
+        self.load_areas.insert(LoadArea::new(name, joints, distribution, loads))
+    }
+
+    /// Deletes floor load areas and the loads generated from them.
+    pub fn delete_load_areas(&mut self, ids: &BTreeSet<LoadAreaId>) {
+        if ids.is_empty() {
+            return;
+        }
+        for id in ids {
+            self.load_areas.remove(*id);
+        }
+        self.prune_groups();
+        let mine = |g: Option<GeneratedBy>| g.and_then(GeneratedBy::load_area).is_some_and(|a| ids.contains(&a));
+        if self.frame_loads.iter().any(|l| mine(l.generated)) {
+            self.frame_loads.retain(|l| !mine(l.generated));
+        }
+        if self.joint_loads.iter().any(|l| mine(l.generated)) {
+            self.joint_loads.retain(|l| !mine(l.generated));
+        }
     }
 
     pub fn add_area_load(&mut self, pattern: PatternId, area: AreaId, kind: crate::AreaLoadKind) {
         self.area_loads.push(AreaLoad { pattern, area, kind });
+    }
+
+    /// The meshing that applies to area `id`: its own setting, else the model default.
+    pub fn area_mesh(&self, id: AreaId) -> AreaMesh {
+        self.areas[id].mesh.unwrap_or(self.options.area_mesh)
     }
 
     pub fn area_points(&self, id: AreaId) -> Vec<[f64; 3]> {
@@ -386,7 +572,7 @@ impl Model {
     // ---- convenience for building models in code ---------------------------------
 
     pub fn add_pattern(&mut self, name: &str, kind: PatternType, self_weight: f64) -> PatternId {
-        self.patterns.insert(LoadPattern { name: name.to_string(), kind, self_weight, notional: None })
+        self.patterns.insert(LoadPattern::new(name, kind, self_weight))
     }
 
     /// Adds a pattern and a linear static case of the same name using it.
@@ -403,11 +589,11 @@ impl Model {
     }
 
     pub fn add_joint_load(&mut self, pattern: PatternId, joint: JointId, values: [f64; 6]) {
-        self.joint_loads.push(JointLoad { pattern, joint, values });
+        self.joint_loads.push(JointLoad::new(pattern, joint, values));
     }
 
     pub fn add_frame_load(&mut self, pattern: PatternId, frame: FrameId, kind: FrameLoadKind) {
-        self.frame_loads.push(FrameLoad { pattern, frame, kind });
+        self.frame_loads.push(FrameLoad::new(pattern, frame, kind));
     }
 
     pub fn add_combo(&mut self, name: &str, kind: ComboType, items: &[(ResultSource, f64)]) -> ComboId {
@@ -442,13 +628,30 @@ impl Model {
             }
         }
         let tol = self.merge_tolerance();
-        for (_, f) in self.frames.iter() {
+        for (fid, f) in self.frames.iter() {
             let (Some(ji), Some(jj)) = (self.joints.get(f.joint_i), self.joints.get(f.joint_j)) else {
                 err(format!("frame '{}' references a missing joint", f.name));
                 continue;
             };
             if !self.sections.contains(f.section) {
                 err(format!("frame '{}' references a missing section", f.name));
+            }
+            if let Some(Err(e)) = f.modifiers.as_ref().map(crate::properties::PropertyModifiers::validate) {
+                err(format!("frame '{}': {e}", f.name));
+            }
+            let ins = &f.insertion;
+            if ins.offset_i.iter().chain(&ins.offset_j).any(|v| !v.is_finite()) {
+                err(format!("frame '{}': joint offsets must be finite", f.name));
+            } else if ins.is_eccentric() && ins.transform_stiffness && self.sections.contains(f.section) {
+                let line = self.frame_eccentricity(fid);
+                if line.is_none_or(|e| {
+                    distance(
+                        [ji.position[0] + e.offset_i[0], ji.position[1] + e.offset_i[1], ji.position[2] + e.offset_i[2]],
+                        [jj.position[0] + e.offset_j[0], jj.position[1] + e.offset_j[1], jj.position[2] + e.offset_j[2]],
+                    ) <= tol
+                }) {
+                    err(format!("frame '{}': its joint offsets leave it without length", f.name));
+                }
             }
             if f.auto_select.is_some_and(|l| !self.section_lists.contains(l)) {
                 err(format!("frame '{}' references a missing section list", f.name));
@@ -468,10 +671,21 @@ impl Model {
                 err(format!("shell section '{}': thickness must be positive", s.name));
             }
         }
+        if let Some(p) = self.options.area_mesh.method.problem() {
+            err(format!("default area mesh: {p}"));
+        }
         for (_, a) in self.areas.iter() {
-            if !(3..=4).contains(&a.joints.len()) {
-                err(format!("area '{}' must have 3 or 4 joints", a.name));
+            let mesh = a.mesh.unwrap_or(self.options.area_mesh);
+            if a.joints.len() < 3 || (a.joints.len() > 4 && mesh.method.is_none()) {
+                err(if a.joints.len() < 3 {
+                    format!("area '{}' must have at least 3 joints", a.name)
+                } else {
+                    format!("area '{}' has {} joints: an area with more than 4 joints must be meshed (Assign > Area mesh)", a.name, a.joints.len())
+                });
                 continue;
+            }
+            if let Some(p) = a.mesh.and_then(|m| m.method.problem()) {
+                err(format!("area '{}': {p}", a.name));
             }
             if a.joints.iter().any(|&j| !self.joints.contains(j)) {
                 err(format!("area '{}' references a missing joint", a.name));
@@ -479,6 +693,9 @@ impl Model {
             }
             if !self.shell_sections.contains(a.section) {
                 err(format!("area '{}' references a missing shell section", a.name));
+            }
+            if let Some(Err(e)) = a.modifiers.as_ref().map(crate::properties::ShellModifiers::validate) {
+                err(format!("area '{}': {e}", a.name));
             }
             let pts: Vec<[f64; 3]> = a.joints.iter().map(|&j| self.joints[j].position).collect();
             let distinct: BTreeSet<JointId> = a.joints.iter().copied().collect();
@@ -491,9 +708,37 @@ impl Model {
                 err("an area load references a missing area or pattern".into());
             }
         }
+        for (_, a) in self.load_areas.iter() {
+            for p in a.problems(self) {
+                err(p);
+            }
+        }
+        if !self.openings.is_empty() {
+            for p in self.opening_problems() {
+                err(p);
+            }
+        }
         for (_, j) in self.joints.iter() {
             if j.diaphragm.is_some_and(|d| !self.diaphragms.contains(d)) {
                 err(format!("joint '{}' references a missing diaphragm", j.name));
+            }
+            if j.constraints.iter().any(|&c| !self.constraints.contains(c)) {
+                err(format!("joint '{}' references a missing joint constraint", j.name));
+            }
+        }
+        for (_, c) in self.constraints.iter() {
+            if let Some(p) = c.kind.problem() {
+                err(format!("joint constraint '{}': {p}", c.name));
+            }
+        }
+        for (_, f) in self.frames.iter() {
+            if let Some(p) = f.line_spring.as_ref().and_then(LineSpring::problem) {
+                err(format!("frame '{}': {p}", f.name));
+            }
+        }
+        for (_, a) in self.areas.iter() {
+            if let Some(p) = a.springs.as_ref().and_then(AreaSpring::problem) {
+                err(format!("area '{}': {p}", a.name));
             }
         }
         for l in &self.joint_loads {
@@ -634,8 +879,11 @@ impl Model {
         if self.frames.is_empty() && self.areas.is_empty() {
             issues.push(Issue { severity: Severity::Warning, message: "the model has no frame or area elements".into() });
         }
-        if !self.joints.values().any(Joint::is_supported) {
+        if !self.has_supports() {
             issues.push(Issue { severity: Severity::Warning, message: "no joint is restrained or supported by a spring".into() });
+        }
+        if !self.openings.is_empty() {
+            issues.extend(self.opening_warnings().into_iter().map(|message| Issue { severity: Severity::Warning, message }));
         }
         issues
     }

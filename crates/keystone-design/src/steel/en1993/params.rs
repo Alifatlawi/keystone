@@ -90,6 +90,12 @@ pub struct Ec3Params {
     /// Equivalent uniform moment factor C1 for Mcr; `None` derives it from the
     /// moment diagram of each segment.
     pub c1: Option<f64>,
+    /// Equivalent uniform moment factors [Cmy, Cmz, CmLT] of Table B.3 for
+    /// the interaction (6.61), (6.62); `None` derives them from the moment
+    /// diagrams. Envelope designs set them to the largest factors of the
+    /// combinations (see `common::envelope`). Not written when `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cm: Option<[f64; 3]>,
     /// Net over gross area, Anet/A, for the ultimate resistance of the net section (6.2.3).
     pub net_area_ratio: f64,
 }
@@ -113,6 +119,7 @@ impl Default for Ec3Params {
             unbraced_length_ratio_minor: 1.0,
             unbraced_length_ratio_ltb: 1.0,
             c1: None,
+            cm: None,
             net_area_ratio: 1.0,
         }
     }
@@ -158,10 +165,62 @@ impl Ec3Params {
         if let Some(c1) = self.c1 {
             positive(c1, "C1")?;
         }
+        if let Some(cm) = self.cm {
+            for c in cm {
+                positive(c, "Cm")?;
+            }
+        }
         if !(self.net_area_ratio > 0.0 && self.net_area_ratio <= 1.0) {
             return Err("net area ratio Anet/A must be in (0, 1]".into());
         }
         Ok(())
+    }
+}
+
+/// The nationally determined parameters among [`Ec3Params`]: the part of the
+/// parameters an NDP set (`data/codes/en1993-1-1/<edition>/<annex>.toml`)
+/// provides. Defaults are the recommended values, as in [`Ec3Params`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ec3Ndp {
+    pub gamma_m0: f64,
+    pub gamma_m1: f64,
+    pub gamma_m2: f64,
+    pub ltb_method: LtbMethod,
+    pub lambda_lt_0: f64,
+    pub beta_lt: f64,
+    pub ltb_f_modification: bool,
+}
+
+impl Default for Ec3Ndp {
+    fn default() -> Self {
+        Self::of(&Ec3Params::default())
+    }
+}
+
+impl Ec3Ndp {
+    /// The NDPs of a parameter set.
+    pub fn of(p: &Ec3Params) -> Self {
+        Self {
+            gamma_m0: p.gamma_m0,
+            gamma_m1: p.gamma_m1,
+            gamma_m2: p.gamma_m2,
+            ltb_method: p.ltb_method,
+            lambda_lt_0: p.lambda_lt_0,
+            beta_lt: p.beta_lt,
+            ltb_f_modification: p.ltb_f_modification,
+        }
+    }
+
+    /// Writes the NDPs into a parameter set (member data is kept).
+    pub fn apply_to(&self, p: &mut Ec3Params) {
+        p.gamma_m0 = self.gamma_m0;
+        p.gamma_m1 = self.gamma_m1;
+        p.gamma_m2 = self.gamma_m2;
+        p.ltb_method = self.ltb_method;
+        p.lambda_lt_0 = self.lambda_lt_0;
+        p.beta_lt = self.beta_lt;
+        p.ltb_f_modification = self.ltb_f_modification;
     }
 }
 

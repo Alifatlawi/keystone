@@ -167,6 +167,15 @@ impl SteelSection {
             flexure_33: Vec::new(),
             flexure_22: Vec::new(),
         };
+        if tr.spec().is_22() && !matches!(self.shape, SteelShape::Bar { .. } | SteelShape::Rod { .. }) {
+            // AISC 360-22 B4.1: the limits of Table B4.1b presume flanges continuously
+            // connected to the web(s); the limits themselves are those of 360-16.
+            tr.note(|| {
+                "Table B4.1b applies to flanges continuously connected to the web or webs (B4.1), \
+                 as in the rolled, welded and hollow shapes Keystone models."
+                    .into()
+            });
+        }
         match self.shape {
             SteelShape::I { bf, tf, tw, d } | SteelShape::Channel { bf, tf, tw, d } => {
                 // I-shape flange outstand is half the flange width; a channel
@@ -274,12 +283,19 @@ impl SteelSection {
                 c.flexure_22
                     .push(ElementSlenderness::flexure("flange", lf, lpf, lrf));
             }
-            SteelShape::Tube { d, b, tf, tw } => {
+            SteelShape::Tube { d, b, tf, tw, r } => {
                 let (b_flat, h_flat) = self.tube_flats();
                 tr.note(|| {
-                    "No corner radius is modelled: each flat width is the outside dimension \
-                     less three wall thicknesses."
-                        .into()
+                    if r > 0.0 {
+                        "Each flat width is the outside dimension less three wall thicknesses \
+                         (B4.1(b), as the AISC Manual tabulates b/t and h/t); the corner radius \
+                         enters through the section properties only."
+                            .into()
+                    } else {
+                        "No corner radius is modelled: each flat width is the outside dimension \
+                         less three wall thicknesses."
+                            .into()
+                    }
                 });
                 let b_flat = tr.value(
                     "B4.1",
@@ -374,6 +390,13 @@ impl SteelSection {
                     .push(ElementSlenderness::flexure("web", l3, lpw, lrw));
             }
             SteelShape::Pipe { od, t } => {
+                if tr.spec().is_22() {
+                    tr.note(|| {
+                        "Round HSS: the width is the outside diameter D and the thickness the design \
+                         wall thickness (B4.1b(g)); give the design wall thickness as t."
+                            .into()
+                    });
+                }
                 let l = tr.value(
                     "B4.1",
                     "Diameter-to-thickness ratio",

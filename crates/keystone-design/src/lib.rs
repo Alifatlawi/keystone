@@ -1,7 +1,8 @@
 //! Keystone member design, organised by material and design code:
 //!
 //! * [`steel`]: steel members to AISC 360-16 ([`steel::aisc360`], LRFD and
-//!   ASD) and EN 1993-1-1 ([`steel::en1993`]), on the shared section data of
+//!   ASD), AISC 360-22 ([`steel::aisc360_22`], the same implementation
+//!   evaluated to the 2022 edition) and EN 1993-1-1 ([`steel::en1993`]), on the shared section data of
 //!   [`steel::section`];
 //! * [`concrete`]: reinforced-concrete frames to ACI 318-19
 //!   ([`concrete::aci318`]) and EN 1992-1-1 ([`concrete::en1992`]), on the
@@ -12,7 +13,11 @@
 //!
 //! The steel code is selected with [`DesignCode`] and run by
 //! [`check_steel_model`]; the concrete code with [`ConcreteCode`] and
-//! [`design_concrete_model`]. Every check also returns a calculation trace
+//! [`design_concrete_model`]. Each code is selectable by edition
+//! ([`CodeEdition`], [`DesignStandard`]): the implemented editions are listed
+//! in [`common::registry`], nationally determined parameters are versioned
+//! data ([`common::ndp`], files under `data/codes/`), and
+//! [`DesignSettings::code_profile`] summarises the selected codes. Every check also returns a calculation trace
 //! ([`common::trace::CheckTrace`]) of its governing point.
 //!
 //! All quantities are SI (N, m, Pa). Required strengths are taken directly
@@ -25,9 +30,14 @@ pub mod concrete;
 pub mod steel;
 
 pub use common::dispatch::{
-    ConcreteResults, SteelCheckResults, check_steel_model, design_concrete_frame,
-    design_concrete_model, trace_concrete_frame_at,
+    ConcreteResults, SteelCheckResults, Traces, check_steel_frame, check_steel_model, check_steel_model_with,
+    design_concrete_frame, design_concrete_model, design_concrete_model_with, trace_concrete_frame_at,
 };
+pub use common::edition::{AnnexId, ClauseRef, CodeEdition, CodeFamily, DesignStandard};
+pub use common::envelope::{DesignMode, EnvelopeBasis, EnvelopeValues, envelope_basis};
+pub use common::progress::{Cancelled, DesignProgress};
+pub use common::profile::{CodeProfile, ProfileEntry};
+pub use common::registry::EditionWarning;
 pub use common::optimize::{
     IterationSummary, MemberOutcome, OptimizeEnd, OptimizeOptions, OptimizeReport, SectionChange,
     SectionComparison, compare_sections, optimize_steel,

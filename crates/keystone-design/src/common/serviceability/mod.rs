@@ -47,6 +47,7 @@ mod tests {
             fy: 0.0,
             fu: 0.0,
             fc: 0.0,
+            grade: None,
         });
         let p = SectionProperties { area: 0.05, torsion: 1e-12, i33, i22, ..Default::default() };
         let sec = m.sections.insert(FrameSection::new("S", mat, SectionShape::General(p)));

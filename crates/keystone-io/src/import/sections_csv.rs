@@ -10,7 +10,7 @@
 //! case-insensitive, column order is free, unused cells are blank):
 //!
 //! ```text
-//! name,shape,d,bf,tf,tw,t,od
+//! name,shape,d,bf,tf,tw,t,od,r
 //! ```
 //!
 //! | `shape`                    | section         | columns used                    |
@@ -19,7 +19,7 @@
 //! | `C`                        | channel         | `d, bf, tf, tw`                 |
 //! | `T`                        | tee             | `d, bf, tf, tw`                 |
 //! | `L`                        | single angle    | `d` (leg 1), `bf` (leg 2), `t`  |
-//! | `HSS-rect` / `tube`        | rectangular HSS | `d, bf, t` (or `tf` and `tw`)   |
+//! | `HSS-rect` / `tube`        | rectangular HSS | `d, bf, t` (or `tf` and `tw`), `r` outside corner radius (optional, blank = square corners) |
 //! | `HSS-round` / `pipe`       | round HSS/pipe  | `od, t`                         |
 //! | `rect`                     | solid rectangle | `d, bf`                         |
 //! | `circle`                   | solid circle    | `od` (or `d`)                   |
@@ -32,6 +32,8 @@
 //! Columns are found by header name, never by position. The mapping from
 //! section type to column names is the single table [`AISC_SPECS`] (plus the
 //! column lists above it); edit it to adapt to a differently labelled export.
+//! Rectangular HSS use the design wall thickness `tdes` and an outside corner
+//! radius of 2·tdes, the radius AISC computes its tabulated properties with.
 
 use keystone_core::units::LengthUnit;
 use keystone_core::{FrameSection, MaterialId, SectionShape};
@@ -80,6 +82,7 @@ enum F {
     Tw,
     T,
     Od,
+    R,
 }
 
 type Cols = &'static [(F, &'static [&'static str])];
@@ -269,7 +272,7 @@ fn aisc_spec(header: &Header, row: &[String], ty: &str) -> Result<Spec, String> 
             .iter()
             .find(|(t, _)| *t == up)
             .map(|(_, s)| *s)
-            .ok_or_else(|| format!("unsupported type '{ty}'")),
+            .ok_or_else(|| format!("unsupported type '{ty}' (the AISC types read are W, M, S, HP, C, MC, WT, MT, ST, L, HSS and PIPE)")),
     }
 }
 
@@ -280,6 +283,7 @@ const GENERIC_COLS: Cols = &[
     (F::Tw, &["tw"]),
     (F::T, &["t"]),
     (F::Od, &["od"]),
+    (F::R, &["r"]),
 ];
 
 fn generic_kind(s: &str) -> Result<Kind, String> {
@@ -292,7 +296,7 @@ fn generic_kind(s: &str) -> Result<Kind, String> {
         "hss-round" | "pipe" => Kind::Pipe,
         "rect" => Kind::Rect,
         "circle" => Kind::Circle,
-        _ => return Err(format!("unsupported shape '{s}'")),
+        _ => return Err(format!("unsupported shape '{s}' (use I, C, T, L, tube, pipe, rect or circle)")),
     })
 }
 
@@ -342,7 +346,13 @@ fn build_row(header: &Header, row: &[String], ty: &str, preset: ColumnPreset, sc
             let t = get(F::T)?;
             let tf = get(F::Tf)?.or(t).ok_or("missing value for t or tf")?;
             let tw = get(F::Tw)?.or(t).ok_or("missing value for t or tw")?;
-            SectionShape::Tube { depth, width, flange_thickness: tf, web_thickness: tw }
+            let corner_radius = match preset {
+                // AISC tabulates the HSS properties with an outside corner
+                // radius of twice the design wall thickness (tdes).
+                ColumnPreset::AiscShapes => 2.0 * tf.min(tw),
+                ColumnPreset::Generic => get(F::R)?.unwrap_or(0.0),
+            };
+            SectionShape::Tube { depth, width, flange_thickness: tf, web_thickness: tw, corner_radius }
         }
         Kind::Pipe => SectionShape::Pipe { diameter: need(F::Od, "od")?, thickness: need(F::T, "t")? },
         Kind::Rect => SectionShape::Rectangle { depth: need(F::D, "d")?, width: need(F::Bf, "bf")? },
@@ -385,6 +395,23 @@ mod tests {
     }
 
     #[test]
+    fn generic_tube_corner_radius() {
+        let csv = "name,shape,d,bf,t,r\nTEST-SQ,tube,200,100,8,\nTEST-RD,tube,200,100,8,16\n";
+        let r = import_csv(csv, &opts(ColumnPreset::Generic, LengthUnit::Mm, None)).unwrap();
+        let radii: Vec<f64> = r
+            .sections
+            .iter()
+            .map(|s| match s.shape {
+                SectionShape::Tube { corner_radius, .. } => corner_radius,
+                _ => panic!("expected tube"),
+            })
+            .collect();
+        assert_eq!(radii.len(), 2);
+        assert_eq!(radii[0], 0.0);
+        assert!((radii[1] - 0.016).abs() < 1e-15);
+    }
+
+    #[test]
     fn quoted_fields_and_semicolons() {
         let csv = "name;shape;d;bf\n\"TEST, A\";rect;2;1\n";
         let r = import_csv(csv, &opts(ColumnPreset::Generic, LengthUnit::M, None)).unwrap();
@@ -420,7 +447,14 @@ XX,1,x,TEST-XX,1,1,1,,,,,,\n";
         assert!(matches!(r.sections[1].shape, SectionShape::Channel { .. }));
         assert!(matches!(r.sections[2].shape, SectionShape::Tee { .. }));
         assert!(matches!(r.sections[3].shape, SectionShape::Angle { .. }));
-        assert!(matches!(r.sections[4].shape, SectionShape::Tube { .. }));
+        // HSS: design thickness and the AISC corner radius 2·tdes.
+        match r.sections[4].shape {
+            SectionShape::Tube { flange_thickness, corner_radius, .. } => {
+                assert!((flange_thickness - 0.25 * 0.0254).abs() < 1e-12);
+                assert!((corner_radius - 0.5 * 0.0254).abs() < 1e-12);
+            }
+            _ => panic!("expected tube"),
+        }
         assert!(matches!(r.sections[5].shape, SectionShape::Pipe { .. }));
         assert!(r.skipped.iter().any(|(_, m)| m.contains("2L")));
         assert!(r.skipped.iter().any(|(_, m)| m.contains("unsupported type 'XX'")));

@@ -8,7 +8,7 @@ use eframe::egui::{self, Color32, Context, RichText, Ui};
 use keystone_core::*;
 use keystone_design::common::trace::{CheckTrace, TraceStep, TraceUnit, TraceValue, substitute, symbolic};
 use keystone_design::ConcreteResults;
-use keystone_design::{CheckStatus, DesignCode, EnvelopeSide, SteelCheckResults};
+use keystone_design::{CheckStatus, ClauseRef, CodeEdition, EnvelopeSide, SteelCheckResults};
 use keystone_design::common::member_sets;
 use keystone_solver::AnalysisResults;
 
@@ -167,14 +167,11 @@ pub fn plain_text(title: &str, header: &[(String, String)], body: &[Line]) -> St
 pub(crate) fn run_member(kind: DesignKind, model: &Model, results: &AnalysisResults, rev: u64, settings: &keystone_design::DesignSettings, frame: FrameId, source: ResultSource) -> DesignRun {
     let sources = vec![source];
     let output = match kind {
-        DesignKind::Steel => RunOutput::Steel(match settings.steel.code {
-            // A frame of a member set is checked with its whole set.
-            DesignCode::Aisc360_16 => SteelCheckResults::Aisc360_16(vec![member_sets::check_frame_aisc(model, frame, results, &sources, &settings.steel)]),
-            DesignCode::En1993_1_1 => {
-                SteelCheckResults::En1993_1_1(vec![member_sets::check_frame_ec3(model, frame, results, &sources, &settings.steel.ec3)])
-            }
-        }),
-        DesignKind::Concrete => RunOutput::Concrete(keystone_design::design_concrete_frame(model, frame, results, &sources, settings.concrete_code, &settings.concrete)),
+        // A frame of a member set is checked with its whole set.
+        DesignKind::Steel => RunOutput::Steel(keystone_design::check_steel_frame(model, frame, results, &sources, &settings.steel)),
+        DesignKind::Concrete => {
+            RunOutput::Concrete(keystone_design::design_concrete_frame(model, frame, results, &sources, settings.concrete_edition(), &settings.concrete))
+        }
     };
     let rows = match &output {
         RunOutput::Steel(c) => super::steel_rows(c),
@@ -184,17 +181,23 @@ pub(crate) fn run_member(kind: DesignKind, model: &Model, results: &AnalysisResu
         DesignKind::Steel => steel_code_label(settings),
         DesignKind::Concrete => settings.concrete_code.label().to_string(),
     };
+    // (`DesignRun::new` adds the full standard label from the settings.)
     DesignRun::new(kind, rev, settings.clone(), sources, code, output, rows, 0.0)
 }
 
 /// The detailed trace of a member, or a summary built from its check results.
-pub(crate) fn trace_of(model: &Model, run: &DesignRun, frame: FrameId) -> Option<(CheckTrace, bool)> {
-    if let Some(t) = run.trace(frame) {
-        return Some((t.clone(), true));
+/// `results` are those the run used (a run without kept records rebuilds the
+/// record of the member from them).
+pub(crate) fn trace_of(model: &Model, results: Option<&AnalysisResults>, run: &DesignRun, frame: FrameId) -> Option<(CheckTrace, bool)> {
+    if let Some(t) = results.and_then(|r| run.trace(model, r, frame)) {
+        return Some((t.into_owned(), true));
     }
+    // Names of an envelope run's combinations are in its own model.
+    let model = run.envelope.as_ref().map_or(model, |e| &e.model);
     let k = run.rows.iter().position(|r| r.frame == frame)?;
     let t = match &run.output {
-        RunOutput::Steel(SteelCheckResults::Aisc360_16(v)) => summary::aisc(model, v.get(k)?),
+        // AISC 360 results of either edition; the run's settings name it.
+        RunOutput::Steel(SteelCheckResults::Aisc360_16(v)) => summary::aisc(model, v.get(k)?, run.settings.steel_standard().edition),
         RunOutput::Steel(SteelCheckResults::En1993_1_1(v)) => summary::ec3(model, v.get(k)?),
         RunOutput::Concrete(ConcreteResults::Aci318_19(v)) => summary::concrete(model, v.get(k)?),
         RunOutput::Concrete(ConcreteResults::En1992_1_1(v)) => summary::ec2(model, v.get(k)?),
@@ -202,11 +205,20 @@ pub(crate) fn trace_of(model: &Model, run: &DesignRun, frame: FrameId) -> Option
     Some((t, false))
 }
 
+/// Name of a result source of the run of `kind` (an envelope run names its
+/// own envelope combinations).
+fn source_label(state: &State, kind: DesignKind, s: ResultSource) -> String {
+    match valid_run(state, kind) {
+        Some(run) => run.source_name(&state.model, s).to_string(),
+        None => state.model.source_name(s).to_string(),
+    }
+}
+
 /// The calculation record of a designed frame from the current runs, and
 /// whether it is the engine's detailed trace (otherwise a summary).
 pub fn record(state: &State, frame: FrameId) -> Option<(CheckTrace, bool)> {
     let (run, _) = row_of(state, frame)?;
-    trace_of(&state.model, run, frame)
+    trace_of(&state.model, state.results.as_deref(), run, frame)
 }
 
 /// Summary rows of a member.
@@ -221,7 +233,7 @@ pub(crate) fn header(state: &State, run: &DesignRun, row: &MemberRow) -> Header 
     }
     rows.extend([
         ("Section".into(), row.section_name.clone()),
-        ("Design code".into(), run.code.clone()),
+        ("Design code".into(), run.standard.clone()),
         ("Status".into(), row.status.label().to_string()),
     ]);
     if let Some(r) = row.ratio {
@@ -245,7 +257,7 @@ pub(crate) fn header(state: &State, run: &DesignRun, row: &MemberRow) -> Header 
         rows.push(("Steel ratio ρg".into(), format!("{:.2} %", rho * 100.0)));
     }
     if let Some(src) = row.source {
-        rows.push(("Combination".into(), m.source_name(src).to_string()));
+        rows.push(("Combination".into(), run.source_name(m, src).to_string()));
     }
     if let Some(x) = row.station {
         rows.push(("Station".into(), format!("{} {}", fmt_value(u.to_display(Quantity::Length, x)), u.length.label())));
@@ -283,8 +295,9 @@ fn status_color(ui: &Ui, s: &CheckStatus) -> Color32 {
     }
 }
 
-/// Draws the lines of a record.
-pub fn render(ui: &mut Ui, body: &[Line]) {
+/// Draws the lines of a record. With the `edition` of the record the clause
+/// tags show their full reference on hover ("AISC 360-16 F2-1").
+pub fn render(ui: &mut Ui, body: &[Line], edition: Option<CodeEdition>) {
     let pass = Color32::from_rgb(40, 160, 70);
     let fail = Color32::from_rgb(220, 50, 40);
     for l in body {
@@ -299,7 +312,10 @@ pub fn render(ui: &mut Ui, body: &[Line]) {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(t).strong());
                     if !c.is_empty() {
-                        ui.label(RichText::new(format!("[{c}]")).weak().size(11.5));
+                        let tag = ui.label(RichText::new(format!("[{c}]")).weak().size(11.5));
+                        if let Some(edition) = edition {
+                            tag.on_hover_text(ClauseRef { edition, clause: c }.to_string());
+                        }
                     }
                 });
             }
@@ -366,12 +382,12 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
     let mut source = state.design_ui.sheet.source;
     ui.horizontal(|ui| {
         ui.label("Combination");
-        let governing = base_row.source.map(|s| format!("Governing ({})", state.model.source_name(s))).unwrap_or_else(|| "Governing".into());
-        let shown = source.map(|s| state.model.source_name(s).to_string()).unwrap_or(governing.clone());
+        let governing = base_row.source.map(|s| format!("Governing ({})", source_label(state, kind, s))).unwrap_or_else(|| "Governing".into());
+        let shown = source.map(|s| source_label(state, kind, s).to_string()).unwrap_or(governing.clone());
         egui::ComboBox::from_id_salt("sheet_combo").selected_text(shown).width(200.0).show_ui(ui, |ui| {
             ui.selectable_value(&mut source, None, governing);
             for s in &sources {
-                ui.selectable_value(&mut source, Some(*s), state.model.source_name(*s));
+                ui.selectable_value(&mut source, Some(*s), source_label(state, kind, *s));
             }
         });
     });
@@ -383,8 +399,11 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
     // traced on demand where the code's engine provides it.
     let at_station = supports_station_traces(state, kind);
     let picked_source = source.or(base_row.source);
-    let stations = match (&state.results, picked_source) {
-        (Some(res), Some(src)) if at_station => station_choices(&state.model, kind, res, src, frame),
+    let stations = match (valid_run(state, kind), &state.results, picked_source) {
+        (Some(run), Some(res), Some(src)) if at_station => {
+            let (m, res) = run.basis(&state.model, res);
+            station_choices(m, kind, res, src, frame)
+        }
         _ => Vec::new(),
     };
     let mut station = state.design_ui.sheet.station.filter(|s| stations.iter().any(|c| c.0 == *s));
@@ -424,7 +443,7 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
             rows = header(state, run, &base_row).rows;
         }
         rows.retain(|(k, _)| k != "Combination" && k != "Station" && k != "Governing" && k != "Status" && k != "Demand/capacity");
-        rows.push(("Combination".into(), state.model.source_name(src).to_string()));
+        rows.push(("Combination".into(), source_label(state, kind, src)));
         rows.push(("Station".into(), format!("{} {}", fmt_value(units.to_display(Quantity::Length, x)), units.length.label())));
         let status = trace.as_ref().map(|t| if t.all_passed() { CheckStatus::Pass } else { CheckStatus::Overstressed });
         if let Some(st) = &status {
@@ -435,26 +454,37 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
         }
         return;
     }
-    let (rows, status, trace) = match source {
-        None => {
-            let Some(run) = valid_run(state, kind) else { return };
-            let h = header(state, run, &base_row);
-            (h.rows, h.status, trace_of(&state.model, run, frame))
-        }
-        Some(src) => {
-            // Re-run the member for the chosen combination (cached until something changes).
-            let key = (frame, src, state.results_rev, state.design.rev);
-            if state.design_ui.sheet.cache.as_ref().is_none_or(|c| c.0 != key) {
-                let Some(results) = state.results.clone() else { return };
-                let Some(settings) = valid_run(state, kind).map(|r| r.settings.clone()) else { return };
-                let r = run_member(kind, &state.model, &results, state.results_rev, &settings, frame, src);
+    // The record of the governing point (rebuilt from the run when it kept
+    // none), or of the member re-run for the chosen combination; cached until
+    // something changes.
+    let key = (frame, source, state.results_rev, state.design.rev);
+    if state.design_ui.sheet.cache.as_ref().is_none_or(|c| c.0 != key) {
+        let Some(results) = state.results.clone() else { return };
+        let Some(run) = valid_run(state, kind) else { return };
+        let (trace, hdr) = match source {
+            None => (trace_of(&state.model, Some(&results), run, frame), header(state, run, &base_row)),
+            Some(src) => {
+                let settings = run.settings.clone();
+                let (m, res) = run.basis(&state.model, &results);
+                let mut r = run_member(kind, m, res, state.results_rev, &settings, frame, src);
+                r.envelope = run.envelope.clone();
                 let hdr = r.row(frame).map(|row| header(state, &r, row)).unwrap_or_default();
-                let trace = trace_of(&state.model, &r, frame);
-                state.design_ui.sheet.cache = Some((key, trace, hdr));
+                (trace_of(&state.model, Some(&results), &r, frame), hdr)
             }
-            let (_, trace, hdr) = state.design_ui.sheet.cache.clone().expect("cached sheet");
-            (hdr.rows, hdr.status, trace)
-        }
+        };
+        state.design_ui.sheet.cache = Some((key, trace, hdr));
+    }
+    let (_, trace, hdr) = state.design_ui.sheet.cache.clone().expect("cached sheet");
+    let (rows, status) = match source {
+        // The governing header follows the display units and the run as they are now.
+        None => match valid_run(state, kind) {
+            Some(run) => {
+                let h = header(state, run, &base_row);
+                (h.rows, h.status)
+            }
+            None => return,
+        },
+        Some(_) => (hdr.rows, hdr.status),
     };
     if draw_sheet(ui, state, frame, &rows, status, trace, kind) {
         super::interaction::open(state, frame);
@@ -498,11 +528,11 @@ fn station_choices(model: &Model, kind: DesignKind, res: &AnalysisResults, src: 
 fn station_trace(state: &State, kind: DesignKind, frame: FrameId, src: ResultSource, (side, k): (EnvelopeSide, usize)) -> Option<CheckTrace> {
     let res = state.results.as_ref()?;
     let run = valid_run(state, kind)?;
-    let m = &state.model;
+    let (m, res) = run.basis(&state.model, res);
     match kind {
         DesignKind::Steel => member_sets::trace_steel_at(m, frame, res, src, side, k, &run.settings.steel),
         DesignKind::Concrete => {
-            keystone_design::trace_concrete_frame_at(m, frame, res, src, side, k, run.settings.concrete_code, &run.settings.concrete)
+            keystone_design::trace_concrete_frame_at(m, frame, res, src, side, k, run.settings.concrete_edition(), &run.settings.concrete)
         }
     }
 }
@@ -550,7 +580,7 @@ fn draw_sheet(ui: &mut Ui, state: &State, frame: FrameId, rows: &[(String, Strin
     match &trace {
         Some((t, _)) => {
             ui.label(RichText::new(&t.title).strong());
-            egui::ScrollArea::vertical().id_salt("sheet_scroll").auto_shrink([false, false]).show(ui, |ui| render(ui, &body));
+            egui::ScrollArea::vertical().id_salt("sheet_scroll").auto_shrink([false, false]).show(ui, |ui| render(ui, &body, t.edition));
         }
         None => {
             let why = match status {

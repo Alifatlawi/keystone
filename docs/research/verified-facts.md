@@ -132,6 +132,8 @@ Changes:
 **AISC 360-22 (VERIFIED: full official 37-page comparison PDF)**
 Source: Wayback copy of https://www.aisc.org/globalassets/product-files-not-searched/publications/standards/2022-to-2016-spec-comparison.pdf
 
+*Used for E3 (2026-10-16):* every member clause Keystone implements was read in the 360-22 Specification itself (Wayback copy of https://www.aisc.org/globalassets/product-files-not-searched/publications/standards/a360-22w.pdf, snapshot 2025-01-15) and compared with ANSI/AISC 360-16 (Wayback copy of https://www.aisc.org/globalassets/aisc/publications/standards/a360-16-spec-and-commentary.pdf). Details the comparison does not state: F7-2 and F7-6 change form (λp/λr interpolation instead of 3.57/4.0 and 0.305/0.738), F7.4 is renumbered F7-8 to F7-11 and F11.2 F11-3 to F11-5, F11-1 caps rectangular bars at 1.5FySx (Z = 1.5S, no change in value), and Table B4.1 limits are unchanged. The AISC Design Examples v16.0 (Wayback copy of https://www.aisc.org/globalassets/product-files-not-searched/manuals/v16.0_vol-1_design-examples.pdf) follow 360-22 but still cite the 360-16 numbers F7-10, F7-12 and F7-13 in Example F.7B.
+
 Member-check changes:
 - **B4.1.** Flanges must be continuously connected for Table B4.1b; new round-HSS width/thickness item. **A3.1a:** new Table A3.1 of permitted material grades.
 - **C2.3.** P_ns uses A_e from E7 with Fn = Fy.

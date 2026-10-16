@@ -30,8 +30,17 @@ pub enum SectionShape {
     Rectangle { depth: f64, width: f64 },
     Circle { diameter: f64 },
     Pipe { diameter: f64, thickness: f64 },
-    /// Rectangular hollow section.
-    Tube { depth: f64, width: f64, flange_thickness: f64, web_thickness: f64 },
+    /// Rectangular hollow section. `corner_radius` is the outside corner
+    /// radius (0 = square corners, the default, also for files written before
+    /// it existed); the inside radius follows from it ([`tube_inner_radius`]).
+    Tube {
+        depth: f64,
+        width: f64,
+        flange_thickness: f64,
+        web_thickness: f64,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        corner_radius: f64,
+    },
     /// Doubly symmetric I/H/W section.
     ISection { depth: f64, flange_width: f64, flange_thickness: f64, web_thickness: f64 },
     Channel { depth: f64, flange_width: f64, flange_thickness: f64, web_thickness: f64 },
@@ -99,13 +108,20 @@ impl SectionShape {
                 }
                 Ok(())
             }
-            Self::Tube { depth, width, flange_thickness: tf, web_thickness: tw } => {
+            Self::Tube { depth, width, flange_thickness: tf, web_thickness: tw, corner_radius: ro } => {
                 pos(depth, "depth")?;
                 pos(width, "width")?;
                 pos(tf, "flange thickness")?;
                 pos(tw, "web thickness")?;
                 if 2.0 * tf >= depth || 2.0 * tw >= width {
                     return Err("wall thicknesses too large for the outer dimensions".into());
+                }
+                if !(ro >= 0.0 && ro.is_finite()) {
+                    return Err("corner radius must be zero or positive".into());
+                }
+                let ri = tube_inner_radius(ro, tf, tw);
+                if 2.0 * ro > depth.min(width) || 2.0 * ri > (depth - 2.0 * tf).min(width - 2.0 * tw) {
+                    return Err("corner radius too large for the outer dimensions".into());
                 }
                 Ok(())
             }
@@ -201,6 +217,9 @@ impl SectionShape {
                     z22: z,
                 }
             }
+            Self::Tube { depth, width, flange_thickness, web_thickness, corner_radius } if corner_radius > 0.0 => {
+                rounded_tube_properties(depth, width, flange_thickness, web_thickness, corner_radius)
+            }
             _ => {
                 let rects = self.rectangles();
                 let mut p = RectSet(&rects).properties();
@@ -213,7 +232,8 @@ impl SectionShape {
                         p.as2 = 5.0 / 6.0 * p.area;
                         p.as3 = 5.0 / 6.0 * p.area;
                     }
-                    Self::Tube { depth: d, width: b, flange_thickness: tf, web_thickness: tw } => {
+                    Self::Tube { depth: d, width: b, flange_thickness: tf, web_thickness: tw, .. } => {
+                        // Square corners (rounded ones are handled above).
                         // Bredt's formula on the wall centreline.
                         let bm = b - tw;
                         let dm = d - tf;
@@ -253,7 +273,8 @@ impl SectionShape {
     fn rectangles(&self) -> Vec<Rect> {
         match *self {
             Self::Rectangle { depth: d, width: b } => vec![Rect::new(0.0, d, 0.0, b)],
-            Self::Tube { depth: d, width: b, flange_thickness: tf, web_thickness: tw } => vec![
+            // Square corners only: rounded tubes use `rounded_tube_properties`.
+            Self::Tube { depth: d, width: b, flange_thickness: tf, web_thickness: tw, .. } => vec![
                 Rect::new(0.0, tf, 0.0, b),
                 Rect::new(d - tf, d, 0.0, b),
                 Rect::new(tf, d - tf, 0.0, tw),
@@ -379,6 +400,121 @@ fn rect_loop(y0: f64, y1: f64, z0: f64, z1: f64) -> Vec<[f64; 2]> {
     vec![[y0, z0], [y1, z0], [y1, z1], [y0, z1]]
 }
 
+/// Rectangle with its corners rounded to radius `r`, counter-clockwise, each
+/// quarter arc split into `quarter` segments; the plain rectangle when `r` is 0.
+fn rounded_rect_loop(y0: f64, y1: f64, z0: f64, z1: f64, r: f64, quarter: usize) -> Vec<[f64; 2]> {
+    if r <= 0.0 {
+        return rect_loop(y0, y1, z0, z1);
+    }
+    // Arc centres in counter-clockwise order with the angle at which each
+    // quarter starts (point = centre + r·(cos θ, sin θ), θ from +y towards +z).
+    let corners = [
+        ([y1 - r, z0 + r], -0.5 * PI),
+        ([y1 - r, z1 - r], 0.0),
+        ([y0 + r, z1 - r], 0.5 * PI),
+        ([y0 + r, z0 + r], PI),
+    ];
+    let mut points: Vec<[f64; 2]> = Vec::with_capacity(4 * (quarter + 1));
+    for (c, start) in corners {
+        for k in 0..=quarter {
+            let (s, cs) = (start + 0.5 * PI * k as f64 / quarter as f64).sin_cos();
+            points.push([c[0] + r * cs, c[1] + r * s]);
+        }
+    }
+    // A radius of half a side makes neighbouring arcs meet: drop the repeats.
+    let same = |a: &[f64; 2], b: &[f64; 2]| (a[0] - b[0]).abs() <= 1e-12 * r && (a[1] - b[1]).abs() <= 1e-12 * r;
+    points.dedup_by(|a, b| same(a, b));
+    if points.len() > 1 && same(&points[0], &points[points.len() - 1]) {
+        points.pop();
+    }
+    points
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// Inside corner radius of a rectangular hollow section with outside radius
+/// `ro`: `ro − (tf + tw)/2`, not below 0. With equal walls (`t`) the two arcs
+/// are concentric (`ri = ro − t`, as rolled and cold-formed tubes are made);
+/// with unequal walls the thickness round the corner goes from `tf` to `tw`
+/// and is their mean at 45°.
+pub fn tube_inner_radius(ro: f64, tf: f64, tw: f64) -> f64 {
+    (ro - 0.5 * (tf + tw)).max(0.0)
+}
+
+/// Area, second moment ∫y² dA about the centre and plastic modulus
+/// 2·∫_{y>0} y dA of an `h` × `b` rectangle (h along y) whose corners are
+/// rounded to radius `r`, all exact. Each corner removes an r × r square and
+/// adds back a quarter disc centred at yc = h/2 − r; with
+/// ∫u dA = r³/3 and ∫u² dA = πr⁴/16 over a quarter disc (u from its centre):
+///
+/// - A = b·h − (4 − π)·r²
+/// - I = b·h³/12 − 4·[r·((h/2)³ − yc³)/3 − (yc²·πr²/4 + 2·yc·r³/3 + πr⁴/16)]
+/// - Z = b·h²/4 − 4·[r·((h/2)² − yc²)/2 − (yc·πr²/4 + r³/3)]
+fn rounded_rect(h: f64, b: f64, r: f64) -> (f64, f64, f64) {
+    let half = h / 2.0;
+    let yc = half - r;
+    let quarter_disc = PI * r * r / 4.0;
+    let area = b * h - (4.0 - PI) * r * r;
+    let i = b * h.powi(3) / 12.0
+        - 4.0
+            * (r * (half.powi(3) - yc.powi(3)) / 3.0
+                - (yc * yc * quarter_disc + 2.0 * yc * r.powi(3) / 3.0 + PI * r.powi(4) / 16.0));
+    let z = b * h * h / 4.0 - 4.0 * (r * (half * half - yc * yc) / 2.0 - (yc * quarter_disc + r.powi(3) / 3.0));
+    (area, i, z)
+}
+
+/// Properties of a rectangular hollow section with rounded corners: the
+/// rounded outer rectangle (`d` × `b`, radius `ro`) less the rounded inner one
+/// (`d − 2tf` × `b − 2tw`, radius [`tube_inner_radius`]). Both are centred, so
+/// A, I and Z are differences of [`rounded_rect`] values (Z is taken about
+/// the axis of symmetry, which is the plastic neutral axis); S = I / (half
+/// depth), the extreme fibre being on a flat wall.
+///
+/// J from Bredt's thin-walled formula J = 4·Am² / ∮ds/t on the wall mid-line:
+/// a rounded rectangle (b − tw) × (d − tf) with radius rm = (ro + ri)/2, so
+/// Am = (b − tw)(d − tf) − (4 − π)·rm² and ∮ds/t = 2(b − tw − 2rm)/tf +
+/// 2(d − tf − 2rm)/tw + 2π·rm/t̄ (t̄ = (tf + tw)/2 round the corners). This is
+/// how the AISC Manual computes the HSS torsional constant with its corner
+/// radius of 2·t (AISC Shapes Database v16.0: all 525 rectangular HSS within
+/// 0.5 %; A, I, S, Z within 1 %; `data/sections/README.md`).
+///
+/// Shear areas: those of the square-cornered tube (2·d·tw along 2, 2·b·tf
+/// along 3) scaled by the ratio of the areas, i.e. reduced in proportion to
+/// the material the rounding removes.
+fn rounded_tube_properties(d: f64, b: f64, tf: f64, tw: f64, ro: f64) -> SectionProperties {
+    let ri = tube_inner_radius(ro, tf, tw);
+    let (di, bi) = (d - 2.0 * tf, b - 2.0 * tw);
+    let (a_out, i33_out, z33_out) = rounded_rect(d, b, ro);
+    let (a_in, i33_in, z33_in) = rounded_rect(di, bi, ri);
+    let (_, i22_out, z22_out) = rounded_rect(b, d, ro);
+    let (_, i22_in, z22_in) = rounded_rect(bi, di, ri);
+    let area = a_out - a_in;
+    let (i33, i22) = (i33_out - i33_in, i22_out - i22_in);
+
+    let rm = 0.5 * (ro + ri);
+    let (bm, dm) = (b - tw, d - tf);
+    let am = bm * dm - (4.0 - PI) * rm * rm;
+    let ds_over_t =
+        2.0 * (bm - 2.0 * rm).max(0.0) / tf + 2.0 * (dm - 2.0 * rm).max(0.0) / tw + 2.0 * PI * rm / (0.5 * (tf + tw));
+
+    let square_area = 2.0 * b * tf + 2.0 * di * tw;
+    let shear_scale = area / square_area;
+    SectionProperties {
+        area,
+        torsion: 4.0 * am * am / ds_over_t,
+        i33,
+        i22,
+        as2: 2.0 * d * tw * shear_scale,
+        as3: 2.0 * b * tf * shear_scale,
+        s33: i33 / (d / 2.0),
+        s22: i22 / (b / 2.0),
+        z33: z33_out - z33_in,
+        z22: z22_out - z22_in,
+    }
+}
+
 impl SectionShape {
     /// Drawing outline with round shapes split into [`PROFILE_SEGMENTS`] segments.
     pub fn profile(&self) -> SectionProfile {
@@ -389,6 +525,62 @@ impl SectionShape {
     /// for the section properties; general sections are drawn as the rectangle
     /// with the same area and I33.
     pub fn profile_with_segments(&self, segments: usize) -> SectionProfile {
+        let mut profile = self.raw_profile(segments);
+        let c = profile.centroid();
+        for p in profile.loops.iter_mut().flatten() {
+            p[0] -= c[0];
+            p[1] -= c[1];
+        }
+        profile
+    }
+
+    /// Shear centre `[y, z]` (local 2, 3) measured from the centroid: the
+    /// centroid for doubly symmetric shapes and general sections; thin-walled
+    /// formulas on the plate centre lines for the others (channel:
+    /// e = 3b'²t_f / (6b't_f + h't_w) behind the web; tee, angle and double
+    /// angle: where the plate centre lines meet).
+    pub fn shear_centre(&self) -> [f64; 2] {
+        let raw = match *self {
+            Self::Channel { depth: d, flange_width: b, flange_thickness: tf, web_thickness: tw } => {
+                let (bp, hp) = (b - tw / 2.0, d - tf);
+                let e = 3.0 * bp * bp * tf / (6.0 * bp * tf + hp * tw);
+                [d / 2.0, tw / 2.0 - e]
+            }
+            Self::Tee { depth: d, flange_width: b, flange_thickness: tf, .. } => [d - tf / 2.0, b / 2.0],
+            Self::Angle { flange_thickness: tf, web_thickness: tw, .. } => [tf / 2.0, tw / 2.0],
+            Self::DoubleAngle { depth: d, width: b, flange_thickness: tf, separation: s, .. } => [d - tf / 2.0, b + s / 2.0],
+            _ => return [0.0, 0.0],
+        };
+        let c = self.raw_profile(PROFILE_SEGMENTS).centroid();
+        [raw[0] - c[0], raw[1] - c[1]]
+    }
+
+    /// The vector (local 2, 3) from cardinal point `cp` to the centroid: where
+    /// the centroid sits when `cp` lies on the joint line. Box points use the
+    /// bounds of the drawn outline ([`SectionShape::profile`]).
+    pub fn centroid_from_cardinal(&self, cp: crate::model::CardinalPoint) -> [f64; 2] {
+        use crate::model::CardinalPoint;
+        match cp {
+            CardinalPoint::Centroid => [0.0, 0.0],
+            CardinalPoint::ShearCenter => {
+                let s = self.shear_centre();
+                [-s[0], -s[1]]
+            }
+            _ => {
+                let (row, col) = cp.box_position().unwrap_or((0, 0));
+                let (lo, hi) = self.profile().bounds();
+                let at = |k: i8, i: usize| match k {
+                    -1 => lo[i],
+                    1 => hi[i],
+                    _ => 0.5 * (lo[i] + hi[i]),
+                };
+                [-at(row, 0), -at(col, 1)]
+            }
+        }
+    }
+
+    /// The outline in the coordinates the shape is laid out in (not centred).
+    fn raw_profile(&self, segments: usize) -> SectionProfile {
         let n = segments.max(3);
         let (loops, smooth) = match *self {
             Self::Circle { diameter } => (vec![circle_loop(diameter / 2.0, n)], true),
@@ -408,8 +600,13 @@ impl SectionShape {
                 (vec![rect_loop(-d / 2.0, d / 2.0, -b / 2.0, b / 2.0)], false)
             }
             Self::Rectangle { depth: d, width: b } => (vec![rect_loop(0.0, d, 0.0, b)], false),
-            Self::Tube { depth: d, width: b, flange_thickness: tf, web_thickness: tw } => {
-                (vec![rect_loop(0.0, d, 0.0, b), oriented(rect_loop(tf, d - tf, tw, b - tw), false)], false)
+            Self::Tube { depth: d, width: b, flange_thickness: tf, web_thickness: tw, corner_radius: ro } => {
+                // Each corner arc gets a quarter of the segments of a circle.
+                let quarter = (n / 4).max(1);
+                let ri = tube_inner_radius(ro, tf, tw);
+                let outer = rounded_rect_loop(0.0, d, 0.0, b, ro, quarter);
+                let inner = rounded_rect_loop(tf, d - tf, tw, b - tw, ri, quarter);
+                (vec![outer, oriented(inner, false)], false)
             }
             Self::ISection { depth: d, flange_width: b, flange_thickness: tf, web_thickness: tw } => {
                 let (z0, z1) = ((b - tw) / 2.0, (b + tw) / 2.0);
@@ -455,11 +652,6 @@ impl SectionShape {
         let mut profile = SectionProfile { loops, smooth };
         if let Some(outer) = profile.loops.first_mut() {
             *outer = oriented(std::mem::take(outer), true);
-        }
-        let c = profile.centroid();
-        for p in profile.loops.iter_mut().flatten() {
-            p[0] -= c[0];
-            p[1] -= c[1];
         }
         profile
     }
@@ -567,7 +759,40 @@ pub struct PropertyModifiers {
 
 impl Default for PropertyModifiers {
     fn default() -> Self {
-        Self { area: 1.0, as2: 1.0, as3: 1.0, torsion: 1.0, i22: 1.0, i33: 1.0, mass: 1.0, weight: 1.0 }
+        Self::ONE
+    }
+}
+
+impl PropertyModifiers {
+    pub const ONE: Self = Self { area: 1.0, as2: 1.0, as3: 1.0, torsion: 1.0, i22: 1.0, i33: 1.0, mass: 1.0, weight: 1.0 };
+    pub const LABELS: [&'static str; 8] = ["A", "As2", "As3", "J", "I22", "I33", "Mass", "Weight"];
+
+    pub fn to_array(&self) -> [f64; 8] {
+        [self.area, self.as2, self.as3, self.torsion, self.i22, self.i33, self.mass, self.weight]
+    }
+
+    pub fn from_array(v: [f64; 8]) -> Self {
+        Self { area: v[0], as2: v[1], as3: v[2], torsion: v[3], i22: v[4], i33: v[5], mass: v[6], weight: v[7] }
+    }
+
+    /// Component-wise product (section modifiers times assigned ones).
+    pub fn times(&self, other: &Self) -> Self {
+        let (a, b) = (self.to_array(), other.to_array());
+        Self::from_array(std::array::from_fn(|k| a[k] * b[k]))
+    }
+
+    pub fn is_one(&self) -> bool {
+        *self == Self::ONE
+    }
+
+    /// Every factor finite and not negative.
+    pub fn validate(&self) -> Result<(), String> {
+        for (v, l) in self.to_array().iter().zip(Self::LABELS) {
+            if !(v.is_finite() && *v >= 0.0) {
+                return Err(format!("modifier {l} must be zero or positive"));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -630,7 +855,7 @@ mod tests {
     fn profile_shapes() -> Vec<SectionShape> {
         vec![
             SectionShape::Rectangle { depth: 0.5, width: 0.3 },
-            SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.01, web_thickness: 0.008 },
+            SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.01, web_thickness: 0.008, corner_radius: 0.0 },
             SectionShape::ISection { depth: 0.3, flange_width: 0.15, flange_thickness: 0.0107, web_thickness: 0.0071 },
             SectionShape::Channel { depth: 0.2, flange_width: 0.075, flange_thickness: 0.0115, web_thickness: 0.0085 },
             SectionShape::Tee { depth: 0.15, flange_width: 0.15, flange_thickness: 0.014, web_thickness: 0.01 },
@@ -733,11 +958,163 @@ mod tests {
         assert_eq!(pair.outline(), (d, 2.0 * b + s));
     }
 
+    fn tube(d: f64, b: f64, tf: f64, tw: f64, r: f64) -> SectionShape {
+        SectionShape::Tube { depth: d, width: b, flange_thickness: tf, web_thickness: tw, corner_radius: r }
+    }
+
     #[test]
     fn tube_matches_difference_of_rectangles() {
-        let p = SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01 }
-            .properties();
+        let p = tube(0.2, 0.1, 0.01, 0.01, 0.0).properties();
         let i33 = (0.1 * 0.2f64.powi(3) - 0.08 * 0.18f64.powi(3)) / 12.0;
         assert!(close(p.i33, i33, 1e-12));
+    }
+
+    /// Square-cornered tube properties as they were computed before the corner
+    /// radius existed (four rectangles, Bredt on the centreline).
+    fn square_tube_reference(d: f64, b: f64, tf: f64, tw: f64) -> SectionProperties {
+        let rects = [
+            Rect::new(0.0, tf, 0.0, b),
+            Rect::new(d - tf, d, 0.0, b),
+            Rect::new(tf, d - tf, 0.0, tw),
+            Rect::new(tf, d - tf, b - tw, b),
+        ];
+        let mut p = RectSet(&rects).properties();
+        let (bm, dm) = (b - tw, d - tf);
+        p.torsion = 2.0 * tf * tw * bm * bm * dm * dm / (bm * tw + dm * tf);
+        p.as2 = 2.0 * d * tw;
+        p.as3 = 2.0 * b * tf;
+        p
+    }
+
+    #[test]
+    fn square_tube_is_unchanged_bit_for_bit() {
+        for (d, b, tf, tw) in [(0.2, 0.1, 0.01, 0.008), (0.3, 0.3, 0.0125, 0.0125), (0.1016, 0.0508, 0.0044, 0.0044)] {
+            let p = tube(d, b, tf, tw, 0.0).properties();
+            assert_eq!(p, square_tube_reference(d, b, tf, tw));
+            let prof = tube(d, b, tf, tw, 0.0).profile();
+            assert_eq!(prof.loops.iter().map(Vec::len).collect::<Vec<_>>(), vec![4, 4]);
+        }
+    }
+
+    #[test]
+    fn rounded_rectangle_closed_forms() {
+        // r = 0: the rectangle.
+        let (a, i, z) = rounded_rect(0.3, 0.2, 0.0);
+        assert!(close(a, 0.06, 1e-14) && close(i, 0.2 * 0.027 / 12.0, 1e-14) && close(z, 0.2 * 0.09 / 4.0, 1e-14));
+        // r = h/2 = b/2: the circle (diameter 0.2).
+        let (a, i, z) = rounded_rect(0.2, 0.2, 0.1);
+        assert!(close(a, PI * 0.01, 1e-12));
+        assert!(close(i, PI * 0.2f64.powi(4) / 64.0, 1e-12));
+        assert!(close(z, 0.2f64.powi(3) / 6.0, 1e-12));
+        // Stadium h = 0.2 (round ends at ±y), b = 0.5, r = 0.1: a 0.3 × 0.2
+        // rectangle between two half discs. ∫y² over the rectangle is
+        // 0.3·0.2³/12; the two half discs make a whole disc: π·0.2⁴/64.
+        let (a, i, z) = rounded_rect(0.2, 0.5, 0.1);
+        assert!(close(a, 0.06 + PI * 0.01, 1e-12));
+        assert!(close(i, 0.3 * 0.008 / 12.0 + PI * 0.0016 / 64.0, 1e-12));
+        assert!(close(z, 0.3 * 0.04 / 4.0 + 0.008 / 6.0, 1e-12));
+        // Same stadium bent the other way: the half discs (centroid 4r/3π
+        // from their diameter) sit 0.15 from the axis.
+        let (_, i, z) = rounded_rect(0.5, 0.2, 0.1);
+        let half = PI * 0.01 / 2.0;
+        let ybar = 4.0 * 0.1 / (3.0 * PI);
+        let i_half = (PI / 8.0 - 8.0 / (9.0 * PI)) * 1e-4 + half * (0.15 + ybar).powi(2);
+        assert!(close(i, 0.2 * 0.027 / 12.0 + 2.0 * i_half, 1e-12), "{i}");
+        assert!(close(z, 0.2 * 0.09 / 4.0 + 2.0 * half * (0.15 + ybar), 1e-12), "{z}");
+    }
+
+    #[test]
+    fn rounded_tube_hand_calculation() {
+        // 200 × 100 × 8 tube with outside radius 2t = 16 mm (inside 8 mm).
+        // A = (0.2·0.1 − (4 − π)·0.016²) − (0.184·0.084 − (4 − π)·0.008²)
+        //   = (0.02 − 2.19770e-4) − (0.015456 − 5.49425e-5) = 0.0043792 m²
+        let p = tube(0.2, 0.1, 0.008, 0.008, 0.016).properties();
+        let k = 4.0 - PI;
+        let area = (0.02 - k * 0.016f64.powi(2)) - (0.184 * 0.084 - k * 0.008f64.powi(2));
+        assert!(close(p.area, area, 1e-12));
+        assert!(close(p.area, 0.004_379_17, 1e-5), "{}", p.area);
+        // Bredt on the mid-line: 0.192 × 0.092, rm = 12 mm, t = 8 mm.
+        // Am = 0.017664 − (4 − π)·1.44e-4 = 0.017540 3; p = 2(0.192 + 0.092) − 2(4 − π)·0.012
+        let am = 0.192 * 0.092 - k * 0.012f64.powi(2);
+        let perimeter = 2.0 * (0.192 + 0.092) - 2.0 * k * 0.012;
+        assert!(close(p.torsion, 4.0 * am * am * 0.008 / perimeter, 1e-12));
+        // The rounding takes material away: every property is below the
+        // square-cornered value, S = I/(d/2) and the profile matches.
+        let sq = tube(0.2, 0.1, 0.008, 0.008, 0.0).properties();
+        for (r, s) in [(p.area, sq.area), (p.i33, sq.i33), (p.i22, sq.i22), (p.z33, sq.z33), (p.z22, sq.z22), (p.as2, sq.as2)] {
+            assert!(r < s && r > 0.9 * s, "{r} vs {s}");
+        }
+        assert!(close(p.s33, p.i33 / 0.1, 1e-14) && close(p.s22, p.i22 / 0.05, 1e-14));
+        assert!(close(p.as2 / sq.as2, p.area / sq.area, 1e-12));
+        // A small radius tends to the square-cornered values.
+        let tiny = tube(0.2, 0.1, 0.008, 0.008, 1e-7).properties();
+        for (r, s) in [(tiny.area, sq.area), (tiny.i33, sq.i33), (tiny.z22, sq.z22), (tiny.torsion, sq.torsion)] {
+            assert!(close(r, s, 1e-5), "{r} vs {s}");
+        }
+    }
+
+    #[test]
+    fn rounded_tube_matches_aisc_hss() {
+        // AISC Shapes Database v16.0, HSS6X4X3/8 (tdes = 0.349 in, outside
+        // corner radius 2·tdes): A = 6.18 in², Ix = 28.3, Iy = 14.9 in⁴,
+        // Sx = 9.43, Sy = 7.47, Zx = 11.9, Zy = 8.94 in³, J = 32.8 in⁴. In inches.
+        let t = 0.349;
+        let p = tube(6.0, 4.0, t, t, 2.0 * t).properties();
+        let pairs = [
+            (p.area, 6.18),
+            (p.i33, 28.3),
+            (p.i22, 14.9),
+            (p.s33, 9.43),
+            (p.s22, 7.47),
+            (p.z33, 11.9),
+            (p.z22, 8.94),
+            (p.torsion, 32.8),
+        ];
+        for (v, tab) in pairs {
+            assert!(close(v, tab, 0.01), "{v} vs {tab}");
+        }
+    }
+
+    #[test]
+    fn rounded_tube_profile_matches_properties() {
+        let shape = tube(0.2, 0.1, 0.01, 0.008, 0.02);
+        let p = shape.properties();
+        // A fine polygon converges on the exact values.
+        let prof = shape.profile_with_segments(400);
+        assert!(close(prof.area(), p.area, 1e-4), "{} vs {}", prof.area(), p.area);
+        let (lo, hi) = prof.bounds();
+        assert!(close(hi[0] - lo[0], 0.2, 1e-12) && close(hi[1] - lo[1], 0.1, 1e-12));
+        let c = prof.centroid();
+        assert!(c[0].abs() < 1e-12 && c[1].abs() < 1e-12);
+        // Default drawing: 6 segments per corner, outer CCW, hole CW.
+        let prof = shape.profile();
+        assert_eq!(prof.loops[0].len(), 4 * (PROFILE_SEGMENTS / 4 + 1));
+        assert!(SectionProfile::loop_area(&prof.loops[0]) > 0.0 && SectionProfile::loop_area(&prof.loops[1]) < 0.0);
+        // Inscribed polygon: each quarter of n chords has area n/2·r²·sin(π/2n).
+        let n = (PROFILE_SEGMENTS / 4) as f64;
+        let poly = |h: f64, b: f64, r: f64| h * b - (4.0 - 2.0 * n * (PI / (2.0 * n)).sin()) * r * r;
+        let ri = tube_inner_radius(0.02, 0.01, 0.008);
+        let expected = poly(0.2, 0.1, 0.02) - poly(0.18, 0.084, ri);
+        assert!(close(prof.area(), expected, 1e-12), "{} vs {expected}", prof.area());
+        // A radius of half the width makes semicircular ends without repeated points.
+        let ends = tube(0.2, 0.1, 0.01, 0.01, 0.05).profile();
+        assert_eq!(ends.loops[0].len(), 4 * (PROFILE_SEGMENTS / 4 + 1) - 2);
+    }
+
+    #[test]
+    fn corner_radius_validation_and_file_field() {
+        assert!(tube(0.2, 0.1, 0.01, 0.01, 0.05).validate().is_ok());
+        assert!(tube(0.2, 0.1, 0.01, 0.01, 0.051).validate().is_err());
+        assert!(tube(0.2, 0.1, 0.01, 0.01, -0.001).validate().is_err());
+        assert!(tube(0.2, 0.1, 0.01, 0.01, f64::NAN).validate().is_err());
+        // Square corners write no field, and files without it read as square.
+        let json = serde_json::to_string(&tube(0.2, 0.1, 0.01, 0.01, 0.0)).unwrap();
+        assert!(!json.contains("corner_radius"), "{json}");
+        let old = r#"{"Tube":{"depth":0.2,"width":0.1,"flange_thickness":0.01,"web_thickness":0.01}}"#;
+        assert_eq!(serde_json::from_str::<SectionShape>(old).unwrap(), tube(0.2, 0.1, 0.01, 0.01, 0.0));
+        let rounded = tube(0.2, 0.1, 0.01, 0.01, 0.02);
+        let json = serde_json::to_string(&rounded).unwrap();
+        assert!(json.contains("\"corner_radius\":0.02"), "{json}");
+        assert_eq!(serde_json::from_str::<SectionShape>(&json).unwrap(), rounded);
     }
 }

@@ -84,6 +84,25 @@ impl<'a> Rec<'a> {
         value
     }
 
+    /// Records the axis distance `value` of one face: an input for settings
+    /// without nominal cover (`cnom` is `None`), otherwise derived as
+    /// cnom + Øw + Ø/2 from the nominal cover, the link and the bar diameter.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn axis(&mut self, clause: &str, title: &str, symbol: &str, cnom: Option<f64>, link: f64, bar: f64, value: f64) -> f64 {
+        match cnom {
+            None => self.given(clause, title, symbol, value, U::Length),
+            Some(c) => self.value(
+                clause,
+                title,
+                symbol,
+                "{cnom} + {Øw} + {Ø}/2",
+                &[("cnom", c, U::Length), ("Øw", link, U::Length), ("Ø", bar, U::Length)],
+                value,
+                U::Length,
+            ),
+        }
+    }
+
     /// Records a comparison (if tracing) and returns whether it holds.
     pub(crate) fn check(
         &mut self,
@@ -267,7 +286,7 @@ pub(super) fn beam_trace(
     f: &[f64; 6],
     item: Option<&str>,
 ) -> CheckTrace {
-    let mut t = CheckTrace::new(title(model, results, frame, at, item));
+    let mut t = CheckTrace::for_edition(super::EDITION, title(model, results, frame, at, item));
     materials(&mut t, mat);
     {
         let mut r = sheet(&mut t, "Section and effective depths");
@@ -283,26 +302,34 @@ pub(super) fn beam_trace(
             geo.ag,
             U::Area,
         );
-        let ct = r.given(
+        let nominal = params.nominal_cover;
+        let link = params.stirrup_diameter;
+        let ct = r.axis(
             aci!("20.5.1"),
             "Top face to the centre of the top bars",
             "c,top",
+            nominal.map(|c| c.top),
+            link,
+            params.top_bar_diameter(),
             params.cover_top,
-            U::Length,
         );
-        let cb = r.given(
+        let cb = r.axis(
             aci!("20.5.1"),
             "Bottom face to the centre of the bottom bars",
             "c,bot",
+            nominal.map(|c| c.bottom),
+            link,
+            params.bottom_bar_diameter(),
             params.cover_bottom,
-            U::Length,
         );
-        let cs = r.given(
+        let cs = r.axis(
             aci!("20.5.1"),
             "Side face to the centre of the bars",
             "c,side",
+            nominal.map(|c| c.side),
+            link,
+            params.bar_diameter,
             params.cover_side,
-            U::Length,
         );
         r.value(
             aci!("9.7.1"),
@@ -731,7 +758,7 @@ pub(super) fn column_trace(
     bar_note: Option<String>,
 ) -> CheckTrace {
     let at = (demand.source, demand.side, demand.station);
-    let mut t = CheckTrace::new(title(model, results, frame, at, item));
+    let mut t = CheckTrace::for_edition(super::EDITION, title(model, results, frame, at, item));
     materials(&mut t, mat);
     let phi_c = params.confinement.phi_compression();
     Rec::new(t.sections.last_mut()).given(
@@ -779,12 +806,14 @@ pub(super) fn column_trace(
                     );
                 }
             }
-            r.given(
+            r.axis(
                 aci!("20.5.1"),
                 "Face to the centre of the bars",
                 "c",
+                params.nominal_cover.map(|c| c.side),
+                params.stirrup_diameter,
+                params.bar_diameter,
                 params.cover_side,
-                U::Length,
             );
             let n = section.bars.len();
             r.note(|| match setup.layout {
@@ -1290,6 +1319,7 @@ pub fn trace_frame_at(
     station_index: usize,
     params: &ConcreteDesignParams,
 ) -> Option<CheckTrace> {
+    let params = &params.resolved(model);
     let (shape, mat) = frame_material(model, frame, params).ok()?;
     let (max, min) = results.envelope(source)?;
     let (side, r) = if std::ptr::eq(max, min) {

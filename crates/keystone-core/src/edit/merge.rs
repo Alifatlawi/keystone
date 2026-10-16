@@ -9,7 +9,13 @@ use super::*;
 /// become degenerate are deleted. Duplicate frames between the same joints are
 /// left alone. Returns the number of joints removed.
 pub fn merge_joints(model: &mut Model, tolerance: f64) -> usize {
-    let list: Vec<(JointId, V3)> = model.joints.iter().map(|(id, j)| (id, j.position)).collect();
+    merge_joints_in(model, tolerance, None)
+}
+
+/// [`merge_joints`] restricted to the joints of `only` (all joints when `None`).
+pub fn merge_joints_in(model: &mut Model, tolerance: f64, only: Option<&BTreeSet<JointId>>) -> usize {
+    let list: Vec<(JointId, V3)> =
+        model.joints.iter().filter(|(id, _)| only.is_none_or(|s| s.contains(id))).map(|(id, j)| (id, j.position)).collect();
     let n = list.len();
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| list[a].1[0].total_cmp(&list[b].1[0]));
@@ -50,6 +56,12 @@ pub fn merge_joints(model: &mut Model, tolerance: f64) -> usize {
             k.mass[i] += d.mass[i];
         }
         k.diaphragm = k.diaphragm.or(d.diaphragm);
+        for c in d.constraints {
+            if !k.constraints.contains(&c) {
+                k.constraints.push(c);
+            }
+        }
+        k.local_axes = k.local_axes.or(d.local_axes);
     }
     let re = |j: JointId| remap.get(&j).copied().unwrap_or(j);
     for (_, f) in model.frames.iter_mut() {
@@ -62,6 +74,7 @@ pub fn merge_joints(model: &mut Model, tolerance: f64) -> usize {
     for l in &mut model.joint_displacements {
         l.joint = re(l.joint);
     }
+    model.groups_after_merge(&remap);
     let dead_frames: BTreeSet<FrameId> =
         model.frames.iter().filter(|(_, f)| f.joint_i == f.joint_j).map(|(id, _)| id).collect();
     model.delete_frames(&dead_frames);
@@ -83,5 +96,37 @@ pub fn merge_joints(model: &mut Model, tolerance: f64) -> usize {
         }
     }
     model.delete_areas(&dead_areas);
+    let mut dead_load_areas = BTreeSet::new();
+    let ids: Vec<LoadAreaId> = model.load_areas.ids().collect();
+    for id in ids {
+        let mut joints: Vec<JointId> = model.load_areas[id].joints.iter().map(|&j| re(j)).collect();
+        joints.dedup();
+        while joints.len() > 1 && joints.first() == joints.last() {
+            joints.pop();
+        }
+        let distinct: BTreeSet<JointId> = joints.iter().copied().collect();
+        if joints.len() < 3 || distinct.len() != joints.len() {
+            dead_load_areas.insert(id);
+        } else if model.load_areas[id].joints != joints {
+            model.load_areas[id].joints = joints;
+        }
+    }
+    model.delete_load_areas(&dead_load_areas);
+    let mut dead_openings = BTreeSet::new();
+    let ids: Vec<OpeningId> = model.openings.ids().collect();
+    for id in ids {
+        let mut joints: Vec<JointId> = model.openings[id].joints.iter().map(|&j| re(j)).collect();
+        joints.dedup();
+        while joints.len() > 1 && joints.first() == joints.last() {
+            joints.pop();
+        }
+        let distinct: BTreeSet<JointId> = joints.iter().copied().collect();
+        if joints.len() < 3 || distinct.len() != joints.len() {
+            dead_openings.insert(id);
+        } else if model.openings[id].joints != joints {
+            model.openings[id].joints = joints;
+        }
+    }
+    model.delete_openings(&dead_openings);
     remap.len()
 }

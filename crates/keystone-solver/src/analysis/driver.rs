@@ -18,11 +18,15 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
         joints: prepared.joint_ids.len(),
         frames: prepared.frame_ids.len(),
         frame_elements: prepared.elements.len(),
-        areas: prepared.shells.len(),
+        areas: prepared.area_ids.len(),
         equations: prepared.neq,
-        profile: 0,
+        profile: prepared.skyline_profile(),
+        solver: prepared.solver.name(),
+        factor_entries: 0,
         pdelta_iterations: None,
         elapsed_ms: 0.0,
+        area_elements: if prepared.mesh.is_empty() { 0 } else { prepared.shells.len() },
+        mesh_joints: prepared.generated.len(),
     };
 
     let zero_axial = vec![0.0; prepared.elements.len()];
@@ -33,13 +37,13 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
 
     let base = if needs_base { Some(prepared.factorize(&zero_axial, None, &mut warnings, false)?) } else { None };
     if let Some(b) = &base {
-        stats.profile = b.matrix.profile();
+        stats.factor_entries = b.matrix.stored_entries();
     }
     // With the direct analysis method the static P-Delta state carries the
     // reduced stiffness; modal cases keep the unreduced one (`pdelta_modal`).
     let (pdelta, pdelta_modal) = if needs_pdelta {
         let opts = model.options.p_delta.as_ref().ok_or_else(|| {
-            AnalysisError::InvalidModel("a load case uses P-Delta stiffness but no P-Delta loads are defined".into())
+            AnalysisError::InvalidModel("a load case uses the P-Delta stiffness, but no P-Delta loads are defined (Analyze › Analysis options… › P-Delta)".into())
         })?;
         let (axial, iterations, scales) = prepared.pdelta_axial_forces(opts, &mut warnings)?;
         stats.pdelta_iterations = Some(iterations);
@@ -50,7 +54,7 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
             None
         };
         let f = prepared.factorize(&axial, scales, &mut warnings, true)?;
-        stats.profile = stats.profile.max(f.matrix.profile());
+        stats.factor_entries = stats.factor_entries.max(f.matrix.stored_entries());
         (Some(f), unreduced)
     } else {
         (None, None)
@@ -118,7 +122,9 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
     let combos = evaluate_combinations(model, &cases)?;
     stats.elapsed_ms = start.elapsed().as_secs_f64() * 1e3;
     warnings.dedup();
-    Ok(AnalysisResults { cases, combos, warnings, stats })
+    // Messages that name objects only in their text get them as links.
+    let warnings = warnings.into_iter().map(|w| w.linked(model)).collect();
+    Ok(AnalysisResults { cases, combos, warnings, stats, mesh: prepared.mesh.clone() })
 }
 
 /// Gravity load (positive downward) that `pattern` puts on every joint: its
@@ -128,7 +134,8 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
 pub fn gravity_joint_loads(model: &Model, pattern: PatternId) -> Result<Vec<(JointId, f64)>, AnalysisError> {
     let prepared = Prepared::new(model)?;
     let mut scratch = Vec::new();
-    let y = prepared.gravity_joint_loads(pattern, &mut scratch, "gravity");
+    let y: Vec<[f64; 1]> = prepared.gravity_joint_loads(pattern, &mut scratch, "gravity").into_iter().map(|v| [v]).collect();
+    let y: Vec<f64> = prepared.lump_to_joints(y).into_iter().map(|v| v[0]).collect();
     Ok(prepared.joint_ids.iter().copied().zip(y).filter(|(_, v)| *v != 0.0).collect())
 }
 
@@ -143,8 +150,30 @@ pub fn pattern_joint_forces(model: &Model, pattern: PatternId) -> Result<Vec<(Jo
         .joint_ids
         .iter()
         .copied()
-        .zip(loads.joint)
+        .zip(prepared.lump_to_joints(loads.joint))
         .map(|(j, f)| (j, [f[0], f[1], f[2]]))
         .filter(|(_, f)| f.iter().any(|v| *v != 0.0))
         .collect())
+}
+
+/// Lumped mass of every joint per global DOF [UX, UY, UZ, RX, RY, RZ] (kg,
+/// kg·m²) from the model's mass source, exactly as modal analysis assembles
+/// it: element self mass shared between the element's joints, joint masses,
+/// and gravity loads of the mass-source patterns divided by g. Joints without
+/// mass are left out. Used by the seismic load generators for storey weights.
+pub fn joint_masses(model: &Model) -> Result<Vec<(JointId, [f64; 6])>, AnalysisError> {
+    let prepared = Prepared::new(model)?;
+    let mut scratch = Vec::new();
+    let masses = prepared.lump_to_joints(prepared.joint_masses(&mut scratch));
+    Ok(prepared.joint_ids.iter().copied().zip(masses).filter(|(_, m)| m.iter().any(|v| *v != 0.0)).collect())
+}
+
+/// The analysis mesh of the model's meshed areas (empty when no area is
+/// meshed), as the analysis would make it: for the mesh display before an
+/// analysis has run.
+pub fn analysis_mesh(model: &Model) -> Result<crate::results::AnalysisMesh, AnalysisError> {
+    if !super::area_mesh::any_meshed(model) {
+        return Ok(Default::default());
+    }
+    Ok(Prepared::new(model)?.mesh)
 }

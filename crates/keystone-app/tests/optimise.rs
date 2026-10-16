@@ -25,7 +25,7 @@ fn shot(h: &mut Harness<'_, KeystoneApp>, name: &str) {
 /// The 3D building template (New model dialog defaults) plus two families of
 /// rolled I-sections, as if imported from a section table.
 fn building() -> Model {
-    let mut m = templates::space_frame(3, 6.0, 2, 5.0, 4, 3.5);
+    let mut m = keystone_core::templates::with_legacy_test_combinations(templates::space_frame(3, 6.0, 2, 5.0, 4, 3.5));
     let steel = m.materials.find("STEEL").unwrap();
     let mut add = |prefix: &str, base: [f64; 4]| {
         for k in 0..6 {
@@ -173,6 +173,15 @@ fn ui_section_lists_and_optimisation() {
         h.run_steps(1);
     }
     h.run_steps(3);
+    // The optimiser re-runs the steel design on the final sections; wait for it so
+    // the screenshots don't depend on how fast that run is.
+    let start = std::time::Instant::now();
+    while h.state().state().design.busy_with().is_some() {
+        assert!(start.elapsed().as_secs() < 300, "design after optimisation did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.run_steps(1);
+    }
+    h.run_steps(5);
     let s = h.state().state();
     let history = s.history();
     assert_eq!(history.descriptions.len(), steps_before + 1, "one undoable step");

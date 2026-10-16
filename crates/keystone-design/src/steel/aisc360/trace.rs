@@ -1,24 +1,47 @@
-//! Optional trace sink threaded through the AISC 360-16 calculation
-//! functions, and the trace of the section properties.
+//! Calculation context threaded through the AISC 360 calculation functions
+//! (the edition and an optional trace sink), and the trace of the section
+//! properties.
 
+use crate::steel::aisc360::edition::Spec;
 use crate::steel::aisc360::params::DesignMethod;
 use crate::steel::section::{SteelSection, SteelShape};
 use crate::common::trace::{Comparison, TraceSection, TraceUnit};
 
 use TraceUnit as U;
 
-/// Optional trace sink threaded through the calculation functions. When off,
-/// every method only returns its value, so instrumented code computes exactly
-/// what it computed before.
-pub(crate) struct Tr<'a>(Option<&'a mut TraceSection>);
+/// Calculation context threaded through the calculation functions: the AISC
+/// 360 edition the clauses are evaluated to and an optional trace sink. When
+/// the sink is off, every method only returns its value, so instrumented
+/// code computes exactly what it computed before. [`Tr::off`] and [`Tr::on`]
+/// evaluate to AISC 360-16 (the public strength functions of
+/// [`crate::steel::aisc360`]); the edition engines use [`Tr::off_in`] and
+/// [`Tr::on_in`].
+pub(crate) struct Tr<'a>(Option<&'a mut TraceSection>, Spec);
 
 impl<'a> Tr<'a> {
+    /// No trace, AISC 360-16.
     pub(crate) fn off() -> Self {
-        Self(None)
+        Self(None, Spec::V16)
     }
 
+    /// Trace into `section`, AISC 360-16.
     pub(crate) fn on(section: &'a mut TraceSection) -> Self {
-        Self(Some(section))
+        Self(Some(section), Spec::V16)
+    }
+
+    /// No trace, evaluated to `spec`.
+    pub(crate) fn off_in(spec: Spec) -> Self {
+        Self(None, spec)
+    }
+
+    /// Trace into `section`, evaluated to `spec`.
+    pub(crate) fn on_in(section: &'a mut TraceSection, spec: Spec) -> Self {
+        Self(Some(section), spec)
+    }
+
+    /// The edition the calculation follows.
+    pub(crate) fn spec(&self) -> Spec {
+        self.1
     }
 
     pub(crate) fn is_on(&self) -> bool {
@@ -155,7 +178,10 @@ pub(crate) fn min_traced(
 impl SteelSection {
     /// Records the material and gross section properties the checks use.
     pub fn trace_properties(&self, trace: &mut TraceSection) {
-        let tr = &mut Tr::on(trace);
+        self.trace_properties_with(&mut Tr::on(trace));
+    }
+
+    pub(crate) fn trace_properties_with(&self, tr: &mut Tr) {
         let p = &self.props;
         tr.note(|| {
             "Gross properties are computed from the shape dimensions (no fillets, no \
@@ -181,7 +207,7 @@ impl SteelSection {
                 tr.given("Flange thickness", "tf", tf, U::Length);
                 tr.given("Web thickness", "tw", tw, U::Length);
             }
-            SteelShape::Tube { d, b, tf, tw } => {
+            SteelShape::Tube { d, b, tf, tw, r } => {
                 tr.given("Outside depth along axis 2", "d", d, U::Length);
                 tr.given("Outside width along axis 3", "b", b, U::Length);
                 tr.given(
@@ -196,6 +222,9 @@ impl SteelSection {
                     tw,
                     U::Length,
                 );
+                if r > 0.0 {
+                    tr.given("Outside corner radius", "r", r, U::Length);
+                }
             }
             SteelShape::Pipe { od, t } => {
                 tr.given("Outside diameter", "D", od, U::Length);

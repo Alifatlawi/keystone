@@ -6,8 +6,10 @@ mod assembly;
 pub mod elements;
 mod error;
 pub mod linalg;
+pub mod polygons;
+pub mod post;
 pub mod results;
 
-pub use analysis::{analyze, gravity_joint_loads, pattern_joint_forces};
+pub use analysis::{DiaphragmRigidity, analysis_mesh, analyze, centres_of_rigidity, gravity_joint_loads, joint_masses, pattern_joint_forces};
 pub use error::AnalysisError;
 pub use results::*;

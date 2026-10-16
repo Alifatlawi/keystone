@@ -52,6 +52,7 @@ fn is_selected(state: &State, nav: &Navigator, item: Item) -> bool {
         Item::Joint(id) => s.joints.contains(&id),
         Item::Frame(id) => s.frames.contains(&id),
         Item::Area(id) => s.areas.contains(&id),
+        Item::LoadArea(id) => s.load_areas.contains(&id),
         Item::Section(id) => state.active_section == Some(id) || nav.current == Some(item),
         Item::ShellSection(id) => state.active_shell_section == Some(id) || nav.current == Some(item),
         Item::Pattern(id) => state.display.loads == Some(id) || nav.current == Some(item),
@@ -107,7 +108,7 @@ fn row_text(state: &State, row: &Row) -> (String, String, String) {
                 }),
                 Item::Frame(id) => m.frames.contains(id).then(|| format!("L = {}", len(m.frame_length(id)))),
                 Item::Area(id) => m.areas.contains(id).then(|| {
-                    let a = polygon_area(&m.area_points(id));
+                    let a = m.area_size(id);
                     format!("A = {} {}", fmt_num(u.to_display(Quantity::Area, a)), Quantity::Area.label(&u))
                 }),
                 Item::Material(id) => m.materials.get(id).map(|x| x.kind.label().to_string()),
@@ -119,9 +120,18 @@ fn row_text(state: &State, row: &Row) -> (String, String, String) {
                 Item::Combo(id) => m.combos.get(id).map(|c| c.kind.label().to_string()),
                 Item::Spectrum(id) => m.spectra.get(id).map(|f| f.kind.label().to_string()),
                 Item::TimeFunction(id) => m.time_functions.get(id).map(|f| f.kind.label().to_string()),
+                Item::Group(id) => m.groups.get(id).map(|g| g.objects.summary()),
+                Item::SavedSelection(id) => m.selection_rules.get(id).map(|r| r.describe(m)),
                 Item::MemberSet(id) => Some(match m.member_set_layout(id) {
                     Ok(l) => format!("{}, L = {}", plural(row.count, "frame"), len(l.length)),
                     Err(_) => format!("{}, not continuous", plural(row.count, "frame")),
+                }),
+                Item::LoadArea(id) => m.load_areas.get(id).map(|a| format!("{}, {}", a.distribution.label(), plural(row.count, "load"))),
+                Item::Seismic | Item::Wind => Some(format!("generated: {}", plural(row.count, "pattern"))),
+                Item::Storey(id) => m.storeys.get(id).map(|s| format!("Z = {}, h = {}", len(s.elevation), len(s.height))),
+                Item::SectionCut(id) => m.section_cuts.get(id).map(|c| match c.definition {
+                    keystone_core::CutDefinition::Group { group, .. } => format!("by group {}", m.groups.name_of(group)),
+                    keystone_core::CutDefinition::Plane { .. } => "by plane".to_string(),
                 }),
             };
             let label = format!("{} {name}", item.noun());
@@ -177,6 +187,13 @@ fn row_ui(ui: &mut Ui, state: &State, nav: &Navigator, row: &Row, index: usize, 
             x += 13.0;
         } else {
             x += 13.0;
+        }
+        if let Entry::Item(Item::Group(id)) = row.entry {
+            if let Some(g) = state.model.groups.get(id) {
+                let r = Rect::from_center_size(pos2(x + 5.0, cy), Vec2::splat(10.0));
+                painter.rect_filled(r, CornerRadius::same(2), Color32::from_rgb(g.color[0], g.color[1], g.color[2]));
+                x += 14.0;
+            }
         }
         if let Entry::Node(Node::Class(c)) = row.entry {
             let mut style = IconStyle::from_visuals(&visuals);
@@ -292,12 +309,17 @@ fn context_menu(ui: &mut Ui, state: &State, entry: Entry, actions: &mut Vec<Acti
     };
     let new_tip = if geometry { "Start drawing new objects of this kind" } else { "Open the define window to add an item" };
     item(ui, !category, "New…", new_tip, MenuCommand::New);
-    let edit_tip = if geometry { "Select these objects and edit them in the inspector" } else { "Open the define window at this item" };
+    let edit_tip = match class {
+        _ if geometry => "Select these objects and edit them in the inspector",
+        Some(c) if c.is_generated() => "Open the generator window: generated loads change only there",
+        _ => "Open the define window at this item",
+    };
     item(ui, !category, "Edit…", edit_tip, MenuCommand::Edit);
     let (del_text, del_ok, del_tip) = match entry {
         Entry::Node(Node::Class(c)) if c.is_protected() => ("Delete unused", true, "Delete the items that nothing uses"),
         Entry::Node(Node::Class(c)) if !c.is_geometry() => ("Delete", false, "Delete single items from their own menu"),
         _ if category => ("Delete", false, "Delete objects from their class or group"),
+        Entry::Item(i) if i.class().is_generated() => ("Remove generated loads", true, "Remove the definition with the patterns and cases it generated (can be undone)"),
         Entry::Item(i) if in_use(m, i) => ("Delete", false, "In use: assign something else first"),
         _ if geometry => ("Delete", count(&objs) > 0, "Delete these objects (can be undone)"),
         _ => ("Delete", true, "Delete this item (can be undone)"),

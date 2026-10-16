@@ -9,8 +9,9 @@
 //! overlays, labels, picking and box selection use the same tests through
 //! [`ViewFilter`].
 //!
-//! Saved views live in `state.saved_views` for the session of the model (they
-//! are cleared on New/Open and not written to the model file).
+//! Saved views live in `state.saved_views`; with the guide lines and the work
+//! plane they are saved in the model file's workspace section ([`file`]) and
+//! restored when the model is opened.
 
 use crate::viewport::camera::{Camera, Ray};
 use crate::state::{DisplayMode, DisplayOptions, ResultView, Selection, State, ViewPlane, next_revision};
@@ -18,6 +19,7 @@ use glam::DVec3;
 use keystone_core::{AreaId, FrameId, JointId, Model, ResultSource};
 use std::collections::BTreeSet;
 
+pub(crate) mod file;
 pub(crate) mod ui;
 
 /// Slack of the clip tests (metres), so objects lying on a clip plane stay visible.
@@ -50,6 +52,12 @@ impl ObjectSet {
 
     fn from_selection(sel: &Selection) -> Self {
         Self { joints: sel.joints.clone(), frames: sel.frames.clone(), areas: sel.areas.clone() }
+    }
+
+    /// The joints, frames (member sets as their frames) and areas of a group
+    /// or rule result (floor load areas have no partial view).
+    pub fn from_objects(model: &Model, o: &keystone_core::groups::ObjectSet) -> Self {
+        Self { joints: o.joints.clone(), frames: o.frames_with_sets(model), areas: o.areas.clone() }
     }
 }
 
@@ -126,6 +134,30 @@ impl Visibility {
 
     /// Hides the selected objects, and joints left without a visible frame or area.
     pub fn hide_selection(&mut self, model: &Model, sel: &Selection) {
+        self.hide(model, &ObjectSet::from_selection(sel));
+    }
+
+    /// Shows `set` again (with the joints of its frames and areas), keeping
+    /// the other hidden objects hidden.
+    pub fn reveal(&mut self, model: &Model, set: &ObjectSet) {
+        if self.is_empty() {
+            return;
+        }
+        let mut joints = set.joints.clone();
+        for f in set.frames.iter().filter_map(|&f| model.frames.get(f)) {
+            joints.extend([f.joint_i, f.joint_j]);
+        }
+        for a in set.areas.iter().filter_map(|&a| model.areas.get(a)) {
+            joints.extend(a.joints.iter().copied());
+        }
+        self.joints.retain(|j| !joints.contains(j));
+        self.frames.retain(|f| !set.frames.contains(f));
+        self.areas.retain(|a| !set.areas.contains(a));
+        self.touch();
+    }
+
+    /// Hides `set`, and joints left without a visible frame or area.
+    pub fn hide(&mut self, model: &Model, sel: &ObjectSet) {
         self.frames.extend(sel.frames.iter().copied());
         self.areas.extend(sel.areas.iter().copied());
         self.joints.extend(sel.joints.iter().copied());
@@ -175,13 +207,25 @@ fn objects_where(model: &Model, inside: impl Fn([f64; 3]) -> bool) -> ObjectSet 
     }
 }
 
-/// Storey `k` of the grid: the floor at level `z[k]` with the columns and walls
-/// below it down to `z[k - 1]` (storey 0 is the base level only).
-pub fn storey_objects(model: &Model, k: usize) -> ObjectSet {
+/// The storeys "Show only storey" offers, as (name, bottom, top): the base
+/// level first, then the model's storeys (Define › Storeys…) or, without
+/// them, one storey per Z grid line.
+pub fn storey_ranges(model: &Model) -> Vec<(String, f64, f64)> {
+    let storeys = model.storeys_bottom_up();
+    if let (Some(base), false) = (model.storey_base(), storeys.is_empty()) {
+        let mut v = vec![("Base".to_string(), base, base)];
+        v.extend(storeys.into_iter().map(|(_, s)| (s.name.clone(), s.bottom(), s.elevation)));
+        return v;
+    }
     let z = &model.grid.z;
+    (0..z.len()).map(|k| if k == 0 { ("Base".to_string(), z[0], z[0]) } else { (format!("Storey {k}"), z[k - 1], z[k]) }).collect()
+}
+
+/// Storey `k` of [`storey_ranges`]: the floor at its top with the columns and
+/// walls below it down to its bottom (entry 0 is the base level only).
+pub fn storey_objects(model: &Model, k: usize) -> ObjectSet {
     let tol = model.merge_tolerance();
-    let Some(&top) = z.get(k) else { return ObjectSet::default() };
-    let bottom = if k == 0 { top } else { z[k - 1] };
+    let Some((_, bottom, top)) = storey_ranges(model).get(k).cloned() else { return ObjectSet::default() };
     let mut set = objects_where(model, |p| p[2] >= bottom - tol && p[2] <= top + tol);
     // Keep only objects that reach the storey's level (not the floor below).
     let reaches_top = |pts: Vec<[f64; 3]>| pts.iter().any(|p| (p[2] - top).abs() <= tol);
@@ -204,12 +248,12 @@ pub fn plane_objects(model: &Model, view: ViewPlane) -> ObjectSet {
 pub fn storey_label(model: &Model, k: usize) -> String {
     let u = model.display_units;
     let f = |v: f64| keystone_io::tables::results::fmt_num(u.to_display(keystone_core::Quantity::Length, v));
-    let z = &model.grid.z;
     let len = u.length.label();
+    let Some((name, bottom, top)) = storey_ranges(model).get(k).cloned() else { return String::new() };
     if k == 0 {
-        format!("Base  (Z = {} {len})", f(z[0]))
+        format!("{name}  (Z = {} {len})", f(top))
     } else {
-        format!("Storey {k}  (Z = {} .. {} {len})", f(z[k - 1]), f(z[k]))
+        format!("{name}  (Z = {} .. {} {len})", f(bottom), f(top))
     }
 }
 
