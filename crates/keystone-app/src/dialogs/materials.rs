@@ -421,7 +421,7 @@ fn value_text(field: &str, v: f64, kind: MaterialKind, u: &UnitSystem) -> String
         "E" => material_library::modulus(v, u),
         "fy" | "fu" | "f'c" => material_library::strength(v, kind, u),
         "ν" => fmt_num(v),
-        "α" => format!("{} /K", fmt_num(v)),
+        "α" => material_library::alpha(v),
         "γ" => {
             let (f, s) = weight_unit(u);
             format!("{} {s}", fmt_num(v / f))

@@ -40,6 +40,11 @@ pub(crate) fn thickness(v: f64, u: &UnitSystem) -> String {
     if us_units(u) { format!("{} in", fmt_num(v / 0.0254)) } else { format!("{} mm", fmt_num(v * 1.0e3)) }
 }
 
+/// A thermal coefficient, e.g. "12e-6 /K".
+pub(crate) fn alpha(v: f64) -> String {
+    format!("{}e-6 /K", fmt_num((v * 1.0e6 * 1.0e4).round() / 1.0e4))
+}
+
 /// A strain as per mille.
 pub(crate) fn permille(v: f64) -> String {
     format!("{} ‰", fmt_num(v * 1.0e3))
@@ -410,7 +415,7 @@ fn preview(ui: &mut Ui, e: &GradeEntry, u: &UnitSystem, product_ranges: bool) {
         row(if e.kind == GradeKind::Concrete { "E (Ecm / Ec)" } else { "E" }, modulus(m.e, u));
         row("G = E / 2(1 + ν)", modulus(m.shear_modulus(), u));
         row("ν", fmt_num(m.nu));
-        row("α", format!("{} /K", fmt_num(m.alpha)));
+        row("α", alpha(m.alpha));
         row("Weight per volume", if us_units(u) {
             format!("{} pcf", fmt_num(m.unit_weight / 157.087_464_6))
         } else {
