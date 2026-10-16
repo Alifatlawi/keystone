@@ -193,11 +193,11 @@ impl<'a> Prepared<'a> {
                             let el = &self.elements[p.element];
                             let loads = &mut out.elements[p.element];
                             match strain {
-                                FrameStrain::Axial => loads.thermal_force += el.props.ea * value * f,
-                                FrameStrain::Elongation if flexible > 0.0 => loads.thermal_force += el.props.ea * value / flexible * f,
+                                FrameStrain::Axial => loads.thermal_force += el.props.ea_restrained * value * f,
+                                FrameStrain::Elongation if flexible > 0.0 => loads.thermal_force += el.props.ea_restrained * value / flexible * f,
                                 FrameStrain::Elongation => {}
-                                FrameStrain::Curvature3 => loads.curvature[0] += value * f,
-                                FrameStrain::Curvature2 => loads.curvature[1] -= value * f,
+                                FrameStrain::Curvature3 => loads.curvature_strain[0] += value * f,
+                                FrameStrain::Curvature2 => loads.curvature_strain[1] -= value * f,
                             }
                         }
                     }

@@ -294,7 +294,7 @@ impl FrameElement {
                 Vector3::from_fn(|r, _| nodes[n][r] + (u_local[6 + r] - nodes[n][r]) * t)
             } else {
                 let k = piece_at(x);
-                self.piece_deflection(&|y| inside(k, y), loads.curvature, chain.starts[k], chain.h, &nodes[k], &nodes[k + 1], x)
+                self.piece_deflection(&|y| inside(k, y), [loads.curvature[0] + loads.curvature_strain[0], loads.curvature[1] + loads.curvature_strain[1]], chain.starts[k], chain.h, &nodes[k], &nodes[k + 1], x)
             };
             let g = self.rot.transpose() * local;
             deflections.push([g.x, g.y, g.z]);

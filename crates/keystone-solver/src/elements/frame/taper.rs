@@ -84,6 +84,7 @@ pub fn element_props(p: &SectionProperties, mat: &SectionMaterial, m: &PropertyM
         mass_per_length: mat.unit_mass * p.area * m.mass,
         weight_per_length: mat.unit_weight * p.area * m.weight,
         thermal_per_degree: mat.e * area * mat.alpha,
+        ea_restrained: mat.e * area,
     }
 }
 
@@ -264,6 +265,7 @@ impl VaryingSection {
             mass_per_length: sum.mass_per_length / l,
             weight_per_length: sum.weight_per_length / l,
             thermal_per_degree: if inv_ea.is_finite() && inv_ea > 0.0 { self.material.alpha * l / inv_ea } else { 0.0 },
+            ea_restrained: if inv_ea.is_finite() && inv_ea > 0.0 { l / inv_ea } else { 0.0 },
         }
     }
 
@@ -580,7 +582,7 @@ impl FrameElement {
             let (mut v_load, mut th_load) = (0.0, 0.0);
             for (&(s, w), p) in pts.iter().zip(&props) {
                 let mc = loads.integrate(dir, s, hi, closed, |a| a - s) + moments.iter().filter(|m| m.0 > s).map(|m| m.1).sum::<f64>();
-                let k = mc / ei(p) + self.curvature_at(kappa, s, plane);
+                let k = mc / ei(p) + self.curvature_at(kappa, s, plane) + loads.curvature_strain[plane];
                 th_load += w * k;
                 v_load += w * k * (hi - s);
                 if shear_on {

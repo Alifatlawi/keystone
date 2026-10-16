@@ -552,3 +552,40 @@ fn releases_offsets_and_foundation() {
     assert_close(ua, ub, 1e-9, "symmetric settlement");
     assert!(ua < 0.0);
 }
+
+/// Imposed strains on a tapered member (depth 1.0 → 0.5 m): an axial strain
+/// ε restrained at both ends gives N = −ε·L/∫ds/EA (the same harmonic mean
+/// as the restrained temperature, not the mean E·A), and an imposed
+/// curvature κ is the same all along the member (not scaled by the depth
+/// like a temperature gradient), so a simply supported member bows κ·L²/8
+/// at mid-span whatever its section.
+#[test]
+fn imposed_strains_on_a_tapered_member() {
+    let (l, eps, kappa) = (8.0, 2.0e-4, 1.0e-3);
+    let (mut m, mat) = plane_model(0.0);
+    let sec = m.sections.insert(FrameSection::tapered("T", mat, rect(1.0), Taper::linear(rect(0.5))));
+    let a = m.add_joint([0.0; 3]);
+    let b = m.add_joint([l, 0.0, 0.0]);
+    let f = m.add_frame(a, b, sec);
+    m.joints[a].restraint = restraint::FIXED;
+    m.joints[b].restraint = restraint::FIXED;
+    let (ep, ecase) = m.add_pattern_with_case("EPS", PatternType::Other, 0.0);
+    m.add_frame_load(ep, f, FrameLoadKind::Strain { strain: FrameStrain::Axial, value: eps });
+    let s = static_result(&analyze(&m).unwrap(), ecase);
+    let n = eps * E * 0.3 * 1.0 * 0.5 / -(0.5f64.ln());
+    assert_close(-s.frames[&f].forces[0][0], n, 1e-9, "restrained axial strain");
+
+    let mut ss = m.clone();
+    ss.frame_loads.clear();
+    ss.joints[a].restraint = restraint::PINNED;
+    ss.joints[b].restraint = restraint::ROLLER_Z;
+    let (kp, kcase) = ss.add_pattern_with_case("KAPPA", PatternType::Other, 0.0);
+    ss.add_frame_load(kp, f, FrameLoadKind::Strain { strain: FrameStrain::Curvature3, value: kappa });
+    let s = static_result(&analyze(&ss).unwrap(), kcase);
+    let fr = &s.frames[&f];
+    let mid = (0..fr.stations.len()).min_by(|&x, &y| (fr.stations[x] - l / 2.0).abs().total_cmp(&(fr.stations[y] - l / 2.0).abs())).unwrap();
+    assert!((fr.stations[mid] - l / 2.0).abs() < 1e-9, "a station at mid-span");
+    let bow = fr.deflections[mid].iter().map(|v| v * v).sum::<f64>().sqrt();
+    assert_close(bow, kappa * l * l / 8.0, 1e-6, "mid-span bow κL²/8");
+    assert!(s.frames[&f].forces.iter().all(|r| r[5].abs() < 1e-6 * E), "no moment in a determinate member");
+}
