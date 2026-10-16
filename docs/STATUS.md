@@ -1,0 +1,42 @@
+# Keystone: where we are and how we work
+
+This is the hand-over note for the next working session (human or AI). Read it first, then [`roadmap.md`](roadmap.md) (the full plan with done/open items per phase) and [`architecture.md`](architecture.md) (code structure and decisions). Open questions for the engineer are in [`research/open-questions.md`](research/open-questions.md).
+
+_Last updated: 2026-10-17._
+
+## Where we stopped
+
+- **Branch `phase8`** at `90cb725` (pushed to GitHub). Phase 8 work happens here; `main` holds the last approved checkpoint (Phases 1–7, the restructure and early Phase 8, merged as `bece1f4`). Merge `phase8` into `main` only with the owner's approval.
+- **Tester readiness (T-A…T-K): done.** The first tester (a practising structural engineer who prefers RFEM 6) found the floor/grid input and the materials too weak; the whole track that followed is complete:
+  - T-A project standards (Eurocode / US / Saudi and Egyptian as framework only) chosen in New model, driving materials, combinations, design codes, seismic mass, spectra and units; readable units everywhere (mm, cm⁴, no e-notation).
+  - T-B material library; T-C section tables flow, type-ahead names, section drawing, root-radius fillets; T-D floors and the RFEM-style grid table (labels, spacings, "3*6, 7.5" patterns, rotated and cylindrical grids); T-E combinations; T-F load input windows; T-G support and hinge types, partial fixity, cracked-stiffness presets; T-H dynamics (modes to a mass target, mass presets, EC8 spectra); T-I design inputs (cover, imperfections); T-J results display (labels with units, extremes, Σ loads = Σ reactions, results tree); T-K OK/Cancel/Apply in every editor and EN or SAP terminology per project standard.
+- **Phase 8 breadth done since then:** snow loads (EN 1991-1-3, ASCE 7-22, many roof shapes), seismic and wind completion (ASCE 7-22 rules, EN δ, roof pressures, ASCE Ch. 28 envelope), free and partial surface loads, strain and lack-of-fit loads, tapered members (exact element, PCA tables reproduced), Section Designer (polygons, FE torsion/warping), DXF background layers with tracing, dimensions and a measure tool, lasso/polygon selection, find by label, colour by group, similar floors for select/assign, a fix bundle (shell drilling torque leak, review weight modifiers, AISC Pns = Fy·Ae).
+- **Last full check (at `90cb725`):** 1,332 tests pass; the verification models' analysis and design outputs match the baseline; 372 screenshots recorded as the baseline in `target/baseline` (local only, not in git).
+
+## What is next (in order)
+
+1. **Optional now:** a Windows test build for the tester (only when the owner asks; see below).
+2. **Rest of Phase 8** — the open `[ ]` items in `roadmap.md` Phase 8 (seismic Cs Method 1, EN multispan wind, floor-load table/disconnect, joint patterns, curved frames/rectangular areas, constraints extras, group lock / current group, floors extras, building tools extras). None blocks Phase 9.
+3. **Phase 9:** results extras, live report editor (PDF/Word), tables export, DXF/IFC exchange, SAP2000 `.s2k` import, Python API, workbench extras.
+4. Phases 10–13 as in the roadmap. SBC/ECP need the official documents first (see open questions).
+
+## How we work (agreed with the owner)
+
+- **Owner:** Ali (GitHub `Alifatlawi`, repo `Alifatlawi/keystone`, private). Not a civil engineer; his father, a practising structural engineer who prefers RFEM 6's UI ("SAP is perfect but the UI and the design and the drawing in the Dlubal RFEM 6 much better"), is the first tester.
+- **Goal:** SAP2000-class analysis with RFEM-6-style usability, built independently: original code, wording, icons and visuals; no CSI or Dlubal text, icons or branding; never use SAP2000's name in the product.
+- **Research first:** every feature starts with research on how RFEM 6 and SAP2000 do it and what engineers expect, and code values come from official sources only (cite clauses; refuse or ask for input rather than guess). Saudi SBC and Egyptian ECP: implement only from official text; permission from the SBC committee and HBRC is a release blocker the owner handles.
+- **Parallel agents:** the lead (AI) runs batches of about 4–6 agents (Opus for anything needing depth), each in its own git worktree with a research-first brief, then merges them in an integration worktree.
+  - Agents: `source scripts/agent-env.sh <name>` (sccache, own target dir), run **only** clippy and tests of the crates they change plus their new tests — no workspace suite, no GPU screenshot tests.
+  - Lead, once per batch after merging: `scripts/check-baseline.sh --ui` (clippy, all workspace tests, CLI outputs of the verification models vs the baseline, all screenshots vs the baseline); `--ui <test files>` checks a subset. Review differences, check agents' hand values, fix integration bugs, then `--record`-equivalent (copy the run's outputs to `target/baseline`), fast-forward `phase8`, push. At the end of a phase, a full check before `main`.
+  - The practical limit is the Mac's CPU (M3 Max): about 5–7 compiling agents. The owner has several paid accounts: when agents stop at a usage limit, the owner logs in again and the agents are resumed.
+- **Testing:** local checks are the merge gate; GitHub CI is a background second check (don't wait for it). Pushing cancels a running CI run on the same branch.
+- **Not without the owner:** contacting authorities or companies, publishing, spending money, legal matters, merging into `main`, changing the CI-minutes setup.
+- **Windows test builds:** only when the owner asks. Push `phase8` to the `windows-build` branch (`.github/workflows/windows-build.yml`), cancel the duplicate CI run, download the `Keystone-windows` artifact.
+- **Commits** end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+
+## Practical notes
+
+- Rust via rustup: `export PATH="$HOME/.cargo/bin:$PATH"`. Dev/test builds use `[profile.dev] opt-level = 1` (tests ~10× faster).
+- Screenshot comparison needs Python with PIL: `/Library/Frameworks/Python.framework/Versions/3.12/bin/python3`.
+- After a disk clean-up (2026-10-17) all build folders and the sccache cache were deleted; the first build takes a few minutes longer. `target/baseline` was kept — if it is ever lost, record a new one with `scripts/check-baseline.sh --record` on a reviewed commit.
+- macOS scans new test binaries (XProtect), which slows test runs; adding Terminal to System Settings › Privacy & Security › Developer Tools avoids it (owner's decision).

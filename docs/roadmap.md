@@ -1,5 +1,7 @@
 # Keystone roadmap: SAP2000-class analysis with RFEM-class usability
 
+**Current status and how we work:** [`STATUS.md`](STATUS.md) (read first). Open questions for the owner and the engineer: [`research/open-questions.md`](research/open-questions.md).
+
 Goal: the analysis depth and trustworthiness engineers expect from SAP2000, combined with the modelling, design and reporting experience engineers praise in Dlubal RFEM 6. Everything is an independent implementation: original code, wording, icons and visuals. We adopt *workflow ideas*, never another product's text, art or branding.
 
 **Research basis (2026-10-16).** Two page-by-page inventories, kept in `docs/research/` and paraphrased in our own words with a source reference per item:
