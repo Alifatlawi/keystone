@@ -439,3 +439,43 @@ impl ComboWizard {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use keystone_core::wind::{Asce7Wind, En1991Wind, WindCode, WindLoads};
+
+    /// Generated wind cases enter both generators as wind actions (both
+    /// signs, alternatives of one another).
+    #[test]
+    fn generated_wind_cases_are_wind_actions() {
+        let mut m = templates::space_frame(1, 6.0, 1, 6.0, 2, 3.5);
+        m.add_pattern_with_case("DEAD", PatternType::Dead, 1.0);
+        let (_, applied) = keystone_loads::wind::generate(&mut m, &WindLoads::new(WindCode::Asce7_22(Asce7Wind::default()))).unwrap();
+        for code in [Code::Asce7, Code::En1990] {
+            let mut w = ComboWizard { code, ..Default::default() };
+            w.sync_rows(&m);
+            for r in w.rows.iter().filter(|r| applied.cases.contains(&r.case)) {
+                assert_eq!(r.category, ActionCategory::Wind, "{}", r.name);
+                assert!(r.both_signs);
+            }
+            w.regenerate();
+            let uses = |case: CaseId, sign: f64| {
+                w.generated.combos.iter().any(|g| g.combo.items.iter().any(|i| i.source == ResultSource::Case(case) && i.factor * sign > 0.0))
+            };
+            for &c in &applied.cases {
+                assert!(uses(c, 1.0) && uses(c, -1.0), "{code:?}: {}", m.cases[c].name);
+            }
+            // Never two wind cases in one combination.
+            for g in &w.generated.combos {
+                let n = g.combo.items.iter().filter(|i| matches!(i.source, ResultSource::Case(c) if applied.cases.contains(&c))).count();
+                assert!(n <= 1, "{}", g.combo.name);
+            }
+        }
+        // EN wind loads too.
+        let (_, en) = keystone_loads::wind::generate(&mut m, &WindLoads::new(WindCode::En1991_1_4(En1991Wind::default()))).unwrap();
+        let mut w = ComboWizard::default();
+        w.sync_rows(&m);
+        assert!(w.rows.iter().filter(|r| en.cases.contains(&r.case)).all(|r| r.category == ActionCategory::Wind));
+    }
+}
