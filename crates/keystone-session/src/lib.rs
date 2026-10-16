@@ -45,6 +45,7 @@
 pub mod analysis;
 pub mod commands;
 pub mod constraints;
+pub mod demo;
 pub mod design;
 mod floor_loads;
 mod groups;
@@ -127,6 +128,11 @@ pub struct Session {
     pub design: DesignSession,
     /// Recovery-file settings and the background writer (see [`recovery`]).
     pub autosave: Autosave,
+    /// The front end's workspace saved with the model (the desktop app:
+    /// saved views, guide lines, the work plane), opaque to the engine;
+    /// `None` writes nothing, so files without one are unchanged. Set it
+    /// with [`Session::set_workspace`].
+    pub workspace: Option<serde_json::Value>,
 }
 
 impl Session {
@@ -148,6 +154,7 @@ impl Session {
             generation: next_revision(),
             design: DesignSession::default(),
             autosave: Autosave::default(),
+            workspace: None,
         }
     }
 
@@ -158,13 +165,28 @@ impl Session {
         let mut s = Self::new(Model::default());
         s.replace_model(doc.model, Some(path.to_path_buf()));
         s.design.settings = doc.design;
+        s.workspace = doc.workspace;
         Ok(s)
     }
 
-    /// A session on a model read from `.ksm` text (with its design settings).
+    /// A session on a model read from `.ksm` text (with its design settings
+    /// and workspace).
     pub fn from_document_str(text: &str) -> Result<Self, IoError> {
         let doc = keystone_io::document_from_str(text)?;
-        Ok(Self::with_design(doc.model, doc.design))
+        let mut s = Self::with_design(doc.model, doc.design);
+        s.workspace = doc.workspace;
+        Ok(s)
+    }
+
+    /// Replaces the front end's workspace; a change is an unsaved change of
+    /// the model file (not an undo step). Returns true when it changed.
+    pub fn set_workspace(&mut self, workspace: Option<serde_json::Value>) -> bool {
+        if self.workspace == workspace {
+            return false;
+        }
+        self.workspace = workspace;
+        self.dirty = true;
+        true
     }
 
     /// A session on `model` with the given design settings.
@@ -204,7 +226,7 @@ impl Session {
     pub fn save_as(&mut self, path: impl AsRef<Path>) -> Result<(), IoError> {
         let path = path.as_ref();
         self.design.settings.prune(&self.model);
-        keystone_io::save_document(path, &self.model, &self.design.settings)?;
+        keystone_io::save_document_with(path, &self.model, &self.design.settings, self.workspace.as_ref())?;
         let old = self.recovery_path();
         self.path = Some(path.to_path_buf());
         self.dirty = false;
@@ -214,7 +236,7 @@ impl Session {
 
     /// The model as `.ksm` text, with its design settings.
     pub fn to_document_string(&self) -> Result<String, IoError> {
-        keystone_io::document_to_string(&self.model, &self.design.settings)
+        keystone_io::document_to_string_with(&self.model, &self.design.settings, self.workspace.as_ref())
     }
 
     /// File name of the model, or its title when it has no file yet.

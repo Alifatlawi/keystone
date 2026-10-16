@@ -47,7 +47,7 @@ impl Context<'_> {
         }
         let combo = &self.model.combos[id];
         if !self.visiting.insert(id) {
-            return Err(AnalysisError::Combination(format!("'{}' refers to itself", combo.name)));
+            return Err(AnalysisError::Combination(format!("combination '{}' refers to itself, directly or through other combinations", combo.name)));
         }
         let n = self.template.flatten().len();
         let (mut max, mut min) = match combo.kind {
@@ -65,7 +65,7 @@ impl Context<'_> {
                     Some(CaseResult::TimeHistory(t)) => (t.max.flatten(), t.min.flatten()),
                     _ => {
                         return Err(AnalysisError::Combination(format!(
-                            "'{}' includes a modal case, which cannot be combined",
+                            "combination '{}' includes a modal case; modal results (mode shapes) cannot be combined: use the response spectrum or time history case built on it",
                             combo.name
                         )));
                     }

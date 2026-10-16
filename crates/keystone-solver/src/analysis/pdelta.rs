@@ -16,11 +16,14 @@ impl<'a> Prepared<'a> {
     pub(crate) fn pdelta_axial_forces(
         &self,
         opts: &PDeltaOptions,
-        warnings: &mut Vec<String>,
+        warnings: &mut Vec<Message>,
     ) -> Result<(Vec<f64>, usize, Option<Vec<[f64; 2]>>), AnalysisError> {
         let loads = self.case_loads(&opts.loads, warnings, "P-Delta");
         if !self.shells.is_empty() {
-            warnings.push("P-Delta: geometric stiffness is included for frames only, not for shells".into());
+            warnings.push(
+                Message::info("P-Delta: the geometric stiffness of frames is included, that of areas (shells) is not")
+                    .help("Walls and slabs carrying large in-plane compression are not checked for second-order effects; check them separately if they matter."),
+            );
         }
         let dam = opts.direct_analysis;
         let alpha = dam.map_or(1.0, |d| d.alpha());

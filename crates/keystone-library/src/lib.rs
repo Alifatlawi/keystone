@@ -1,5 +1,5 @@
-//! Keystone built-in libraries: steel section tables and the loaders that
-//! turn them into [`keystone_core`] frame sections.
+//! Keystone built-in libraries: steel section tables and material grades,
+//! with the loaders that turn them into [`keystone_core`] sections and materials.
 //!
 //! - [`sections::format`]: the plain-text table format (`data/sections/…`
 //!   and the user's section library folder), parser and writer.
@@ -10,8 +10,12 @@
 //!   tabulated ones, with the tolerance expected per family.
 //!
 //! Which tables may be built in is decided by their licence: see
-//! `data/SOURCES.md`. Material grades by code come later.
+//! `data/SOURCES.md`.
+//!
+//! - [`materials`]: the material library (concrete classes, reinforcing
+//!   steel and structural steel grades by standard, `data/materials/`).
 
+pub mod materials;
 pub mod sections;
 
 pub use sections::library::{EntryRef, Library, Query, user_library_dir};

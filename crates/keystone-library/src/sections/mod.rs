@@ -13,7 +13,7 @@
 
 pub mod aisc;
 pub mod compare;
-mod csv;
+pub(crate) mod csv;
 pub mod format;
 pub mod library;
 

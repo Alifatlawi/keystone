@@ -162,8 +162,9 @@ impl KeystoneModel {
     }
 }
 
-fn analysis_error(e: AnalysisError) -> EngineError {
-    EngineError::Analysis(e.to_string())
+/// The analysis error with its likely cause and what to do, as one paragraph.
+fn analysis_error(model: &keystone_core::Model, e: AnalysisError) -> EngineError {
+    EngineError::Analysis(e.message(model).full_text())
 }
 
 fn ms_since(t: Instant) -> f64 {
@@ -192,7 +193,10 @@ impl KeystoneModel {
     pub fn run_analysis(&self) -> Result<AnalysisSummary, EngineError> {
         let start = Instant::now();
         let mut s = self.lock();
-        let results = s.analyze().map_err(analysis_error)?;
+        let results = match s.analyze() {
+            Ok(r) => r,
+            Err(e) => return Err(analysis_error(&s.model, e)),
+        };
         let mut summary = analysis_summary(&s.model, &results);
         summary.total_ms = ms_since(start);
         Ok(summary)
@@ -205,7 +209,9 @@ impl KeystoneModel {
         let mut analysis_ms = 0.0;
         if s.results.is_none() {
             let t = Instant::now();
-            s.analyze().map_err(analysis_error)?;
+            if let Err(e) = s.analyze() {
+                return Err(analysis_error(&s.model, e));
+            }
             analysis_ms = ms_since(t);
         }
         let t = Instant::now();
@@ -270,7 +276,7 @@ fn analysis_summary(m: &Model, r: &AnalysisResults) -> AnalysisSummary {
         max_displacement_source: source,
         base_reactions,
         periods,
-        warnings: r.warnings.clone(),
+        warnings: r.warnings.iter().map(|w| w.full_text()).collect(),
         solver_ms: r.stats.elapsed_ms,
         total_ms: 0.0,
     }

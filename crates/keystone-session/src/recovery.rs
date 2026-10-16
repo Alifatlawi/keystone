@@ -66,6 +66,7 @@ struct Written {
     model_rev: u64,
     units: UnitSystem,
     settings: DesignSettings,
+    workspace: Option<serde_json::Value>,
 }
 
 impl Default for Autosave {
@@ -248,8 +249,15 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 
 /// Serialises and writes a recovery file unless a deletion happened since
 /// `epoch` was read (then nothing is written: `Ok(None)`).
-fn write_recovery(path: &Path, model: &Model, settings: &DesignSettings, lock: &Mutex<u64>, epoch: u64) -> Result<Option<PathBuf>, String> {
-    let text = keystone_io::document_to_string(model, settings).map_err(|e| e.to_string())?;
+fn write_recovery(
+    path: &Path,
+    model: &Model,
+    settings: &DesignSettings,
+    workspace: Option<&serde_json::Value>,
+    lock: &Mutex<u64>,
+    epoch: u64,
+) -> Result<Option<PathBuf>, String> {
+    let text = keystone_io::document_to_string_with(model, settings, workspace).map_err(|e| e.to_string())?;
     let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     if *guard != epoch {
         return Ok(None);
@@ -307,14 +315,22 @@ impl Session {
     }
 
     fn written_state(&self) -> Written {
-        Written { model_rev: self.model_rev, units: self.model.display_units, settings: self.design.settings.clone() }
+        Written {
+            model_rev: self.model_rev,
+            units: self.model.display_units,
+            settings: self.design.settings.clone(),
+            workspace: self.workspace.clone(),
+        }
     }
 
     /// True when the model has changes the recovery file does not hold yet.
     fn recovery_stale(&self) -> bool {
         self.dirty
             && self.autosave.written.as_ref().is_none_or(|w| {
-                w.model_rev != self.model_rev || w.units != self.model.display_units || w.settings != self.design.settings
+                w.model_rev != self.model_rev
+                    || w.units != self.model.display_units
+                    || w.settings != self.design.settings
+                    || w.workspace != self.workspace
             })
     }
 
@@ -369,11 +385,11 @@ impl Session {
     /// Starts writing the recovery file on a background thread now.
     fn start_autosave(&mut self) {
         let Some(path) = self.recovery_path() else { return };
-        let (model, settings) = (self.model.clone(), self.design.settings.clone());
+        let (model, settings, workspace) = (self.model.clone(), self.design.settings.clone(), self.workspace.clone());
         let (lock, epoch) = (self.autosave.epoch.clone(), self.autosave.epoch());
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let _ = tx.send(write_recovery(&path, &model, &settings, &lock, epoch));
+            let _ = tx.send(write_recovery(&path, &model, &settings, workspace.as_ref(), &lock, epoch));
         });
         self.autosave.job = Some(rx);
         self.autosave.written = Some(self.written_state());
@@ -402,7 +418,7 @@ impl Session {
         self.wait_autosave();
         let path = self.recovery_path().ok_or("no folder for recovery files")?;
         let epoch = self.autosave.epoch();
-        write_recovery(&path, &self.model, &self.design.settings, &self.autosave.epoch, epoch)?;
+        write_recovery(&path, &self.model, &self.design.settings, self.workspace.as_ref(), &self.autosave.epoch, epoch)?;
         self.autosave.written = Some(self.written_state());
         self.autosave.last_write = Instant::now();
         Ok(path)
@@ -459,6 +475,7 @@ impl Session {
         self.reset(document.model, original.clone());
         self.autosave = autosave;
         self.design.settings = document.design;
+        self.workspace = document.workspace;
         self.history[0].description = "Restored unsaved changes".into();
         self.dirty = true;
         if original.is_none() {

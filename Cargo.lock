@@ -2441,6 +2441,7 @@ dependencies = [
  "keystone-session",
  "keystone-solver",
  "rfd",
+ "serde",
  "serde_json",
 ]
 

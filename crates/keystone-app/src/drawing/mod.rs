@@ -144,7 +144,8 @@ pub enum Picking {
     WorkPlane(Vec<[f64; 3]>),
 }
 
-/// Drawing aid settings and transient drawing input (not saved in the model file).
+/// Drawing aid settings and transient drawing input. The guide lines, work
+/// plane and rounding are saved in the model file (`views::file`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrawingAids {
     pub work_plane: WorkPlaneMode,

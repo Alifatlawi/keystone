@@ -34,6 +34,8 @@ pub use common::dispatch::{
     design_concrete_frame, design_concrete_model, design_concrete_model_with, trace_concrete_frame_at,
 };
 pub use common::edition::{AnnexId, ClauseRef, CodeEdition, CodeFamily, DesignStandard};
+pub use common::envelope::{DesignMode, EnvelopeBasis, EnvelopeValues, envelope_basis};
+pub use common::progress::{Cancelled, DesignProgress};
 pub use common::profile::{CodeProfile, ProfileEntry};
 pub use common::registry::EditionWarning;
 pub use common::optimize::{

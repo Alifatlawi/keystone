@@ -144,6 +144,21 @@ impl SteelShape {
             Self::Angle { .. } | Self::Tee { .. } | Self::DoubleAngle { .. }
         )
     }
+
+    /// Nominal thickness of the thickest element (plate, wall, leg; the
+    /// smaller side of a flat bar, the diameter of a round bar): the
+    /// thickness that selects the yield strength of a grade whose strength
+    /// falls with thickness (EN 1993-1-1 Table 3.1).
+    pub fn max_thickness(&self) -> f64 {
+        match *self {
+            Self::I { tf, tw, .. } | Self::Channel { tf, tw, .. } | Self::Tee { tf, tw, .. } => tf.max(tw),
+            Self::Tube { tf, tw, .. } | Self::DoubleAngle { tf, tw, .. } => tf.max(tw),
+            Self::Pipe { t, .. } => t,
+            Self::Bar { d, b } => d.min(b),
+            Self::Rod { d } => d,
+            Self::Angle { tv, th, .. } => tv.max(th),
+        }
+    }
 }
 
 /// A steel section with the material data the checks need. SI units.

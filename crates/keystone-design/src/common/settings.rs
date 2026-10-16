@@ -11,6 +11,7 @@
 //! before editions were selectable load with the results they had.
 
 use crate::common::edition::{AnnexId, CodeEdition, CodeFamily, DesignStandard};
+use crate::common::envelope::DesignMode;
 use crate::common::ndp::{self, NdpError, NdpSet};
 use crate::common::profile::{CodeProfile, ProfileEntry};
 use crate::common::registry::{self, SteelEngine};
@@ -214,6 +215,10 @@ pub struct DesignSettings {
     pub steel_combos: Option<Vec<ResultSource>>,
     /// Result sources of the concrete design; `None` chooses automatically.
     pub concrete_combos: Option<Vec<ResultSource>>,
+    /// Combinations checked one by one (default) or by their envelope
+    /// ([`crate::common::envelope`]); not written while it is the default.
+    #[serde(skip_serializing_if = "DesignMode::is_enumeration")]
+    pub mode: DesignMode,
     /// Deflection-check and storey-drift inputs (not set until used).
     pub service: ServiceSettings,
     /// Edition (and NDP set) of `concrete_code`; `None`, or a standard of

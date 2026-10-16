@@ -199,6 +199,27 @@ const AREA_LOAD_COLS: &[Col] = &[
 ];
 const CASE_COLS: &[Col] = &[name(), fixed("Type", None), fixed("Details", None)];
 const COMBO_COLS: &[Col] = &[name(), choice("Type"), text("Items")];
+const STOREY_COLS: &[Col] = &[name(), num("Elevation", Q::Length), num("Height", Q::Length), choice("Diaphragm")];
+const SECTION_CUT_COLS: &[Col] = &[
+    name(),
+    choice("Type"),
+    choice("Group"),
+    flag("Reversed"),
+    num("Point X", Q::Length),
+    num("Point Y", Q::Length),
+    num("Point Z", Q::Length),
+    num("Normal X", Q::Dimensionless),
+    num("Normal Y", Q::Dimensionless),
+    num("Normal Z", Q::Dimensionless),
+];
+const GENERATED_COLS: &[Col] = &[
+    fixed("Loads", None),
+    fixed("Code", None),
+    fixed("Directions", None),
+    fixed("Base", Some(Q::Length)),
+    fixed("Patterns", None),
+    fixed("Cases", None),
+];
 
 /// Columns of an input table (result tables take theirs from the result builders).
 pub fn columns(t: TableId) -> &'static [Col] {
@@ -216,6 +237,9 @@ pub fn columns(t: TableId) -> &'static [Col] {
         TableId::AreaLoads => AREA_LOAD_COLS,
         TableId::Cases => CASE_COLS,
         TableId::Combos => COMBO_COLS,
+        TableId::Storeys => STOREY_COLS,
+        TableId::SectionCuts => SECTION_CUT_COLS,
+        TableId::GeneratedLoads => GENERATED_COLS,
         TableId::Result(_) => &[],
     }
 }
@@ -243,6 +267,7 @@ pub(crate) const SHAPES: [&str; 10] = [
 ];
 pub(crate) const FRAME_LOAD_TYPES: [&str; 3] = ["Distributed", "Point", "Temperature"];
 pub(crate) const AREA_LOAD_TYPES: [&str; 2] = ["Uniform", "Temperature"];
+pub(crate) const CUT_TYPES: [&str; 2] = ["Group", "Plane"];
 pub(crate) const RELEASE_LABELS: [&str; 6] = ["P", "V2", "V3", "T", "M2", "M3"];
 
 fn labels<T: Copy>(all: &[T], f: impl Fn(T) -> &'static str) -> Vec<String> {
@@ -269,6 +294,9 @@ pub fn choices(m: &Model, t: TableId, col: usize) -> Vec<String> {
             labels(&LoadDirection::ALL, LoadDirection::label)
         }
         (TableId::Combos, 1) => labels(&ComboType::ALL, ComboType::label),
+        (TableId::Storeys, 3) => std::iter::once("None".to_string()).chain(names(&m.diaphragms)).collect(),
+        (TableId::SectionCuts, 1) => CUT_TYPES.map(String::from).to_vec(),
+        (TableId::SectionCuts, 2) => names(&m.groups),
         _ => Vec::new(),
     }
 }
