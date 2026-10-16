@@ -293,6 +293,7 @@ fn trace_from_json(v: &serde_json::Value) -> CheckTrace {
     let f = |v: &serde_json::Value| v.as_f64().unwrap();
     CheckTrace {
         title: s(&v["title"]),
+        edition: v.get("edition").and_then(|e| e.as_str()).map(|e| e.parse().unwrap()),
         sections: v["sections"]
             .as_array()
             .unwrap()

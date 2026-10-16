@@ -1,5 +1,6 @@
-//! Design preferences (code, national parameters, default member parameters)
-//! and the choice of design combinations, one window each for steel and concrete.
+//! Design preferences (code and edition, national parameters with the NDP set
+//! they came from, default member parameters) and the choice of design
+//! combinations, one window each for steel and concrete.
 
 use super::DesignKind;
 use crate::state::State;
@@ -8,7 +9,8 @@ use keystone_core::*;
 use keystone_design::concrete::aci318::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType, Confinement};
 use keystone_design::concrete::en1992::Ec2Ndp;
 use keystone_design::steel::en1993::{Ec3Params, HollowSectionProcess, LtbMethod};
-use keystone_design::{AngleCompression, AngleLeg, ConcreteCode, DesignCode, DesignSettings, SteelCodeChoice, SteelDesignParams};
+use keystone_design::common::{ndp, registry};
+use keystone_design::{AngleCompression, AngleLeg, AnnexId, CodeFamily, ConcreteCode, DesignCode, DesignSettings, DesignStandard, SteelCodeChoice, SteelDesignParams};
 
 pub fn show(ctx: &Context, state: &mut State) {
     preferences(ctx, state);
@@ -77,6 +79,117 @@ fn optional(ui: &mut Ui, v: &mut Option<f64>, default: f64, auto_text: &str) {
 fn validation(ui: &mut Ui, result: Result<(), String>) {
     if let Err(e) = result {
         ui.label(RichText::new(format!("Invalid: {e}")).color(ui.visuals().error_fg_color));
+    }
+}
+
+/// A small wrapped note (does not widen the window).
+fn note(ui: &mut Ui, text: &str) -> egui::Response {
+    ui.scope(|ui| {
+        ui.set_max_width(420.0);
+        ui.add(egui::Label::new(RichText::new(text).weak().size(11.0)).wrap())
+    })
+    .inner
+}
+
+// ---- edition and NDP set ------------------------------------------------------------------
+
+/// The edition of the selected code, with a note when a newer edition has
+/// superseded it (the note does not block anything).
+fn edition_selector(ui: &mut Ui, s: &mut DesignSettings, family: CodeFamily) {
+    let current = s.standard_of(family);
+    let mut edition = current.edition;
+    let title = |e| registry::registration(e).map_or("", |r| r.title);
+    ui.horizontal(|ui| {
+        ui.label("Edition").on_hover_text(title(edition));
+        egui::ComboBox::from_id_salt(("design_edition", family.designation())).selected_text(edition.to_string()).width(180.0).show_ui(ui, |ui| {
+            for e in registry::editions_of(family) {
+                ui.selectable_value(&mut edition, e, e.to_string()).on_hover_text(title(e));
+            }
+        });
+    });
+    if edition != current.edition {
+        // Keep the NDP set when the new edition has one of the same name.
+        let ndp = current.ndp.filter(|a| ndp::find(edition, a).is_some()).or_else(|| family.has_ndps().then(AnnexId::recommended));
+        let _ = s.set_standard(DesignStandard { edition, ndp });
+    }
+    if let Some(sup) = registry::superseded(edition) {
+        note(ui, &format!("Note: {}", sup.warning().message));
+    }
+}
+
+/// Display name of an NDP field in the change list.
+fn ndp_name(field: &str) -> &str {
+    match field {
+        "gamma_m0" => "γM0",
+        "gamma_m1" => "γM1",
+        "gamma_m2" => "γM2",
+        "ltb_method" => "LTB method",
+        "lambda_lt_0" => "λLT,0",
+        "beta_lt" => "β",
+        "ltb_f_modification" => "modification f",
+        "gamma_c" => "γc",
+        "gamma_s" => "γs",
+        "alpha_cc" => "αcc",
+        "alpha_ct" => "αct",
+        "crd_c" => "CRd,c · γc",
+        "cot_theta_min" => "cot θ min",
+        "cot_theta_max" => "cot θ max",
+        "nu_coefficient" => "ν coefficient",
+        "rho_w_min" => "ρw,min coefficient",
+        "as_min_fctm" | "as_min_floor" => "beam As,min",
+        "as_max" => "beam As,max",
+        "col_as_min_axial" | "col_as_min_floor" => "column As,min",
+        "col_as_max" => "column As,max",
+        "theta_0" => "θ0",
+        "lambda_lim" => "λlim factor",
+        "xu_d_max" | "xu_d_max_high" => "xu/d max",
+        other => other,
+    }
+}
+
+/// The NDP set of a Eurocode (recommended values or a National Annex), where
+/// the values came from and which ones the project changed. Choosing a set
+/// loads its values; individual values can still be changed below.
+fn ndp_set_selector(ui: &mut Ui, s: &mut DesignSettings, family: CodeFamily) {
+    let standard = s.standard_of(family);
+    let current = standard.ndp.clone();
+    let set = s.ndp_set(family);
+    let mut picked: Option<AnnexId> = None;
+    ui.horizontal(|ui| {
+        ui.label("NDP set").on_hover_text("Nationally determined parameters: the values recommended in the Eurocode or those of a National Annex");
+        let shown = match (set, &current) {
+            (Some(set), _) => set.meta.name.clone(),
+            (None, Some(a)) => a.to_string(),
+            (None, None) => "none".into(),
+        };
+        egui::ComboBox::from_id_salt(("ndp_set", family.designation())).selected_text(shown).width(260.0).show_ui(ui, |ui| {
+            for set in ndp::sets_of(standard.edition) {
+                let r = ui
+                    .selectable_label(Some(&set.meta.annex) == current.as_ref(), &set.meta.name)
+                    .on_hover_text(format!("{}\n{}", set.meta.source, set.meta.licence));
+                if r.clicked() {
+                    picked = Some(set.meta.annex.clone());
+                }
+            }
+        });
+    });
+    if let Some(annex) = picked {
+        let _ = s.apply_ndp_set(family, &annex);
+    }
+    let changes = s.ndp_changes(family);
+    match s.ndp_set(family) {
+        Some(set) => {
+            let mut text = format!("Values from: {}, {} (data revision {}).", set.meta.name, set.meta.edition, set.meta.revision);
+            if !changes.is_empty() {
+                let mut names: Vec<&str> = changes.iter().map(|c| ndp_name(c)).collect();
+                names.dedup();
+                text.push_str(&format!(" Changed for this project: {}.", names.join(", ")));
+            }
+            note(ui, &text).on_hover_text(format!("{}\n{}", set.meta.source, set.meta.licence));
+        }
+        None => {
+            note(ui, "The NDP set of these values is not available in this version of Keystone; the values saved with the model are used.");
+        }
     }
 }
 
@@ -185,15 +298,16 @@ fn steel_preferences(ui: &mut Ui, s: &mut DesignSettings, n_overwrites: usize) {
     let mut choice = s.steel_choice();
     ui.horizontal(|ui| {
         ui.label("Design code");
-        egui::ComboBox::from_id_salt("steel_code").selected_text(choice.label()).width(180.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("steel_code").selected_text(choice.family_label()).width(180.0).show_ui(ui, |ui| {
             for c in SteelCodeChoice::ALL {
-                ui.selectable_value(&mut choice, c, c.label());
+                ui.selectable_value(&mut choice, c, c.family_label());
             }
         });
     });
     if choice != s.steel_choice() {
         s.set_steel_choice(choice);
     }
+    edition_selector(ui, s, s.steel.code.family());
     ui.add_space(4.0);
     match s.steel.code {
         DesignCode::Aisc360_16 => {
@@ -204,12 +318,13 @@ fn steel_preferences(ui: &mut Ui, s: &mut DesignSettings, n_overwrites: usize) {
         }
         DesignCode::En1993_1_1 => {
             ui.label(RichText::new("Nationally determined parameters").strong());
+            ndp_set_selector(ui, s, CodeFamily::En1993_1_1);
             ec3_ndp_fields(ui, &mut s.steel.ec3.defaults);
             ui.add_space(4.0);
             ui.label(RichText::new("Default member parameters").strong());
             ec3_member_fields(ui, "ec3_defaults", &mut s.steel.ec3.defaults);
             validation(ui, s.steel.ec3.defaults.validate());
-            ui.label(RichText::new("The NDPs default to the recommended values; set the National Annex values here.").weak().size(11.0));
+            ui.label(RichText::new("The NDPs come from the NDP set; change individual values here for the project.").weak().size(11.0));
         }
     }
     ui.add_space(4.0);
@@ -227,7 +342,13 @@ fn steel_preferences(ui: &mut Ui, s: &mut DesignSettings, n_overwrites: usize) {
                     let method = s.steel.defaults.method;
                     s.steel.defaults = SteelDesignParams { method, ..Default::default() };
                 }
-                DesignCode::En1993_1_1 => s.steel.ec3.defaults = Ec3Params::default(),
+                DesignCode::En1993_1_1 => {
+                    s.steel.ec3.defaults = Ec3Params::default();
+                    // The NDPs come back from the selected NDP set.
+                    if let Some(annex) = s.steel_standard().ndp {
+                        let _ = s.apply_ndp_set(CodeFamily::En1993_1_1, &annex);
+                    }
+                }
             }
         }
     });
@@ -458,22 +579,29 @@ fn concrete_defaults(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSyst
 }
 
 fn concrete_preferences(ui: &mut Ui, s: &mut DesignSettings, n_overwrites: usize, units: &UnitSystem) {
+    let mut code = s.concrete_code;
     ui.horizontal(|ui| {
         ui.label("Design code");
-        egui::ComboBox::from_id_salt("concrete_code").selected_text(s.concrete_code.label()).width(180.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("concrete_code").selected_text(code.family().designation()).width(180.0).show_ui(ui, |ui| {
             for c in ConcreteCode::ALL {
-                ui.selectable_value(&mut s.concrete_code, c, c.label());
+                ui.selectable_value(&mut code, c, c.family().designation());
             }
         });
     });
+    if code != s.concrete_code {
+        s.set_concrete_code(code);
+    }
+    edition_selector(ui, s, s.concrete_code.family());
     ui.add_space(4.0);
     let code = s.concrete_code;
-    egui::ScrollArea::vertical().id_salt("concrete_prefs_scroll").max_height(600.0).show(ui, |ui| {
+    // The edition and NDP-set rows above take about 120 px; the window keeps its former height.
+    egui::ScrollArea::vertical().id_salt("concrete_prefs_scroll").max_height(480.0).show(ui, |ui| {
         if code == ConcreteCode::En1992_1_1 {
             ui.label(RichText::new("Nationally determined parameters").strong());
+            ndp_set_selector(ui, s, CodeFamily::En1992_1_1);
             ec2_ndp_fields(ui, &mut s.concrete.ec2);
             validation(ui, s.concrete.ec2.validate());
-            ui.label(RichText::new("The NDPs default to the recommended values; set the National Annex values here.").weak().size(11.0));
+            ui.label(RichText::new("The NDPs come from the NDP set; change individual values here for the project.").weak().size(11.0));
             ui.add_space(4.0);
         }
         ui.label(RichText::new("Default member parameters").strong());
@@ -486,11 +614,14 @@ fn concrete_preferences(ui: &mut Ui, s: &mut DesignSettings, n_overwrites: usize
         if ui.add_enabled(n_overwrites > 0, egui::Button::new("Clear overwrites")).clicked() {
             s.concrete.overrides.clear();
         }
-        let tip = if code == ConcreteCode::En1992_1_1 { "Restore the default parameters and the recommended NDPs" } else { "Restore the default parameters" };
+        let tip = if code == ConcreteCode::En1992_1_1 { "Restore the default parameters and the values of the NDP set" } else { "Restore the default parameters" };
         if ui.button("Reset defaults").on_hover_text(tip).clicked() {
             s.concrete.defaults = ConcreteDesignParams::default();
             if code == ConcreteCode::En1992_1_1 {
                 s.concrete.ec2 = Ec2Ndp::default();
+                if let Some(annex) = s.concrete_standard().ndp {
+                    let _ = s.apply_ndp_set(CodeFamily::En1992_1_1, &annex);
+                }
             }
         }
     });

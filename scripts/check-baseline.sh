@@ -89,6 +89,8 @@ for f in sorted(glob.glob(os.path.join(base, "*.png"))):
     w, h = a.size
     box = (0, 0, w, h - 24)  # the status bar shows timings; ignore it
     d = ImageChops.difference(a.crop(box), b.crop(box)).convert("L").point(lambda v: 255 if v > 24 else 0)
+    if n.startswith("perf_"):  # performance report: timings and memory differ on every run
+        continue
     bb = d.getbbox()
     if bb:
         area = (bb[2] - bb[0]) * (bb[3] - bb[1])

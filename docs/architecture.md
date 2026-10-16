@@ -39,7 +39,8 @@ Keystone/
     keystone-bench/          benchmark suite (generated models, timings in bench/history.jsonl)
   apps/
     ipad/                    Xcode project, SwiftUI app
-  data/                      section tables, material tables, code tables (with SOURCES.md); empty until Phase 8
+  data/                      section tables, material tables, code tables (with SOURCES.md and licences)
+    codes/                   NDP sets per code edition: <code>/<edition>/<annex>.toml (README.md: how to add an annex)
   verification/              benchmark models + expected/<model>.json; runner: keystone-session/tests/verification.rs
   docs/
     architecture.md          this file
@@ -59,7 +60,8 @@ src/
   model/        mod.rs (Model), joint.rs, frame.rs, area.rs, grid.rs, options.rs
   properties/   mod.rs, material.rs, section.rs (shapes, properties, outline), shell.rs
   loads/        mod.rs, patterns.rs, joint.rs, frame.rs, area.rs, cases.rs, combos.rs,
-                spectrum.rs, time_function.rs
+                spectrum.rs, time_function.rs, seismic.rs (seismic load definition saved
+                with the model: inputs and the generated pattern/case ids)
   groups/       mod.rs, member_set.rs              later groups.rs, selections.rs
   edit/         mod.rs, move_objects.rs, replicate.rs, divide.rs, merge.rs, extrude.rs,
                 join.rs, delete.rs, mesh.rs, tests.rs
@@ -77,9 +79,12 @@ src/
   lib.rs
   combinations/ mod.rs, common.rs, en1990.rs, asce7.rs, tests.rs   (later sbc301.rs, ecp201.rs)
   notional.rs
+  seismic/      mod.rs (compute, generate, combination_hint), generate.rs (patterns, cases),
+                common/ (storeys.rs: levels and masses from the mass source; period.rs: modal
+                periods and mode shapes; distribution.rs; trace.rs; irregularity.rs: W5
+                indicators), asce7/ (elf.rs, tables.rs), en1998/ (lateral_force.rs, tables.rs)
+                later sbc301/, ecp201/
   later:
-  seismic/      common.rs (storeys, mass, periods, accidental torsion)
-                asce7/, en1998/, (sbc301/, ecp201/)
   wind/         common.rs, asce7/, en1991_1_4/, …
   snow/         asce7/, en1991_1_3/, …
   area_to_frame.rs   one-way, two-way, tributary distribution
@@ -107,6 +112,9 @@ Public: `elements`, `linalg`, `results` (also glob re-exported at the root) and 
 src/
   lib.rs
   common/       mod.rs, status.rs (CheckStatus, EnvelopeSide), trace.rs, settings.rs (DesignSettings),
+                edition.rs (CodeFamily, CodeEdition, AnnexId, DesignStandard, ClauseRef),
+                registry.rs (implemented editions and their engines, superseded editions),
+                ndp.rs (NDP sets from data/codes), profile.rs (CodeProfile),
                 member_rows.rs, member_sets.rs, dispatch.rs, optimize.rs,
                 serviceability/ (mod.rs, deflection.rs, drift.rs, settings.rs)
   steel/
@@ -125,7 +133,13 @@ src/
     aci318/     mod.rs, params.rs, beam.rs, column.rs, check.rs, trace.rs (+ trace/tests.rs)
     en1992/     mod.rs, params.rs, beam.rs, column.rs, section.rs, check.rs, trace.rs
 ```
-Paths: the crate root re-exports the commonly used items (`check_steel_model`, `design_concrete_model`, `ConcreteResults`, `CheckStatus`, `EnvelopeSide`, `DesignSettings`, …); modules are reached by their full path (`keystone_design::common::trace`, `keystone_design::steel::en1993`, `keystone_design::concrete::aci318::BeamMode`). Tests are named by material and code: `tests/steel_aisc360_*.rs`, `tests/concrete_en1992_*.rs`, `tests/common_*.rs`.
+Paths: the crate root re-exports the commonly used items (`check_steel_model`, `design_concrete_model`, `ConcreteResults`, `CheckStatus`, `EnvelopeSide`, `DesignSettings`, `CodeEdition`, `DesignStandard`, …); modules are reached by their full path (`keystone_design::common::trace`, `keystone_design::steel::en1993`, `keystone_design::concrete::aci318::BeamMode`). Tests are named by material and code: `tests/steel_aisc360_*.rs`, `tests/concrete_en1992_*.rs`, `tests/common_*.rs`.
+
+**Code editions (decision 0004).** A design code is a `CodeFamily` (AISC 360, ACI 318, EN 1993-1-1, EN 1992-1-1); a `CodeEdition` is one edition of it ("AISC 360-16", "EN 1993-1-1:2005"), stored in files by that designation. Each code module declares the edition it implements (`EDITION`) and a `REGISTRATION` with its engine (function pointers for checking a model, one frame and tracing a station), listed in `common::registry::REGISTRY`; `common::dispatch` finds the engine of the edition selected in the settings there. A new edition is a new module registered beside the old one, never a change in place.
+- Settings: `SteelDesignSettings::standard` and `DesignSettings::concrete_standard` hold a `DesignStandard` (edition + NDP set). Absent means the family's *legacy* edition (`CodeFamily::legacy_edition`: AISC 360-16, ACI 318-19, EN 1993-1-1:2005, EN 1992-1-1:2004) with recommended NDPs, now and in later versions, so old files keep their results; the legacy standard is not written. Editions the program does not implement are refused when reading, never designed to another edition.
+- Traces carry their edition (`CheckTrace::edition`); `clause_refs()` qualifies the short clause tags ("AISC 360-16 F2-1"). `DesignSettings::steel_label()/concrete_label()` give the stamped standard ("EN 1993-1-1:2005 + NDPs: recommended (modified)"), shown in check-sheet headers and the design results table (`DesignRun::standard`).
+- `DesignSettings::code_profile()` (also `DesignSession::code_profile()`) lists the selected codes for reports; `CodeProfile::warnings()` and `registry::edition_warnings()` name editions superseded by newer ones (data table `registry::SUPERSEDED`).
+- NDPs are data: `data/codes/<family>/<edition>/<annex>.toml` with source, licence and revision, embedded by `common::ndp` and read into the code's NDP type (`Ec3Ndp`, `Ec2Ndp`; every field required, no unknown keys). Choosing a set copies its values into the settings (`apply_ndp_set`); the project may change single values and `ndp_changes()` lists them.
 
 ### 2.5 keystone-io
 
@@ -156,12 +170,14 @@ src/
   commands.rs   named commands: delete_selection, assign_restraint, assign_frame_section,
                 assign_shell_section, remove_unused_joints, add_area, join_frames,
                 create_member_set, dissolve_member_sets, generate_member_sets
+  seismic.rs    preview_seismic_loads, generate_seismic_loads, remove_seismic_loads
   recovery.rs   Autosave (enabled, interval, dir), autosave_tick / autosave_due_in / wait_autosave,
                 write_recovery_now, delete_recovery, recovery_path, check_recovery,
                 unsaved_recoveries, restore_recovery, discard_recovery, format_time
   profile.rs    Timings, Stage, peak_rss_bytes, profile_summary (anonymised performance report),
                 Session::performance_timings / performance_report
-tests/          session.rs, recovery.rs, profile.rs, verification.rs (runs verification/*.ksm)
+tests/          session.rs, recovery.rs, profile.rs, verification.rs (runs verification/*.ksm),
+                seismic.rs
 ```
 What the desktop app's `State` held that is not UI, so the desktop, iPad, CLI and Python all share it:
 - the model and its path / dirty flag;
@@ -210,7 +226,8 @@ src/
                 results.rs, commands.rs), properties.rs, inspector.rs
   dialogs/      mod.rs, one file per dialog: about.rs, grid.rs, materials.rs, frame_sections.rs,
                 section_lists.rs, shell_sections.rs, diaphragms.rs, load_patterns.rs,
-                load_cases.rs, combinations.rs, combo_wizard.rs, notional_loads.rs, spectra.rs,
+                load_cases.rs, combinations.rs, combo_wizard.rs, notional_loads.rs, seismic_loads.rs,
+                spectra.rs,
                 time_functions.rs, time_history_plot.rs, plots.rs, analysis_options.rs,
                 edit_dialogs.rs, model_check.rs, new_model.rs, history.rs, messages.rs,
                 performance.rs (Tools > Performance report…), recovery.rs (restore prompt)
@@ -233,10 +250,10 @@ Each crate may depend only on the crates listed for it.
 | keystone-library | core | no |
 | keystone-solver | core | no |
 | keystone-loads | core, library, solver (e.g. periods for seismic loads) | no |
-| keystone-design | core, library, solver, loads | no |
+| keystone-design | core, library, solver, loads (+ toml for the embedded code data) | no |
 | keystone-io | core, library, solver, loads, design | no |
 | keystone-report | core, solver, design, io | no |
-| keystone-session | core, library, solver, loads, design, io, report (today: core, solver, design, io; + serde_json, libc on Unix for peak memory and local time) | no |
+| keystone-session | core, library, solver, loads, design, io, report (today: core, solver, loads, design, io; + serde_json, libc on Unix for peak memory and local time) | no |
 | keystone-render | core, solver, design (+ wgpu, glam) | wgpu only, no egui or SwiftUI |
 | keystone-app | session, render and everything below (+ eframe/egui) | yes |
 | keystone-cli | session and everything below | no |
@@ -277,13 +294,13 @@ Steps 1–4 run sequentially in one worktree, because each updates imports in th
 ## 5. Templates for adding a code
 
 **Design code** (`keystone-design/src/<material>/<code>/`):
-- `params.rs`: nationally determined parameters / φ factors with defaults, all overridable, serialisable.
+- `params.rs`: nationally determined parameters / φ factors with defaults, all overridable, serialisable; for codes with NDPs an NDP type whose recommended values are a data file `data/codes/<code>/<edition>/recommended.toml` (equal to the defaults, tested).
 - `classify.rs` or `section.rs`: section classification / properties used by the code.
 - one file per check family (`tension.rs`, `compression.rs`, `flexure.rs`, `shear.rs`, `interaction.rs`, …).
 - `check.rs`: member check driver (stations, combinations, governing point).
 - `trace.rs`: calculation trace with clause references.
 - `tests/<material>_<code>_*.rs`: hand calculations with the working in comments; one end-to-end test on a `verification/` model.
-- registration in `common/dispatch.rs` and `common/settings.rs`; nothing else changes.
+- `mod.rs`: `EDITION` and `REGISTRATION` (edition, title, engine), listed in `common/registry.rs`; settings in `common/settings.rs` and, when the results have a new type, a variant in `common/dispatch.rs`; the superseded-editions table in `common/registry.rs` gets the old edition's successor. Nothing else changes.
 
 **Load code** (`keystone-loads/src/<kind>/<code>/`):
 - `params.rs` (site and building parameters), `tables.rs` (coefficients with sources), `generate.rs` (patterns and loads), `trace.rs` (how each value was obtained), tests against worked examples.
@@ -295,3 +312,4 @@ Steps 1–4 run sequentially in one worktree, because each updates imports in th
 - **One repository** for engine, desktop, CLI and iPad: atomic changes, one CI, no version drift (2026-10-16).
 - **Rust engine shared with the iPad app**, SwiftUI for the iPad UI, UniFFI bindings: results identical across platforms (proved by the iPad test, 2026-10-16).
 - **The `.ksm` format stays JSON** with an explicit version and migrations; a table-based text format comes in Phase 9 alongside it.
+- **Design codes are selectable by edition** (decision 0004): editions side by side behind the registry, the edition stored with the model and stamped on check sheets, NDPs as versioned data per edition and annex (2026-10-16, E1/E2).

@@ -165,6 +165,53 @@ impl Ec3Params {
     }
 }
 
+/// The nationally determined parameters among [`Ec3Params`]: the part of the
+/// parameters an NDP set (`data/codes/en1993-1-1/<edition>/<annex>.toml`)
+/// provides. Defaults are the recommended values, as in [`Ec3Params`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ec3Ndp {
+    pub gamma_m0: f64,
+    pub gamma_m1: f64,
+    pub gamma_m2: f64,
+    pub ltb_method: LtbMethod,
+    pub lambda_lt_0: f64,
+    pub beta_lt: f64,
+    pub ltb_f_modification: bool,
+}
+
+impl Default for Ec3Ndp {
+    fn default() -> Self {
+        Self::of(&Ec3Params::default())
+    }
+}
+
+impl Ec3Ndp {
+    /// The NDPs of a parameter set.
+    pub fn of(p: &Ec3Params) -> Self {
+        Self {
+            gamma_m0: p.gamma_m0,
+            gamma_m1: p.gamma_m1,
+            gamma_m2: p.gamma_m2,
+            ltb_method: p.ltb_method,
+            lambda_lt_0: p.lambda_lt_0,
+            beta_lt: p.beta_lt,
+            ltb_f_modification: p.ltb_f_modification,
+        }
+    }
+
+    /// Writes the NDPs into a parameter set (member data is kept).
+    pub fn apply_to(&self, p: &mut Ec3Params) {
+        p.gamma_m0 = self.gamma_m0;
+        p.gamma_m1 = self.gamma_m1;
+        p.gamma_m2 = self.gamma_m2;
+        p.ltb_method = self.ltb_method;
+        p.lambda_lt_0 = self.lambda_lt_0;
+        p.beta_lt = self.beta_lt;
+        p.ltb_f_modification = self.ltb_f_modification;
+    }
+}
+
 /// Model-wide EN 1993-1-1 defaults plus per-frame overrides.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]

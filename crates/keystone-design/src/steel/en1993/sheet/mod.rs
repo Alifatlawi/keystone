@@ -168,7 +168,7 @@ fn names(class: SectionClass) -> (&'static str, &'static str, &'static str) {
 
 /// Builds the trace for one point.
 pub(crate) fn build(p: &PointInput) -> CheckTrace {
-    let mut t = CheckTrace::new(p.title.clone());
+    let mut t = CheckTrace::for_edition(crate::steel::en1993::EDITION, p.title.clone());
     t.sections.push(basis(p));
     t.sections.push(properties(p));
     t.sections.push(forces(p));
