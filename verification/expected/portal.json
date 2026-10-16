@@ -1,0 +1,153 @@
+{
+  "analysis": {
+    "cases": {
+      "DEAD": {
+        "base_reaction": [
+          0.0,
+          0.0,
+          970287.2946616048,
+          0.0,
+          -8732585.651954442,
+          0.0
+        ],
+        "kind": "static",
+        "max_displacement": 0.0009819372394443146
+      },
+      "LIVE": {
+        "base_reaction": [
+          0.0,
+          0.0,
+          648000.0000000007,
+          0.0,
+          -5832000.0000000065,
+          0.0
+        ],
+        "kind": "static",
+        "max_displacement": 0.0006733215314281784
+      },
+      "MODAL": {
+        "kind": "modal",
+        "modes": 12,
+        "periods": [
+          0.7055703659643145,
+          0.22045624844372405,
+          0.12219796424189419,
+          0.08667867702276856,
+          0.058669489585941814,
+          0.05739696145463015
+        ]
+      },
+      "WIND": {
+        "base_reaction": [
+          -39999.99999999874,
+          0.0,
+          0.0,
+          0.0,
+          -349999.9999999896,
+          0.0
+        ],
+        "kind": "static",
+        "max_displacement": 0.005874883826283746
+      }
+    },
+    "combinations": {
+      "1.2D+1.0W+L": {
+        "base_reaction_max": [
+          -39999.99999999874,
+          0.0,
+          1812344.7535939263,
+          0.0,
+          -16661102.782345325,
+          0.0
+        ],
+        "base_reaction_min": [
+          -39999.99999999874,
+          0.0,
+          1812344.7535939263,
+          0.0,
+          -16661102.782345325,
+          0.0
+        ],
+        "max_displacement": 0.006173339843206615
+      },
+      "1.2D+1.6L": {
+        "base_reaction_max": [
+          0.0,
+          0.0,
+          2201144.753593927,
+          0.0,
+          -19810302.78234534,
+          0.0
+        ],
+        "base_reaction_min": [
+          0.0,
+          0.0,
+          2201144.753593927,
+          0.0,
+          -19810302.78234534,
+          0.0
+        ],
+        "max_displacement": 0.0022556388851327856
+      },
+      "1.4D": {
+        "base_reaction_max": [
+          0.0,
+          0.0,
+          1358402.2125262467,
+          0.0,
+          -12225619.912736218,
+          0.0
+        ],
+        "base_reaction_min": [
+          0.0,
+          0.0,
+          1358402.2125262467,
+          0.0,
+          -12225619.912736218,
+          0.0
+        ],
+        "max_displacement": 0.00137471213522204
+      },
+      "ENVELOPE": {
+        "base_reaction_max": [
+          0.0,
+          0.0,
+          2201144.753593927,
+          0.0,
+          -12225619.912736218,
+          0.0
+        ],
+        "base_reaction_min": [
+          0.0,
+          0.0,
+          1358402.2125262467,
+          0.0,
+          -19810302.78234534,
+          0.0
+        ],
+        "max_displacement": 0.002255638885132779
+      }
+    },
+    "equations": 48,
+    "frame_elements": 28,
+    "warnings": 0
+  },
+  "design": {
+    "concrete": {
+      "skipped": "the model has no frames of this material"
+    },
+    "steel": {
+      "checked": 28,
+      "code": "AISC 360-16 LRFD",
+      "failing": 0,
+      "max_ratio": 0.2774180683683373,
+      "not_checked": 0
+    }
+  },
+  "model": "portal.ksm",
+  "title": "2D moment frame",
+  "tolerance": {
+    "relative": 1e-9,
+    "vectors": "components relative to the largest component of the vector"
+  }
+}
