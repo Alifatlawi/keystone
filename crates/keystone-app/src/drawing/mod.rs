@@ -110,8 +110,10 @@ impl SnapKind {
             Self::EdgeMidpoint => 1.2,
             Self::Intersection => 1.5,
             Self::Perpendicular => 2.0,
-            // Model objects win over the background drawing at the same place.
-            Self::BackgroundEnd | Self::BackgroundCentre => 1.8,
+            // Model joints, ends, grid points and midpoints win over the
+            // background drawing at the same place; a drawing's own end
+            // point wins over a crossing of its lines there (CAD convention).
+            Self::BackgroundEnd | Self::BackgroundCentre => 1.4,
             Self::BackgroundMid => 2.2,
             Self::OnLine | Self::OnGuide | Self::WorkPlane => 0.0,
         }
