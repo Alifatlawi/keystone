@@ -4,10 +4,12 @@
 //! equations ([`models`]), runs each through model check, analysis, design and
 //! `.ksm` save/load ([`run`]), and reports wall time per stage and peak memory
 //! ([`measure`], [`report`]). [`report::profile_summary`] is the anonymised
-//! profile behind the planned "performance report" (roadmap item U6).
+//! profile of the "performance report" (roadmap item U6); it lives in
+//! `keystone_session::profile`, shared with the desktop app.
 //!
-//! Only the public crate-root APIs of the engine crates are used, so internal
-//! reorganisations of those crates do not affect the suite.
+//! Only the public crate-root APIs of the engine crates (and the session's
+//! `profile` module) are used, so internal reorganisations of those crates do
+//! not affect the suite.
 
 pub mod machine;
 pub mod measure;

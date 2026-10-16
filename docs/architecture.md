@@ -2,7 +2,7 @@
 
 Keystone will grow from about 70k lines today to several hundred thousand: more analysis types, many design codes, loads by code, reports, an iPad app and a Python API. This document fixes the structure that growth goes into, the rules that keep it healthy, and the steps that move today's code there.
 
-Status (2026-10-16): restructure under way after Phase 7. Done: step 1 (keystone-design by material and code), step 2 (keystone-solver), step 3 (keystone-core by concept; keystone-loads with combinations and notional loads; keystone-library skeleton), step 4 (keystone-io), step 5 (keystone-app split into dialogs, tables, panels, viewport, drawing and design folders) step 6 (keystone-render) and step 7 (keystone-session, used by the desktop app, the CLI and the iPad bridge). The temporary compat re-exports of the old module paths are removed: every crate imports from the new paths. The trees below show the code as it is; "later" marks what is planned but not there yet.
+Status (2026-10-16): **restructure complete** (steps 0–8; the remaining CI work of step 9 continues separately). Done: step 1 (keystone-design by material and code), step 2 (keystone-solver), step 3 (keystone-core by concept; keystone-loads with combinations and notional loads; keystone-library skeleton), step 4 (keystone-io), step 5 (keystone-app split into dialogs, tables, panels, viewport, drawing and design folders), step 6 (keystone-render), step 7 (keystone-session, used by the desktop app, the CLI and the iPad bridge) and step 8 (`data/` with its sourcing rules, the `verification/` runner with expected results; the session gained autosave with crash recovery and the anonymised performance report). The temporary compat re-exports of the old module paths are removed: every crate imports from the new paths. The trees below show the code as it is; "later" marks what is planned but not there yet.
 
 ## 1. Rules
 
@@ -39,9 +39,9 @@ Keystone/
     keystone-bench/          benchmark suite (generated models, timings in bench/history.jsonl)
   apps/
     ipad/                    Xcode project, SwiftUI app
-  data/                      section tables, material tables, code tables (with sources and licences)
+  data/                      section tables, material tables, code tables (with SOURCES.md and licences)
     codes/                   NDP sets per code edition: <code>/<edition>/<annex>.toml (README.md: how to add an annex)
-  verification/              benchmark models + expected results + runner
+  verification/              benchmark models + expected/<model>.json; runner: keystone-session/tests/verification.rs
   docs/
     architecture.md          this file
     roadmap.md
@@ -166,6 +166,12 @@ src/
   commands.rs   named commands: delete_selection, assign_restraint, assign_frame_section,
                 assign_shell_section, remove_unused_joints, add_area, join_frames,
                 create_member_set, dissolve_member_sets, generate_member_sets
+  recovery.rs   Autosave (enabled, interval, dir), autosave_tick / autosave_due_in / wait_autosave,
+                write_recovery_now, delete_recovery, recovery_path, check_recovery,
+                unsaved_recoveries, restore_recovery, discard_recovery, format_time
+  profile.rs    Timings, Stage, peak_rss_bytes, profile_summary (anonymised performance report),
+                Session::performance_timings / performance_report
+tests/          session.rs, recovery.rs, profile.rs, verification.rs (runs verification/*.ksm)
 ```
 What the desktop app's `State` held that is not UI, so the desktop, iPad, CLI and Python all share it:
 - the model and its path / dirty flag;
@@ -176,6 +182,10 @@ What the desktop app's `State` held that is not UI, so the desktop, iPad, CLI an
 - **commands:** every model-changing action goes through `Session::edit(description, closure)` (one undoable step) or a named command built on it, returning `Changed { description, results_cleared }` (or `None` when nothing changed, or a `CommandError` with the reason). The desktop menu, iPad buttons, CLI and Python call these.
 
 Background jobs take a plain `notify` callback (the desktop passes "request a repaint"), so the crate has no UI dependency and builds for iOS (`cargo check -p keystone-session --target aarch64-apple-ios`).
+
+**Autosave and crash recovery (U1).** `Session::autosave` is off by default; the desktop app turns it on (`KeystoneApp::with_recovery`, 60 s or `KEYSTONE_AUTOSAVE_SECONDS`, 0 = off), the CLI and the iPad bridge leave it off. The app calls `autosave_tick` every frame: when the model has unsaved changes the recovery file lacks and the interval has passed, a background thread serialises an O(1) clone of the model and writes it atomically (temporary file, rename). The recovery file is plain `.ksm` text: `.<name>.ksm.recovery` beside a saved model, or `untitled-<pid>-<n>.ksm.recovery` in the per-user recovery folder (`KEYSTONE_RECOVERY_DIR`, else `~/Library/Application Support/Keystone/Recovery` on macOS/iPadOS, `%LOCALAPPDATA%\Keystone\Recovery` on Windows, `$XDG_DATA_HOME/keystone/recovery` elsewhere). It is deleted on save (old and new path), when the model is closed after Save or Discard, and on Discard of a recovery offer; a deletion drops a write still in flight. On opening a model whose recovery file is newer (`check_recovery`), or on start-up with an unsaved model's file from a process that no longer runs (`unsaved_recoveries`), the app asks "Restore unsaved changes from <time>?"; an unreadable recovery file is ignored with a status message.
+
+**Performance report (U6).** `profile::profile_summary(model, timings)` gives counts (objects, loads, cases by type), analysis size, time per stage, peak memory and the platform, never names, coordinates, sections or load values. `Session::performance_report` fills it from the last analysis (`analysis` stage, equations, profile, modes, P-Delta iterations, warnings) and the valid design runs; the app shows it under Tools > Performance report… with Copy JSON and Save…. `keystone-bench` uses the same `Timings` and `profile_summary`, so benchmark records and user reports have the same fields.
 
 The desktop keeps camera, tools, windows, views, snaps, display options, the status line and the design windows (pure UI state). Its `State` holds `session: Session` plus those fields and dereferences to the session, so `state.model` and `state.selection` read the session; the `State` wrappers (`edit`, `undo`, `apply`, `run_analysis`, …) call the session and then update the status line and result view. The CLI (`run`, `design`, `check`) and the iPad bridge (`KeystoneModel` wraps a `Mutex<Session>`) use the same session for loading, analysis and design.
 
@@ -212,7 +222,8 @@ src/
                 section_lists.rs, shell_sections.rs, diaphragms.rs, load_patterns.rs,
                 load_cases.rs, combinations.rs, combo_wizard.rs, notional_loads.rs, spectra.rs,
                 time_functions.rs, time_history_plot.rs, plots.rs, analysis_options.rs,
-                edit_dialogs.rs, model_check.rs, new_model.rs, history.rs, messages.rs
+                edit_dialogs.rs, model_check.rs, new_model.rs, history.rs, messages.rs,
+                performance.rs (Tools > Performance report…), recovery.rs (restore prompt)
   tables/       mod.rs, editor.rs, editor_ui.rs, parse.rs, paste.rs, results.rs, results_window.rs,
                 schema/ (mod.rs, table_id.rs, columns.rs, rows.rs, cells.rs, objects.rs, edit.rs)
   drawing/      mod.rs, snaps.rs, work_plane.rs, guides.rs, expr.rs, ui.rs, geometry.rs,
@@ -235,7 +246,7 @@ Each crate may depend only on the crates listed for it.
 | keystone-design | core, library, solver, loads (+ toml for the embedded code data) | no |
 | keystone-io | core, library, solver, loads, design | no |
 | keystone-report | core, solver, design, io | no |
-| keystone-session | core, library, solver, loads, design, io, report (today: core, solver, design, io) | no |
+| keystone-session | core, library, solver, loads, design, io, report (today: core, solver, design, io; + serde_json, libc on Unix for peak memory and local time) | no |
 | keystone-render | core, solver, design (+ wgpu, glam) | wgpu only, no egui or SwiftUI |
 | keystone-app | session, render and everything below (+ eframe/egui) | yes |
 | keystone-cli | session and everything below | no |
@@ -266,7 +277,7 @@ Everything up to keystone-session is "the engine": it builds for Mac, Windows, L
 | 5 | **keystone-app** big files split: `dialogs/`, `tables/schema/`, `panels/navigator/`, `viewport/`, `design/` | agent B (parallel with 1–4; app imports fixed after A's steps) | 0 |
 | 6 | **keystone-render** extracted from the app behind `SceneInput` | agent B | 5 |
 | 7 | **keystone-session** extracted from `State`; desktop, CLI and ffi switched to it | one agent | 4, 6 |
-| 8 | `data/`, `verification/` runner (`xtask verify`), `docs/decisions/` with the first records; README and roadmap updated | lead | 7 |
+| 8 | `data/`, `verification/` runner (a cargo test in keystone-session for now, `xtask verify` later), `docs/decisions/` with the first records; README and roadmap updated; with it, session autosave/recovery (U1) and the performance report (U6) | lead (done) | 7 |
 | 9 | CI: per-crate caching, the iOS engine build check (macOS, main and manual only), screenshot compare | lead | 8 |
 
 Steps 1–4 run sequentially in one worktree, because each updates imports in the crates above. Step 5 runs in parallel because it only touches app files. Step 7 is the riskiest (it changes how the app holds state), so it comes last, alone.
