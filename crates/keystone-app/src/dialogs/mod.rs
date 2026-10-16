@@ -24,6 +24,7 @@ mod load_patterns;
 mod materials;
 mod messages;
 pub(crate) mod model_check;
+pub(crate) mod modelling;
 pub(crate) mod model_review;
 mod new_model;
 mod notional_loads;
@@ -80,6 +81,9 @@ pub struct Dialogs {
     pub floor_loads: FloorLoadsDialog,
     pub options: OptionsDialog,
     pub area_mesh: AreaMeshDialog,
+    /// Assign › Insertion point, Property modifiers, local axes; Edit › Align,
+    /// Trim/extend, Change labels.
+    pub modelling: modelling::ModellingDialogs,
     pub spectra: SpectraDialog,
     pub time_functions: TimeFunctionsDialog,
     pub time_history_plot: TimeHistoryPlot,
@@ -113,6 +117,7 @@ impl Dialogs {
         self.floor_loads.show(ctx, state);
         self.options.show(ctx, state);
         self.area_mesh.show(ctx, state);
+        self.modelling.show(ctx, state);
         self.spectra.show(ctx, state);
         self.time_functions.show(ctx, state);
         self.time_history_plot.show(ctx, state);

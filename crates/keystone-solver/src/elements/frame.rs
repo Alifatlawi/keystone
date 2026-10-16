@@ -6,6 +6,14 @@
 //! the shear area is non-zero (Timoshenko beam). End releases are condensed out
 //! statically; rigid end zones are handled by a kinematic offset transformation.
 //!
+//! An eccentric element (insertion point other than the centroid, or joint
+//! offsets) sits away from its joints: `eccentricity` holds the global vectors
+//! from each joint to the element end, and [`FrameElement::transformation`]
+//! includes the rigid links between them (u_end = u_joint + θ_joint × r), so
+//! every user of the transformation (stiffness, loads, end forces, reactions)
+//! connects the element eccentrically. End forces and section forces are then
+//! those of the element's own (centroid) axis, at its ends.
+//!
 //! "End forces" are the forces acting *on* the element at its joints, in local
 //! axes. Section forces follow the usual frame convention: P (tension +), V2,
 //! V3, T, M2, M3 act on the positive face of the cut in the positive local
@@ -136,6 +144,9 @@ pub struct FrameElement {
     pub rot: Matrix3<f64>,
     pub props: ElementProps,
     pub releases: [bool; 12],
+    /// Global vectors from joint i and joint j to the element's ends (rigid
+    /// links), `None` when the element is on the joint line.
+    pub eccentricity: Option<[[f64; 3]; 2]>,
 }
 
 impl FrameElement {
@@ -147,11 +158,20 @@ impl FrameElement {
         self.rigid_i > 0.0 || self.rigid_j > 0.0
     }
 
-    /// Global → local transformation for all 12 DOFs.
+    /// Joint DOFs (global) → element end DOFs (local) for all 12 DOFs: the
+    /// rotation, and for an eccentric element the rigid links before it.
     pub fn transformation(&self) -> Mat12 {
         let mut t = Mat12::zeros();
         for b in 0..4 {
             t.fixed_view_mut::<3, 3>(3 * b, 3 * b).copy_from(&self.rot);
+        }
+        if let Some(ecc) = &self.eccentricity {
+            // u_end = u_joint − r × θ_joint: the translation rows of each end
+            // get −R·[r]× in their rotation columns.
+            for (n, r) in ecc.iter().enumerate() {
+                let skew = Mat3::new(0.0, -r[2], r[1], r[2], 0.0, -r[0], -r[1], r[0], 0.0);
+                t.fixed_view_mut::<3, 3>(6 * n, 6 * n + 3).copy_from(&(-(self.rot * skew)));
+            }
         }
         t
     }
@@ -426,6 +446,7 @@ mod tests {
             rot: Matrix3::identity(),
             props: ElementProps { ea: 1e9, gj: 1e6, ei33: 2e7, ei22: 1e7, ..Default::default() },
             releases: [false; 12],
+            eccentricity: None,
         }
     }
 
@@ -455,6 +476,32 @@ mod tests {
         // Vertical column: local 2 is +X.
         let r = local_axes([0.0; 3], [0.0, 0.0, 3.0], 0.0).unwrap();
         assert!((r.row(1) - Vector3::x().transpose()).norm() < 1e-12);
+    }
+
+    #[test]
+    fn eccentric_stiffness_is_rigid_body_free() {
+        // Rigid links of different length at each end, inclined member, P-Delta terms.
+        let (ri, rj) = ([0.1, -0.2, 0.3], [0.0, 0.25, -0.15]);
+        let (qi, qj) = (ri, [3.0 + rj[0], 2.0 + rj[1], 1.0 + rj[2]]);
+        let mut e = element((Vector3::from(qj) - Vector3::from(qi)).norm());
+        e.rot = local_axes(qi, qj, 30.0).unwrap();
+        e.eccentricity = Some([ri, rj]);
+        let k = e.global_stiffness(-1e5);
+        assert!((k - k.transpose()).abs().max() < 1e-6 * k.abs().max());
+        // A rigid rotation of the joints (θ about an axis through the origin,
+        // u = θ × p at each joint) is a rigid motion of the eccentric element too.
+        let theta = Vector3::new(0.01, -0.02, 0.015);
+        let p = [Vector3::new(0.0, 0.0, 0.0), Vector3::new(3.0, 2.0, 1.0)];
+        let mut u = Vec12::zeros();
+        for (n, pn) in p.iter().enumerate() {
+            let v = theta.cross(pn);
+            for d in 0..3 {
+                u[6 * n + d] = v[d];
+                u[6 * n + 3 + d] = theta[d];
+            }
+        }
+        let kel = e.global_stiffness(0.0);
+        assert!((kel * u).norm() < 1e-6 * kel.abs().max(), "{}", (kel * u).norm());
     }
 
     #[test]

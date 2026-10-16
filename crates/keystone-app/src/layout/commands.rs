@@ -7,7 +7,7 @@ use super::icons::Icon;
 use super::windows::WindowArrangement;
 use crate::app::{KeystoneApp, Pending};
 use crate::design::{self, DesignKind};
-use crate::state::{DisplayMode, ResultView, State, Tool, ViewPlane};
+use crate::state::{DisplayMode, QuickKind, ResultView, State, Tool, ViewPlane};
 use eframe::egui::{Context, Key, KeyboardShortcut, Modifiers};
 use crate::dialogs::select_by::SelectBy;
 use keystone_core::groups::ObjectKind;
@@ -37,6 +37,12 @@ pub enum Cmd {
     MergeJoints,
     Extrude,
     RemoveUnusedJoints,
+    Disconnect,
+    Connect,
+    AlignJoints,
+    AddPointToAreaEdge,
+    TrimExtend,
+    ChangeLabels,
     // View
     View3D,
     ViewPlan,
@@ -106,6 +112,10 @@ pub enum Cmd {
     SnapGuides,
     WorkPlane,
     QuickDraw,
+    QuickFrames,
+    QuickBraces,
+    QuickBeams,
+    QuickAreas,
     // Select
     SelectAll,
     ClearSelection,
@@ -136,6 +146,8 @@ pub enum Cmd {
     AutoSelectList,
     PropertyModifiers,
     InsertionPoint,
+    FrameLocalAxes,
+    JointLocalAxes,
     FloorAreasFromSelection,
     // Analyze
     AnalysisOptions,
@@ -441,6 +453,12 @@ fn open_table(app: &mut KeystoneApp, table: crate::tables::schema::TableId) {
     app.table_editor.set_table(table);
 }
 
+/// Draw › Quick draw …: the quick draw tool with what it draws.
+fn quick(app: &mut KeystoneApp, kind: QuickKind) {
+    app.set_tool(Tool::QuickDraw);
+    app.state.quick.kind = kind;
+}
+
 fn zoom(app: &mut KeystoneApp, factor: f64) {
     let r = app.state.viewport_rect;
     if r.is_positive() {
@@ -483,6 +501,24 @@ pub static COMMANDS: &[Command] = &[
         let change = a.state.session.remove_unused_joints();
         a.state.apply(Ok(change));
     }),
+    c(Disconnect, "Disconnect joints", "Give every frame and area at the selected joints its own joint (the objects no longer share it)").when(has_joints_selected).run(|a, _| {
+        let joints = a.state.selection.joints.clone();
+        let r = a.state.session.disconnect_joints(&joints);
+        a.state.apply(r);
+    }),
+    c(Connect, "Connect joints", "Merge the selected joints that are at the same place (undoes Disconnect)").when(has_joints_selected).run(|a, _| {
+        let joints = a.state.selection.joints.clone();
+        let r = a.state.session.connect_joints(&joints);
+        a.state.apply(r);
+    }),
+    c(AlignJoints, "Align joints…", "Move the selected joints onto a coordinate, a line or a plane").when(has_joints_selected).run(|a, _| a.dialogs.modelling.open_align(&a.state)),
+    c(AddPointToAreaEdge, "Add point to area edge", "Make the selected joints that lie on edges of the selected areas corners of those areas, so the areas connect to them").when(|s| has_joints_selected(s) && has_areas_selected(s)).run(|a, _| {
+        let (areas, joints) = (a.state.selection.areas.clone(), a.state.selection.joints.clone());
+        let r = a.state.session.add_points_to_area_edges(&areas, &joints);
+        a.state.apply(r);
+    }),
+    c(TrimExtend, "Trim/extend frames…", "Move the near end of the selected frames to where they meet a target frame").when(|s| s.selection.frames.len() >= 2).run(|a, _| a.dialogs.modelling.open_trim(&a.state)),
+    c(ChangeLabels, "Change labels…", "Rename the selected joints, frames or areas: prefix and numbers, in creation order or by position").when(has_selection).run(|a, _| a.dialogs.modelling.open_labels(&a.state)),
     // ---- View ----
     c(View3D, "3D view", "Three-dimensional view").short("3D").icon(Icon::View3D).check(|a| a.state.view == ViewPlane::ThreeD).run(|a, _| a.set_view(ViewPlane::ThreeD)),
     c(ViewPlan, "Plan (XY)", "Plan view at a grid level").short("XY").icon(Icon::ViewXY).check(|a| matches!(a.state.view, ViewPlane::Plan(_))).run(|a, _| {
@@ -583,7 +619,11 @@ pub static COMMANDS: &[Command] = &[
     c(SnapAreaMid, "Snap to area edge midpoints", "Drawing tools snap to the midpoints of area edges").short("Snap to edge midpoints").icon(Icon::SnapAreaMid).check(|a| a.state.snap.area_mid).run(|a, _| a.state.snap.area_mid = !a.state.snap.area_mid),
     c(SnapGuides, "Snap to guide lines", "Drawing tools snap to guide lines and their crossings").short("Snap to guides").icon(Icon::SnapGuides).check(|a| a.state.snap.guides).run(|a, _| a.state.snap.guides = !a.state.snap.guides),
     c(WorkPlane, "Work plane…", "Plane for free points in 3D windows; rounding of free points").check(|a| a.aids.work_plane).run(|a, _| a.aids.work_plane = !a.aids.work_plane),
-    planned(QuickDraw, "Quick draw in grid cells"),
+    c(QuickDraw, "Quick draw", "Quick draw on the grid of a plan or elevation: frames on grid lines, braces, secondary beams or areas in grid cells").short("Quick draw").tool_key(Key::Q).icon(Icon::QuickDraw).check(|a| a.state.tool == Tool::QuickDraw).run(|a, _| a.set_tool(Tool::QuickDraw)),
+    c(QuickFrames, "Quick draw frames", "Click a grid line in a plan or elevation: a frame between the two grid intersections").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Frames).run(|a, _| quick(a, QuickKind::Frames)),
+    c(QuickBraces, "Quick draw braces", "Click a grid cell in an elevation: X, V, inverted V or single diagonal braces").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Braces).run(|a, _| quick(a, QuickKind::Braces)),
+    c(QuickBeams, "Quick draw secondary beams", "Click a grid cell in a plan: beams framing into its edges (the girders are not split; the analysis connects them)").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Beams).run(|a, _| quick(a, QuickKind::Beams)),
+    c(QuickAreas, "Quick draw areas", "Click a grid cell: an area on its four corners").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Areas).run(|a, _| quick(a, QuickKind::Areas)),
     // ---- Select ----
     c(SelectAll, "Select all in view", "Select every object shown in the active window").short("Select all").key(Modifiers::COMMAND, Key::A).icon(Icon::SelectAll).run(|a, _| {
         a.state.select_all();
@@ -658,8 +698,10 @@ pub static COMMANDS: &[Command] = &[
     }),
     c(AreaMesh, "Area mesh…", "How the selected areas (or all areas by default) are divided into shell elements at analysis time").run(|a, _| a.dialogs.area_mesh.open(&a.state)),
     c(AutoSelectList, "Auto-select list…", "Give the selected frames an auto-select section list for steel optimisation").when(has_frames_selected).run(|a, _| a.section_lists.open_assign(&a.state)),
-    planned(PropertyModifiers, "Property modifiers…"),
-    planned(InsertionPoint, "Insertion point…"),
+    c(PropertyModifiers, "Property modifiers…", "Stiffness, mass and weight modifiers of the selected frames and areas (multiplied with their sections' own)").when(|s| has_frames_selected(s) || has_areas_selected(s)).run(|a, _| a.dialogs.modelling.open_modifiers(&a.state)),
+    c(InsertionPoint, "Insertion point…", "Cardinal point and joint offsets of the selected frames: where the section sits relative to its joints").when(has_frames_selected).run(|a, _| a.dialogs.modelling.open_insertion(&a.state)),
+    c(FrameLocalAxes, "Frame local axes…", "Rotation angle or advanced orientation (a reference vector or point) of the selected frames").when(has_frames_selected).run(|a, _| a.dialogs.modelling.open_frame_axes(&a.state)),
+    c(JointLocalAxes, "Joint local axes…", "Local axes of the selected joints: their supports and springs act along them (inclined supports)").when(has_joints_selected).run(|a, _| a.dialogs.modelling.open_joint_axes(&a.state)),
     c(FloorAreasFromSelection, "Floor load areas in cells of selected frames", "Create a floor load area in every closed cell the selected frames bound (with the floor load tool's distribution and loads)").when(has_frames_selected).run(|a, _| {
         let frames = a.state.selection.frames.clone();
         let (cells, msgs) = keystone_loads::area_to_frame::cells_of_frames(&a.state.model, &frames);

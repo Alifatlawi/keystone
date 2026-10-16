@@ -12,7 +12,7 @@ pub fn place_point(state: &mut State, p: [f64; 3]) {
     }
     let tol = state.model.merge_tolerance();
     match state.tool {
-        Tool::Select => {}
+        Tool::Select | Tool::QuickDraw => {}
         Tool::DrawFrame => match state.draw_from {
             None => state.draw_from = Some(p),
             Some(from) if crate::util::same_point(from, p, tol) => {}

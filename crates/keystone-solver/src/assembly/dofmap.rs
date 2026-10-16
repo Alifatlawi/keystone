@@ -52,6 +52,11 @@ impl<'a> Prepared<'a> {
         // Which DOFs carry stiffness? DOFs with none are dropped (e.g. rotations
         // at joints where every member is pinned).
         let mut diag = vec![[0.0f64; 6]; nj];
+        // Joints with local axes: their whole 6×6 block, to find stiffness
+        // along the local axes.
+        let rot = &self.joint_rot;
+        let mut blocks: BTreeMap<usize, [[f64; 6]; 6]> =
+            (0..nj).filter(|&j| rot[j].is_some()).map(|j| (j, [[0.0; 6]; 6])).collect();
         let (mut tscale, mut rscale) = (0.0f64, 0.0f64);
         let mut note = |joints: &[usize], k: &dyn Fn(usize, usize) -> f64| {
             for (n, &j) in joints.iter().enumerate() {
@@ -62,6 +67,13 @@ impl<'a> Prepared<'a> {
                         tscale = tscale.max(v.abs());
                     } else {
                         rscale = rscale.max(v.abs());
+                    }
+                }
+                if let Some(b) = blocks.get_mut(&j) {
+                    for (a, row) in b.iter_mut().enumerate() {
+                        for (c, v) in row.iter_mut().enumerate() {
+                            *v += k(6 * n + a, 6 * n + c);
+                        }
                     }
                 }
             }
@@ -78,8 +90,42 @@ impl<'a> Prepared<'a> {
         let active = model.options.active_dofs;
         let mut has_stiffness = vec![[false; 6]; nj];
         let mut reaction_dof = vec![[false; 6]; nj];
+        // Whether each (local) DOF of a joint may have an equation: for joints
+        // with local axes, a local DOF with a component along an inactive
+        // global DOF has none.
+        let mut dof_active = vec![active; nj];
         for j in 0..nj {
             let (restraint, spring) = (self.restraint(j), self.spring(j));
+            if let Some(r) = &rot[j] {
+                let block = &blocks[&j];
+                let mut leaning = Vec::new();
+                for d in 0..6 {
+                    let (base, l) = (d - d % 3, d % 3);
+                    let scale = if d < 3 { tscale } else { rscale };
+                    let local: f64 =
+                        (0..3).flat_map(|a| (0..3).map(move |b| (a, b))).map(|(a, b)| r[(l, a)] * block[base + a][base + b] * r[(l, b)]).sum();
+                    has_stiffness[j][d] = local > 1.0e-10 * scale || spring[d] > 0.0;
+                    let on_inactive = (0..3).any(|g| !active[base + g] && r[(l, g)].abs() > 1.0e-9);
+                    let on_active = (0..3).any(|g| active[base + g] && r[(l, g)].abs() > 1.0e-9);
+                    dof_active[j][d] = !on_inactive;
+                    if on_inactive && on_active && !restraint[d] {
+                        leaning.push(LOCAL_DOF_LABELS[d]);
+                    }
+                }
+                for d in 0..6 {
+                    let (base, g) = (d - d % 3, d % 3);
+                    reaction_dof[j][d] = active[d]
+                        && (0..3).any(|l| (restraint[base + l] || spring[base + l] > 0.0) && r[(l, g)].abs() > 1.0e-12);
+                }
+                if !leaning.is_empty() {
+                    self.warnings.push(format!(
+                        "joint '{}': local {} lean out of the active degrees of freedom and are held fixed",
+                        self.node_name(j),
+                        leaning.join(", ")
+                    ));
+                }
+                continue;
+            }
             for d in 0..6 {
                 let scale = if d < 3 { tscale } else { rscale };
                 has_stiffness[j][d] = diag[j][d] > 1.0e-10 * scale || spring[d] > 0.0;
@@ -93,6 +139,14 @@ impl<'a> Prepared<'a> {
         let mut members: BTreeMap<DiaphragmId, Vec<usize>> = BTreeMap::new();
         for j in 0..nj {
             if let Some(d) = self.diaphragm(j) {
+                if rot[j].is_some() {
+                    self.warnings.push(format!(
+                        "joint '{}' has local axes and is left out of diaphragm '{}'",
+                        self.node_name(j),
+                        model.diaphragms.name_of(d)
+                    ));
+                    continue;
+                }
                 members.entry(d).or_default().push(j);
             }
         }
@@ -144,7 +198,7 @@ impl<'a> Prepared<'a> {
             tied[c.node] = true;
         }
         let restraints: Vec<[bool; 6]> = (0..nj).map(|j| self.restraint(j)).collect();
-        let free = |j: usize, d: usize| active[d] && !slaved[j][d] && !tied[j] && !restraints[j][d] && has_stiffness[j][d];
+        let free = |j: usize, d: usize| dof_active[j][d] && !slaved[j][d] && !tied[j] && !restraints[j][d] && has_stiffness[j][d];
 
         let has_eq: Vec<bool> = (0..nj).map(|j| (0..6).any(|d| free(j, d))).collect();
         let mut adjacency = vec![Vec::new(); nj];
@@ -172,6 +226,25 @@ impl<'a> Prepared<'a> {
                     dof[j][d] = DofMap::single(owners.len());
                     owners.push(Owner::Joint(j, d));
                 }
+            }
+        }
+        // Joints with local axes: the equations above are local DOFs; each
+        // global DOF is the combination u_g = Σ R[l][g]·u_l of them.
+        for j in 0..nj {
+            let Some(r) = &rot[j] else { continue };
+            let local = dof[j];
+            for d in 0..6 {
+                let (base, g) = (d - d % 3, d % 3);
+                let mut map = DofMap::default();
+                for l in 0..3 {
+                    let c = r[(l, g)];
+                    if local[base + l].n > 0 && c != 0.0 {
+                        map.eq[map.n as usize] = local[base + l].eq[0];
+                        map.c[map.n as usize] = c;
+                        map.n += 1;
+                    }
+                }
+                dof[j][d] = map;
             }
         }
         // Master equations go last: their columns are long, everything else stays banded.
@@ -256,6 +329,9 @@ impl<'a> Prepared<'a> {
         for l in &model.joint_loads {
             let j = self.joint_index[&l.joint];
             let jt = &model.joints[l.joint];
+            if rot[j].is_some() {
+                continue;
+            }
             for d in 0..6 {
                 if l.values[d] != 0.0 && active[d] && !jt.restraint[d] && !slaved[j][d] && !has_stiffness[j][d] {
                     self.warnings.push(format!(

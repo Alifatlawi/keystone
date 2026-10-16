@@ -246,7 +246,16 @@ impl PickScene {
             .frames
             .iter()
             .filter(|(id, _)| keep(ObjectRef::Frame(*id)))
-            .filter_map(|(id, f)| FramePrim::new(id, pos(f.joint_i)?, pos(f.joint_j)?, f.angle, *bounds.get(&f.section)?))
+            .filter_map(|(id, f)| {
+                let (a, b) = (pos(f.joint_i)?, pos(f.joint_j)?);
+                let bounds = *bounds.get(&f.section)?;
+                if f.insertion.is_eccentric() || f.axes_reference.is_some() {
+                    let (a, b, angle) = model.frame_drawn_line(id);
+                    FramePrim::new(id, DVec3::from_array(a), DVec3::from_array(b), angle, bounds)
+                } else {
+                    FramePrim::new(id, a, b, f.angle, bounds)
+                }
+            })
             .collect();
         let areas = model
             .areas

@@ -158,7 +158,7 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
     for l in model.frame_loads.iter().filter(|l| l.pattern == pid) {
         let Some(frame) = model.frames.get(l.frame) else { continue };
         let Some((pi, pj)) = endpoints(model, frame) else { continue };
-        let Some(rot) = local_axes(pi, pj, frame.angle) else { continue };
+        let Some(rot) = local_axes(pi, pj, frame.local_angle(pi, pj)) else { continue };
         let length = norm(sub(pj, pi));
         let e = row(&rot, 0);
         match l.kind {

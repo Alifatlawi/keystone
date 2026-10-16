@@ -23,6 +23,7 @@ pub(crate) mod line_select;
 mod load_areas;
 pub(crate) mod mesh;
 mod overlays;
+pub(crate) mod quick_draw;
 mod results;
 pub(crate) use colors::*;
 pub(crate) use diagrams::*;
@@ -532,7 +533,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             painter.text(mid + vec2(0.0, -8.0), Align2::CENTER_BOTTOM, label, FontId::proportional(11.0), pal.text);
         }
         if state.display.local_axes {
-            if let Some(rot) = local_axes(f.a, f.b, frame.angle) {
+            if let Some(rot) = local_axes(f.a, f.b, frame.local_angle(f.a, f.b)) {
                 let pm = lerp(f.a, f.b, 0.5);
                 let size = 22.0 / cam.scale;
                 let colors = [Color32::from_rgb(230, 70, 70), Color32::from_rgb(70, 200, 90), Color32::from_rgb(80, 140, 255)];
@@ -677,6 +678,23 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                     state.status.push_str(" (right-click, Enter or the first corner finishes)");
                 }
             }
+        }
+    }
+
+    let quick = match (state.tool, hover) {
+        (Tool::QuickDraw, Some(h)) if !flying && response.hovered() => Some(quick_draw::target(state, rect, h)),
+        _ => None,
+    };
+    if state.tool == Tool::QuickDraw {
+        match &quick {
+            Some(Ok(t)) => {
+                for (a, b) in quick_draw::preview(state, t) {
+                    painter.add(Shape::dashed_line(&[project(a), project(b)], Stroke::new(2.0, pal.selected), 6.0, 4.0));
+                }
+                state.status = format!("Quick draw {}: click to add", state.quick.kind.label());
+            }
+            Some(Err(e)) => state.status = format!("Quick draw {}: {e}", state.quick.kind.label()),
+            None => {}
         }
     }
 
@@ -829,6 +847,13 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                     state.finish_floor_polygon();
                 } else {
                     state.floor.draft.clear();
+                }
+            }
+        }
+        Some(Tool::QuickDraw) => {
+            if response.clicked_by(PointerButton::Primary) {
+                if let Some(Ok(t)) = &quick {
+                    quick_draw::apply(state, t);
                 }
             }
         }

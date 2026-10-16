@@ -1,6 +1,7 @@
 //! Replicating objects (linear, radial, mirror) with the affine transform they use.
 
 use super::*;
+use crate::model::{AxesReference, AxesTarget};
 
 /// `p' = origin + M (p - origin) + t`.
 #[derive(Debug, Clone, Copy)]
@@ -182,6 +183,11 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
                     j.spring = src.spring;
                     j.mass = src.mass;
                     j.diaphragm = src.diaphragm;
+                    // Joint local axes are copied for translations only (a
+                    // rotated copy would need its angles transformed).
+                    if xf.is_translation() {
+                        j.local_axes = src.local_axes;
+                    }
                 } else {
                     for k in 0..6 {
                         j.restraint[k] |= src.restraint[k];
@@ -225,9 +231,22 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
             };
             let nf = model.add_frame(ni, nj, src.section);
             let f = &mut model.frames[nf];
-            f.angle = angle;
+            f.angle = if src.axes_reference.is_some() { src.angle } else { angle };
             f.releases = src.releases;
             f.offsets = src.offsets;
+            f.modifiers = src.modifiers;
+            f.insertion = src.insertion;
+            if !src.insertion.local {
+                f.insertion.offset_i = xf.vector(src.insertion.offset_i);
+                f.insertion.offset_j = xf.vector(src.insertion.offset_j);
+            }
+            f.axes_reference = src.axes_reference.map(|r| AxesReference {
+                plane: r.plane,
+                target: match r.target {
+                    AxesTarget::Vector(v) => AxesTarget::Vector(xf.vector(v)),
+                    AxesTarget::Point(p) => AxesTarget::Point(xf.point(p)),
+                },
+            });
             out.frames.insert(nf);
             if opts.copy_loads {
                 let fl: Vec<_> = model.frame_loads.iter().filter(|l| l.frame == fid && l.generated.is_none()).cloned().collect();
@@ -255,6 +274,7 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
                 continue;
             }
             let na = model.add_area(joints, src.section);
+            model.areas[na].modifiers = src.modifiers;
             out.areas.insert(na);
             if opts.copy_loads {
                 let al: Vec<_> = model.area_loads.iter().filter(|l| l.area == aid).cloned().collect();

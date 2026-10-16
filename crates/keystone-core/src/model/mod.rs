@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 mod area;
+pub mod axes;
 mod area_mesh;
 mod frame;
 mod grid;
@@ -20,6 +21,7 @@ mod joint;
 mod options;
 
 pub use area::*;
+pub use axes::{AxesPlane, AxesReference, AxesTarget, CardinalPoint, InsertionPoint, LOCAL_DOF_LABELS};
 pub use area_mesh::*;
 pub use frame::*;
 pub use grid::*;
@@ -164,16 +166,7 @@ impl Model {
 
     pub fn add_frame(&mut self, joint_i: JointId, joint_j: JointId, section: SectionId) -> FrameId {
         let name = self.frames.next_numeric_name();
-        self.frames.insert(Frame {
-            name,
-            joint_i,
-            joint_j,
-            section,
-            angle: 0.0,
-            releases: Releases::NONE,
-            offsets: EndOffsets::default(),
-            auto_select: None,
-        })
+        self.frames.insert(Frame::new(name, joint_i, joint_j, section))
     }
 
     /// Adds a frame between two points, reusing joints that already exist there.
@@ -199,6 +192,41 @@ impl Model {
     pub fn frame_endpoints(&self, id: FrameId) -> ([f64; 3], [f64; 3]) {
         let f = &self.frames[id];
         (self.joints[f.joint_i].position, self.joints[f.joint_j].position)
+    }
+
+    /// Rotation about local 1 (degrees) of frame `id` with its advanced axes
+    /// reference resolved (see [`Frame::local_angle`]).
+    pub fn frame_angle(&self, id: FrameId) -> f64 {
+        let (pi, pj) = self.frame_endpoints(id);
+        self.frames[id].local_angle(pi, pj)
+    }
+
+    /// Where the section of frame `id` sits relative to its joints, when it is
+    /// not centred on the joint line (see [`InsertionPoint`]); `None` for the
+    /// default insertion or a frame without length.
+    pub fn frame_eccentricity(&self, id: FrameId) -> Option<axes::FrameEccentricity> {
+        let f = &self.frames[id];
+        if f.insertion.is_default() {
+            return None;
+        }
+        let (pi, pj) = self.frame_endpoints(id);
+        let c = self.sections.get(f.section).map_or([0.0; 2], |s| s.shape.centroid_from_cardinal(f.insertion.cardinal));
+        axes::frame_eccentricity(pi, pj, f.angle, f.axes_reference.as_ref(), &f.insertion, c)
+    }
+
+    /// The line frame `id`'s section is drawn along (its centroid line: the
+    /// joints moved by the insertion point and joint offsets, whether or not
+    /// the analysis transforms the stiffness) and its rotation about local 1.
+    pub fn frame_drawn_line(&self, id: FrameId) -> ([f64; 3], [f64; 3], f64) {
+        let (pi, pj) = self.frame_endpoints(id);
+        match self.frame_eccentricity(id) {
+            None => (pi, pj, self.frames[id].local_angle(pi, pj)),
+            Some(e) => {
+                let a = std::array::from_fn(|k| pi[k] + e.offset_i[k]);
+                let b = std::array::from_fn(|k| pj[k] + e.offset_j[k]);
+                (a, b, self.frames[id].local_angle(a, b))
+            }
+        }
     }
 
     /// Geometric tolerance for merging joints, scaled to the model size.
@@ -416,7 +444,7 @@ impl Model {
 
     pub fn add_area(&mut self, joints: Vec<JointId>, section: ShellSectionId) -> AreaId {
         let name = self.areas.next_numeric_name();
-        self.areas.insert(Area { name, joints, section, mesh: None })
+        self.areas.insert(Area { name, joints, section, mesh: None, modifiers: None })
     }
 
     /// Adds a floor load area (no loads are generated yet).
@@ -522,13 +550,30 @@ impl Model {
             }
         }
         let tol = self.merge_tolerance();
-        for (_, f) in self.frames.iter() {
+        for (fid, f) in self.frames.iter() {
             let (Some(ji), Some(jj)) = (self.joints.get(f.joint_i), self.joints.get(f.joint_j)) else {
                 err(format!("frame '{}' references a missing joint", f.name));
                 continue;
             };
             if !self.sections.contains(f.section) {
                 err(format!("frame '{}' references a missing section", f.name));
+            }
+            if let Some(Err(e)) = f.modifiers.as_ref().map(crate::properties::PropertyModifiers::validate) {
+                err(format!("frame '{}': {e}", f.name));
+            }
+            let ins = &f.insertion;
+            if ins.offset_i.iter().chain(&ins.offset_j).any(|v| !v.is_finite()) {
+                err(format!("frame '{}': joint offsets must be finite", f.name));
+            } else if ins.is_eccentric() && ins.transform_stiffness && self.sections.contains(f.section) {
+                let line = self.frame_eccentricity(fid);
+                if line.is_none_or(|e| {
+                    distance(
+                        [ji.position[0] + e.offset_i[0], ji.position[1] + e.offset_i[1], ji.position[2] + e.offset_i[2]],
+                        [jj.position[0] + e.offset_j[0], jj.position[1] + e.offset_j[1], jj.position[2] + e.offset_j[2]],
+                    ) <= tol
+                }) {
+                    err(format!("frame '{}': its joint offsets leave it without length", f.name));
+                }
             }
             if f.auto_select.is_some_and(|l| !self.section_lists.contains(l)) {
                 err(format!("frame '{}' references a missing section list", f.name));
@@ -570,6 +615,9 @@ impl Model {
             }
             if !self.shell_sections.contains(a.section) {
                 err(format!("area '{}' references a missing shell section", a.name));
+            }
+            if let Some(Err(e)) = a.modifiers.as_ref().map(crate::properties::ShellModifiers::validate) {
+                err(format!("area '{}': {e}", a.name));
             }
             let pts: Vec<[f64; 3]> = a.joints.iter().map(|&j| self.joints[j].position).collect();
             let distinct: BTreeSet<JointId> = a.joints.iter().copied().collect();

@@ -35,6 +35,9 @@ fn grid_model(n: usize, stories: usize) -> Model {
             releases: Releases::NONE,
             offsets: EndOffsets::default(),
             auto_select: None,
+            insertion: Default::default(),
+            modifiers: None,
+            axes_reference: None,
         });
         m.frame_loads.push(FrameLoad {
             pattern,

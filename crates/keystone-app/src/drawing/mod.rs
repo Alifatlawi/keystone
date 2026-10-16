@@ -365,7 +365,7 @@ mod tests {
     #[test]
     fn index_scales_to_50k_frames() {
         // A 40 x 40 bay, 10 storey space frame (49 610 frames), built directly.
-        use keystone_core::{EndOffsets, Frame, Joint, Releases};
+        use keystone_core::{Frame, Joint};
         let mut m = keystone_core::templates::blank(40, 5.0, 40, 5.0, 10, 3.5);
         let section = m.sections.first_id().unwrap();
         let n = 41;
@@ -396,7 +396,7 @@ mod tests {
             }
         }
         for (k, (joint_i, joint_j)) in pairs.into_iter().enumerate() {
-            let f = Frame { name: (k + 1).to_string(), joint_i, joint_j, section, angle: 0.0, releases: Releases::NONE, offsets: EndOffsets::default(), auto_select: None };
+            let f = Frame::new((k + 1).to_string(), joint_i, joint_j, section);
             m.frames.insert(f);
         }
         let mut s = State::new(m);

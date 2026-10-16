@@ -1,6 +1,8 @@
 //! Frame objects: end releases, end offsets, and section lists for design.
 
+use super::axes::{AxesReference, InsertionPoint};
 use crate::ids::*;
+use crate::properties::PropertyModifiers;
 use serde::{Deserialize, Serialize};
 
 /// End releases in local member axes: [P, V2, V3, T, M2, M3] at each end.
@@ -55,6 +57,61 @@ pub struct Frame {
     /// section from the list (the current section stays the analysis section).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_select: Option<SectionListId>,
+    /// Cardinal point and joint offsets (default: centroid on the joint line;
+    /// not written to files while default).
+    #[serde(default, skip_serializing_if = "InsertionPoint::is_default")]
+    pub insertion: InsertionPoint,
+    /// Property modifiers assigned to this frame, multiplied with the
+    /// section's modifiers (see [`Frame::effective_modifiers`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modifiers: Option<PropertyModifiers>,
+    /// Advanced local axes: the 1-2 or 1-3 plane through a reference vector
+    /// or point; `angle` is then an additional rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axes_reference: Option<AxesReference>,
+}
+
+impl Frame {
+    /// A frame with default releases, offsets, insertion and axes.
+    pub fn new(name: impl Into<String>, joint_i: JointId, joint_j: JointId, section: SectionId) -> Self {
+        Self {
+            name: name.into(),
+            joint_i,
+            joint_j,
+            section,
+            angle: 0.0,
+            releases: Releases::NONE,
+            offsets: EndOffsets::default(),
+            auto_select: None,
+            insertion: InsertionPoint::default(),
+            modifiers: None,
+            axes_reference: None,
+        }
+    }
+
+    /// The section's modifiers times this frame's assigned modifiers.
+    pub fn effective_modifiers(&self, section: &PropertyModifiers) -> PropertyModifiers {
+        match &self.modifiers {
+            Some(m) => section.times(m),
+            None => *section,
+        }
+    }
+
+    /// Rotation about local 1 (degrees) for a member from `pi` to `pj`: the
+    /// angle, plus the advanced reference's angle when there is one.
+    pub fn local_angle(&self, pi: [f64; 3], pj: [f64; 3]) -> f64 {
+        super::axes::effective_angle(pi, pj, self.angle, self.axes_reference.as_ref())
+    }
+
+    /// The properties that change the member's behaviour other than its
+    /// section and end conditions are the same (for joining and member sets).
+    pub fn same_assignments(&self, other: &Frame) -> bool {
+        self.modifiers == other.modifiers
+            && self.axes_reference == other.axes_reference
+            && self.insertion.cardinal == other.insertion.cardinal
+            && self.insertion.local == other.insertion.local
+            && self.insertion.transform_stiffness == other.insertion.transform_stiffness
+    }
 }
 
 impl Named for Frame {

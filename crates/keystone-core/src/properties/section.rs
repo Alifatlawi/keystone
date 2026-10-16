@@ -525,6 +525,62 @@ impl SectionShape {
     /// for the section properties; general sections are drawn as the rectangle
     /// with the same area and I33.
     pub fn profile_with_segments(&self, segments: usize) -> SectionProfile {
+        let mut profile = self.raw_profile(segments);
+        let c = profile.centroid();
+        for p in profile.loops.iter_mut().flatten() {
+            p[0] -= c[0];
+            p[1] -= c[1];
+        }
+        profile
+    }
+
+    /// Shear centre `[y, z]` (local 2, 3) measured from the centroid: the
+    /// centroid for doubly symmetric shapes and general sections; thin-walled
+    /// formulas on the plate centre lines for the others (channel:
+    /// e = 3b'²t_f / (6b't_f + h't_w) behind the web; tee, angle and double
+    /// angle: where the plate centre lines meet).
+    pub fn shear_centre(&self) -> [f64; 2] {
+        let raw = match *self {
+            Self::Channel { depth: d, flange_width: b, flange_thickness: tf, web_thickness: tw } => {
+                let (bp, hp) = (b - tw / 2.0, d - tf);
+                let e = 3.0 * bp * bp * tf / (6.0 * bp * tf + hp * tw);
+                [d / 2.0, tw / 2.0 - e]
+            }
+            Self::Tee { depth: d, flange_width: b, flange_thickness: tf, .. } => [d - tf / 2.0, b / 2.0],
+            Self::Angle { flange_thickness: tf, web_thickness: tw, .. } => [tf / 2.0, tw / 2.0],
+            Self::DoubleAngle { depth: d, width: b, flange_thickness: tf, separation: s, .. } => [d - tf / 2.0, b + s / 2.0],
+            _ => return [0.0, 0.0],
+        };
+        let c = self.raw_profile(PROFILE_SEGMENTS).centroid();
+        [raw[0] - c[0], raw[1] - c[1]]
+    }
+
+    /// The vector (local 2, 3) from cardinal point `cp` to the centroid: where
+    /// the centroid sits when `cp` lies on the joint line. Box points use the
+    /// bounds of the drawn outline ([`SectionShape::profile`]).
+    pub fn centroid_from_cardinal(&self, cp: crate::model::CardinalPoint) -> [f64; 2] {
+        use crate::model::CardinalPoint;
+        match cp {
+            CardinalPoint::Centroid => [0.0, 0.0],
+            CardinalPoint::ShearCenter => {
+                let s = self.shear_centre();
+                [-s[0], -s[1]]
+            }
+            _ => {
+                let (row, col) = cp.box_position().unwrap_or((0, 0));
+                let (lo, hi) = self.profile().bounds();
+                let at = |k: i8, i: usize| match k {
+                    -1 => lo[i],
+                    1 => hi[i],
+                    _ => 0.5 * (lo[i] + hi[i]),
+                };
+                [-at(row, 0), -at(col, 1)]
+            }
+        }
+    }
+
+    /// The outline in the coordinates the shape is laid out in (not centred).
+    fn raw_profile(&self, segments: usize) -> SectionProfile {
         let n = segments.max(3);
         let (loops, smooth) = match *self {
             Self::Circle { diameter } => (vec![circle_loop(diameter / 2.0, n)], true),
@@ -596,11 +652,6 @@ impl SectionShape {
         let mut profile = SectionProfile { loops, smooth };
         if let Some(outer) = profile.loops.first_mut() {
             *outer = oriented(std::mem::take(outer), true);
-        }
-        let c = profile.centroid();
-        for p in profile.loops.iter_mut().flatten() {
-            p[0] -= c[0];
-            p[1] -= c[1];
         }
         profile
     }
@@ -708,7 +759,40 @@ pub struct PropertyModifiers {
 
 impl Default for PropertyModifiers {
     fn default() -> Self {
-        Self { area: 1.0, as2: 1.0, as3: 1.0, torsion: 1.0, i22: 1.0, i33: 1.0, mass: 1.0, weight: 1.0 }
+        Self::ONE
+    }
+}
+
+impl PropertyModifiers {
+    pub const ONE: Self = Self { area: 1.0, as2: 1.0, as3: 1.0, torsion: 1.0, i22: 1.0, i33: 1.0, mass: 1.0, weight: 1.0 };
+    pub const LABELS: [&'static str; 8] = ["A", "As2", "As3", "J", "I22", "I33", "Mass", "Weight"];
+
+    pub fn to_array(&self) -> [f64; 8] {
+        [self.area, self.as2, self.as3, self.torsion, self.i22, self.i33, self.mass, self.weight]
+    }
+
+    pub fn from_array(v: [f64; 8]) -> Self {
+        Self { area: v[0], as2: v[1], as3: v[2], torsion: v[3], i22: v[4], i33: v[5], mass: v[6], weight: v[7] }
+    }
+
+    /// Component-wise product (section modifiers times assigned ones).
+    pub fn times(&self, other: &Self) -> Self {
+        let (a, b) = (self.to_array(), other.to_array());
+        Self::from_array(std::array::from_fn(|k| a[k] * b[k]))
+    }
+
+    pub fn is_one(&self) -> bool {
+        *self == Self::ONE
+    }
+
+    /// Every factor finite and not negative.
+    pub fn validate(&self) -> Result<(), String> {
+        for (v, l) in self.to_array().iter().zip(Self::LABELS) {
+            if !(v.is_finite() && *v >= 0.0) {
+                return Err(format!("modifier {l} must be zero or positive"));
+            }
+        }
+        Ok(())
     }
 }
 

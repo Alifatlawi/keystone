@@ -1,6 +1,7 @@
 //! Area objects (shells, membranes and plates).
 
 use crate::ids::*;
+use crate::properties::shell::ShellModifiers;
 use crate::model::AreaMesh;
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,10 @@ pub struct Area {
     pub name: String,
     pub joints: Vec<JointId>,
     pub section: ShellSectionId,
+    /// Stiffness, mass and weight modifiers assigned to this area, applied on
+    /// top of the shell section's membrane and bending modifiers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modifiers: Option<ShellModifiers>,
     /// Analysis-time meshing of this area; `None` uses the model default
     /// ([`crate::AnalysisOptions::area_mesh`]). Not written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]

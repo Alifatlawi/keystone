@@ -35,6 +35,9 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
                 releases: Releases::NONE,
                 offsets: EndOffsets::default(),
                 auto_select: None,
+                insertion: Default::default(),
+                modifiers: None,
+                axes_reference: None,
             })
         }
         TableId::Areas => {
@@ -46,6 +49,7 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
                 name: m.areas.next_numeric_name(),
                 joints: Vec::new(),
                 section,
+                modifiers: None,
                 mesh: None,
             })
         }

@@ -58,6 +58,7 @@ pub fn divide_area_with(model: &mut Model, id: AreaId, nx: usize, ny: usize, spl
         for j in 0..ny {
             let joints = vec![grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]];
             let a = model.add_area(joints, area.section);
+            model.areas[a].modifiers = area.modifiers;
             model.areas[a].mesh = area.mesh;
             for l in &loads {
                 model.add_area_load(l.pattern, a, l.kind.clone());
@@ -107,6 +108,9 @@ pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> Frame
         f.joint_j = j;
         f.releases = Releases { i: original.releases.i, j: [false; 6] };
         f.offsets = EndOffsets { i: original.offsets.i, j: 0.0, rigid_factor: original.offsets.rigid_factor };
+        // Joint offsets vary linearly along the member, so both pieces keep
+        // the centroid line where it was.
+        f.insertion.offset_j = lerp(original.insertion.offset_i, original.insertion.offset_j, t);
     }
     let second = model.add_frame(j, original.joint_j, original.section);
     model.member_sets_after_split(fid, second, original.joint_i, original.joint_j);
@@ -116,6 +120,10 @@ pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> Frame
         f.angle = original.angle;
         f.releases = Releases { i: [false; 6], j: original.releases.j };
         f.offsets = EndOffsets { i: 0.0, j: original.offsets.j, rigid_factor: original.offsets.rigid_factor };
+        f.insertion = original.insertion;
+        f.insertion.offset_i = lerp(original.insertion.offset_i, original.insertion.offset_j, t);
+        f.modifiers = original.modifiers;
+        f.axes_reference = original.axes_reference;
     }
     let _ = len;
     let mut moved = Vec::new();

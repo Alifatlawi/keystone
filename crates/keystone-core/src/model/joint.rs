@@ -30,6 +30,11 @@ pub struct Joint {
     /// Rigid floor diaphragm this joint belongs to.
     #[serde(default)]
     pub diaphragm: Option<DiaphragmId>,
+    /// Joint local axes as angles [A, B, C] in degrees (see
+    /// [`super::axes::joint_rotation`]); restraints and springs then act in
+    /// these axes (an inclined support). Not written to files when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_axes: Option<[f64; 3]>,
 }
 
 impl Named for Joint {
@@ -40,7 +45,22 @@ impl Named for Joint {
 
 impl Joint {
     pub fn new(name: impl Into<String>, position: [f64; 3]) -> Self {
-        Self { name: name.into(), position, restraint: [false; 6], spring: [0.0; 6], mass: [0.0; 6], diaphragm: None }
+        Self {
+            name: name.into(),
+            position,
+            restraint: [false; 6],
+            spring: [0.0; 6],
+            mass: [0.0; 6],
+            diaphragm: None,
+            local_axes: None,
+        }
+    }
+
+    /// Rows are the joint's local axes 1, 2, 3 in global coordinates; `None`
+    /// when the joint has no local axes or all its angles are zero (then
+    /// restraints and springs are global).
+    pub fn rotation(&self) -> Option<[[f64; 3]; 3]> {
+        self.local_axes.filter(|a| a.iter().any(|&v| v != 0.0)).map(super::axes::joint_rotation)
     }
 
     pub fn is_supported(&self) -> bool {
