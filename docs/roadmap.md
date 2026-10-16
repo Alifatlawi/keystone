@@ -190,6 +190,23 @@ Reorganise the code for growth without changing behaviour; full plan in [`archit
 
 These run alongside the phases; each item names the phase it should land in.
 
+### Tester readiness (from the first tester session and the UI audit)
+The first practising engineer to test Keystone found, within minutes, that the floors/levels input is too simple and that materials offer no standard grades. The follow-up audit ([`ui-audit.md`](research/ui-audit.md)) found the common cause: Keystone defaults to US practice everywhere and never asks which standards a project uses (RFEM asks once, in its project base data). These come **before** further Phase 8 breadth.
+
+| Batch | Work | Status |
+|---|---|---|
+| **T-A** | **Project standards step** in New model (region, combination standard + national annex, design codes, units), stored on the model and driving defaults (materials, combinations, mass source, axis naming); templates generated per standard; readable units (section dimensions in mm/in, properties in cm⁴/in⁴, displacements in mm, fixed decimals, units on labels; pulls U9 forward) | next |
+| **T-B** | **Material library** with standard grades (EN concrete classes with EN Ecm, ACI f'c with ACI Ec, rebar, structural steel with thickness-dependent fy), correct densities and E per code; EC3 uses thickness-reduced fy | in progress |
+| **T-C** | Section tables: first-run "get section tables" flow + type-ahead (shipping producer tables needs the owner's licence decision) | open |
+| **T-D** | **Floors/levels**: per-floor heights, names, basements, typical floors, similar-floor drawing; grid line table with labels and spacing patterns | in progress |
+| **T-E** | **Actions and combinations**: action category stored on patterns (ψ factors shown), wizard settings saved, remove the non-code "basic combos" buttons, templates use the wizard, seismic 100/30 or SRSS of directions | next |
+| **T-F** | Load input dialogs (Assign › loads with sketch, point moments, absolute/relative distances, projected length) | open |
+| **T-G** | Supports/releases/shells: named support and hinge types, partial fixity, shell thickness presets and cracked-stiffness presets | open |
+| **T-H** | Dynamics: modal settings with 90 % participation target, mass source presets per standard, spectra (EC8 γI, elastic/vertical) | open |
+| **T-I** | Design preferences: concrete cover as nominal cover + link + bar diameter (today it is an axis distance — unconservative if nominal cover is typed), rebar grade reference, EC3 sway imperfections | next |
+| **T-J** | Results display: units and decimals on labels, extremes-only, Σ reactions = Σ loads line; navigator nodes for supports, releases, loads, storeys, cuts | open |
+| **T-K** | Dialog behaviour (OK / Cancel / Apply, no silent loss of edits) and terminology per standard (EN y/z vs SAP 2/3) | open |
+
 ### Performance and algorithms
 Rust gives C++-class speed and safe parallelism, but speed comes from algorithms. Since P2 the analysis factorises with a sparse supernodal LDLᵀ (the `faer` crate, AMD ordering, multithreaded) from 1,000 equations and keeps the skyline LDLᵀ (reverse Cuthill-McKee) as the reference and for small models; a 100k-equation static analysis takes 1–2.5 s instead of 1.5–4 minutes. Factorisations are reused across load cases; element matrices, the sparse assembly and member design run in parallel (P3), with results bit-identical to one thread.
 
