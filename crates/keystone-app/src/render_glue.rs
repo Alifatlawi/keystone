@@ -206,6 +206,7 @@ mod tests {
             joints: BTreeSet::new(),
             frames: [FrameId(1)].into_iter().collect(),
             areas: [AreaId(4)].into_iter().collect(),
+            ..Default::default()
         };
         let vis = Visibility::default();
         assert_eq!(selection_flags(&frames, &areas, &sel, &vis), vec![0, 1, 0, 0, 1]);

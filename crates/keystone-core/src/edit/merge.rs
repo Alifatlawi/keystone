@@ -83,5 +83,21 @@ pub fn merge_joints(model: &mut Model, tolerance: f64) -> usize {
         }
     }
     model.delete_areas(&dead_areas);
+    let mut dead_load_areas = BTreeSet::new();
+    let ids: Vec<LoadAreaId> = model.load_areas.ids().collect();
+    for id in ids {
+        let mut joints: Vec<JointId> = model.load_areas[id].joints.iter().map(|&j| re(j)).collect();
+        joints.dedup();
+        while joints.len() > 1 && joints.first() == joints.last() {
+            joints.pop();
+        }
+        let distinct: BTreeSet<JointId> = joints.iter().copied().collect();
+        if joints.len() < 3 || distinct.len() != joints.len() {
+            dead_load_areas.insert(id);
+        } else if model.load_areas[id].joints != joints {
+            model.load_areas[id].joints = joints;
+        }
+    }
+    model.delete_load_areas(&dead_load_areas);
     remap.len()
 }

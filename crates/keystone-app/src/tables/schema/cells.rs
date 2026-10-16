@@ -19,22 +19,30 @@ fn releases_summary(r: &Releases) -> String {
     }
 }
 
-/// (depth, width, flange thickness, web thickness) where the shape has them.
-pub(crate) fn dims(s: &SectionShape) -> [Option<f64>; 4] {
+/// (depth, width, flange thickness, web thickness, outside corner radius)
+/// where the shape has them.
+pub(crate) fn dims(s: &SectionShape) -> [Option<f64>; 5] {
     match *s {
-        SectionShape::Rectangle { depth, width } => [Some(depth), Some(width), None, None],
-        SectionShape::Circle { diameter } => [Some(diameter), None, None, None],
+        SectionShape::Rectangle { depth, width } => [Some(depth), Some(width), None, None, None],
+        SectionShape::Circle { diameter } => [Some(diameter), None, None, None, None],
         SectionShape::Pipe {
             diameter,
             thickness,
-        } => [Some(diameter), None, None, Some(thickness)],
+        } => [Some(diameter), None, None, Some(thickness), None],
         SectionShape::Tube {
             depth,
             width,
             flange_thickness,
             web_thickness,
-        }
-        | SectionShape::Angle {
+            corner_radius,
+        } => [
+            Some(depth),
+            Some(width),
+            Some(flange_thickness),
+            Some(web_thickness),
+            Some(corner_radius),
+        ],
+        SectionShape::Angle {
             depth,
             width,
             flange_thickness,
@@ -51,6 +59,7 @@ pub(crate) fn dims(s: &SectionShape) -> [Option<f64>; 4] {
             Some(width),
             Some(flange_thickness),
             Some(web_thickness),
+            None,
         ],
         SectionShape::ISection {
             depth,
@@ -74,8 +83,9 @@ pub(crate) fn dims(s: &SectionShape) -> [Option<f64>; 4] {
             Some(flange_width),
             Some(flange_thickness),
             Some(web_thickness),
+            None,
         ],
-        SectionShape::General(_) => [None; 4],
+        SectionShape::General(_) => [None; 5],
     }
 }
 
@@ -138,6 +148,7 @@ pub(crate) fn set_dim(s: &mut SectionShape, k: usize, v: f64) -> Result<(), Stri
             | SectionShape::Tee { web_thickness, .. },
             3,
         ) => Some(web_thickness),
+        (SectionShape::Tube { corner_radius, .. }, 4) => Some(corner_radius),
         _ => None,
     };
     match slot {
@@ -155,7 +166,7 @@ pub(crate) fn reshape(old: &SectionShape, label: &str) -> SectionShape {
         return old.clone();
     }
     let (d, b) = old.outline();
-    let [_, _, tf, tw] = dims(old);
+    let [_, _, tf, tw, _] = dims(old);
     let tf = tf.unwrap_or(d / 15.0);
     let tw = tw.unwrap_or(b / 20.0);
     match label {
@@ -170,6 +181,7 @@ pub(crate) fn reshape(old: &SectionShape, label: &str) -> SectionShape {
             width: b,
             flange_thickness: tf,
             web_thickness: tw,
+            corner_radius: 0.0,
         },
         "Channel" => SectionShape::Channel {
             depth: d,

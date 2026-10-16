@@ -19,6 +19,7 @@ mod diagrams;
 mod grid;
 mod input;
 mod labels;
+mod load_areas;
 mod overlays;
 mod results;
 pub(crate) use colors::*;
@@ -60,6 +61,8 @@ pub struct Viewport {
     pick: Option<(PickKey, PickScene)>,
     /// Snap candidates (drawing aids).
     pub(crate) snap: crate::drawing::SnapCache,
+    /// Floor load areas: tributary map and cell graph.
+    floor: load_areas::FloorCache,
 }
 
 /// Picking hit-test tolerance for centre lines, in pixels.
@@ -401,6 +404,11 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         legend = Some((comp, *range));
     }
 
+    let hovered_load_area = {
+        let free = hover.filter(|_| hovered_joint.is_none() && hovered_object.is_none() && !showing_results);
+        load_areas::draw(&painter, state, &mut vp.floor, rect, &pal, free)
+    };
+
     for a in &areas {
         let area = &model.areas[a.id];
         let selected = state.selection.areas.contains(&a.id);
@@ -604,6 +612,26 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         }
     }
 
+    let floor_cell = match (state.tool, hover) {
+        (Tool::DrawLoadArea, Some(h)) if state.floor.cells && !flying && response.hovered() => load_areas::hovered_cell(state, &mut vp.floor, rect, h),
+        _ => None,
+    };
+    if state.tool == Tool::DrawLoadArea {
+        load_areas::draw_tool(&painter, state, rect, &pal, floor_cell.as_ref(), snap.map(project));
+        match (&floor_cell, state.floor.cells) {
+            (Some(Ok(c)), true) => state.status = format!("Floor load area: click to add this cell ({} corners)", c.len()),
+            (Some(Err(e)), true) => state.status = format!("Floor load area: {e}"),
+            (None, true) => {}
+            (_, false) => {
+                let n = state.floor.draft.len();
+                state.status = format!("Floor load area: pick corner joint {}", n + 1);
+                if n >= 3 {
+                    state.status.push_str(" (right-click, Enter or the first corner finishes)");
+                }
+            }
+        }
+    }
+
     if state.tool == Tool::DrawArea && !state.area_draft.is_empty() {
         let mut pts: Vec<Pos2> = state.area_draft.iter().map(|p| project(*p)).collect();
         if let Some(h) = snap.map(project).or(hover) {
@@ -623,7 +651,10 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     // Right-click ends a frame chain or finishes an area; otherwise it asks for
     // the information window (on an object) or the context menu (empty space).
     let picking = state.aids.picking.is_some() && !flying;
-    let chain_active = picking || (state.tool == Tool::DrawFrame && state.draw_from.is_some()) || (state.tool == Tool::DrawArea && !state.area_draft.is_empty());
+    let chain_active = picking
+        || (state.tool == Tool::DrawFrame && state.draw_from.is_some())
+        || (state.tool == Tool::DrawArea && !state.area_draft.is_empty())
+        || (state.tool == Tool::DrawLoadArea && !state.floor.draft.is_empty());
     if response.secondary_clicked() && !chain_active && !flying {
         let picked = hovered_joint.map(Picked::Joint).or(hovered_frame.map(Picked::Frame)).or(hovered_area.map(Picked::Area));
         events.context = response.interact_pointer_pos().or(hover).map(|p| (p, picked));
@@ -671,6 +702,9 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                             ObjectRef::Area(a) => state.selection.areas.insert(a),
                         };
                     }
+                    for a in load_areas::in_box(state, rect, r, crossing) {
+                        state.selection.load_areas.insert(a);
+                    }
                     vp.box_start = None;
                 }
             }
@@ -691,6 +725,10 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                     if !state.selection.areas.insert(a) {
                         state.selection.areas.remove(&a);
                     }
+                } else if let Some(a) = hovered_load_area {
+                    if !state.selection.load_areas.insert(a) {
+                        state.selection.load_areas.remove(&a);
+                    }
                 }
             }
         }
@@ -708,6 +746,26 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             if response.clicked_by(PointerButton::Primary) {
                 if let Some(p) = snap {
                     crate::drawing::place_point(state, p);
+                }
+            }
+        }
+        Some(Tool::DrawLoadArea) => {
+            if response.clicked_by(PointerButton::Primary) {
+                if state.floor.cells {
+                    match &floor_cell {
+                        Some(Ok(c)) => state.add_floor_areas(std::slice::from_ref(c)),
+                        Some(Err(e)) => state.status = format!("Floor load area: {e}"),
+                        None => {}
+                    }
+                } else if let Some(p) = snap {
+                    crate::drawing::place_point(state, p);
+                }
+            }
+            if response.secondary_clicked() {
+                if state.floor.draft.len() >= 3 {
+                    state.finish_floor_polygon();
+                } else {
+                    state.floor.draft.clear();
                 }
             }
         }

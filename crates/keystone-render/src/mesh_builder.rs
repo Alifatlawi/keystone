@@ -23,8 +23,10 @@ use std::ops::Range;
 /// Longitudinal subdivisions of every frame prototype (deflection samples − 1).
 pub const FRAME_SEGMENTS: u32 = 8;
 
-/// Corners closer than this to straight (in radians) get no longitudinal edge line.
-const CORNER_ANGLE: f64 = 0.17;
+/// Corners closer than this to straight (in radians) get no longitudinal edge
+/// line and are shaded smoothly: above the 15° steps of a rounded tube's
+/// corner arcs (a quarter of `PROFILE_SEGMENTS`), far below a plate corner.
+const CORNER_ANGLE: f64 = 0.3;
 
 /// One vertex of a prototype mesh.
 ///
@@ -363,14 +365,28 @@ pub fn section_prototype(profile: &SectionProfile, segments: u32) -> Prototype {
                 }
             }
         } else {
-            // Two vertices per edge and station so every wall has a flat normal.
+            // Two vertices per edge and station so every wall has a flat
+            // normal; at a point where the outline turns by no more than
+            // CORNER_ANGLE (the arcs of a rounded tube) both sides share the
+            // averaged normal so the curve shades smoothly.
             let idx = |i: usize, s: u32, end: u32| base + (i as u32 * stations + s) * 2 + end;
+            let point_normal = |k: usize, edge: usize| -> [f64; 3] {
+                let (na, nb) = (normals[(k + n - 1) % n], normals[k]);
+                let cos = (na[0] * nb[0] + na[1] * nb[1]).clamp(-1.0, 1.0);
+                if cos.acos() > CORNER_ANGLE {
+                    [0.0, normals[edge][0], normals[edge][1]]
+                } else {
+                    let (sy, sz) = (na[0] + nb[0], na[1] + nb[1]);
+                    let len = sy.hypot(sz).max(1e-300);
+                    [0.0, sy / len, sz / len]
+                }
+            };
             for i in 0..n {
                 let j = (i + 1) % n;
-                let nn = [0.0, normals[i][0], normals[i][1]];
+                let (ni, nj) = (point_normal(i, i), point_normal(j, i));
                 for s in 0..stations {
-                    out.vertices.push(vertex(pts[i], station_t(s), nn));
-                    out.vertices.push(vertex(pts[j], station_t(s), nn));
+                    out.vertices.push(vertex(pts[i], station_t(s), ni));
+                    out.vertices.push(vertex(pts[j], station_t(s), nj));
                 }
             }
             for i in 0..n {
@@ -756,7 +772,8 @@ mod tests {
     fn shapes() -> Vec<SectionShape> {
         vec![
             SectionShape::Rectangle { depth: 0.5, width: 0.3 },
-            SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.01, web_thickness: 0.008 },
+            SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.01, web_thickness: 0.008, corner_radius: 0.0 },
+            SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.008, web_thickness: 0.008, corner_radius: 0.016 },
             SectionShape::ISection { depth: 0.3, flange_width: 0.15, flange_thickness: 0.0107, web_thickness: 0.0071 },
             SectionShape::Channel { depth: 0.2, flange_width: 0.075, flange_thickness: 0.0115, web_thickness: 0.0085 },
             SectionShape::Tee { depth: 0.15, flange_width: 0.15, flange_thickness: 0.014, web_thickness: 0.01 },
@@ -890,6 +907,30 @@ mod tests {
         }
         // Only the two end outlines.
         assert_eq!(proto.edge_indices.len(), 2 * 2 * profile.loops[0].len());
+    }
+
+    #[test]
+    fn rounded_tube_arcs_shade_smoothly_without_edge_lines() {
+        let shape = SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.008, web_thickness: 0.008, corner_radius: 0.016 };
+        let profile = shape.profile();
+        let proto = section_prototype(&profile, 3);
+        // Only the end outlines of the two loops: no longitudinal lines on the arcs.
+        let points: usize = profile.loops.iter().map(Vec::len).sum();
+        assert_eq!(proto.edge_indices.len(), 2 * 2 * points);
+        // Arc points carry one normal on both sides (no crease).
+        let arc_point = profile.loops[0][1];
+        let normals: Vec<Vec3> = proto
+            .vertices
+            .iter()
+            .filter(|v| v.n_local[0] == 0.0 && (v.yz[0] - arc_point[0] as f32).abs() < 1e-7 && (v.yz[1] - arc_point[1] as f32).abs() < 1e-7)
+            .map(|v| Vec3::from(v.n_local))
+            .collect();
+        assert!(normals.len() >= 2);
+        assert!(normals.iter().all(|n| (*n - normals[0]).length() < 1e-6));
+        // A square tube keeps its four longitudinal corner lines per loop.
+        let square = SectionShape::Tube { depth: 0.2, width: 0.1, flange_thickness: 0.008, web_thickness: 0.008, corner_radius: 0.0 }.profile();
+        let proto = section_prototype(&square, 3);
+        assert_eq!(proto.edge_indices.len(), 2 * 2 * 8 + 2 * 8 * 3);
     }
 
     #[test]

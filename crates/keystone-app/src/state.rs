@@ -63,6 +63,26 @@ pub enum Tool {
     DrawFrame,
     DrawJoint,
     DrawArea,
+    /// Floor load areas: pick cells bounded by frames, or corner joints.
+    DrawLoadArea,
+}
+
+/// The floor load area tool: how areas are picked and what new ones get.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FloorTool {
+    /// Pick the cell of frames around the pointer (else corner joints one by one).
+    pub cells: bool,
+    /// Corner joints picked so far (corner mode).
+    pub draft: Vec<JointId>,
+    /// Distribution and loads of new load areas.
+    pub distribution: Distribution,
+    pub loads: Vec<LoadAreaLoad>,
+}
+
+impl Default for FloorTool {
+    fn default() -> Self {
+        Self { cells: true, draft: Vec::new(), distribution: Distribution::TwoWay, loads: Vec::new() }
+    }
 }
 
 /// Which part of the model is shown and drawn on.
@@ -180,6 +200,10 @@ pub struct DisplayOptions {
     pub show_supports: bool,
     /// How frames and areas are coloured.
     pub color_mode: ColorMode,
+    /// Floor load areas are drawn (outline and light fill).
+    pub show_load_areas: bool,
+    /// Floor load areas are coloured by the frame (or joints) that carry each part.
+    pub tributary_map: bool,
 }
 
 /// How frames and areas are coloured in the model windows.
@@ -202,6 +226,8 @@ impl Default for DisplayOptions {
             show_areas: true,
             show_supports: true,
             color_mode: ColorMode::Section,
+            show_load_areas: true,
+            tributary_map: false,
         }
     }
 }
@@ -250,6 +276,8 @@ pub struct State {
     pub aids: crate::drawing::DrawingAids,
     /// Design display and windows (the settings and runs are in the session).
     pub design_ui: crate::design::DesignUi,
+    /// The floor load area tool and the defaults of new load areas.
+    pub floor: FloorTool,
 }
 
 impl std::ops::Deref for State {
@@ -304,6 +332,7 @@ impl State {
             saved_views: Vec::new(),
             aids: Default::default(),
             design_ui: Default::default(),
+            floor: FloorTool::default(),
         }
     }
 
@@ -349,7 +378,7 @@ impl State {
 
     /// UI follow-up of a model change: drawing sections that still exist,
     /// result display and status line.
-    fn after_change(&mut self, c: Changed) {
+    pub(crate) fn after_change(&mut self, c: Changed) {
         if self.active_section.is_none_or(|s| !self.session.model.sections.contains(s)) {
             self.active_section = self.session.model.sections.first_id();
         }
@@ -429,7 +458,59 @@ impl State {
         self.apply(r);
     }
 
+    /// Adds floor load areas with the tool's distribution and loads, and
+    /// reports the distribution's warnings in the messages.
+    pub fn add_floor_areas(&mut self, corners: &[Vec<JointId>]) {
+        let (distribution, loads) = (self.floor.distribution, self.floor.loads.clone());
+        match self.session.add_load_areas(corners, distribution, &loads) {
+            Ok((ids, up)) => {
+                if let Some(c) = up.changed {
+                    self.after_change(c);
+                }
+                self.selection.load_areas = ids.into_iter().collect();
+                self.report_floor_messages(&up.generation);
+                if loads.is_empty() {
+                    self.status.push_str(" (no loads yet: set them in Define › Floor load areas…)");
+                }
+            }
+            Err(e) => self.status = e.to_string(),
+        }
+    }
+
+    /// Creates a load area from the corner joints picked with the tool.
+    pub fn finish_floor_polygon(&mut self) {
+        let corners = std::mem::take(&mut self.floor.draft);
+        if corners.len() >= 3 {
+            self.add_floor_areas(&[corners]);
+        }
+    }
+
+    /// Puts the warnings of a floor load distribution into the messages
+    /// window (opened when there are any).
+    pub fn report_floor_messages(&mut self, g: &keystone_loads::area_to_frame::Generation) {
+        let msgs = g.messages();
+        if !msgs.is_empty() {
+            self.messages = msgs;
+            self.show_messages = true;
+        }
+    }
+
+    /// Regenerates the floor loads (Update): one undo step when they changed.
+    pub fn update_floor_loads(&mut self) {
+        let up = self.session.update_floor_loads("Updated floor loads");
+        match up.changed {
+            Some(c) => self.after_change(c),
+            None => self.status = "Floor loads are up to date".into(),
+        }
+        self.report_floor_messages(&up.generation);
+    }
+
     pub fn run_analysis(&mut self, ctx: &egui::Context) {
+        if let Some(up) = self.session.update_floor_loads_if_stale() {
+            if let Some(c) = up.changed {
+                self.after_change(c);
+            }
+        }
         let ctx = ctx.clone();
         if self.session.start_analysis(move || ctx.request_repaint()) {
             self.status = "Analysing…".into();

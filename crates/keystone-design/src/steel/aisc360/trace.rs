@@ -181,7 +181,7 @@ impl SteelSection {
                 tr.given("Flange thickness", "tf", tf, U::Length);
                 tr.given("Web thickness", "tw", tw, U::Length);
             }
-            SteelShape::Tube { d, b, tf, tw } => {
+            SteelShape::Tube { d, b, tf, tw, r } => {
                 tr.given("Outside depth along axis 2", "d", d, U::Length);
                 tr.given("Outside width along axis 3", "b", b, U::Length);
                 tr.given(
@@ -196,6 +196,9 @@ impl SteelSection {
                     tw,
                     U::Length,
                 );
+                if r > 0.0 {
+                    tr.given("Outside corner radius", "r", r, U::Length);
+                }
             }
             SteelShape::Pipe { od, t } => {
                 tr.given("Outside diameter", "D", od, U::Length);

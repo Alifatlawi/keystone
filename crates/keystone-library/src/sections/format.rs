@@ -31,12 +31,13 @@
 //! | `T`     | tee            | `d`, `bf`, `tf`, `tw`                                     |
 //! | `L`     | angle          | `d` vertical leg, `bf` horizontal leg, `t` (or `tf` for the horizontal and `tw` for the vertical leg) |
 //! | `2L`    | double angle   | `d` back-to-back leg, `bf` outstanding leg, `t` (or `tf`/`tw`), `s` separation (default 0) |
-//! | `RHS`   | tube           | `d`, `bf`, `t` (or `tf`/`tw`)                             |
+//! | `RHS`   | tube           | `d`, `bf`, `t` (or `tf`/`tw`), `r` outside corner radius (blank = square corners; used in the properties) |
 //! | `CHS`   | pipe           | `od` (or `d`), `t`                                        |
 //! | `RECT`  | rectangle      | `d`, `bf`                                                 |
 //! | `ROUND` | circle         | `od` (or `d`)                                             |
 //!
-//! Optional: `r` root radius (informative, not used in the properties),
+//! Optional: `r` root radius of the other shapes (informative, not used in
+//! the properties),
 //! `sloped` (`1` for tapered flanges such as S, C, IPN and UPN, whose `tf` is
 //! then the mean thickness). Optional tabulated values: `mass` (mass unit), `A`, `I33`, `I22`, `J`,
 //! `S33`, `S22`, `Z33`, `Z22` (axis 3 perpendicular to the depth; angles use
@@ -237,6 +238,8 @@ fn parse_row(h: &Header, row: &[String], meta: &TableMeta) -> Result<SectionEntr
                 width: need("bf")?,
                 flange_thickness: tf,
                 web_thickness: tw,
+                // `r` of a hollow section is its outside corner radius.
+                corner_radius: get("r")?.unwrap_or(0.0),
             }
         }
         ShapeKind::Pipe => SectionShape::Pipe {
@@ -282,7 +285,12 @@ fn parse_row(h: &Header, row: &[String], meta: &TableMeta) -> Result<SectionEntr
         },
         shape,
         sloped_flanges,
-        root_radius: get("r")?,
+        // A tube's `r` is part of its shape (corner radius), not a root radius.
+        root_radius: if kind == ShapeKind::Tube {
+            None
+        } else {
+            get("r")?
+        },
         mass: h.num(row, "mass")?.map(|m| m * meta.mass_unit.to_si()),
         tabulated,
     })
@@ -369,6 +377,7 @@ pub fn write(table: &SectionTable) -> String {
                 width,
                 flange_thickness: tf,
                 web_thickness: tw,
+                ..
             }
             | SectionShape::DoubleAngle {
                 depth,
@@ -385,6 +394,11 @@ pub fn write(table: &SectionTable) -> String {
                 }
                 if let SectionShape::DoubleAngle { separation, .. } = e.shape {
                     c[9] = len(separation);
+                }
+                if let SectionShape::Tube { corner_radius, .. } = e.shape {
+                    if corner_radius > 0.0 {
+                        c[10] = len(corner_radius);
+                    }
                 }
             }
             SectionShape::Pipe {
