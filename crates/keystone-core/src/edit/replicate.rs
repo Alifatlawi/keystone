@@ -177,13 +177,21 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
             }
             out.joints.insert(id);
             if opts.copy_joint_assignments {
+                // Copies join welds only: a copy in the original's body,
+                // equal, … constraint would tie the copies to the original.
+                let welds: Vec<ConstraintId> = src
+                    .constraints
+                    .iter()
+                    .copied()
+                    .filter(|&c| model.constraints.get(c).is_some_and(|c| matches!(c.kind, crate::model::ConstraintKind::Weld { .. })))
+                    .collect();
                 let j = &mut model.joints[id];
                 if existing.is_none() {
                     j.restraint = src.restraint;
                     j.spring = src.spring;
                     j.mass = src.mass;
                     j.diaphragm = src.diaphragm;
-                    j.constraints = src.constraints.clone();
+                    j.constraints = welds;
                     // Joint local axes are copied for translations only (a
                     // rotated copy would need its angles transformed).
                     if xf.is_translation() {
@@ -200,7 +208,7 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
                         }
                     }
                     j.diaphragm = j.diaphragm.or(src.diaphragm);
-                    for &c in &src.constraints {
+                    for c in welds {
                         if !j.constraints.contains(&c) {
                             j.constraints.push(c);
                         }

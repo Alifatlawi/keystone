@@ -172,6 +172,47 @@ fn rigid_beam_on_springs_settles_uniformly() {
     assert_close(s.base_reaction[2], q * l, 1e-9, "base reaction");
 }
 
+#[test]
+fn released_free_ends_and_rigid_offsets_on_a_foundation() {
+    // Moment releases at the free ends of a beam on an elastic foundation
+    // change nothing (there is no moment there); the released DOFs are
+    // recovered from the element's own equilibrium.
+    let (p, l) = (1.0e5, 8.0);
+    let run = |release: bool, offsets: bool| {
+        let (mut m, joints, pat, case) = foundation_beam(l, 2, vertical());
+        let ids: Vec<FrameId> = m.frames.ids().collect();
+        if release {
+            m.frames[ids[0]].releases.i[5] = true;
+            m.frames[ids[1]].releases.j[5] = true;
+        }
+        if offsets {
+            m.frames[ids[0]].offsets.i = 0.3;
+            m.frames[ids[1]].offsets.j = 0.3;
+        }
+        m.add_joint_load(pat, joints[1], [0.0, 0.0, -p, 0.0, 0.0, 0.0]);
+        let r = analyze(&m).unwrap();
+        let s = static_result(&r, case).clone();
+        (s, ids)
+    };
+    let (plain, ids) = run(false, false);
+    let (released, _) = run(true, false);
+    for f in &ids {
+        let (a, b) = (&plain.frames[f], &released.frames[f]);
+        for (x, y) in a.forces.iter().zip(&b.forces) {
+            assert!((x[5] - y[5]).abs() < 1e-6 * 7.0e4 && (x[1] - y[1]).abs() < 1e-6 * p, "{x:?} vs {y:?}");
+        }
+        for (x, y) in a.deflections.iter().zip(&b.deflections) {
+            assert!((x[2] - y[2]).abs() < 1e-9, "{x:?} vs {y:?}");
+        }
+    }
+    // Rigid end zones carry no foundation: the beam settles more, and the
+    // foundation still carries the whole load.
+    let (offset, _) = run(false, true);
+    assert_close(offset.base_reaction[2], p, 1e-9, "base reaction with rigid end zones");
+    let mid = |s: &StaticResult| s.frames[&ids[0]].deflections.last().unwrap()[2];
+    assert!(mid(&offset) < mid(&plain), "{} vs {}", mid(&offset), mid(&plain));
+}
+
 // ---- plates on elastic foundation -------------------------------------------------
 
 /// Square plate a × a in the XY plane from one meshed area, on a normal

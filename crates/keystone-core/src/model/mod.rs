@@ -26,7 +26,7 @@ pub mod storeys;
 pub use area::*;
 pub use axes::{AxesPlane, AxesReference, AxesTarget, CardinalPoint, InsertionPoint, LOCAL_DOF_LABELS};
 pub use area_mesh::*;
-pub use constraints::{AreaSpring, Axis, ConstraintKind, JointConstraint, LineSpring};
+pub use constraints::{AreaSpring, ConstraintAxis, ConstraintKind, JointConstraint, LineSpring};
 pub use frame::*;
 pub use grid::*;
 pub use joint::*;

@@ -46,10 +46,10 @@ fn constraints_and_springs_round_trip() {
     let mut m = slab_building(2, 6.0, 1, 5.0, 2, 3.0, 2);
     let kinds = [
         ConstraintKind::Body { dofs: [true, true, false, false, false, true] },
-        ConstraintKind::Diaphragm { axis: Axis::X },
-        ConstraintKind::Plate { axis: Axis::Z },
-        ConstraintKind::Rod { axis: Axis::Y },
-        ConstraintKind::Beam { axis: Axis::X },
+        ConstraintKind::Diaphragm { axis: ConstraintAxis::X },
+        ConstraintKind::Plate { axis: ConstraintAxis::Z },
+        ConstraintKind::Rod { axis: ConstraintAxis::Y },
+        ConstraintKind::Beam { axis: ConstraintAxis::X },
         ConstraintKind::Equal { dofs: [true; 6] },
         ConstraintKind::Local { dofs: [false, false, true, false, false, false] },
         ConstraintKind::Weld { dofs: [true; 6], tolerance: 0.002 },

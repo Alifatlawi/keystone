@@ -163,7 +163,7 @@ fn equal_constraint_makes_displacements_equal() {
     // A Rod along X is the same thing here.
     let mut rod = m.clone();
     let c = rod.constraints.ids().next().unwrap();
-    rod.constraints[c].kind = ConstraintKind::Rod { axis: Axis::X };
+    rod.constraints[c].kind = ConstraintKind::Rod { axis: ConstraintAxis::X };
     let rr = analyze(&rod).unwrap();
     assert_close(static_result(&rr, case).displacements[&t2][0], u, 1e-9, "rod");
 }
@@ -241,7 +241,7 @@ fn plate_constraint_ties_two_cantilevers_out_of_plane() {
         m.add_frame(a, b, sec);
         tips.push(b);
     }
-    constrain(&mut m, "P1", ConstraintKind::Plate { axis: Axis::Z }, &tips);
+    constrain(&mut m, "P1", ConstraintKind::Plate { axis: ConstraintAxis::Z }, &tips);
     m.add_joint_load(pat, tips[0], [0.0, 0.0, -p, 0.0, 0.0, 0.0]);
     let r = analyze(&m).unwrap();
     let s = static_result(&r, case);
@@ -271,7 +271,7 @@ fn beam_constraint_carries_shear_and_moment_along_its_axis() {
     m.add_frame(a, tip, sec);
     let b = m.add_joint([l + e, 0.0, 0.0]);
     m.joints[b].restraint = [true, false, false, true, false, false];
-    constrain(&mut m, "BM", ConstraintKind::Beam { axis: Axis::X }, &[tip, b]);
+    constrain(&mut m, "BM", ConstraintKind::Beam { axis: ConstraintAxis::X }, &[tip, b]);
     m.add_joint_load(pat, b, [0.0, 0.0, -p, 0.0, 0.0, 0.0]);
     let r = analyze(&m).unwrap();
     let s = static_result(&r, case);
@@ -292,7 +292,7 @@ fn storey(as_constraint: bool) -> (Model, Vec<JointId>, CaseId) {
         m.add_frame(tops[k], tops[(k + 1) % 4], sec);
     }
     if as_constraint {
-        constrain(&mut m, "D1", ConstraintKind::Diaphragm { axis: Axis::Z }, &tops);
+        constrain(&mut m, "D1", ConstraintKind::Diaphragm { axis: ConstraintAxis::Z }, &tops);
     } else {
         let d = m.diaphragms.insert(Diaphragm { name: "D1".into() });
         for &t in &tops {
@@ -319,7 +319,7 @@ fn diaphragm_constraint_equals_the_floor_diaphragm() {
     assert!(static_result(&a, case).constraint_forces.is_empty());
     let s = static_result(&b, case);
     let forces: Vec<([f64; 3], [f64; 6])> = tops.iter().map(|t| (constraint.joints[*t].position, s.constraint_forces[t])).collect();
-    let imbalance = ConstraintKind::Diaphragm { axis: Axis::Z }.imbalance(&forces);
+    let imbalance = ConstraintKind::Diaphragm { axis: ConstraintAxis::Z }.imbalance(&forces);
     assert!(imbalance < 1e-8 * 1.0e4, "imbalance {imbalance}");
     // In the plane only: no vertical constraint force.
     assert!(forces.iter().all(|f| f.1[2] == 0.0 && f.1[3] == 0.0 && f.1[4] == 0.0));
@@ -337,7 +337,7 @@ fn diaphragm_axis_follows_the_model_turned_on_its_side() {
         t.joints[j].position = turn(t.joints[j].position);
     }
     let c = t.constraints.ids().next().unwrap();
-    t.constraints[c].kind = ConstraintKind::Diaphragm { axis: Axis::X };
+    t.constraints[c].kind = ConstraintKind::Diaphragm { axis: ConstraintAxis::X };
     for l in t.joint_loads.iter_mut() {
         let f = l.values;
         let (a, b) = (turn([f[0], f[1], f[2]]), turn([f[3], f[4], f[5]]));

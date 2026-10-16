@@ -96,7 +96,7 @@ impl ConstraintDialogs {
             egui::Grid::new("joint_constraints").num_columns(5).striped(true).spacing([8.0, 4.0]).show(ui, |ui| {
                 ui.strong("Name");
                 ui.strong("Type");
-                ui.strong("Axis / DOFs");
+                ui.strong("ConstraintAxis / DOFs");
                 ui.strong("Joints");
                 ui.label("");
                 ui.end_row();
@@ -121,8 +121,8 @@ impl ConstraintDialogs {
                     ui.vertical(|ui| match &mut c.kind {
                         ConstraintKind::Diaphragm { axis } | ConstraintKind::Plate { axis } | ConstraintKind::Rod { axis } | ConstraintKind::Beam { axis } => {
                             ui.horizontal(|ui| {
-                                ui.label("Axis");
-                                for a in Axis::ALL {
+                                ui.label("ConstraintAxis");
+                                for a in ConstraintAxis::ALL {
                                     ui.radio_value(axis, a, a.label());
                                 }
                             });

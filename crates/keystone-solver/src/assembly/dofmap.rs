@@ -257,7 +257,7 @@ impl<'a> Prepared<'a> {
                 for (did, joints) in members {
                     if joints.len() >= 2 {
                         let name = model.diaphragms.name_of(did).to_string();
-                        sets.push(ConstraintSet { source: MasterSource::Diaphragm(did), name, kind: ConstraintKind::Diaphragm { axis: Axis::Z }, joints });
+                        sets.push(ConstraintSet { source: MasterSource::Diaphragm(did), name, kind: ConstraintKind::Diaphragm { axis: ConstraintAxis::Z }, joints });
                     }
                 }
             }

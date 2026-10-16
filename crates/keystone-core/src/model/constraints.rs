@@ -40,22 +40,22 @@ use serde::{Deserialize, Serialize};
 
 /// A global axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
-pub enum Axis {
+pub enum ConstraintAxis {
     X,
     Y,
     #[default]
     Z,
 }
 
-impl Axis {
-    pub const ALL: [Axis; 3] = [Axis::X, Axis::Y, Axis::Z];
+impl ConstraintAxis {
+    pub const ALL: [ConstraintAxis; 3] = [ConstraintAxis::X, ConstraintAxis::Y, ConstraintAxis::Z];
 
     /// 0, 1 or 2.
     pub fn index(self) -> usize {
         match self {
-            Axis::X => 0,
-            Axis::Y => 1,
-            Axis::Z => 2,
+            ConstraintAxis::X => 0,
+            ConstraintAxis::Y => 1,
+            ConstraintAxis::Z => 2,
         }
     }
 
@@ -69,10 +69,10 @@ impl Axis {
 #[serde(rename_all = "snake_case")]
 pub enum ConstraintKind {
     Body { dofs: [bool; 6] },
-    Diaphragm { axis: Axis },
-    Plate { axis: Axis },
-    Rod { axis: Axis },
-    Beam { axis: Axis },
+    Diaphragm { axis: ConstraintAxis },
+    Plate { axis: ConstraintAxis },
+    Rod { axis: ConstraintAxis },
+    Beam { axis: ConstraintAxis },
     Equal { dofs: [bool; 6] },
     Local { dofs: [bool; 6] },
     Weld { dofs: [bool; 6], tolerance: f64 },
@@ -100,10 +100,10 @@ impl ConstraintKind {
         let all = [true; 6];
         match index {
             0 => Self::Body { dofs: all },
-            1 => Self::Diaphragm { axis: Axis::Z },
-            2 => Self::Plate { axis: Axis::Z },
-            3 => Self::Rod { axis: Axis::X },
-            4 => Self::Beam { axis: Axis::X },
+            1 => Self::Diaphragm { axis: ConstraintAxis::Z },
+            2 => Self::Plate { axis: ConstraintAxis::Z },
+            3 => Self::Rod { axis: ConstraintAxis::X },
+            4 => Self::Beam { axis: ConstraintAxis::X },
             5 => Self::Equal { dofs: all },
             6 => Self::Local { dofs: all },
             _ => Self::Weld { dofs: all, tolerance: 0.001 },
@@ -115,7 +115,7 @@ impl ConstraintKind {
     }
 
     /// The axis of an axis-based kind.
-    pub fn axis(&self) -> Option<Axis> {
+    pub fn axis(&self) -> Option<ConstraintAxis> {
         match *self {
             Self::Diaphragm { axis } | Self::Plate { axis } | Self::Rod { axis } | Self::Beam { axis } => Some(axis),
             _ => None,
@@ -269,7 +269,7 @@ impl ConstraintKind {
 
 /// (axis, next, next-but-one): the axis and the two others in cyclic order
 /// (Z → (2, 0, 1), X → (0, 1, 2), Y → (1, 2, 0)).
-pub fn cyclic(axis: Axis) -> (usize, usize, usize) {
+pub fn cyclic(axis: ConstraintAxis) -> (usize, usize, usize) {
     let a = axis.index();
     (a, (a + 1) % 3, (a + 2) % 3)
 }
@@ -362,11 +362,11 @@ mod tests {
 
     #[test]
     fn constrained_dofs_of_each_kind() {
-        assert_eq!(ConstraintKind::Diaphragm { axis: Axis::Z }.constrained(), [true, true, false, false, false, true]);
-        assert_eq!(ConstraintKind::Diaphragm { axis: Axis::X }.constrained(), [false, true, true, true, false, false]);
-        assert_eq!(ConstraintKind::Plate { axis: Axis::Z }.constrained(), [false, false, true, true, true, false]);
-        assert_eq!(ConstraintKind::Rod { axis: Axis::Y }.constrained(), [false, true, false, false, false, false]);
-        assert_eq!(ConstraintKind::Beam { axis: Axis::X }.constrained(), [false, true, true, false, true, true]);
+        assert_eq!(ConstraintKind::Diaphragm { axis: ConstraintAxis::Z }.constrained(), [true, true, false, false, false, true]);
+        assert_eq!(ConstraintKind::Diaphragm { axis: ConstraintAxis::X }.constrained(), [false, true, true, true, false, false]);
+        assert_eq!(ConstraintKind::Plate { axis: ConstraintAxis::Z }.constrained(), [false, false, true, true, true, false]);
+        assert_eq!(ConstraintKind::Rod { axis: ConstraintAxis::Y }.constrained(), [false, true, false, false, false, false]);
+        assert_eq!(ConstraintKind::Beam { axis: ConstraintAxis::X }.constrained(), [false, true, true, false, true, true]);
         for k in 0..8 {
             let c = ConstraintKind::default_of(k);
             assert_eq!(c.index(), k);
