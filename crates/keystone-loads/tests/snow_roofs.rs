@@ -288,8 +288,8 @@ fn arrangements_are_alternatives_in_combinations() {
 /// EN 1991-1-3 5.3.6: a flat lower roof 10 m wide against a part 3 m
 /// taller (b1 = 10 m), sk = 1 kN/m²: μw = (10 + 10)/(2·3) = 3.33 ≤ γh/sk =
 /// 6, ls = 2h = 6 m, μ2 = μs + μw; the load falls linearly to μ1 = 0.8 at
-/// 6 m from the wall. Shells spanning the change are refused; rafters
-/// carry it exactly.
+/// 6 m from the wall. Rafters carry it exactly; the shell spanning the
+/// change gets free rectangular loads (one per piece of the profile).
 #[test]
 fn en_drift_at_a_taller_part() {
     let sk = 1.0e3;
@@ -309,12 +309,21 @@ fn en_drift_at_a_taller_part() {
     // The rafter from 5 to 10 m has the end of the drift at 6 m.
     assert!(model.frame_loads.iter().filter(|l| l.pattern == applied.patterns[1]).count() >= 5);
 
-    // Shells: the change of slope at 6 m falls inside the +Y area.
-    let Roof { model: shells, roof: mut sr } = build(5.0, [Some(0.0), Some(0.0)], Carrier::Shells);
+    // Shells: the change of slope at 6 m falls inside the +Y area, which
+    // gets two free rectangles (5–6 m linear, 6–10 m uniform).
+    let Roof { model: mut shells, roof: mut sr } = build(5.0, [Some(0.0), Some(0.0)], Carrier::Shells);
     sr.ridge = RidgeAxis::X;
     sr.step = roof.step.clone();
-    let e = snow::compute(&shells, &definition(en(sk), sr)).unwrap_err();
-    assert!(e.contains("changes inside area") && e.contains("Y = 6 m"), "{e}");
+    let plus_y = sr.areas[1];
+    let (_, applied) = check_reactions(&mut shells, &definition(en(sk), sr));
+    let free: Vec<&FreeLoad> = shells.free_loads.iter().filter(|l| l.pattern == applied.patterns[1]).collect();
+    assert_eq!(free.len(), 2, "{free:#?}");
+    assert!(free.iter().all(|l| l.projected && l.areas == vec![plus_y] && l.plane == FreePlane::XY));
+    assert!(free.iter().any(|l| l.shape == FreeShape::Rectangle { from: [0.0, 6.0], to: [LENGTH, 10.0] }));
+    assert_eq!(applied.free_loads, 2);
+    // Removing the snow loads deletes them.
+    assert_eq!(snow::remove(&mut shells).0, 2);
+    assert!(shells.free_loads.is_empty());
 
     // The Dlubal KB 001611 geometry with recommended values: b1 = 10,
     // b2 = 5, h = 3, sk = 0.85: μw = 2.50, ls = 6, μs = 0.67 given → μ2 =
@@ -434,10 +443,10 @@ fn asce_unbalanced_gable_published_example() {
     // The mirror case puts the surcharge on the −Y side.
     let ub2 = &out.patterns[2].profiles[0].pieces;
     close(ub2[1].u[1], w, 1e-9, "mirror surcharge ends at the ridge");
-    // Shells cannot carry the surcharge edge inside an area.
-    let Roof { model: shells, roof: sr } = build(w, [Some(theta), Some(theta)], Carrier::Shells);
-    let e = snow::compute(&shells, &definition(SnowCode::Asce7_22(p), sr)).unwrap_err();
-    assert!(e.contains("S-UB1") && e.contains("from the ridge"), "{e}");
+    // Shells: the surcharge edge inside the leeward area becomes free loads.
+    let Roof { model: mut shells, roof: sr } = build(w, [Some(theta), Some(theta)], Carrier::Shells);
+    let (_, applied) = check_reactions(&mut shells, &definition(SnowCode::Asce7_22(p), sr));
+    assert_eq!(applied.free_loads, 4, "surcharge and rest of the leeward side, two arrangements");
 }
 
 /// W ≤ 20 ft with simply supported prismatic rafters: pg on the leeward
@@ -476,4 +485,43 @@ fn asce_drifts_at_a_step() {
     let hw = 0.75 * snow::asce7::drift_height_ft(39.0, 51.5, 0.45, 19.07);
     close(ww.width() / FT, 8.0 * hw, 1e-9, "windward w = 8·0.75·hd");
     close((ww.q[0] - ww.q[1]) / PSF, hw * 19.07, 1e-9, "windward pd");
+}
+
+/// ASCE 7-22 7.6.1 unbalanced load on a 10 m gable at 15° with one shell
+/// area per slope (refused before free loads): the leeward area carries the
+/// surcharge next to the ridge and ps beyond it as two free rectangles, the
+/// windward area 0.3·ps as an area load. Σ FZ and the moment about X equal
+/// the profile's (the load sits where the profile puts it).
+#[test]
+fn asce_unbalanced_on_one_area_per_slope() {
+    let w = 5.0;
+    let Roof { mut model, roof } = build(w, [Some(15.0), Some(15.0)], Carrier::Shells);
+    for a in roof.areas.clone() {
+        model.areas[a].mesh = Some(AreaMesh::new(MeshMethod::MaxSize { size: 0.7 }));
+    }
+    let p = Asce7Snow { minimum: false, rain_on_snow: false, ..asce(30.0, 1.0, 1.0) };
+    let def = definition(SnowCode::Asce7_22(p), roof.clone());
+    let (out, applied) = check_reactions(&mut model, &def);
+    let names: Vec<&str> = applied.patterns.iter().map(|&p| model.patterns[p].name.as_str()).collect();
+    assert_eq!(names, ["S", "S-UB1", "S-UB2"]);
+    let ub = &out.patterns[1].profiles[0].pieces;
+    assert_eq!(ub.len(), 3, "windward, surcharge, rest of leeward: {ub:#?}");
+    assert!(ub[1].width() < w, "the surcharge ends inside the leeward area");
+    let free: Vec<&FreeLoad> = model.free_loads.iter().filter(|l| l.pattern == applied.patterns[1]).collect();
+    assert_eq!(free.len(), 2);
+    assert!(free.iter().all(|l| l.areas == vec![roof.areas[1]]));
+    assert!(free.iter().any(|l| (l.values[0] - ub[1].q[0]).abs() < 1e-9 && l.shape == FreeShape::Rectangle { from: [0.0, w], to: [LENGTH, w + ub[1].width()] }));
+    assert_eq!(model.area_loads.iter().filter(|l| l.pattern == applied.patterns[1]).count(), 1, "windward area load");
+    // Moment about X of the reactions = ∫ q·y over the plan.
+    let results = keystone_solver::analyze(&model).unwrap();
+    for (k, &case) in applied.cases.iter().enumerate() {
+        let CaseResult::Static(s) = &results.cases[&case] else { panic!() };
+        let my: f64 = out.patterns[k].profiles[0]
+            .pieces
+            .iter()
+            .map(|p| p.width() * (p.q[0] * (2.0 * p.u[0] + p.u[1]) + p.q[1] * (p.u[0] + 2.0 * p.u[1])) / 6.0)
+            .sum::<f64>()
+            * LENGTH;
+        close(s.base_reaction[3], my, 1e-6, &format!("Σ y·FZ of {}", model.cases[case].name));
+    }
 }
