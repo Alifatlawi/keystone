@@ -1,7 +1,6 @@
-//! Area objects (shells, membranes, plates), their sections and loads, and rigid diaphragms.
+//! Shell sections (shells, membranes, plates).
 
-use crate::ids::{AreaId, JointId, MaterialId, Named, PatternId, ShellSectionId};
-use crate::loads::LoadDirection;
+use crate::ids::{MaterialId, Named};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,47 +59,5 @@ impl Named for ShellSection {
 impl ShellSection {
     pub fn new(name: impl Into<String>, material: MaterialId, kind: ShellKind, thickness: f64) -> Self {
         Self { name: name.into(), material, kind, thickness, membrane_modifier: 1.0, bending_modifier: 1.0 }
-    }
-}
-
-/// A 3- or 4-joint area element. Joints are listed around the perimeter; the
-/// local 3 axis follows the right-hand rule (counter-clockwise seen from +3).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Area {
-    pub name: String,
-    pub joints: Vec<JointId>,
-    pub section: ShellSectionId,
-}
-
-impl Named for Area {
-    fn name(&self) -> &str {
-        &self.name
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum AreaLoadKind {
-    /// Uniform load per unit area. `Local3` acts normal to the area.
-    Uniform { direction: LoadDirection, value: f64 },
-    /// Uniform temperature change (membrane expansion).
-    Temperature { delta: f64 },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AreaLoad {
-    pub pattern: PatternId,
-    pub area: AreaId,
-    pub kind: AreaLoadKind,
-}
-
-/// A rigid in-plane (XY) diaphragm. Joints opt in through `Joint::diaphragm`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Diaphragm {
-    pub name: String,
-}
-
-impl Named for Diaphragm {
-    fn name(&self) -> &str {
-        &self.name
     }
 }

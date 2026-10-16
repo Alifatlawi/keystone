@@ -10,17 +10,17 @@
 //! [`add_notional_patterns`] creates one pattern and one linear static case per
 //! gravity pattern and direction; the ASCE 7 combination generator then adds
 //! each notional case with the factor of its gravity case (see
-//! [`crate::combo_gen::ActionCategory::Notional`] and [`notional_category`]).
+//! [`crate::combinations::ActionCategory::Notional`] and [`notional_category`]).
 //!
 //! The ratio is 0.002 (C2.2b(1) with α = 1). For ASD, α = 1.6 is applied by
 //! the analysis (the P-Delta axial forces are scaled, see
-//! [`crate::DirectAnalysis`]), so combinations at ASD level keep 0.002·Yi.
+//! [`keystone_core::DirectAnalysis`]), so combinations at ASD level keep 0.002·Yi.
 //! With the τb = 1 option of C2.3(c) the ratio is 0.003 (0.002 + 0.001).
 
-use crate::combo_gen::ActionCategory;
-use crate::ids::{CaseId, PatternId};
-use crate::loads::{LoadCase, LoadCaseKind, LoadPattern, NotionalDirection, NotionalLoad, PatternFactor, PatternType, ResultSource};
-use crate::model::Model;
+use crate::combinations::ActionCategory;
+use keystone_core::{CaseId, PatternId};
+use keystone_core::{LoadCase, LoadCaseKind, LoadPattern, NotionalDirection, NotionalLoad, PatternFactor, PatternType, ResultSource};
+use keystone_core::Model;
 
 /// What [`add_notional_patterns`] creates.
 #[derive(Debug, Clone, PartialEq)]
@@ -131,7 +131,7 @@ pub fn notional_category(model: &Model, case: CaseId) -> Option<ActionCategory> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::templates;
+    use keystone_core::templates;
 
     #[test]
     fn creates_patterns_and_cases_once() {
@@ -157,7 +157,7 @@ mod tests {
         let ActionCategory::Notional { gravity: ResultSource::Case(g), direction } = cat else { panic!("{cat:?}") };
         assert_eq!(direction, NotionalDirection::Y);
         assert_eq!(case_of_pattern(&m, gravity[0]), Some(g));
-        assert!(m.validate().iter().all(|i| i.severity != crate::model::Severity::Error));
+        assert!(m.validate().iter().all(|i| i.severity != keystone_core::Severity::Error));
         // Deleting the gravity pattern unlinks the notional patterns.
         m.delete_pattern(gravity[0]);
         assert!(m.patterns[first.patterns[0]].notional.is_none());

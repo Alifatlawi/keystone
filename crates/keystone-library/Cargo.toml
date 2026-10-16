@@ -1,0 +1,12 @@
+[package]
+name = "keystone-library"
+description = "Keystone built-in section and material libraries (data and loaders)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+keystone-core.workspace = true
+
+[lints]
+workspace = true

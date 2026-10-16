@@ -1,0 +1,61 @@
+//! Joints, restraints and rigid diaphragms.
+
+use crate::ids::*;
+use serde::{Deserialize, Serialize};
+
+/// Upper limit on the number of steps of a time history case.
+pub const MAX_TIME_STEPS: usize = 1_000_000;
+
+pub const DOF_LABELS: [&str; 6] = ["UX", "UY", "UZ", "RX", "RY", "RZ"];
+
+pub mod restraint {
+    pub const FREE: [bool; 6] = [false; 6];
+    pub const FIXED: [bool; 6] = [true; 6];
+    pub const PINNED: [bool; 6] = [true, true, true, false, false, false];
+    pub const ROLLER_Z: [bool; 6] = [false, false, true, false, false, false];
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Joint {
+    pub name: String,
+    pub position: [f64; 3],
+    #[serde(default)]
+    pub restraint: [bool; 6],
+    /// Grounded spring stiffness per global DOF (N/m, N·m/rad).
+    #[serde(default)]
+    pub spring: [f64; 6],
+    /// Additional lumped mass per global DOF (kg, kg·m²).
+    #[serde(default)]
+    pub mass: [f64; 6],
+    /// Rigid floor diaphragm this joint belongs to.
+    #[serde(default)]
+    pub diaphragm: Option<DiaphragmId>,
+}
+
+impl Named for Joint {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Joint {
+    pub fn new(name: impl Into<String>, position: [f64; 3]) -> Self {
+        Self { name: name.into(), position, restraint: [false; 6], spring: [0.0; 6], mass: [0.0; 6], diaphragm: None }
+    }
+
+    pub fn is_supported(&self) -> bool {
+        self.restraint.iter().any(|&r| r) || self.spring.iter().any(|&k| k > 0.0)
+    }
+}
+
+/// A rigid in-plane (XY) diaphragm. Joints opt in through `Joint::diaphragm`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Diaphragm {
+    pub name: String,
+}
+
+impl Named for Diaphragm {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}

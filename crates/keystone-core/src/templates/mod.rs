@@ -1,0 +1,131 @@
+//! Starter models: quick templates for common structure types.
+
+use crate::ids::*;
+use crate::loads::*;
+use crate::properties::material::Material;
+use crate::model::*;
+use crate::edit::mesh::divide_area;
+use crate::properties::section::{FrameSection, SectionShape};
+use crate::{AreaLoadKind, Diaphragm, ShellKind, ShellSection};
+use crate::loads::spectrum::{SpectrumFunction, SpectrumKind};
+
+mod blank;
+mod continuous_beam;
+mod portal_frame_2d;
+mod pratt_truss_2d;
+mod slab_building;
+mod space_frame;
+
+pub use blank::*;
+pub use continuous_beam::*;
+pub use portal_frame_2d::*;
+pub use pratt_truss_2d::*;
+pub use slab_building::*;
+pub use space_frame::*;
+
+struct Defaults {
+    column: SectionId,
+    beam: SectionId,
+    brace: SectionId,
+    dead: PatternId,
+    live: PatternId,
+    dead_case: CaseId,
+    live_case: CaseId,
+}
+
+fn add_defaults(m: &mut Model) -> Defaults {
+    let steel = m.materials.insert(Material::steel("STEEL", 345.0e6, 450.0e6));
+    m.materials.insert(Material::concrete("CONC", 28.0e6));
+    let column = m.sections.insert(FrameSection::new(
+        "COL",
+        steel,
+        SectionShape::ISection { depth: 0.30, flange_width: 0.30, flange_thickness: 0.019, web_thickness: 0.011 },
+    ));
+    let beam = m.sections.insert(FrameSection::new(
+        "BEAM",
+        steel,
+        SectionShape::ISection { depth: 0.40, flange_width: 0.18, flange_thickness: 0.0135, web_thickness: 0.0086 },
+    ));
+    let brace = m.sections.insert(FrameSection::new(
+        "PIPE",
+        steel,
+        SectionShape::Pipe { diameter: 0.114, thickness: 0.006 },
+    ));
+    let (dead, dead_case) = m.add_pattern_with_case("DEAD", PatternType::Dead, 1.0);
+    let (live, live_case) = m.add_pattern_with_case("LIVE", PatternType::Live, 0.0);
+    m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 12, use_pdelta: false } });
+    m.options.mass_source.patterns = vec![PatternFactor { pattern: dead, factor: 1.0 }];
+    Defaults { column, beam, brace, dead, live, dead_case, live_case }
+}
+
+fn add_gravity_combos(m: &mut Model, d: &Defaults) {
+    let c1 = m.add_combo("1.4D", ComboType::LinearAdd, &[(ResultSource::Case(d.dead_case), 1.4)]);
+    let c2 = m.add_combo(
+        "1.2D+1.6L",
+        ComboType::LinearAdd,
+        &[(ResultSource::Case(d.dead_case), 1.2), (ResultSource::Case(d.live_case), 1.6)],
+    );
+    m.add_combo(
+        "ENVELOPE",
+        ComboType::Envelope,
+        &[(ResultSource::Combo(c1), 1.0), (ResultSource::Combo(c2), 1.0)],
+    );
+}
+
+/// An ASCE 7 design spectrum and response spectrum cases in X and Y using the
+/// model's modal case. The scale is 1/R with R = 8 (special moment frame).
+fn add_spectrum_cases(m: &mut Model) {
+    let Some(modal) = m.cases.find("MODAL") else { return };
+    let f = m.spectra.insert(SpectrumFunction { name: "ASCE7".into(), kind: SpectrumKind::Asce7 { sds: 1.0, sd1: 0.6, tl: 8.0 } });
+    for (name, direction) in [("RSX", 0), ("RSY", 1)] {
+        m.cases.insert(LoadCase {
+            name: name.into(),
+            kind: LoadCaseKind::ResponseSpectrum {
+                modal_case: modal,
+                loads: vec![SpectrumLoad { direction, function: f, scale: 1.0 / 8.0 }],
+                modal_combination: ModalCombination::Cqc,
+                directional_combination: DirectionalCombination::Srss,
+                damping: 0.05,
+            },
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn templates_validate() {
+        for m in [
+            continuous_beam(&[6.0, 8.0, 6.0]),
+            portal_frame_2d(3, 6.0, 4, 3.5),
+            pratt_truss_2d(6, 4.0, 4.0),
+            space_frame(2, 6.0, 2, 5.0, 3, 3.5),
+            slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2),
+        ] {
+            let errors: Vec<_> = m.validate().into_iter().filter(|i| i.severity == Severity::Error).collect();
+            assert!(errors.is_empty(), "{}: {errors:?}", m.title);
+        }
+    }
+
+    #[test]
+    fn space_frame_counts() {
+        let m = space_frame(2, 6.0, 2, 5.0, 3, 3.5);
+        assert_eq!(m.joints.len(), 3 * 3 * 4);
+        // 9 columns x 3 stories + per story (3x2 + 3x2) beams
+        assert_eq!(m.frames.len(), 27 + 3 * 12);
+    }
+
+    #[test]
+    fn slab_building_counts() {
+        let m = slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2);
+        // 9 base joints + 5 x 5 joints per floor (2 bays x 2 mesh cells each way)
+        assert_eq!(m.joints.len(), 9 + 2 * 25);
+        // columns 9 x 2; per floor one beam per bay edge: x-direction 3 lines x 2 bays,
+        // y-direction 3 lines x 2 bays (the slab mesh does not split them)
+        assert_eq!(m.frames.len(), 18 + 2 * 12);
+        assert_eq!(m.areas.len(), 2 * 4 * 4);
+        assert_eq!(m.diaphragms.len(), 2);
+    }
+}

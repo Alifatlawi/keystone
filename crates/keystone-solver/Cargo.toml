@@ -12,5 +12,8 @@ rayon.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+keystone-loads.workspace = true
+
 [lints]
 workspace = true

@@ -2099,6 +2099,7 @@ dependencies = [
  "keystone-core",
  "keystone-design",
  "keystone-io",
+ "keystone-loads",
  "keystone-solver",
  "rfd",
 ]
@@ -2160,10 +2161,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "keystone-library"
+version = "0.1.0"
+dependencies = [
+ "keystone-core",
+]
+
+[[package]]
+name = "keystone-loads"
+version = "0.1.0"
+dependencies = [
+ "keystone-core",
+]
+
+[[package]]
 name = "keystone-solver"
 version = "0.1.0"
 dependencies = [
  "keystone-core",
+ "keystone-loads",
  "nalgebra",
  "rayon",
  "serde",

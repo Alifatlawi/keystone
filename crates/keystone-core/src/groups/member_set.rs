@@ -399,7 +399,7 @@ impl Model {
     }
 
     /// Keeps sets continuous when frame `first` was split at its old joint j
-    /// side into `first` and `second` (see [`crate::mesh::split_frame`]).
+    /// side into `first` and `second` (see [`crate::edit::mesh::split_frame`]).
     pub(crate) fn member_sets_after_split(&mut self, first: FrameId, second: FrameId, old_i: JointId, old_j: JointId) {
         let touched: Vec<MemberSetId> =
             self.member_sets.iter().filter(|(_, s)| s.frames.contains(&first)).map(|(id, _)| id).collect();
@@ -501,12 +501,12 @@ mod tests {
             let (a, b) = m.frame_endpoints(f);
             a[0] == 0.0 && b[0] == 0.0 && a[2].min(b[2]) == 0.0
         }).unwrap();
-        let beam_parts = crate::edit_ops::divide_frame(&mut m, beam, 2);
+        let beam_parts = crate::edit::divide_frame(&mut m, beam, 2);
         let mid = m.frames[beam_parts[0]].joint_j;
         let p = m.joints[mid].position;
         let sec = m.frames[beam].section;
         m.add_frame_between(p, [p[0], 4.0, p[2]], sec);
-        let col_parts = crate::edit_ops::divide_frame(&mut m, col, 2);
+        let col_parts = crate::edit::divide_frame(&mut m, col, 2);
         let all: BTreeSet<FrameId> = m.frames.ids().collect();
         let chains = collinear_chains(&m, &all);
         assert_eq!(chains.len(), 2, "{chains:?}");
@@ -524,12 +524,12 @@ mod tests {
         let id = m.member_sets.insert(MemberSet { name: "B1".into(), frames: f.clone() });
         assert_eq!(m.member_set_of(f[1]), Some(id));
         // Dividing the reversed middle frame inserts the new piece in chain order.
-        let parts = crate::edit_ops::divide_frame(&mut m, f[1], 2);
+        let parts = crate::edit::divide_frame(&mut m, f[1], 2);
         assert_eq!(parts.len(), 2);
         let l = m.member_set_layout(id).expect("still continuous");
         assert_eq!(l.pieces.len(), 4);
         assert!((l.length - 9.0).abs() < 1e-9);
-        let parts = crate::edit_ops::divide_frame(&mut m, f[2], 3);
+        let parts = crate::edit::divide_frame(&mut m, f[2], 3);
         assert_eq!(m.member_set_layout(id).unwrap().pieces.len(), 6);
         // Deleting frames removes them; a set left with one frame goes away.
         m.delete_frames(&parts[1..].iter().copied().collect());
@@ -549,7 +549,7 @@ mod tests {
         let b = m.add_frame_between([3.0, 0.0, 6.0], [6.0, 0.0, 6.0], sec);
         let c = m.add_frame_between([6.0, 0.0, 6.0], [9.0, 0.0, 6.0], sec);
         let id = m.member_sets.insert(MemberSet { name: "B1".into(), frames: vec![a, b, c] });
-        crate::edit_ops::join_collinear_frames(&mut m, &[a, b].into());
+        crate::edit::join_collinear_frames(&mut m, &[a, b].into());
         let l = m.member_set_layout(id).unwrap();
         assert_eq!(l.pieces.len(), 2);
         assert!((l.length - 9.0).abs() < 1e-9);
@@ -575,16 +575,16 @@ mod tests {
         assert!(new.iter().any(|&s| m.member_sets[s].frames == f));
         assert!(generate_member_sets(&mut m, &all).is_empty());
         // Every generated set is reported clean by the model check.
-        let issues = crate::model_check::check(&m, &Default::default());
-        assert!(!issues.iter().any(|i| i.kind == crate::model_check::IssueKind::MemberSet), "{issues:?}");
+        let issues = crate::check::check(&m, &Default::default());
+        assert!(!issues.iter().any(|i| i.kind == crate::check::IssueKind::MemberSet), "{issues:?}");
     }
 
     #[test]
     fn model_check_reports_broken_sets() {
         let (mut m, f) = split_beam();
         let id = m.member_sets.insert(MemberSet { name: "BAD".into(), frames: vec![f[0], f[2]] });
-        let issues = crate::model_check::check(&m, &Default::default());
-        let issue = issues.iter().find(|i| i.kind == crate::model_check::IssueKind::MemberSet).expect("reported");
+        let issues = crate::check::check(&m, &Default::default());
+        let issue = issues.iter().find(|i| i.kind == crate::check::IssueKind::MemberSet).expect("reported");
         assert!(issue.message.contains("BAD") && issue.message.contains("do not share a joint"), "{}", issue.message);
         assert_eq!(issue.objects.len(), 2);
         issue.fix.as_ref().unwrap().apply(&mut m);
@@ -593,12 +593,12 @@ mod tests {
         let other = m.sections.find("COL").unwrap();
         let id = m.member_sets.insert(MemberSet { name: "MIXED".into(), frames: f.clone() });
         m.frames[f[1]].section = other;
-        let issues = crate::model_check::check(&m, &Default::default());
-        assert!(issues.iter().any(|i| i.kind == crate::model_check::IssueKind::MemberSet && i.message.contains("different sections")));
+        let issues = crate::check::check(&m, &Default::default());
+        assert!(issues.iter().any(|i| i.kind == crate::check::IssueKind::MemberSet && i.message.contains("different sections")));
         m.frames[f[1]].section = m.frames[f[0]].section;
         // A frame in two sets.
         m.member_sets.insert(MemberSet { name: "TWICE".into(), frames: vec![f[1], f[2]] });
-        let issues = crate::model_check::check(&m, &Default::default());
+        let issues = crate::check::check(&m, &Default::default());
         assert!(issues.iter().any(|i| i.message.contains("is in member sets MIXED and TWICE")), "{issues:?}");
         let _ = id;
     }

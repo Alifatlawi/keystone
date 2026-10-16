@@ -169,9 +169,9 @@ pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> Frame
 mod tests {
     use super::*;
     use crate::loads::{LoadDirection, PatternType};
-    use crate::material::Material;
-    use crate::section::{FrameSection, SectionShape};
-    use crate::shell::{AreaLoadKind, ShellKind, ShellSection};
+    use crate::properties::material::Material;
+    use crate::properties::section::{FrameSection, SectionShape};
+    use crate::{AreaLoadKind, ShellKind, ShellSection};
 
     /// A 4 m × 3 m slab panel with an edge beam and loads on both.
     fn panel() -> (Model, AreaId, FrameId) {
