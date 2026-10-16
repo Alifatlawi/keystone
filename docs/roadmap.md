@@ -316,6 +316,7 @@ From research on calculation submissions, plan checking and day-to-day practice.
 | **U11** | **Work alongside existing tools:** SAP2000 `.s2k` and ETABS `.e2k` import (where technically and legally possible), result table export, so firms can add Keystone before replacing anything | Phase 9 |
 | **U12** | **Stable API with versioning and a changelog** (Python API) | Phase 9 |
 | **U13** | **Arabic interface and bilingual reports (right-to-left):** validate demand with engineers in Saudi Arabia and Egypt first | after Phase 9, if confirmed |
+| **U14** | **Language and spelling preference:** all interface and report text in one translatable text system; English (UK) and English (US) spellings (storey/story, colour/color, optimise/optimize; code terms follow the selected design code, e.g. ASCE 7 "story drift"), and the base for Arabic (U13) | text system with Phase 9 reports; US spelling option right after |
 
 ### Product
 - **Beta:** free for a group of practising engineers (starting with our first reviewer's network) once Phase 8 is done; collect feedback in-app.
