@@ -17,12 +17,14 @@ pub(crate) mod edit_dialogs;
 mod floor_loads;
 mod frame_sections;
 mod grid;
+pub(crate) mod groups;
 pub(crate) mod history;
 mod load_cases;
 mod load_patterns;
 mod materials;
 mod messages;
 pub(crate) mod model_check;
+pub(crate) mod model_review;
 mod new_model;
 mod notional_loads;
 pub(crate) mod performance;
@@ -30,6 +32,8 @@ mod plots;
 pub(crate) mod recovery;
 pub(crate) mod section_library;
 pub(crate) mod section_lists;
+pub(crate) mod select_by;
+pub(crate) mod selection_rules;
 mod seismic_loads;
 mod shell_sections;
 mod spectra;
@@ -81,6 +85,12 @@ pub struct Dialogs {
     pub time_history_plot: TimeHistoryPlot,
     /// Tools > Performance report… window.
     pub performance: performance::PerformanceReport,
+    /// Define › Groups… window.
+    pub groups: groups::GroupsDialog,
+    /// Select › By group / coordinates / plane / label / property window.
+    pub select_by: select_by::SelectByDialog,
+    /// Select › Rule-based selection… window.
+    pub rules: selection_rules::RulesDialog,
     pub about: bool,
 }
 
@@ -107,6 +117,9 @@ impl Dialogs {
         self.time_functions.show(ctx, state);
         self.time_history_plot.show(ctx, state);
         self.performance.show(ctx, state);
+        self.groups.show(ctx, state);
+        self.select_by.show(ctx, state);
+        self.rules.show(ctx, state);
         messages_window(ctx, state);
         if self.about {
             about_window(ctx, &mut self.about);

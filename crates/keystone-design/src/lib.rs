@@ -29,8 +29,8 @@ pub mod concrete;
 pub mod steel;
 
 pub use common::dispatch::{
-    ConcreteResults, SteelCheckResults, check_steel_frame, check_steel_model, design_concrete_frame,
-    design_concrete_model, trace_concrete_frame_at,
+    ConcreteResults, SteelCheckResults, Traces, check_steel_frame, check_steel_model, check_steel_model_with,
+    design_concrete_frame, design_concrete_model, design_concrete_model_with, trace_concrete_frame_at,
 };
 pub use common::edition::{AnnexId, ClauseRef, CodeEdition, CodeFamily, DesignStandard};
 pub use common::profile::{CodeProfile, ProfileEntry};

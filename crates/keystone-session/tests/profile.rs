@@ -23,6 +23,11 @@ fn performance_report_of_the_last_analysis_and_design() {
     assert_eq!(v["analysis"]["equations"], results.stats.equations);
     assert_eq!(v["analysis"]["profile"], results.stats.profile);
     assert_eq!(v["analysis"]["warnings"], results.warnings.len());
+    // The equation solver and the size of its factor.
+    assert_eq!(v["analysis"]["solver"], results.stats.solver);
+    assert_eq!(v["analysis"]["factor_entries"], results.stats.factor_entries);
+    assert!(v["analysis"]["factor_mb"].as_f64().is_some());
+    assert!(before["analysis"]["solver"].is_null());
     assert!(v["stages_ms"]["analysis"].as_f64().is_some());
     assert!(v["stages_ms"]["design_steel"].as_f64().is_some());
     assert!(v["stages_ms"].get("design_concrete").is_none(), "no concrete run");

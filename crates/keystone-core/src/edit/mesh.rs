@@ -51,6 +51,7 @@ pub fn divide_area_with(model: &mut Model, id: AreaId, nx: usize, ny: usize, spl
         }
     }
     let loads: Vec<_> = model.area_loads.iter().filter(|l| l.area == id).cloned().collect();
+    let groups = model.groups_of(crate::groups::group::ObjectRef::Area(id));
     model.delete_areas(&BTreeSet::from([id]));
     let mut out = Vec::with_capacity(nx * ny);
     for i in 0..nx {
@@ -64,6 +65,7 @@ pub fn divide_area_with(model: &mut Model, id: AreaId, nx: usize, ny: usize, spl
             out.push(a);
         }
     }
+    model.groups_add_areas(&groups, &out);
     if split_frames {
         for j in new_joints {
             split_frames_at_joint(model, j);
@@ -108,6 +110,7 @@ pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> Frame
     }
     let second = model.add_frame(j, original.joint_j, original.section);
     model.member_sets_after_split(fid, second, original.joint_i, original.joint_j);
+    model.groups_after_split(fid, second);
     {
         let f = &mut model.frames[second];
         f.angle = original.angle;

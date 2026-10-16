@@ -119,6 +119,8 @@ fn row_text(state: &State, row: &Row) -> (String, String, String) {
                 Item::Combo(id) => m.combos.get(id).map(|c| c.kind.label().to_string()),
                 Item::Spectrum(id) => m.spectra.get(id).map(|f| f.kind.label().to_string()),
                 Item::TimeFunction(id) => m.time_functions.get(id).map(|f| f.kind.label().to_string()),
+                Item::Group(id) => m.groups.get(id).map(|g| g.objects.summary()),
+                Item::SavedSelection(id) => m.selection_rules.get(id).map(|r| r.describe(m)),
                 Item::MemberSet(id) => Some(match m.member_set_layout(id) {
                     Ok(l) => format!("{}, L = {}", plural(row.count, "frame"), len(l.length)),
                     Err(_) => format!("{}, not continuous", plural(row.count, "frame")),
@@ -177,6 +179,13 @@ fn row_ui(ui: &mut Ui, state: &State, nav: &Navigator, row: &Row, index: usize, 
             x += 13.0;
         } else {
             x += 13.0;
+        }
+        if let Entry::Item(Item::Group(id)) = row.entry {
+            if let Some(g) = state.model.groups.get(id) {
+                let r = Rect::from_center_size(pos2(x + 5.0, cy), Vec2::splat(10.0));
+                painter.rect_filled(r, CornerRadius::same(2), Color32::from_rgb(g.color[0], g.color[1], g.color[2]));
+                x += 14.0;
+            }
         }
         if let Entry::Node(Node::Class(c)) = row.entry {
             let mut style = IconStyle::from_visuals(&visuals);

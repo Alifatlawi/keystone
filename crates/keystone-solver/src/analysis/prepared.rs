@@ -6,7 +6,7 @@ use crate::error::AnalysisError;
 use crate::linalg::skyline::Skyline;
 use crate::linalg::sparse::{SparsePattern, SparseSymbolic, SparseSymmetric};
 use crate::linalg::{SolverKind, SymmetricMatrix};
-use crate::assembly::{assemble, DofMap, Master, Owner};
+use crate::assembly::{assemble_all, DofMap, Master, Owner};
 use super::area_mesh::{self, EdgeConstraint, GeneratedJoint};
 use super::frame_mesh::{self, ObjectStations, Piece};
 use crate::results::AnalysisMesh;
@@ -488,21 +488,65 @@ impl<'a> Prepared<'a> {
 
     /// Assembled (unfactorised) stiffness matrix, stored for the model's solver.
     pub(crate) fn assemble_stiffness(&self, axial: &[f64], scales: Option<&[[f64; 2]]>) -> Result<SymmetricMatrix, AnalysisError> {
+        self.assemble_stiffness_with(axial, scales, true)
+    }
+
+    /// [`Prepared::assemble_stiffness`], with the sparse scatter on several
+    /// threads (when the model is large enough) or on one.
+    fn assemble_stiffness_with(&self, axial: &[f64], scales: Option<&[[f64; 2]]>, parallel: bool) -> Result<SymmetricMatrix, AnalysisError> {
         let frame_k: Vec<Mat12> =
             (0..self.elements.len()).into_par_iter().map(|e| self.element(e, scales).global_stiffness(axial[e])).collect();
         let shell_k: Vec<DMatrix<f64>> = self.shells.par_iter().map(|s| s.global_stiffness()).collect();
+        let springs: Vec<[f64; 6]> = self.joint_ids.iter().map(|&jid| self.model.joints[jid].spring).collect();
         let mut k = self.empty_matrix(self.solver)?;
-        for (km, joints) in frame_k.iter().zip(&self.element_joints) {
-            assemble(&mut k, &self.maps(joints), |a, b| km[(a, b)]);
-        }
-        for (km, joints) in shell_k.iter().zip(&self.shell_joints) {
-            assemble(&mut k, &self.maps(joints), |a, b| km[(a, b)]);
-        }
-        for j in 0..self.joint_ids.len() {
-            let spring = self.spring(j);
-            let maps = self.dof[j];
-            assemble(&mut k, &maps, |a, b| if a == b { spring[a] } else { 0.0 });
-        }
+        // Frames, then shells, then joint springs.
+        let (nf, ns) = (frame_k.len(), shell_k.len());
+        assemble_all(
+            &mut k,
+            parallel,
+            nf + ns + springs.len(),
+            |e| match e {
+                e if e < nf => self.maps(&self.element_joints[e]),
+                e if e < nf + ns => self.maps(&self.shell_joints[e - nf]),
+                e => self.dof[e - nf - ns].to_vec(),
+            },
+            |e, a, b| match e {
+                e if e < nf => frame_k[e][(a, b)],
+                e if e < nf + ns => shell_k[e - nf][(a, b)],
+                e if a == b => springs[e - nf - ns][a],
+                _ => 0.0,
+            },
+        );
         Ok(k)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The parallel sparse scatter gives the matrix of the one-thread
+    /// scatter to the last bit: frames, shells, diaphragm slaves (three-term
+    /// DOF maps) and joint springs.
+    #[test]
+    fn parallel_scatter_is_bit_identical() {
+        let mut slab = templates::slab_building(3, 6.0, 3, 6.0, 3, 3.5, 6);
+        let ids: Vec<JointId> = slab.joints.ids().step_by(7).collect();
+        for (k, j) in ids.into_iter().enumerate() {
+            slab.joints[j].spring = [1.0e6 + k as f64, 0.0, 2.5e5, 0.0, 3.0e4, 0.0];
+        }
+        let frame = templates::space_frame(8, 6.0, 6, 5.0, 12, 3.5);
+        for mut m in [slab, frame] {
+            m.options.equation_solver = EquationSolver::Sparse;
+            let p = Prepared::new(&m).unwrap();
+            let axial: Vec<f64> = (0..p.elements.len()).map(|e| -1.0e3 * (e % 5) as f64).collect();
+            assert!(p.elements.len() + p.shells.len() + p.joint_ids.len() >= 2_000);
+            let one = p.assemble_stiffness_with(&axial, None, false).unwrap();
+            let many = p.assemble_stiffness_with(&axial, None, true).unwrap();
+            let (SymmetricMatrix::Sparse(one, _), SymmetricMatrix::Sparse(many, _)) = (one, many) else { panic!("sparse storage") };
+            let bits = |k: &SparseSymmetric| k.values().iter().map(|v| v.to_bits()).collect::<Vec<u64>>();
+            assert_eq!(bits(&one), bits(&many));
+            assert!(one.values().iter().filter(|v| **v != 0.0).count() > 10_000);
+        }
     }
 }

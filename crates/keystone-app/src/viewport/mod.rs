@@ -19,6 +19,7 @@ mod diagrams;
 mod grid;
 mod input;
 mod labels;
+pub(crate) mod line_select;
 mod load_areas;
 pub(crate) mod mesh;
 mod overlays;
@@ -720,7 +721,22 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             if response.drag_started_by(PointerButton::Primary) {
                 vp.box_start = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos());
             }
-            if let (Some(start), Some(now)) = (vp.box_start, response.interact_pointer_pos().or(hover)) {
+            let line = state.select_line;
+            if let (true, Some(start), Some(now)) = (line, vp.box_start, response.interact_pointer_pos().or(hover)) {
+                // Select > Intersecting line: a line instead of a box.
+                painter.line_segment([start, now], Stroke::new(1.5, pal.selected));
+                if response.drag_stopped_by(PointerButton::Primary) {
+                    if !ui.input(|i| i.modifiers.shift || i.modifiers.command) {
+                        state.selection.clear();
+                    }
+                    let (frames, areas) = line_select::crossing(state, |p| cam.project_checked(rect, p), start, now);
+                    state.status = format!("Intersecting line: {} frame(s), {} area(s)", frames.len(), areas.len());
+                    state.selection.frames.extend(frames);
+                    state.selection.areas.extend(areas);
+                    state.select_line = false;
+                    vp.box_start = None;
+                }
+            } else if let (false, Some(start), Some(now)) = (line, vp.box_start, response.interact_pointer_pos().or(hover)) {
                 let r = Rect::from_two_pos(start, now);
                 let crossing = now.x < start.x;
                 if crossing {

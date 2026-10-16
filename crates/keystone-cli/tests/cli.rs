@@ -123,3 +123,55 @@ fn design_uses_saved_serviceability_inputs() {
     );
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn review_prints_the_checklist_and_writes_markdown() {
+    let dir = temp_dir("review");
+    let md = dir.join("review.md");
+    let o = keystone(&["review", portal().to_str().unwrap(), "--markdown", md.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = text(&o);
+    for s in ["Equilibrium per load case", "[PASS] Case DEAD", "Mass and modal", "Model hygiene", "Summary: 0 fail"] {
+        assert!(out.contains(s), "{s} in {out}");
+    }
+    let doc = std::fs::read_to_string(&md).unwrap();
+    assert!(
+        doc.starts_with("# Model review: ") && doc.contains("# Design criteria and assumptions: "),
+        "{doc}"
+    );
+    // JSON: the items with SI values.
+    let o = keystone(&["review", portal().to_str().unwrap(), "--json"]);
+    assert!(o.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).expect("review JSON");
+    assert_eq!(v["summary"]["fail"], 0);
+    assert!(v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["id"] == "equilibrium.case.DEAD" && i["status"] == "pass"));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn review_fails_on_a_mechanism() {
+    let dir = temp_dir("review_fail");
+    // A space frame on vertical rollers only: a sway mechanism.
+    let mut m = keystone_core::templates::space_frame(1, 6.0, 1, 6.0, 1, 3.5);
+    let ids: Vec<_> = m
+        .joints
+        .iter()
+        .filter(|(_, j)| j.is_supported())
+        .map(|(id, _)| id)
+        .collect();
+    for j in ids {
+        m.joints[j].restraint = keystone_core::restraint::ROLLER_Z;
+    }
+    let path = dir.join("rollers.ksm");
+    keystone_io::save_model(&path, &m).unwrap();
+    let o = keystone(&["review", path.to_str().unwrap()]);
+    assert!(!o.status.success());
+    let out = text(&o);
+    assert!(out.contains("[FAIL] Mechanism") && out.contains("objects: joint"), "{out}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("failing item"));
+    std::fs::remove_dir_all(dir).ok();
+}

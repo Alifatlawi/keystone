@@ -65,7 +65,9 @@ src/
                 definitions saved with the model: inputs and the generated pattern/case ids),
                 load_area.rs (floor load areas: polygon of joints, distribution, loads per
                 pattern; GeneratedBy, the mark on frame and joint loads a generator wrote)
-  groups/       mod.rs, member_set.rs              later groups.rs, selections.rs
+  groups/       mod.rs, member_set.rs, group.rs (Group, ObjectSet, ObjectRef; membership kept
+                through deletes, merges, splits), rules.rs (SelectionRule, Condition, RuleContext;
+                and/or/not evaluation, label wildcards) + rules/tests.rs
   edit/         mod.rs, move_objects.rs, replicate.rs, divide.rs, merge.rs, extrude.rs,
                 join.rs, delete.rs, mesh.rs, tests.rs
   check/        mod.rs (Issue, Severity, QuickFix), geometry.rs, connectivity.rs,
@@ -73,7 +75,9 @@ src/
   templates/    mod.rs, one file per template (blank, continuous_beam, portal_frame_2d,
                 pratt_truss_2d, slab_building, space_frame)
 ```
-Paths: `keystone_core::check::check`, `keystone_core::edit::{divide_frame, mesh::divide_area, …}`, `keystone_core::groups::member_set::create_member_set`, `keystone_core::properties::shell::ShellSection` (the common types are also re-exported at the crate root). The combination generators and notional loads live in `keystone-loads` (they apply codes, not model structure).
+Paths: `keystone_core::check::check`, `keystone_core::edit::{divide_frame, mesh::divide_area, …}`, `keystone_core::groups::member_set::create_member_set`, `keystone_core::groups::{Group, ObjectSet, SelectionRule, Condition}`, `keystone_core::properties::shell::ShellSection` (the common types are also re-exported at the crate root). The combination generators and notional loads live in `keystone-loads` (they apply codes, not model structure).
+
+**Automatic names (P3).** `Arena::next_numeric_name` ("1", "2", … for joints, frames and areas: one more than the largest purely numeric name) is constant time: the arena keeps the largest numeric value and how many items carry it, updated by `insert`, `remove` and `get_mut` (the item handed out is remembered with its old value and settled at the next operation, since it may be renamed through the reference), and rebuilt by one scan after `iter_mut`, `retain`, or when the last item with the largest value is removed or renamed down. It is not serialised (files are unchanged) and is rebuilt on first use after loading. The changing operations of `Arena` therefore require `T: Named`. Names are exactly those of the former full scan (randomised edit sequences compared in `ids.rs` tests); building a 500k-equation model went from 117 s to 27 ms.
 
 **Section properties** (`properties/section.rs`): `SectionShape::properties` computes A, J, I33, I22, shear areas, S and Z from the dimensions: plate shapes as sets of rectangles (plastic neutral axis by bisection), round shapes and rounded tubes in closed form. A rectangular `Tube` has an optional outside `corner_radius` (serde default 0 and not written when 0, so files and results of square tubes are unchanged bit for bit); with a radius the section is the rounded outer rectangle less the rounded inner one (inside radius ro − (tf + tw)/2), A, I, Z exact, S = I/(half depth), J by Bredt on the rounded mid-line, shear areas scaled by the area ratio; this reproduces the AISC HSS tables (ro = 2·tdes) within 1 %. `profile` draws the same outline (arcs split into a quarter of `PROFILE_SEGMENTS`). Design codes take the gross properties from here; plate slenderness uses the code's flat-width rules (B − 3t), not the radius.
 
@@ -154,7 +158,7 @@ Public: `elements`, `linalg`, `results` (also glob re-exported at the root) and 
 
 **Equation solvers (`linalg`, roadmap P2).** Every analysis assembles a `SymmetricMatrix` in the storage of the model's solver, factorises it once and solves through the `Factorization` trait (`solve`, `solve_many`, `diagnostics`: ill-conditioning warnings per equation and the pivot `Inertia`). Users: static and P-Delta cases and the direct analysis method (`Prepared::factorize`), modal cases (subspace iteration calls `solve_many` once per iteration; response spectrum and modal time history use its modes), and direct integration time history (its effective stiffness K·(1+α)(1+a₁β) + (a₀ + …)M is built on the same storage and factorised once).
 - **Skyline** (`skyline.rs`): LDLᵀ in the equation order of reverse Cuthill-McKee (`ordering.rs`, also used to number the equations for both solvers), one thread; the reference.
-- **Sparse** (`sparse.rs`): the upper triangle in compressed columns, built directly from the joint connectivity (every equation pair of joints that share an element, diaphragm master equations included; no skyline is built). Factorised by the [`faer`](https://codeberg.org/sarah-quinones/faer) crate, version pinned (`=0.24.4`, pure Rust): approximate minimum degree ordering, supernodal (or, for very sparse factors, simplicial) LDLᵀ with multithreaded dense kernels, blocked multi-RHS solves. The ordering and symbolic factorisation are made once per model (`Prepared::sparse_structure`) and reused by every factorisation with that pattern (P-Delta iterations, time history). Element matrices are computed in parallel; the scatter into the matrix runs in element order, and `solve_many` solves fixed blocks of four right-hand sides, so results do not depend on the number of threads (checked bit for bit with 1 to 16 threads on the 10k-equation benchmark models).
+- **Sparse** (`sparse.rs`): the upper triangle in compressed columns, built directly from the joint connectivity (every equation pair of joints that share an element, diaphragm master equations included; no skyline is built). Factorised by the [`faer`](https://codeberg.org/sarah-quinones/faer) crate, version pinned (`=0.24.4`, pure Rust): approximate minimum degree ordering, supernodal (or, for very sparse factors, simplicial) LDLᵀ with multithreaded dense kernels, blocked multi-RHS solves. The ordering and symbolic factorisation are made once per model (`Prepared::sparse_structure`) and reused by every factorisation with that pattern (P-Delta iterations, time history). Element matrices are computed in parallel; the scatter into the sparse storage runs in parallel by blocks of columns (P3, `assembly::assemble_all`, from 2,000 elements): each block takes the elements that reach its columns in element order and makes only the additions into its own columns, so every entry receives the same additions in the same order as a one-thread scatter (tested bit for bit). `solve_many` solves fixed blocks of four right-hand sides, so results do not depend on the number of threads (checked bit for bit with 1 to 16 threads on the 10k-equation benchmark models).
 - **Choice** (`SolverKind::choose`): `AnalysisOptions::equation_solver` is `Auto` (default), `Skyline` or `Sparse`. `Auto` uses the skyline below 1,000 equations, where both take the same time (measured, see `bench/README.md`), and the sparse solver from there on (15 times faster at 10k equations, 35 times for a frame and 240 times for a slab building at 100k). The option is not written to `.ksm` files while it is `Auto`.
 - **Diagnostics.** `faer` stops only on an exactly zero or non-finite pivot. The skyline's checks are therefore applied to the sparse factor's D, in elimination order, mapped back to equations: a zero or negative pivot, or one that lost 11 digits against the original diagonal, is a mechanism (`Unstable`, or `Buckled` in a P-Delta state); 6 digits give an ill-conditioning warning; the count of negative pivots (inertia) is available for Sturm checks. Pivots depend on the elimination order, so the two solvers can name different DOFs of the same mechanism (the sway mechanism of a pinned portal: skyline "joint 4 RY", sparse "joint 2 UX"). To keep messages as they were, when the sparse solver finds a problem on a system whose skyline profile is at most 25 million numbers (200 MB, a few seconds), the analysis factorises again with the skyline and reports (and solves with) that. Above that size the sparse solver's own findings are reported: the same checks, at a DOF of the same mechanism or ill-conditioned region, possibly a different one than the skyline would name.
 - **Agreement.** Results of the two solvers agree to round-off: static, P-Delta and direct integration results to about 1e-11 relative (worst 2e-9 on thin-plate shell forces), checked by running every solver test with both (`tests/parity`). Modal results agree to the subspace iteration's convergence (eigenvalues 1e-8, vectors of the highest modes 1e-5), except that a mode shape's sign is arbitrary and may differ between solvers (the sign follows round-off in the projected eigenproblem), as may the split of repeated eigenvalues into modes. Design results can report the other end of a symmetric member when two stations tie, and the design ratio labels of the 3D view (which give priority to the higher ratio, in exact comparison) can pick another of two members with equal ratios.
@@ -192,6 +196,8 @@ Paths: the crate root re-exports the commonly used items (`check_steel_model`, `
 - Settings: `SteelDesignSettings::standard` and `DesignSettings::concrete_standard` hold a `DesignStandard` (edition + NDP set). Absent means the family's *legacy* edition (`CodeFamily::legacy_edition`: AISC 360-16, ACI 318-19, EN 1993-1-1:2005, EN 1992-1-1:2004) with recommended NDPs, now and in later versions, so old files keep their results; the legacy standard is not written. Editions the program does not implement are refused when reading, never designed to another edition.
 - Traces carry their edition (`CheckTrace::edition`); `clause_refs()` qualifies the short clause tags ("AISC 360-16 F2-1"). `DesignSettings::steel_label()/concrete_label()` give the stamped standard ("EN 1993-1-1:2005 + NDPs: recommended (modified)"), shown in check-sheet headers and the design results table (`DesignRun::standard`).
 - `DesignSettings::code_profile()` (also `DesignSession::code_profile()`) lists the selected codes for reports; `CodeProfile::warnings()` and `registry::edition_warnings()` name editions superseded by newer ones (data table `registry::SUPERSEDED`).
+- **Parallel design (P3).** Whole-model runs (`check_steel_model`, `design_concrete_model`, the engines' `check_model` / `design_model`) design members with rayon and collect in frame order; member sets are prepared and checked once each (in parallel) before the frames. The optimiser selects its groups in parallel (each on the current model with only its own sections changed). A member's result depends on that member alone, so results are bit-identical to designing the members one by one (`tests/common_parallel_design.rs` compares the JSON of every member for each code).
+- **Calculation records (`Traces`).** A record (`CheckTrace`) takes about 50 kB per member; `Traces::Skip` (`check_steel_model_with`, `design_concrete_model_with`) builds none. Designing one member again (`check_steel_frame`, `design_concrete_frame`) with the same results, sources and settings gives its full result with the record a kept run would have had. The session's runs skip them (below); the public functions without `_with` keep them.
 - NDPs are data: `data/codes/<family>/<edition>/<annex>.toml` with source, licence and revision, embedded by `common::ndp` and read into the code's NDP type (`Ec3Ndp`, `Ec2Ndp`; every field required, no unknown keys). Choosing a set copies its values into the settings (`apply_ndp_set`); the project may change single values and `ndp_changes()` lists them.
 
 ### 2.5 keystone-io
@@ -204,7 +210,7 @@ src/
   import/       mod.rs, sections_csv.rs              later dxf.rs, ifc.rs, s2k.rs
   export/       mod.rs (placeholder)                 later csv.rs, json.rs, xlsx.rs
 ```
-`load_model`, `save_model`, `load_document`, … are re-exported at the crate root; tables are `keystone_io::tables::results::…` and `keystone_io::tables::design::…`.
+`load_model`, `save_model`, `load_document`, … are re-exported at the crate root; tables are `keystone_io::tables::results::…` and `keystone_io::tables::design::…`. `serde_json` is built with `float_roundtrip`, so every number reads back exactly as written and saving and opening a model never changes it (the default parser could be one bit off; tested in `tests/file_format.rs`; loading a 195 MB file takes as long as before).
 
 ### 2.6 keystone-session
 
@@ -215,7 +221,8 @@ src/
                 replace_model, save_as, set_units, display_name, next_revision
   history.rs    edit, undo, redo, jump_to, history (HistoryInfo), Changed
   selection.rs  Selection (object ids), prune, to_edit
-  analysis.rs   analyze (synchronous), start_analysis / poll_analysis (background job), set_results
+  analysis.rs   analyze (synchronous), start_analysis / poll_analysis (background job), set_results,
+                analysis_error (the last failure, valid while the model is unchanged)
   design.rs     DesignKind, DesignRun, RunOutput, run_design, member_count, RowSummary,
                 DesignSession (settings, steel/concrete runs, job, deflection and drift results),
                 run_design / start_design / design_to_start / poll_design / clear_design,
@@ -223,6 +230,11 @@ src/
   commands.rs   named commands: delete_selection, assign_restraint, assign_frame_section,
                 assign_shell_section, remove_unused_joints, add_area, join_frames,
                 create_member_set, dissolve_member_sets, generate_member_sets
+  groups.rs     group commands (create_group, rename_group, set_group_color, delete_groups,
+                add_to_group, remove_from_group, add/remove_selection…), saved selections
+                (save_selection_rule, delete_selection_rules), evaluate_rule (design conditions
+                from the valid runs), select_objects / select_group / select_by_rule with
+                SelectMode (Replace, Add, Remove; not undo steps)
   seismic.rs    preview_seismic_loads, generate_seismic_loads, remove_seismic_loads
   wind.rs       preview_wind_loads, generate_wind_loads, remove_wind_loads
   floor_loads.rs preview_floor_loads, floor_loads_stale, add_load_areas, change_load_areas,
@@ -233,8 +245,16 @@ src/
                 unsaved_recoveries, restore_recovery, discard_recovery, format_time
   profile.rs    Timings, Stage, peak_rss_bytes, profile_summary (anonymised performance report),
                 Session::performance_timings / performance_report
+  review/       model review (W1): mod.rs (Status, Category, ReviewItem, ReviewOptions, ModelReview,
+                review(), Session::model_review / model_review_with / analyze_and_review /
+                design_basis), loads.rs (applied-load resultants summed from the load definitions,
+                floor areas, load sanity), equilibrium.rs, modal.rs, stability.rs, hand_check.rs
+                (seismic V = Cs·W, wind patterns, gravity per column), hygiene.rs, service.rs,
+                basis.rs (design criteria and assumptions, W2 start), format.rs (text, Markdown,
+                JSON), tests.rs
 tests/          session.rs, recovery.rs, profile.rs, verification.rs (runs verification/*.ksm),
-                seismic.rs, wind.rs, floor_loads.rs
+                seismic.rs, wind.rs, floor_loads.rs, review.rs, groups.rs (rule counts on the
+                verification models)
 ```
 What the desktop app's `State` held that is not UI, so the desktop, iPad, CLI and Python all share it:
 - the model and its path / dirty flag;
@@ -248,9 +268,13 @@ Background jobs take a plain `notify` callback (the desktop passes "request a re
 
 **Autosave and crash recovery (U1).** `Session::autosave` is off by default; the desktop app turns it on (`KeystoneApp::with_recovery`, 60 s or `KEYSTONE_AUTOSAVE_SECONDS`, 0 = off), the CLI and the iPad bridge leave it off. The app calls `autosave_tick` every frame: when the model has unsaved changes the recovery file lacks and the interval has passed, a background thread serialises an O(1) clone of the model and writes it atomically (temporary file, rename). The recovery file is plain `.ksm` text: `.<name>.ksm.recovery` beside a saved model, or `untitled-<pid>-<n>.ksm.recovery` in the per-user recovery folder (`KEYSTONE_RECOVERY_DIR`, else `~/Library/Application Support/Keystone/Recovery` on macOS/iPadOS, `%LOCALAPPDATA%\Keystone\Recovery` on Windows, `$XDG_DATA_HOME/keystone/recovery` elsewhere). It is deleted on save (old and new path), when the model is closed after Save or Discard, and on Discard of a recovery offer; a deletion drops a write still in flight. On opening a model whose recovery file is newer (`check_recovery`), or on start-up with an unsaved model's file from a process that no longer runs (`unsaved_recoveries`), the app asks "Restore unsaved changes from <time>?"; an unreadable recovery file is ignored with a status message.
 
-**Performance report (U6).** `profile::profile_summary(model, timings)` gives counts (objects, loads, cases by type), analysis size, time per stage, peak memory and the platform, never names, coordinates, sections or load values. `Session::performance_report` fills it from the last analysis (`analysis` stage, equations, profile, modes, P-Delta iterations, warnings) and the valid design runs; the app shows it under Tools > Performance report… with Copy JSON and Save…. `keystone-bench` uses the same `Timings` and `profile_summary`, so benchmark records and user reports have the same fields.
+**Design records.** `run_design` checks the members without calculation records (`Traces::Skip`, P3: the steel design of a 48,000-member frame no longer doubles peak memory); `DesignRun::trace(model, results, frame)` returns the record, rebuilding it by designing that one member again with the run's settings and sources (identical to the kept record, tested on the verification models). The check sheet caches it per (frame, source, revisions).
 
-The desktop keeps camera, tools, windows, views, snaps, display options, the status line and the design windows (pure UI state). Its `State` holds `session: Session` plus those fields and dereferences to the session, so `state.model` and `state.selection` read the session; the `State` wrappers (`edit`, `undo`, `apply`, `run_analysis`, …) call the session and then update the status line and result view. The CLI (`run`, `design`, `check`) and the iPad bridge (`KeystoneModel` wraps a `Mutex<Session>`) use the same session for loading, analysis and design.
+**Model review (W1).** `Session::model_review()` returns a checklist of `ReviewItem`s (id, category, status pass/note/warning/fail, title, message in display units, values in SI, object references) in seven categories: equilibrium per static case, load sanity, mass and modal, stability and conditioning, hand-check estimates, model hygiene, drift and deflection. Equilibrium compares the solver's base reactions with applied loads summed *independently* from the load definitions (`review::loads::pattern_resultant`: joint, frame trapezoid and point, area, self weight, notional; generated floor, seismic and wind loads are ordinary loads), forces and moments about the plan centre at the base; joint loads without a load path (unconnected joints, inactive directions) are named. The other checks reuse the solver's `joint_masses`, the model check, the seismic and wind generators (`compute`, the W5 `indicators`) and the session's deflection and drift results. A failed analysis is kept per model revision (`Session::analysis_error`) so a mechanism appears as a failing item with its joint. Thresholds are `ReviewOptions`; every range that is not a code value is labelled a plausibility range or practice target. `Session::design_basis()` builds the design criteria and assumptions record (codes and editions, units, materials, sections, supports, patterns, cases, combinations, mass source, analysis options and solver, design settings, assumptions) as Markdown or text. Front ends: Analyze > Model review… (`dialogs/model_review.rs`) and `keystone review <model> [--json] [--markdown file]`.
+
+**Performance report (U6).** `profile::profile_summary(model, timings)` gives counts (objects, loads, cases by type), analysis size, time per stage, peak memory and the platform, never names, coordinates, sections or load values. `Session::performance_report` fills it from the last analysis (`analysis` stage, equations, profile, equation solver and factor size, modes, P-Delta iterations, warnings) and the valid design runs; the app shows it under Tools > Performance report… with Copy JSON and Save…. `keystone-bench` uses the same `Timings` and `profile_summary`, so benchmark records and user reports have the same fields.
+
+The desktop keeps camera, tools, windows, views, snaps, display options, the status line and the design windows (pure UI state). Its `State` holds `session: Session` plus those fields and dereferences to the session, so `state.model` and `state.selection` read the session; the `State` wrappers (`edit`, `undo`, `apply`, `run_analysis`, …) call the session and then update the status line and result view. The CLI (`run`, `design`, `check`, `review`) and the iPad bridge (`KeystoneModel` wraps a `Mutex<Session>`) use the same session for loading, analysis and design.
 
 ### 2.7 keystone-render
 
@@ -279,9 +303,11 @@ src/
                 info_popup.rs
   viewport/     mod.rs, camera.rs, input.rs, overlays.rs, labels.rs, colors.rs, diagrams.rs,
                 grid.rs, results.rs, load_areas.rs (floor load areas, tributary map, cell picking),
+                line_select.rs (Select › Intersecting line),
                 mesh.rs (Display › Analysis mesh by quality, contours and deformed shape on the mesh)
-  panels/       mod.rs, navigator/ (mod.rs, tree.rs, data.rs, display.rs, objects.rs, views.rs,
-                results.rs, commands.rs), properties.rs, inspector.rs, floor_loads.rs (load area rows)
+  panels/       mod.rs, navigator/ (mod.rs, tree.rs (incl. the "Groups and selections" folder,
+                shown when the model has any), data.rs, display.rs, objects.rs, views.rs (groups
+                and saved selections as visibilities), results.rs, commands.rs), properties.rs, inspector.rs, floor_loads.rs (load area rows)
   dialogs/      mod.rs, one file per dialog: about.rs, grid.rs, materials.rs, frame_sections.rs,
                 section_lists.rs, section_library.rs (Add from library…), shell_sections.rs, diaphragms.rs,
                 load_patterns.rs, load_cases.rs, combinations.rs, combo_wizard.rs, notional_loads.rs,
@@ -289,8 +315,12 @@ src/
                 spectra.rs,
                 time_functions.rs, time_history_plot.rs, plots.rs, analysis_options.rs,
                 area_mesh.rs (Assign › Area mesh…),
-                edit_dialogs.rs, model_check.rs, new_model.rs, history.rs, messages.rs,
-                performance.rs (Tools > Performance report…), recovery.rs (restore prompt)
+                edit_dialogs.rs, model_check.rs, model_review.rs (Analyze > Model review…),
+                new_model.rs, history.rs, messages.rs,
+                performance.rs (Tools > Performance report…), recovery.rs (restore prompt),
+                groups.rs (Define › Groups…; select / show / hide helpers), select_by.rs (Select ›
+                By group, property, label, box, plane), selection_rules.rs (Select › Rule-based
+                selection…)
   tables/       mod.rs, editor.rs, editor_ui.rs, parse.rs, paste.rs, results.rs, results_window.rs,
                 schema/ (mod.rs, table_id.rs, columns.rs, rows.rs, cells.rs, objects.rs, edit.rs)
   drawing/      mod.rs, snaps.rs, work_plane.rs, guides.rs, expr.rs, ui.rs, geometry.rs,
@@ -310,7 +340,7 @@ Each crate may depend only on the crates listed for it.
 | keystone-library | core | no |
 | keystone-solver | core (+ nalgebra, rayon, faer) | no |
 | keystone-loads | core, library, solver (e.g. periods for seismic loads) | no |
-| keystone-design | core, library, solver, loads (+ toml for the embedded code data) | no |
+| keystone-design | core, library, solver, loads (+ toml for the embedded code data, rayon) | no |
 | keystone-io | core, library, solver, loads, design | no |
 | keystone-report | core, solver, design, io | no |
 | keystone-session | core, library, solver, loads, design, io, report (today: core, solver, loads, design, io; + serde_json, libc on Unix for peak memory and local time) | no |

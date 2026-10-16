@@ -43,4 +43,58 @@ pub(crate) fn views_tab(ui: &mut Ui, app: &mut KeystoneApp) {
             app.view_tools.manager_open = true;
         }
     });
+    groups_and_selections(ui, app);
+}
+
+/// Groups and saved selections as visibilities of the active window (shown
+/// when the model has any).
+fn groups_and_selections(ui: &mut Ui, app: &mut KeystoneApp) {
+    use crate::dialogs::groups::{hide, reveal, show_only, swatch};
+    let s = &mut app.state;
+    if !s.model.groups.is_empty() {
+        heading(ui, "Groups");
+        let groups: Vec<(GroupId, String, [u8; 3])> = s.model.groups.iter().map(|(id, g)| (id, g.name.clone(), g.color)).collect();
+        for (id, name, color) in groups {
+            ui.horizontal(|ui| {
+                swatch(ui, color);
+                ui.label(&name);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let what = format!("group {name}");
+                    let objects = s.model.group_objects(id);
+                    if ui.small_button("Show").on_hover_text("Show the group's hidden objects again").clicked() {
+                        reveal(s, &objects, &what);
+                    }
+                    if ui.small_button("Hide").on_hover_text("Hide the group in the active window").clicked() {
+                        hide(s, &objects, &what);
+                    }
+                    if ui.small_button("Only").on_hover_text("Show only this group in the active window").clicked() {
+                        show_only(s, &objects, &what);
+                    }
+                });
+            });
+        }
+    }
+    if !s.model.selection_rules.is_empty() {
+        heading(ui, "Saved selections");
+        let rules: Vec<(SelectionRuleId, String)> = s.model.selection_rules.iter().map(|(id, r)| (id, r.name.clone())).collect();
+        for (id, name) in rules {
+            ui.horizontal(|ui| {
+                ui.label(&name).on_hover_text(s.model.selection_rules.get(id).map(|r| r.describe(&s.model)).unwrap_or_default());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let what = format!("saved selection {name}");
+                    if ui.small_button("Hide").on_hover_text("Hide the matching objects in the active window").clicked() {
+                        let objects = s.session.saved_selection_objects(id);
+                        hide(s, &objects, &what);
+                    }
+                    if ui.small_button("Only").on_hover_text("Show only the matching objects in the active window").clicked() {
+                        let objects = s.session.saved_selection_objects(id);
+                        show_only(s, &objects, &what);
+                    }
+                });
+            });
+        }
+    }
+    if !s.visibility.is_empty() && (!s.model.groups.is_empty() || !s.model.selection_rules.is_empty()) && ui.button("Show all").clicked() {
+        s.visibility.show_all();
+    }
 }

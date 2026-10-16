@@ -88,9 +88,6 @@ fn ui_area_mesh() {
     shot(&mut h, "mesh_02_quality_plan");
     {
         let s = h.state_mut().state_mut();
-    }
-    {
-        let s = h.state_mut().state_mut();
         s.view = ViewPlane::ThreeD;
         s.camera.set_view(-60.0, 28.0);
         s.fit_requested = true;

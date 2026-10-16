@@ -117,6 +117,14 @@ fn summary(ui: &mut Ui, r: &Value) {
         } else {
             let modes = if a["modes"].is_null() { String::new() } else { format!(", {} modes", count(&a["modes"])) };
             row("Analysis", format!("{} equations, profile {} ({} MB){modes}", count(&a["equations"]), count(&a["profile"]), a["skyline_mb"]));
+            if let Some(solver) = a["solver"].as_str() {
+                let label = match solver {
+                    "sparse" => "sparse (multithreaded)",
+                    "skyline" => "skyline (reference)",
+                    s => s,
+                };
+                row("Equation solver", format!("{label}, factor {} numbers ({} MB)", count(&a["factor_entries"]), a["factor_mb"]));
+            }
         }
         let stages = r["stages_ms"].as_object();
         for (label, key) in [("Analysis time", "analysis"), ("Steel design", "design_steel"), ("Concrete design", "design_concrete")] {

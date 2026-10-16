@@ -51,6 +51,18 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Review a model as a checking engineer would (analysing it first): equilibrium per load
+    /// case, load sanity, mass and modes, stability, hand-check estimates, model hygiene, drift and
+    /// deflection. Exits with an error when an item fails.
+    Review {
+        model: PathBuf,
+        /// Print the review as JSON (SI values) instead of text.
+        #[arg(long)]
+        json: bool,
+        /// Also write the review and the design criteria and assumptions as Markdown to this file.
+        #[arg(long)]
+        markdown: Option<PathBuf>,
+    },
     /// Create a model from a template.
     New {
         #[arg(value_enum)]
@@ -123,6 +135,11 @@ fn run(cli: Cli) -> Result<(), String> {
             units,
             json,
         } => design(&model, out, units, json),
+        Command::Review {
+            model,
+            json,
+            markdown,
+        } => review(&model, json, markdown),
         Command::Run {
             model,
             out,
@@ -174,6 +191,34 @@ fn run(cli: Cli) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+fn review(path: &PathBuf, json: bool, markdown: Option<PathBuf>) -> Result<(), String> {
+    let mut session = open(path)?;
+    let review = session.analyze_and_review();
+    if json {
+        let text = serde_json::to_string_pretty(&review.to_json(&session.model))
+            .map_err(|e| e.to_string())?;
+        println!("{text}");
+    } else {
+        print!("{}", review.to_text(&session.model));
+    }
+    if let Some(file) = markdown {
+        let text = format!(
+            "{}\n{}",
+            review.to_markdown(&session.model),
+            session.design_basis().to_markdown()
+        );
+        std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+        if !json {
+            println!("wrote {}", file.display());
+        }
+    }
+    let [fails, ..] = review.counts();
+    if fails > 0 {
+        return Err(format!("the review found {fails} failing item(s)"));
+    }
+    Ok(())
 }
 
 /// A session on a model file (with its saved design settings).

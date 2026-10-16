@@ -10,10 +10,13 @@ pub enum Category {
     Loading,
     Functions,
     Design,
+    /// Groups and saved selections (shown when the model has any).
+    Organisation,
 }
 
 impl Category {
-    pub const ALL: [Category; 5] = [Category::Structure, Category::Properties, Category::Loading, Category::Functions, Category::Design];
+    pub const ALL: [Category; 6] =
+        [Category::Structure, Category::Properties, Category::Loading, Category::Functions, Category::Design, Category::Organisation];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -22,6 +25,7 @@ impl Category {
             Category::Loading => "Load definitions",
             Category::Functions => "Functions",
             Category::Design => "Design",
+            Category::Organisation => "Groups and selections",
         }
     }
 
@@ -32,6 +36,16 @@ impl Category {
             Category::Loading => &[Class::Patterns, Class::Cases, Class::Combos],
             Category::Functions => &[Class::Spectra, Class::TimeFunctions],
             Category::Design => &[Class::SteelDesign, Class::ConcreteDesign, Class::MemberSets, Class::DesignOverwrites, Class::DesignUnsupported],
+            Category::Organisation => &[Class::Groups, Class::SavedSelections],
+        }
+    }
+
+    /// Shown in the tree: the organisation folder only when the model has
+    /// groups or saved selections.
+    pub fn is_shown(self, m: &Model) -> bool {
+        match self {
+            Category::Organisation => !m.groups.is_empty() || !m.selection_rules.is_empty(),
+            _ => true,
         }
     }
 }
@@ -60,6 +74,9 @@ pub enum Class {
     DesignOverwrites,
     /// Frames the design code does not cover (from the last design runs).
     DesignUnsupported,
+    Groups,
+    /// Saved rule-based selections.
+    SavedSelections,
 }
 
 impl Class {
@@ -82,6 +99,8 @@ impl Class {
             Class::MemberSets => "Member sets",
             Class::DesignOverwrites => "Frames with overwrites",
             Class::DesignUnsupported => "Not supported by the code",
+            Class::Groups => "Groups",
+            Class::SavedSelections => "Saved selections",
         }
     }
 
@@ -109,6 +128,8 @@ impl Class {
             Class::MemberSets => Icon::DrawFrame,
             Class::DesignOverwrites => Icon::Options,
             Class::DesignUnsupported => Icon::Help,
+            Class::Groups => Icon::SelectAll,
+            Class::SavedSelections => Icon::Select,
         }
     }
 
@@ -138,6 +159,8 @@ impl Class {
             Class::SteelDesign => crate::design::member_count(m, crate::design::DesignKind::Steel),
             Class::ConcreteDesign => crate::design::member_count(m, crate::design::DesignKind::Concrete),
             Class::MemberSets => m.member_sets.len(),
+            Class::Groups => m.groups.len(),
+            Class::SavedSelections => m.selection_rules.len(),
             // Counted from the design state when drawn (see `row_text`).
             Class::DesignOverwrites | Class::DesignUnsupported => 0,
         }
@@ -173,6 +196,8 @@ pub enum Item {
     Spectrum(SpectrumId),
     TimeFunction(TimeFunctionId),
     MemberSet(MemberSetId),
+    Group(GroupId),
+    SavedSelection(SelectionRuleId),
 }
 
 impl Item {
@@ -191,6 +216,8 @@ impl Item {
             Item::Spectrum(_) => Class::Spectra,
             Item::TimeFunction(_) => Class::TimeFunctions,
             Item::MemberSet(_) => Class::MemberSets,
+            Item::Group(_) => Class::Groups,
+            Item::SavedSelection(_) => Class::SavedSelections,
         }
     }
 
@@ -210,6 +237,8 @@ impl Item {
             Item::Spectrum(id) => &m.spectra.get(id)?.name,
             Item::TimeFunction(id) => &m.time_functions.get(id)?.name,
             Item::MemberSet(id) => &m.member_sets.get(id)?.name,
+            Item::Group(id) => &m.groups.get(id)?.name,
+            Item::SavedSelection(id) => &m.selection_rules.get(id)?.name,
         };
         Some(name)
     }
@@ -230,6 +259,8 @@ impl Item {
             Item::Spectrum(_) => "Spectrum function",
             Item::TimeFunction(_) => "Time function",
             Item::MemberSet(_) => "Member set",
+            Item::Group(_) => "Group",
+            Item::SavedSelection(_) => "Saved selection",
         }
     }
 
@@ -244,7 +275,7 @@ impl Item {
             Item::Combo(id) => DefineItem::Combo(id),
             Item::Spectrum(id) => DefineItem::Spectrum(id),
             Item::TimeFunction(id) => DefineItem::TimeFunction(id),
-            Item::Joint(_) | Item::Frame(_) | Item::Area(_) | Item::MemberSet(_) => return None,
+            Item::Joint(_) | Item::Frame(_) | Item::Area(_) | Item::MemberSet(_) | Item::Group(_) | Item::SavedSelection(_) => return None,
         })
     }
 }
@@ -364,6 +395,8 @@ pub(crate) fn class_groups(m: &Model, class: Class, needle: &str) -> Groups {
         Class::Spectra => flat(m.spectra.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::Spectrum(id), 0)).collect()),
         Class::TimeFunctions => flat(m.time_functions.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::TimeFunction(id), 0)).collect()),
         Class::MemberSets => flat(m.member_sets.iter().filter(|(_, x)| hit(&x.name)).map(|(id, x)| (Item::MemberSet(id), x.frames.len() as u32)).collect()),
+        Class::Groups => flat(m.groups.iter().filter(|(_, x)| hit(&x.name)).map(|(id, x)| (Item::Group(id), x.objects.len() as u32)).collect()),
+        Class::SavedSelections => flat(m.selection_rules.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::SavedSelection(id), 0)).collect()),
         Class::SteelDesign | Class::ConcreteDesign | Class::DesignOverwrites | Class::DesignUnsupported => Vec::new(),
     }
 }
@@ -377,6 +410,9 @@ pub(crate) fn build_tree(m: &Model, expanded: &HashSet<Node>, needle: &str) -> V
     let node = |depth: u8, n: Node, count: usize| Row { depth, entry: Entry::Node(n), count: count as u32 };
     let mut rows = Vec::new();
     for cat in Category::ALL {
+        if !cat.is_shown(m) {
+            continue;
+        }
         if !open(Node::Category(cat)) {
             rows.push(node(0, Node::Category(cat), cat.classes().len()));
             continue;

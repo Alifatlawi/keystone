@@ -26,7 +26,7 @@ use eframe::egui::{
     self, Align, Event, Key, Layout, Modifiers, Rect, RichText, Role, Sense, Ui, WidgetInfo,
 };
 use egui_extras::{Column, TableBuilder};
-use keystone_core::{ResultSource, UnitSystem};
+use keystone_core::{GroupId, Model, ResultSource, SelectionRuleId, UnitSystem};
 use schema::*;
 use std::collections::{BTreeSet, HashMap};
 

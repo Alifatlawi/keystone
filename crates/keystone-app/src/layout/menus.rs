@@ -140,7 +140,16 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(SelectBySection),
             C(SelectByShellSection),
             C(SelectSupports),
+            Sub("All of type", &[C(SelectAllJoints), C(SelectAllFrames), C(SelectAllAreas), C(SelectAllLoadAreas)]),
+            Sep,
             C(SelectGroup),
+            C(SelectProperty),
+            C(SelectLabel),
+            C(SelectCoordinates),
+            C(SelectPlane),
+            C(SelectIntersecting),
+            Sep,
+            C(SelectRule),
         ],
     ),
     (
@@ -159,7 +168,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             Note("Releases, springs, masses and loads: inspector panel."),
         ],
     ),
-    ("Analyze", &[C(AnalysisOptions), C(Run), Sep, C(CheckModel), C(Messages), Sep, C(Buckling)]),
+    ("Analyze", &[C(AnalysisOptions), C(Run), Sep, C(CheckModel), C(ModelReview), C(Messages), Sep, C(Buckling)]),
     (
         "Display",
         &[

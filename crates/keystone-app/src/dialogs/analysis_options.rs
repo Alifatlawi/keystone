@@ -46,6 +46,26 @@ impl OptionsDialog {
                 ui.add(egui::DragValue::new(&mut d.output_stations).range(2..=101));
             });
             ui.separator();
+            ui.label(RichText::new("Equation solver").strong());
+            ui.horizontal(|ui| {
+                for s in EquationSolver::ALL {
+                    ui.radio_value(&mut d.equation_solver, s, s.label());
+                }
+            });
+            let from = keystone_solver::linalg::factorization::AUTO_SPARSE_FROM;
+            let help = match d.equation_solver {
+                EquationSolver::Auto => format!(
+                    "Skyline below {from} equations, sparse from {from}. Both give the same results to round-off."
+                ),
+                EquationSolver::Skyline => {
+                    "Variable-band LDL^T factorisation on one thread: the reference solver. Time and memory grow quickly with model size.".into()
+                }
+                EquationSolver::Sparse => {
+                    "Supernodal LDL^T factorisation with minimum-degree ordering on all cores: far faster and leaner for large models.".into()
+                }
+            };
+            ui.label(RichText::new(help).small().weak());
+            ui.separator();
             let mut has_pdelta = d.p_delta.is_some();
             if ui.checkbox(&mut has_pdelta, RichText::new("P-Delta (geometric stiffness from gravity loads)").strong()).changed() {
                 d.p_delta = if has_pdelta { Some(PDeltaOptions::default()) } else { None };
