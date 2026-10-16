@@ -4,7 +4,7 @@
 //! elsewhere.
 
 use crate::Ray;
-use crate::screen::{Pos2, Rect};
+use crate::screen::{Pos2, Rect, Region, point_in_polygon};
 use glam::DVec3;
 use keystone_core::{AreaId, FrameId, Model, SectionId};
 use std::collections::HashMap;
@@ -377,20 +377,13 @@ impl PickScene {
     /// touches the rectangle (or the rectangle lies inside a projected area).
     /// `project` returns `None` for points that cannot be drawn (behind the eye).
     pub fn box_select(&self, rect: Rect, project: impl Fn(DVec3) -> Option<Pos2>, crossing: bool) -> Vec<ObjectRef> {
-        let test = |points: &[DVec3], closed: bool| -> bool {
-            let s: Vec<Option<Pos2>> = points.iter().map(|&p| project(p)).collect();
-            let all_inside = s.iter().all(|p| p.is_some_and(|p| rect.contains(p)));
-            if !crossing || all_inside {
-                return all_inside;
-            }
-            let n = s.len();
-            let edges = if closed { n } else { n - 1 };
-            let touches = (0..edges).any(|k| match (s[k], s[(k + 1) % n]) {
-                (Some(a), Some(b)) => segment_touches_rect(a, b, rect),
-                _ => false,
-            });
-            touches || (closed && s.iter().all(Option::is_some) && point_in_polygon(rect.center(), &s.iter().flatten().copied().collect::<Vec<_>>()))
-        };
+        self.region_select(&Region::Rect(rect), project, crossing)
+    }
+
+    /// Objects selected by a screen region (box, lasso or polygon), with the
+    /// same window / crossing rules as [`PickScene::box_select`].
+    pub fn region_select(&self, region: &Region, project: impl Fn(DVec3) -> Option<Pos2>, crossing: bool) -> Vec<ObjectRef> {
+        let test = |points: &[DVec3], closed: bool| region_hit(region, &points.iter().map(|&p| project(p)).collect::<Vec<_>>(), closed, crossing);
         let mut out: Vec<ObjectRef> =
             self.frames.iter().filter(|f| test(&[f.a, f.b], false)).map(|f| ObjectRef::Frame(f.id)).collect();
         out.extend(self.areas.iter().filter(|a| test(&a.corners, true)).map(|a| ObjectRef::Area(a.id)));
@@ -398,44 +391,36 @@ impl PickScene {
     }
 }
 
-fn segment_touches_rect(a: Pos2, b: Pos2, r: Rect) -> bool {
-    if r.contains(a) || r.contains(b) {
-        return true;
+/// Whether an object drawn through the screen points `s` (`None`: not
+/// drawable) is selected by `region`: window, every point inside; crossing,
+/// also any edge touching the region, or (`closed` outlines) the region lying
+/// inside the outline.
+pub fn region_hit(region: &Region, s: &[Option<Pos2>], closed: bool, crossing: bool) -> bool {
+    if s.is_empty() {
+        return false;
     }
-    // Liang–Barsky clip of the segment against the rectangle.
-    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
-    let (mut t0, mut t1) = (0.0f64, 1.0f64);
-    for (p, q) in [
-        (-dx, (a.x - r.min.x) as f64),
-        (dx, (r.max.x - a.x) as f64),
-        (-dy, (a.y - r.min.y) as f64),
-        (dy, (r.max.y - a.y) as f64),
-    ] {
-        if p == 0.0 {
-            if q < 0.0 {
-                return false;
-            }
-        } else {
-            let t = q / p;
-            if p < 0.0 { t0 = t0.max(t) } else { t1 = t1.min(t) }
-            if t0 > t1 {
-                return false;
-            }
-        }
+    let n = s.len();
+    let edges = if closed { n } else { n - 1 };
+    // Inside: every point, and (for a lasso or polygon, which need not be
+    // convex) no edge leaving the outline between them.
+    let all_inside = s.iter().all(|p| p.is_some_and(|p| region.contains(p)))
+        && (n == 1
+            || !(0..edges).any(|k| match (s[k], s[(k + 1) % n]) {
+                (Some(a), Some(b)) => region.crosses_outline(a, b),
+                _ => false,
+            }));
+    if !crossing || all_inside {
+        return all_inside;
     }
-    true
-}
-
-fn point_in_polygon(p: Pos2, poly: &[Pos2]) -> bool {
-    let mut inside = false;
-    let n = poly.len();
-    for i in 0..n {
-        let (a, b) = (poly[i], poly[(i + n - 1) % n]);
-        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
-            inside = !inside;
-        }
-    }
-    inside
+    let touches = n > 1
+        && (0..edges).any(|k| match (s[k], s[(k + 1) % n]) {
+            (Some(a), Some(b)) => region.touches_segment(a, b),
+            _ => false,
+        });
+    touches
+        || (closed
+            && s.iter().all(Option::is_some)
+            && region.sample().is_some_and(|c| point_in_polygon(c, &s.iter().flatten().copied().collect::<Vec<_>>())))
 }
 
 /// Bounds of a section's drawn outline (a tapered section: of all its shapes).
@@ -582,6 +567,43 @@ mod tests {
         assert!(scene.box_select(mid, project, false).is_empty());
         // Points that cannot be projected never satisfy a window.
         assert!(scene.box_select(all, |_| None, false).is_empty());
+    }
+
+    #[test]
+    fn lasso_and_polygon_window_and_crossing() {
+        // Plan, 10 px per metre, y up: frame 1 along y = 0 from x 0 to 10 m,
+        // frame 2 at y = 5 m from x 0 to 2 m, a triangle area above them.
+        let scene = PickScene::new(
+            vec![frame(1, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]), frame(2, [0.0, 5.0, 0.0], [2.0, 5.0, 0.0])],
+            vec![AreaPrim {
+                id: AreaId(1),
+                corners: vec![DVec3::new(0.0, 10.0, 0.0), DVec3::new(10.0, 10.0, 0.0), DVec3::new(10.0, 20.0, 0.0)],
+                thickness: 0.1,
+                faces: Vec::new(),
+            }],
+        );
+        let project = |p: DVec3| Some(pos2((p.x * 10.0) as f32, (-p.y * 10.0) as f32));
+        let poly = |pts: &[(f32, f32)]| Region::Polygon(pts.iter().map(|&(x, y)| pos2(x, y)).collect());
+        // An L-shaped lasso around frame 2 and the left part of frame 1: a
+        // window takes frame 2 only, a crossing frame 1 too.
+        let l = poly(&[(-10.0, -60.0), (30.0, -60.0), (30.0, -20.0), (60.0, -20.0), (60.0, 10.0), (-10.0, 10.0)]);
+        assert_eq!(scene.region_select(&l, project, false), vec![ObjectRef::Frame(FrameId(2))]);
+        assert_eq!(scene.region_select(&l, project, true), vec![ObjectRef::Frame(FrameId(1)), ObjectRef::Frame(FrameId(2))]);
+        // A U around both ends of frame 2 (projected 0..20 px at y = −50)
+        // whose notch the frame passes through: not inside, only crossing.
+        let u = poly(&[(-10.0, -70.0), (5.0, -70.0), (5.0, -40.0), (15.0, -40.0), (15.0, -70.0), (30.0, -70.0), (30.0, -30.0), (-10.0, -30.0)]);
+        assert!(scene.region_select(&u, project, false).is_empty());
+        assert_eq!(scene.region_select(&u, project, true), vec![ObjectRef::Frame(FrameId(2))]);
+        // A small polygon inside the triangle: crossing only.
+        let inner = poly(&[(70.0, -130.0), (80.0, -130.0), (75.0, -120.0)]);
+        assert_eq!(scene.region_select(&inner, project, true), vec![ObjectRef::Area(AreaId(1))]);
+        assert!(scene.region_select(&inner, project, false).is_empty());
+        // A polygon around the whole triangle (and nothing else) windows it.
+        let around = poly(&[(-20.0, -90.0), (120.0, -90.0), (120.0, -230.0)]);
+        assert_eq!(scene.region_select(&around, project, false), vec![ObjectRef::Area(AreaId(1))]);
+        // Single projected points (joints) with region_hit.
+        assert!(region_hit(&l, &[Some(pos2(0.0, 0.0))], false, false));
+        assert!(!region_hit(&l, &[Some(pos2(50.0, -50.0))], false, true));
     }
 
     #[test]
