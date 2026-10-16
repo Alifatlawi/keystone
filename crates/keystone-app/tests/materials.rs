@@ -171,10 +171,29 @@ fn flow(h: &mut Harness<'_, KeystoneApp>, shots: bool) {
     h.run_steps(2);
     h.get_by_label("Rebar").click();
     h.run_steps(3);
+    {
+        let m = &h.state().state().model;
+        let r = &m.materials[m.materials.find("REBAR").expect("custom rebar")];
+        assert_eq!((r.kind, r.fy), (MaterialKind::Rebar, 500.0e6), "SI units: B500B values");
+        assert!(r.grade.is_none(), "custom materials carry no grade data");
+    }
+
+    // Typing a grade name offers the library values.
+    h.get_by_role_and_label(Role::TextInput, "Name").focus();
+    h.run_steps(1);
+    for _ in 0..5 {
+        h.key_press(eframe::egui::Key::Backspace);
+    }
+    h.get_by_role_and_label(Role::TextInput, "Name").type_text("c25/30");
+    h.run_steps(3);
+    h.get_by_label("Use library grade C25/30 (EN 1992-1-1:2004)").click();
+    h.run_steps(2);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
     let m = &h.state().state().model;
-    let r = &m.materials[m.materials.find("REBAR").expect("custom rebar")];
-    assert_eq!((r.kind, r.fy), (MaterialKind::Rebar, 420.0e6));
-    assert!(r.grade.is_none());
+    let c = &m.materials[m.materials.find("c25/30").expect("renamed, name kept as typed")];
+    assert_eq!((c.kind, c.fc, c.e), (MaterialKind::Concrete, 25.0e6, 31.0e9));
+    assert_eq!(c.grade.as_ref().unwrap().library_id, "en1992-c25-30");
 }
 
 #[test]
@@ -214,6 +233,28 @@ fn new_models_start_with_library_grades() {
     for n in ["A992", "f'c 4000 psi", "A615 Gr 60"] {
         assert!(m.materials.find(n).is_some(), "{n}");
     }
+}
+
+#[test]
+fn concrete_preferences_take_fy_from_a_rebar_grade() {
+    let mut h = harness(false);
+    {
+        let s = h.state_mut().state_mut();
+        let lib = keystone_library::materials::MaterialLibrary::built_in();
+        let b500b = lib.get("en1992-b500b").unwrap().to_material(false);
+        s.edit("Add rebar", |m| {
+            m.materials.insert(b500b);
+        });
+        keystone_app::design::windows::open_preferences(s, keystone_app::design::DesignKind::Concrete);
+    }
+    h.run_steps(3);
+    h.get(By::new().role(Role::ComboBox).value("Choose…")).click();
+    h.run_steps(2);
+    h.get_by_label("B500B").click();
+    h.run_steps(3);
+    assert!(h.query(By::new().role(Role::ComboBox).value("B500B")).is_some(), "shows the grade now used");
+    let p = &h.state().state().design.settings.concrete.defaults;
+    assert_eq!((p.fy, p.fyt), (500.0e6, 500.0e6));
 }
 
 #[test]

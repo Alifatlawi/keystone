@@ -8,7 +8,7 @@
 
 use super::material_library::{self, MaterialLibraryWindow, us_units};
 use super::*;
-use keystone_library::materials::{self, MaterialLibrary, PSI};
+use keystone_library::materials::{self, GradeEntry, MaterialLibrary, PSI, StarterSet};
 
 /// What to do once unapplied edits are resolved.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,15 +28,39 @@ pub struct MaterialsDialog {
     pending: Option<Pending>,
 }
 
-/// A new user-defined material of the given type with typical values.
+/// A new user-defined material of the given type. Concrete, steel and rebar
+/// start from the values of the region's usual grade (with SI units the
+/// Eurocode C30/37, S355 and B500B: Ecm, 25 kN/m³, E 210 GPa; with US units
+/// 4000 psi, A992 and A615 Grade 60), without the grade data: the user
+/// edits them freely.
 fn custom(kind: MaterialKind, state: &State) -> Material {
     let names = &state.model.materials;
+    let set = if us_units(&state.units()) { StarterSet::UsCustomary } else { StarterSet::Eurocode };
+    let [conc, steel, rebar] = set.ids().map(|id| MaterialLibrary::built_in().get(id).map(|e| e.to_material(false)));
+    let typical = |m: Option<Material>, base: &str, fallback: Material| {
+        let mut m = m.unwrap_or(fallback);
+        m.grade = None;
+        m.name = names.unique_name(base);
+        m
+    };
     match kind {
-        MaterialKind::Steel => Material::steel(names.unique_name("STEEL"), 345.0e6, 450.0e6),
-        MaterialKind::Concrete => Material::concrete(names.unique_name("CONC"), 28.0e6),
+        MaterialKind::Steel => typical(steel, "STEEL", Material::steel("", 345.0e6, 450.0e6)),
+        MaterialKind::Concrete => typical(conc, "CONC", Material::concrete("", 28.0e6)),
+        MaterialKind::Rebar => typical(rebar, "REBAR", Material { kind, ..Material::steel("", 420.0e6, 620.0e6) }),
         MaterialKind::Aluminum => Material::aluminum(names.unique_name("ALUM")),
-        MaterialKind::Rebar => Material { kind, ..Material::steel(names.unique_name("REBAR"), 420.0e6, 620.0e6) },
         MaterialKind::Other => Material { kind, fy: 0.0, fu: 0.0, ..Material::steel(names.unique_name("MAT"), 0.0, 0.0) },
+    }
+}
+
+/// Strength labels in the notation of the material's code: EN and BS grades
+/// fck / fyk, fu; others (ACI, AISC, user materials) f'c / Fy, Fu.
+fn strength_labels(d: &Material) -> (&'static str, &'static str, &'static str) {
+    let en = d.grade.as_ref().is_some_and(|g| g.standard.starts_with("EN ") || g.standard.starts_with("BS "));
+    match (en, d.kind) {
+        (true, MaterialKind::Rebar) => ("fck (cylinder)", "fyk", "ftk = k·fyk"),
+        (true, _) => ("fck (cylinder)", "fy", "fu"),
+        (false, _) if d.grade.is_some() => ("f'c (cylinder)", "Fy", "Fu"),
+        (false, _) => ("f'c / fck (cylinder)", "Fy", "Fu"),
     }
 }
 
@@ -251,9 +275,23 @@ impl MaterialsDialog {
         };
         grade_banner(ui, d, u);
         egui::Grid::new("mat_edit").num_columns(2).show(ui, |ui| {
-            ui.label("Name");
-            ui.text_edit_singleline(&mut d.name);
+            let label = ui.label("Name");
+            ui.text_edit_singleline(&mut d.name).labelled_by(label.id);
             ui.end_row();
+            // Type a grade name (S355, C30/37, A992 …) to take its library values.
+            if let Some(e) = name_match(d) {
+                ui.label("");
+                if ui
+                    .button(format!("Use library grade {} ({})", e.material.name, e.standard_edition()))
+                    .on_hover_text("Take the grade's values and code data from the material library")
+                    .clicked()
+                {
+                    let name = d.name.clone();
+                    *d = e.to_material(false);
+                    d.name = name;
+                }
+                ui.end_row();
+            }
             ui.label("Type");
             egui::ComboBox::from_id_salt("mat_kind").selected_text(d.kind.label()).show_ui(ui, |ui| {
                 for k in MaterialKind::ALL {
@@ -272,13 +310,14 @@ impl MaterialsDialog {
             widgets::quantity_row(ui, "Thermal coefficient α", &mut d.alpha, Quantity::ThermalCoefficient, u);
             value_row(ui, "Weight per volume γ", &mut d.unit_weight, weight_unit(u));
             value_row(ui, "Mass per volume ρ", &mut d.unit_mass, mass_unit(u));
+            let (fc, fy, fu) = strength_labels(d);
             match d.kind {
                 MaterialKind::Concrete => {
-                    value_row(ui, "f'c / fck (cylinder)", &mut d.fc, stress_unit(d.kind, u, false));
+                    value_row(ui, fc, &mut d.fc, stress_unit(d.kind, u, false));
                 }
                 _ => {
-                    value_row(ui, "Fy", &mut d.fy, stress_unit(d.kind, u, false));
-                    value_row(ui, "Fu", &mut d.fu, stress_unit(d.kind, u, false));
+                    value_row(ui, fy, &mut d.fy, stress_unit(d.kind, u, false));
+                    value_row(ui, fu, &mut d.fu, stress_unit(d.kind, u, false));
                 }
             }
         });
@@ -300,6 +339,21 @@ impl MaterialsDialog {
             }
         });
     }
+}
+
+/// The library grade whose name the user typed (case and spaces ignored) for
+/// a material that has no grade data yet; the first in table order when
+/// several grades share the name.
+fn name_match(d: &Material) -> Option<&'static GradeEntry> {
+    if d.grade.is_some() {
+        return None;
+    }
+    let key = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+    let typed = key(&d.name);
+    if typed.len() < 2 {
+        return None;
+    }
+    MaterialLibrary::built_in().entries.iter().find(|e| key(&e.material.name) == typed || key(&e.grade) == typed)
 }
 
 /// Where the material comes from: its library grade and source, the values
