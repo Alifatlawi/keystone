@@ -5,8 +5,10 @@
 //!   at element level. Triangles use the plain bilinear field.
 //! * Plate: Reissner–Mindlin with MITC4 assumed transverse shear strains, valid
 //!   for thin and thick plates without shear locking.
-//! * Drilling rotation: a small fictitious stiffness keeps the rotation normal to
-//!   the shell from being singular.
+//! * Drilling rotation: a small fictitious stiffness on the difference between
+//!   the rotation normal to the shell and the in-plane rotation of the
+//!   membrane field keeps it from being singular without resisting rigid
+//!   rotation (see `add_drilling`).
 //!
 //! Local DOFs per node: [u, v, w, θx, θy, θz] in the element axes; local 3 is the
 //! normal. Stress resultants per unit length are
@@ -23,6 +25,12 @@ pub type Vec24 = SVector<f64, 24>;
 const GAUSS: f64 = 0.577_350_269_189_625_8;
 const GAUSS_POINTS: [(f64, f64); 4] = [(-GAUSS, -GAUSS), (GAUSS, -GAUSS), (GAUSS, GAUSS), (-GAUSS, GAUSS)];
 const NODE_COORDS: [(f64, f64); 4] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+/// Drilling stiffness per node as a fraction of the mean bending rotational
+/// diagonal. Chosen by a study (docs/architecture.md, 2.3): larger values
+/// stiffen in-plane bending of coarse meshes (membrane locking: an in-plane
+/// cantilever of 10 × 1 elements 0.996 of beam theory at 1e-4, 0.993 at
+/// 1e-2, 0.746 at 1); equilibrium is exact at any value since the drilling
+/// rotation is coupled to the membrane rotation.
 const DRILLING_FACTOR: f64 = 1.0e-4;
 
 pub const RESULTANT_LABELS: [&str; 8] = ["F11", "F22", "F12", "M11", "M22", "M12", "V13", "V23"];
@@ -229,9 +237,7 @@ impl ShellElement {
         }
         if self.membrane && self.plate {
             let rot_diag: f64 = (0..4).map(|n| k[(6 * n + 3, 6 * n + 3)] + k[(6 * n + 4, 6 * n + 4)]).sum::<f64>() / 8.0;
-            for n in 0..4 {
-                k[(6 * n + 5, 6 * n + 5)] += DRILLING_FACTOR * rot_diag;
-            }
+            self.add_drilling(&mut k, DRILLING_FACTOR * rot_diag);
         }
         if loads.pressure != [0.0; 3] {
             let q = self.rot * Vector3::from(loads.pressure);
@@ -257,6 +263,28 @@ impl ShellElement {
             }
         }
         (k, f)
+    }
+
+    /// Drilling stiffness `kd` per node, coupled to the membrane: the energy
+    /// ½·kd·Σₙ (θzₙ − ω₀)², with ω₀ = ½(∂v/∂x − ∂u/∂y) the in-plane rotation
+    /// of the bilinear displacement field at the element centre (a
+    /// Hughes–Brezzi type penalty, evaluated at one point and kept per node
+    /// so that no θz pattern is without stiffness). A rigid rotation about
+    /// the normal (θz = ω₀ everywhere) strains nothing, so the element stays
+    /// in equilibrium and no moment about the normal leaks to ground.
+    fn add_drilling(&self, k: &mut Mat24, kd: f64) {
+        let (_, dx, dy, _) = self.cartesian(0.0, 0.0);
+        // g: the 24 coefficients of θzₙ − ω₀ for node n (the θz entry added per node).
+        let mut g = Vec24::zeros();
+        for c in 0..4 {
+            g[6 * c] = 0.5 * dy[c];
+            g[6 * c + 1] = -0.5 * dx[c];
+        }
+        for n in 0..4 {
+            let mut gn = g;
+            gn[6 * n + 5] = 1.0;
+            *k += kd * gn * gn.transpose();
+        }
     }
 
     /// Maps the 4-node DOFs onto the element's distinct nodes (folds node 4 into 3 for triangles).
@@ -417,8 +445,8 @@ mod tests {
                 }
             }
             let f = &k * u;
-            // Drilling springs resist rigid rotation slightly by design; everything else is exact.
-            assert!(f.amax() < 1e-3 * scale, "mode {mode}: {}", f.amax());
+            // The drilling stiffness is coupled to the in-plane rotation: rigid motions are exact.
+            assert!(f.amax() < 1e-12 * scale, "mode {mode}: {}", f.amax());
         }
         assert!((&k - k.transpose()).amax() < 1e-9 * scale);
     }

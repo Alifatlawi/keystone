@@ -281,16 +281,19 @@ fn shear_wall_cut_by_stress_resultants() {
     }
     let r = analyze(&m).unwrap();
     // Along element edges (joints in the cut) the nodal forces make it exact;
-    // across elements the shear is exact and the moment is the element's mean
-    // (exact at mid-height, off by at most V·(element height)/2).
+    // across elements the shear is the membrane F12, which leaves out the
+    // small skew-symmetric shear of the drilling stiffness (coupled to the
+    // in-plane rotation, so it carries a little of the shear: 1.2e-6 of it
+    // here), and the moment is the element's mean (exact at mid-height, off
+    // by at most V·(element height)/2).
     let dz = h / nz as f64;
-    for (z, moment_tol) in [(1.0, 1e-9), (0.0, 1e-9), (1.25, 1e-9), (1.1, 0.5 * dz * load)] {
+    for (z, rel, moment_tol) in [(1.0, 1e-9, 1e-9), (0.0, 1e-9, 1e-9), (1.25, 1e-5, 1e-5 * load * h), (1.1, 1e-5, 0.5 * dz * load)] {
         let mut cut = SectionCut::horizontal("wall", z);
         cut.origin = CutOrigin::Point([1.0, 0.0, z]);
         let f = forces(&m, &r, &cut, case);
         let moment = load * (h - z);
         eprintln!("wall cut at z = {z}: V = {:.1} N (load {load}), M = {:.1} N·m (statics {moment}), N = {:.2e}", f.max[0], f.max[4], f.max[2]);
-        close(f.max[0], load, 1e-9 * load, "wall shear");
+        close(f.max[0], load, rel * load, "wall shear");
         close(f.max[4], moment, moment_tol.max(1e-9 * moment), "wall moment");
         close(f.max[2], 0.0, 1e-9 * load, "wall axial");
     }
