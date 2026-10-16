@@ -40,6 +40,7 @@
 
 pub mod analysis;
 pub mod commands;
+pub mod demo;
 pub mod design;
 mod floor_loads;
 mod groups;
