@@ -60,8 +60,9 @@ pub struct Registration {
 }
 
 /// Every implemented edition. A family's editions are listed oldest first.
-pub static REGISTRY: [Registration; 4] = [
+pub static REGISTRY: [Registration; 5] = [
     crate::steel::aisc360::REGISTRATION,
+    crate::steel::aisc360_22::REGISTRATION,
     crate::steel::en1993::REGISTRATION,
     crate::concrete::aci318::REGISTRATION,
     crate::concrete::en1992::REGISTRATION,
@@ -167,7 +168,7 @@ impl Supersession {
             message.push_str(&format!(" It is withdrawn on {}.", long_date(w)));
         }
         if is_registered(self.by) {
-            message.push_str(&format!(" {} can be selected as the edition.", self.by));
+            message.push_str(&format!(" {} is available: select it as the edition.", self.by));
         } else {
             message.push_str(&format!(" Keystone does not implement {} yet.", self.by));
         }
@@ -210,14 +211,21 @@ mod tests {
                 Engine::Concrete(_) => assert_eq!(r.edition.family.material(), keystone_core::MaterialKind::Concrete),
             }
         }
-        // Each family's legacy edition is implemented (old files load as it).
+        // Each family's legacy edition is implemented (old files load as it),
+        // and listed first.
         for f in CodeFamily::ALL {
             assert!(is_registered(f.legacy_edition()), "{f:?}");
-            assert_eq!(editions_of(f).collect::<Vec<_>>(), vec![f.legacy_edition()]);
+            assert_eq!(editions_of(f).next(), Some(f.legacy_edition()));
+        }
+        // AISC 360-22 beside AISC 360-16; one edition of the other codes.
+        assert_eq!(editions_of(CodeFamily::Aisc360).collect::<Vec<_>>(), [CodeEdition::AISC_360_16, CodeEdition::AISC_360_22]);
+        for f in [CodeFamily::Aci318, CodeFamily::En1993_1_1, CodeFamily::En1992_1_1] {
+            assert_eq!(editions_of(f).count(), 1, "{f:?}");
         }
         assert!(steel_engine(CodeEdition::AISC_360_16).is_some() && steel_engine(CodeEdition::ACI_318_19).is_none());
+        assert!(steel_engine(CodeEdition::AISC_360_22).is_some());
         assert!(concrete_engine(CodeEdition::EN_1992_1_1_2004).is_some() && concrete_engine(CodeEdition::EN_1993_1_1_2005).is_none());
-        assert!(!is_registered(CodeEdition::AISC_360_22));
+        assert!(!is_registered(CodeEdition::ACI_318_25) && !is_registered(CodeEdition::EN_1993_1_1_2022));
         let mut editions: Vec<_> = REGISTRY.iter().map(|r| r.edition).collect();
         editions.dedup();
         assert_eq!(editions.len(), REGISTRY.len(), "each edition is registered once");
@@ -229,7 +237,9 @@ mod tests {
         assert_eq!(w.len(), 2);
         assert_eq!(w[0].superseded_by, CodeEdition::AISC_360_22);
         assert!(w[0].message.starts_with("AISC 360-16 has been superseded by AISC 360-22 (2022)."), "{}", w[0].message);
-        assert!(w[0].message.contains("does not implement AISC 360-22"));
+        // AISC 360-22 is implemented, so the note on 360-16 points to it.
+        assert!(w[0].message.contains("AISC 360-22 is available: select it as the edition."), "{}", w[0].message);
+        assert!(w[1].message.contains("does not implement EN 1993-1-1:2022"), "{}", w[1].message);
         assert_eq!(w[1].withdrawn, Some("2028-03-30"));
         assert!(w[1].message.contains("EN 1993-1-1:2022") && w[1].message.contains("withdrawn on 30 March 2028"), "{}", w[1].message);
         let aci = edition_warnings([CodeEdition::ACI_318_19]);
@@ -238,8 +248,10 @@ mod tests {
         assert_eq!(ec2[0].superseded_by, CodeEdition::EN_1992_1_1_2023);
         // Newer editions are not superseded.
         assert!(edition_warnings([CodeEdition::AISC_360_22, CodeEdition::EN_1992_1_1_2023]).is_empty());
-        // Every implemented edition today has a newer one.
-        assert!(REGISTRY.iter().all(|r| superseded(r.edition).is_some()));
+        // Every implemented edition except AISC 360-22 has a newer one.
+        for r in &REGISTRY {
+            assert_eq!(superseded(r.edition).is_some(), r.edition != CodeEdition::AISC_360_22, "{}", r.edition);
+        }
         assert_eq!(long_date("2028-03-30"), "30 March 2028");
     }
 }

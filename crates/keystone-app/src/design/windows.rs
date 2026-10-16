@@ -10,7 +10,10 @@ use keystone_design::concrete::aci318::{BeamMode, ColumnLayout, ColumnMode, Conc
 use keystone_design::concrete::en1992::Ec2Ndp;
 use keystone_design::steel::en1993::{Ec3Params, HollowSectionProcess, LtbMethod};
 use keystone_design::common::{ndp, registry};
-use keystone_design::{AngleCompression, AngleLeg, AnnexId, CodeFamily, ConcreteCode, DesignCode, DesignSettings, DesignStandard, SteelCodeChoice, SteelDesignParams};
+use keystone_design::{
+    AngleCompression, AngleLeg, AnnexId, CodeEdition, CodeFamily, ConcreteCode, DesignCode, DesignSettings, DesignStandard, SteelCodeChoice,
+    SteelDesignParams,
+};
 
 pub fn show(ctx: &Context, state: &mut State) {
     preferences(ctx, state);
@@ -195,8 +198,9 @@ fn ndp_set_selector(ui: &mut Ui, s: &mut DesignSettings, family: CodeFamily) {
 
 // ---- steel ---------------------------------------------------------------------------------
 
-/// AISC 360-16 member parameters (defaults or an overwrite).
-pub(crate) fn aisc_fields(ui: &mut Ui, id: &str, p: &mut SteelDesignParams) {
+/// AISC 360 member parameters (defaults or an overwrite); `aisc_22` adds the
+/// lateral bracing offsets of AISC 360-22 E4(d)/(e).
+pub(crate) fn aisc_fields(ui: &mut Ui, id: &str, p: &mut SteelDesignParams, aisc_22: bool) {
     egui::Grid::new(id).num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
         row(ui, "K33 (major axis)", "Effective length factor for flexural buckling about local 3", |ui| ratio(ui, &mut p.k33, 10.0));
         row(ui, "K22 (minor axis)", "Effective length factor for flexural buckling about local 2", |ui| ratio(ui, &mut p.k22, 10.0));
@@ -229,6 +233,24 @@ pub(crate) fn aisc_fields(ui: &mut Ui, id: &str, p: &mut SteelDesignParams) {
                 }
             });
         });
+        if aisc_22 {
+            row(
+                ui,
+                "Bracing offset ya (m)",
+                "E4(d): distance along local 2 from the shear centre to the lateral bracing that prevents minor-axis buckling (e.g. girts on a flange: d/2); 0 = at the shear centre. Doubly symmetric I-shapes only",
+                |ui| {
+                    ui.add(DragValue::new(&mut p.bracing_offset_minor).speed(0.005).range(0.0..=5.0).max_decimals(3));
+                },
+            );
+            row(
+                ui,
+                "Bracing offset xa (m)",
+                "E4(e): distance along local 3 from the shear centre to the lateral bracing that prevents major-axis buckling; 0 = at the shear centre. Offsets about both axes need an elastic buckling analysis (E4(f))",
+                |ui| {
+                    ui.add(DragValue::new(&mut p.bracing_offset_major).speed(0.005).range(0.0..=5.0).max_decimals(3));
+                },
+            );
+        }
     });
 }
 
@@ -312,7 +334,8 @@ fn steel_preferences(ui: &mut Ui, s: &mut DesignSettings, n_overwrites: usize) {
     match s.steel.code {
         DesignCode::Aisc360_16 => {
             ui.label(RichText::new("Default member parameters").strong());
-            aisc_fields(ui, "aisc_defaults", &mut s.steel.defaults);
+            let aisc_22 = s.steel_standard().edition == CodeEdition::AISC_360_22;
+            aisc_fields(ui, "aisc_defaults", &mut s.steel.defaults, aisc_22);
             validation(ui, s.steel.defaults.validate());
             ui.label(RichText::new("Required strengths come from the analysis: include second-order effects there (P-Delta) when the direct analysis method is used, with K = 1.").weak().size(11.0));
         }

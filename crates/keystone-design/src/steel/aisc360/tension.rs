@@ -1,7 +1,8 @@
-//! Tension (AISC 360-16 chapter D).
+//! Tension (AISC 360 chapter D; D2 and D3-1 are the same in 360-16 and
+//! 360-22, Table D3.1 HSS cases are in [`crate::steel::aisc360::shear_lag`]).
 
 use crate::steel::aisc360::params::DesignMethod;
-use crate::steel::section::SteelSection;
+use crate::steel::section::{SteelSection, SteelShape};
 use crate::common::trace::{TraceSection, TraceUnit};
 use serde::Serialize;
 use super::*;
@@ -95,6 +96,13 @@ pub(crate) fn tension_with(
             tr.note(|| {
                 "Shear lag factor U = 1 (D3): enter U from Table D3.1 for angles and tees \
                  connected through one leg or the flange only."
+                    .into()
+            });
+        } else if tr.spec().is_22() && matches!(sec.shape, SteelShape::Tube { .. } | SteelShape::Pipe { .. }) {
+            tr.note(|| {
+                "Shear lag factor U = 1 (D3): for HSS connected through gusset plates enter U from \
+                 Table D3.1 Case 5 (single concentric gusset) or Case 6 (two side gussets), both \
+                 revised in AISC 360-22."
                     .into()
             });
         }

@@ -1,4 +1,6 @@
-//! Shear (AISC 360-16 chapter G).
+//! Shear (AISC 360 chapter G). The clauses used here (G2.1 webs without
+//! stiffeners, Cv2 of G2.2, G3 to G6) have the same equations and numbers
+//! in 360-16 and 360-22.
 
 use crate::steel::aisc360::params::DesignMethod;
 use crate::steel::section::{SteelSection, SteelShape};
@@ -156,6 +158,16 @@ pub(crate) fn shear_with(
     match (sec.shape, axis) {
         (SteelShape::I { d, tw, .. } | SteelShape::Channel { d, tw, .. }, BendingAxis::Axis33) => {
             // G2.1: web shear, Aw = d·tw, no transverse stiffeners (kv = 5.34).
+            if tr.spec().is_22() {
+                // AISC 360-22 adds G2.3 (end panels with tension field action); like G2.2 it
+                // needs transverse stiffeners, which Keystone does not model.
+                tr.note(|| {
+                    "Webs without transverse stiffeners (kv = 5.34): G2.1 applies. Tension field \
+                     action (G2.2 interior panels, G2.3 end panels, new in AISC 360-22) needs \
+                     stiffeners and is not used."
+                        .into()
+                });
+            }
             let aw = tr.value(
                 "G2.1",
                 "Web shear area",

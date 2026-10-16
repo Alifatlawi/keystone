@@ -252,6 +252,24 @@ pub(crate) fn design_group(ui: &mut Ui, state: &mut State, selected: &BTreeSet<F
                             edits.aisc.push(Box::new(move |p| p.angle_connected_leg = v));
                         }
                         ui.end_row();
+                        // AISC 360-22 E4(d)/(e): lateral bracing offset from the shear centre.
+                        if s.steel_standard().edition == keystone_design::CodeEdition::AISC_360_22 {
+                            for (salt, name, tip, minor) in [
+                                ("d_ya", "Bracing offset ya", "E4(d): offset along local 2 of the minor-axis lateral bracing from the shear centre (0 = at the shear centre)", true),
+                                ("d_xa", "Bracing offset xa", "E4(e): offset along local 3 of the major-axis lateral bracing from the shear centre (0 = at the shear centre)", false),
+                            ] {
+                                let l = ui.label(format!("{name} ({})", Quantity::Length.label(&units))).on_hover_text(tip);
+                                let v = if minor { Shared::of(&p, |p| p.bracing_offset_minor) } else { Shared::of(&p, |p| p.bracing_offset_major) };
+                                if let Some(v) = num_field(ui, salt, Some(l.id), v, Quantity::Length, &units).filter(|x| *x >= 0.0) {
+                                    if minor {
+                                        edits.aisc.push(Box::new(move |p| p.bracing_offset_minor = v));
+                                    } else {
+                                        edits.aisc.push(Box::new(move |p| p.bracing_offset_major = v));
+                                    }
+                                }
+                                ui.end_row();
+                            }
+                        }
                     });
                 }
                 DesignCode::En1993_1_1 => {
