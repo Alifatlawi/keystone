@@ -1,4 +1,12 @@
 //! Define › Response spectrum functions window.
+//!
+//! EN 1998-1 functions show their parameters as a table with the clause of
+//! each value (as RFEM's spectrum dialog): agR and the importance factor γI
+//! (consistent with Define › Seismic loads…, which a button copies from),
+//! ground type, spectrum type, horizontal or vertical component, elastic or
+//! design spectrum with q and the lower bound factor β. ASCE 7 functions can
+//! include Ie/R so that the load case scale stays 1, with the Cd/Ie factor of
+//! the displacements shown. Every function has a values table to copy.
 
 use super::*;
 
@@ -31,20 +39,24 @@ pub(crate) fn text_to_points(text: &str) -> Result<Vec<[f64; 2]>, String> {
     Ok(out)
 }
 
+/// Longest period of the plot and the values table (s).
+const T_MAX: f64 = 4.0;
+
 /// Small line plot of Sa(T) for 0 ≤ T ≤ 4 s.
 fn spectrum_plot(ui: &mut Ui, kind: &SpectrumKind) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(360.0, 170.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals();
     painter.rect_filled(rect, 4.0, visuals.extreme_bg_color);
-    let t_max = 4.0;
-    let samples: Vec<(f64, f64)> = (0..=200).map(|k| {
-        let t = t_max * k as f64 / 200.0;
-        (t, kind.sa(t))
-    }).collect();
+    let samples: Vec<(f64, f64)> = (0..=200)
+        .map(|k| {
+            let t = T_MAX * k as f64 / 200.0;
+            (t, kind.sa(t))
+        })
+        .collect();
     let sa_max = samples.iter().map(|s| s.1).fold(0.0f64, f64::max).max(1e-6) * 1.15;
     let inner = rect.shrink2(egui::vec2(34.0, 18.0));
-    let to_screen = |t: f64, a: f64| egui::pos2(inner.left() + (t / t_max) as f32 * inner.width(), inner.bottom() - (a / sa_max) as f32 * inner.height());
+    let to_screen = |t: f64, a: f64| egui::pos2(inner.left() + (t / T_MAX) as f32 * inner.width(), inner.bottom() - (a / sa_max) as f32 * inner.height());
     let axis = egui::Stroke::new(1.0, visuals.weak_text_color());
     painter.line_segment([inner.left_bottom(), inner.right_bottom()], axis);
     painter.line_segment([inner.left_bottom(), inner.left_top()], axis);
@@ -57,6 +69,214 @@ fn spectrum_plot(ui: &mut Ui, kind: &SpectrumKind) {
     painter.text(inner.left_top() + egui::vec2(4.0, -2.0), egui::Align2::LEFT_TOP, "Sa (g)", font, visuals.weak_text_color());
     let pts: Vec<egui::Pos2> = samples.iter().map(|&(t, a)| to_screen(t, a)).collect();
     painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0, egui::Color32::from_rgb(90, 160, 255))));
+}
+
+/// One row of a parameter table: description, symbol, value widget, unit, clause.
+fn param_row(ui: &mut Ui, description: &str, symbol: &str, unit: &str, reference: &str, value: impl FnOnce(&mut Ui)) {
+    ui.label(description);
+    ui.label(RichText::new(symbol).italics());
+    value(ui);
+    ui.label(unit);
+    ui.label(RichText::new(reference).small().weak());
+    ui.end_row();
+}
+
+fn value_label(ui: &mut Ui, v: f64) {
+    ui.label(RichText::new(fmt_num(v)).monospace());
+}
+
+fn ec8_editor(ui: &mut Ui, e: &mut Ec8Spectrum, seismic: Option<&keystone_core::seismic::En1998Lf>) {
+    if let Some(p) = seismic {
+        if ui
+            .small_button("Take from seismic loads")
+            .on_hover_text("agR, γI, ground type, spectrum type and q of Define › Seismic loads… (EN 1998-1)")
+            .clicked()
+        {
+            e.ag = p.agr;
+            e.gamma_i = p.gamma_i;
+            e.soil = p.soil;
+            e.spectrum_type = p.spectrum_type;
+            if e.q.is_some() {
+                e.q = Some(p.q);
+            }
+        }
+    }
+    egui::Grid::new("ec8").num_columns(5).striped(true).show(ui, |ui| {
+        for h in ["Description", "Symbol", "Value", "Unit", "Reference"] {
+            ui.label(RichText::new(h).strong());
+        }
+        ui.end_row();
+        param_row(ui, "Reference peak ground acceleration (ground type A)", "agR", "g", "3.2.1(1), NA", |ui| {
+            ui.add(egui::DragValue::new(&mut e.ag).speed(0.005).range(0.0..=2.0).max_decimals(4));
+        });
+        param_row(ui, "Importance class", "", "", "4.2.5, Table 4.3", |ui| {
+            let current = EC8_IMPORTANCE.iter().find(|(_, g)| *g == e.gamma_i).map_or("user", |(c, _)| *c);
+            egui::ComboBox::from_id_salt("ec8_class").selected_text(current).width(60.0).show_ui(ui, |ui| {
+                for (c, g) in EC8_IMPORTANCE {
+                    ui.selectable_value(&mut e.gamma_i, g, format!("{c} (γI = {g})"));
+                }
+            });
+        });
+        param_row(ui, "Importance factor", "γI", "–", "4.2.5(5)P", |ui| {
+            ui.add(egui::DragValue::new(&mut e.gamma_i).speed(0.01).range(0.5..=2.0));
+        });
+        param_row(ui, "Design ground acceleration ag = γI·agR", "ag", "g", "3.2.1(3)", |ui| value_label(ui, e.design_ag()));
+        param_row(ui, "Ground type", "", "", "3.1.2, Table 3.1", |ui| {
+            egui::ComboBox::from_id_salt("ec8_soil").selected_text(e.soil.label()).width(60.0).show_ui(ui, |ui| {
+                for s in SoilClass::ALL {
+                    ui.selectable_value(&mut e.soil, s, s.label());
+                }
+            });
+        });
+        param_row(ui, "Spectrum type", "", "", "3.2.2.2(2)P", |ui| {
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut e.spectrum_type, 1, "1");
+                ui.radio_value(&mut e.spectrum_type, 2, "2");
+            });
+        });
+        param_row(ui, "Component", "", "", if e.component.is_horizontal() { "3.2.2.2" } else { "3.2.2.3" }, |ui| {
+            ui.horizontal(|ui| {
+                for c in Ec8Component::ALL {
+                    ui.radio_value(&mut e.component, c, c.label());
+                }
+            });
+        });
+        param_row(ui, "Spectrum", "", "", if e.q.is_some() { "3.2.2.5" } else { "3.2.2.2" }, |ui| {
+            ui.horizontal(|ui| {
+                if ui.radio(e.q.is_none(), "Elastic").clicked() {
+                    e.q = None;
+                }
+                if ui.radio(e.q.is_some(), "Design").clicked() && e.q.is_none() {
+                    e.q = Some(if e.component.is_horizontal() { 3.9 } else { 1.5 });
+                }
+            });
+        });
+        if !e.component.is_horizontal() {
+            param_row(ui, "Vertical design ground acceleration", "avg", "g", "3.2.2.3, Table 3.4", |ui| {
+                value_label(ui, e.reference_acceleration());
+            });
+        }
+        match &mut e.q {
+            None => {
+                param_row(ui, "Viscous damping ratio", "ξ", "–", "3.2.2.2(3)", |ui| {
+                    ui.add(egui::DragValue::new(&mut e.damping).speed(0.005).range(0.005..=0.5));
+                });
+                let eta = e.eta();
+                param_row(ui, "Damping correction factor", "η", "–", "3.2.2.2(3)", |ui| value_label(ui, eta));
+            }
+            Some(q) => {
+                param_row(ui, "Behaviour factor", "q", "–", "3.2.2.5(3), sections 5–9", |ui| {
+                    ui.add(egui::DragValue::new(q).speed(0.05).range(1.0..=8.0));
+                });
+                param_row(ui, "Lower bound factor", "β", "–", "3.2.2.5(4), NA (0.2)", |ui| {
+                    ui.add(egui::DragValue::new(&mut e.beta).speed(0.01).range(0.0..=1.0));
+                });
+            }
+        }
+        let (s, tb, tc, td) = e.parameters();
+        let table = if e.component.is_horizontal() { if e.spectrum_type == 2 { "Table 3.3" } else { "Table 3.2" } } else { "Table 3.4" };
+        param_row(ui, "Soil factor", "S", "–", table, |ui| value_label(ui, s));
+        param_row(ui, "Lower limit of the constant branch", "TB", "s", table, |ui| value_label(ui, tb));
+        param_row(ui, "Upper limit of the constant branch", "TC", "s", table, |ui| value_label(ui, tc));
+        param_row(ui, "Beginning of the constant displacement range", "TD", "s", table, |ui| value_label(ui, td));
+    });
+    let note = match (e.component, e.q) {
+        (Ec8Component::Vertical, Some(q)) if q > 1.5 => {
+            Some("EN 1998-1 3.2.2.5(5): q for the vertical component should generally not exceed 1.5.".to_string())
+        }
+        (Ec8Component::Vertical, _) => Some(
+            "Vertical component: needed where avg > 0.25 g for the members listed in 4.3.3.5.2 (long spans, cantilevers, beams supporting columns, base-isolated structures)."
+                .to_string(),
+        ),
+        (Ec8Component::Horizontal, Some(_)) => Some(format!("Design spectrum: Sd ≥ β·ag = {} g at long periods.", fmt_num(e.beta * e.design_ag()))),
+        _ => None,
+    };
+    if let Some(n) = note {
+        ui.label(RichText::new(n).small().weak());
+    }
+}
+
+fn asce7_editor(ui: &mut Ui, a: &mut Asce7Spectrum, seismic: Option<&keystone_core::seismic::Asce7Elf>) {
+    if let Some(p) = seismic {
+        if ui
+            .small_button("Take from seismic loads")
+            .on_hover_text("SDS, SD1, TL, R, Ie and Cd of Define › Seismic loads… (ASCE 7-22)")
+            .clicked()
+        {
+            (a.sds, a.sd1, a.tl) = (p.sds, p.sd1, p.tl);
+            if a.reduction.is_some() {
+                let ie = p.ie.unwrap_or_else(|| keystone_loads::seismic::asce7::tables::importance_factor(p.risk));
+                a.reduction = Some(Asce7Reduction { r: p.r, ie, cd: p.cd });
+            }
+        }
+    }
+    egui::Grid::new("asce7").num_columns(5).striped(true).show(ui, |ui| {
+        for h in ["Description", "Symbol", "Value", "Unit", "Reference"] {
+            ui.label(RichText::new(h).strong());
+        }
+        ui.end_row();
+        param_row(ui, "Design spectral acceleration, short periods", "SDS", "g", "11.4.5", |ui| {
+            ui.add(egui::DragValue::new(&mut a.sds).speed(0.01).range(0.0..=5.0));
+        });
+        param_row(ui, "Design spectral acceleration, 1 s", "SD1", "g", "11.4.5", |ui| {
+            ui.add(egui::DragValue::new(&mut a.sd1).speed(0.01).range(0.0..=5.0));
+        });
+        param_row(ui, "Long-period transition period", "TL", "s", "11.4.6, Chapter 22", |ui| {
+            ui.add(egui::DragValue::new(&mut a.tl).speed(0.1).range(0.1..=20.0));
+        });
+        let (t0, ts) = a.corner_periods();
+        param_row(ui, "T0 = 0.2·SD1/SDS", "T0", "s", "11.4.6", |ui| value_label(ui, t0));
+        param_row(ui, "TS = SD1/SDS", "TS", "s", "11.4.6", |ui| value_label(ui, ts));
+        let mut reduce = a.reduction.is_some();
+        param_row(ui, "Design forces of a modal response spectrum analysis", "", "", "12.9.1.2", |ui| {
+            if ui.checkbox(&mut reduce, "Divide by R/Ie").changed() {
+                a.reduction = reduce.then(Asce7Reduction::default);
+            }
+        });
+        if let Some(r) = &mut a.reduction {
+            param_row(ui, "Response modification coefficient", "R", "–", "Table 12.2-1", |ui| {
+                ui.add(egui::DragValue::new(&mut r.r).speed(0.1).range(1.0..=10.0));
+            });
+            param_row(ui, "Importance factor", "Ie", "–", "Table 1.5-2", |ui| {
+                ui.add(egui::DragValue::new(&mut r.ie).speed(0.05).range(0.5..=2.0));
+            });
+            param_row(ui, "Deflection amplification factor", "Cd", "–", "Table 12.2-1", |ui| {
+                ui.add(egui::DragValue::new(&mut r.cd).speed(0.1).range(0.5..=10.0));
+            });
+        }
+    });
+    let note = match (a.reduction, a.displacement_factor()) {
+        (Some(r), Some(cd_ie)) => format!(
+            "Sa is multiplied by Ie/R = {}: keep the load case scale at 1. Displacements and drifts of the response spectrum case must be multiplied by Cd/Ie = {} (12.9.1.2); Keystone does not apply this factor. Scale the results to the ELF base shear by 12.9.1.4.",
+            fmt_num(r.ie / r.r),
+            fmt_num(cd_ie)
+        ),
+        _ => "The 11.4.6 design spectrum itself: set the load case scale to Ie/R for design forces, or tick “Divide by R/Ie”.".into(),
+    };
+    ui.label(RichText::new(note).small().weak());
+}
+
+fn values_table(ui: &mut Ui, kind: &SpectrumKind) {
+    egui::CollapsingHeader::new("Values").id_salt("spectrum_values").show(ui, |ui| {
+        if ui.small_button("Copy table").on_hover_text("Period and Sa as tab-separated text, for a spreadsheet").clicked() {
+            ui.ctx().copy_text(kind.table_text(T_MAX));
+        }
+        let rows = kind.table(T_MAX);
+        let corners = kind.corner_periods();
+        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+            egui::Grid::new("spectrum_values_grid").num_columns(2).striped(true).show(ui, |ui| {
+                ui.label(RichText::new("T (s)").strong());
+                ui.label(RichText::new("Sa (g)").strong());
+                ui.end_row();
+                for [t, a] in rows {
+                    let text = RichText::new(format!("{t:.3}")).monospace();
+                    ui.label(if corners.iter().any(|c| (c - t).abs() < 1e-9) { text.strong() } else { text });
+                    ui.label(RichText::new(format!("{a:.4}")).monospace());
+                    ui.end_row();
+                }
+            });
+        });
+    });
 }
 
 impl SpectraDialog {
@@ -79,7 +299,7 @@ impl SpectraDialog {
             self.select(state, first);
         }
         let mut open = true;
-        crate::util::dialog(ctx, "Response spectrum functions").open(&mut open).default_size([640.0, 440.0]).show(ctx, |ui| {
+        crate::util::dialog(ctx, "Response spectrum functions").open(&mut open).default_size([760.0, 640.0]).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(160.0);
@@ -137,58 +357,21 @@ impl SpectraDialog {
                         ui.label("Name");
                         ui.text_edit_singleline(&mut d.name);
                     });
+                    let seismic = state.model.seismic.as_ref().map(|s| &s.code);
                     match &mut d.kind {
-                        SpectrumKind::Asce7(Asce7Spectrum { sds, sd1, tl, .. }) => {
-                            egui::Grid::new("asce7").num_columns(2).show(ui, |ui| {
-                                ui.label("SDS (g)");
-                                ui.add(egui::DragValue::new(sds).speed(0.01).range(0.0..=5.0));
-                                ui.end_row();
-                                ui.label("SD1 (g)");
-                                ui.add(egui::DragValue::new(sd1).speed(0.01).range(0.0..=5.0));
-                                ui.end_row();
-                                ui.label("TL (s)");
-                                ui.add(egui::DragValue::new(tl).speed(0.1).range(0.1..=20.0));
-                                ui.end_row();
-                            });
+                        SpectrumKind::Asce7(a) => {
+                            let p = match seismic {
+                                Some(keystone_core::seismic::SeismicCode::Asce7_22(p)) => Some(p),
+                                _ => None,
+                            };
+                            asce7_editor(ui, a, p);
                         }
-                        SpectrumKind::Eurocode8(Ec8Spectrum { ag, soil, spectrum_type, damping, q, .. }) => {
-                            egui::Grid::new("ec8").num_columns(2).show(ui, |ui| {
-                                ui.label("ag (g)");
-                                ui.add(egui::DragValue::new(ag).speed(0.01).range(0.0..=2.0));
-                                ui.end_row();
-                                ui.label("Ground type");
-                                egui::ComboBox::from_id_salt("ec8_soil").selected_text(soil.label()).show_ui(ui, |ui| {
-                                    for s in SoilClass::ALL {
-                                        ui.selectable_value(soil, s, s.label());
-                                    }
-                                });
-                                ui.end_row();
-                                ui.label("Spectrum type");
-                                ui.horizontal(|ui| {
-                                    ui.radio_value(spectrum_type, 1, "1");
-                                    ui.radio_value(spectrum_type, 2, "2");
-                                });
-                                ui.end_row();
-                                let mut design = q.is_some();
-                                ui.label("Design spectrum");
-                                if ui.checkbox(&mut design, "use behaviour factor q").changed() {
-                                    *q = if design { Some(3.9) } else { None };
-                                }
-                                ui.end_row();
-                                match q {
-                                    Some(qv) => {
-                                        ui.label("q");
-                                        ui.add(egui::DragValue::new(qv).speed(0.05).range(1.0..=8.0));
-                                    }
-                                    None => {
-                                        ui.label("Damping ratio");
-                                        ui.add(egui::DragValue::new(damping).speed(0.005).range(0.005..=0.5));
-                                    }
-                                }
-                                ui.end_row();
-                            });
-                            let (s, tb, tc, td) = SpectrumKind::ec8_parameters(*soil, *spectrum_type);
-                            ui.label(RichText::new(format!("S = {s}, TB = {tb} s, TC = {tc} s, TD = {td} s")).small().weak());
+                        SpectrumKind::Eurocode8(e) => {
+                            let p = match seismic {
+                                Some(keystone_core::seismic::SeismicCode::En1998_1(p)) => Some(p),
+                                _ => None,
+                            };
+                            ec8_editor(ui, e, p);
                         }
                         SpectrumKind::UserDefined { points } => {
                             ui.label("One 'period, Sa (g)' pair per line:");
@@ -207,6 +390,7 @@ impl SpectraDialog {
                         }
                     }
                     spectrum_plot(ui, &d.kind);
+                    values_table(ui, &d.kind);
                     match d.kind.validate() {
                         Err(e) => {
                             ui.colored_label(ui.visuals().error_fg_color, e);
