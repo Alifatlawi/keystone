@@ -80,6 +80,14 @@ pub struct Model {
     /// edges (see [`crate::loads::LoadArea`]). Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Arena::is_empty")]
     pub load_areas: Arena<LoadAreaId, LoadArea>,
+    /// Groups: named sets of objects with a colour (see
+    /// [`crate::groups::group`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub groups: Arena<GroupId, crate::groups::group::Group>,
+    /// Saved rule-based selections (see [`crate::groups::rules`]). Left out
+    /// of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub selection_rules: Arena<SelectionRuleId, crate::groups::rules::SelectionRule>,
 }
 
 impl Default for Model {
@@ -129,6 +137,8 @@ impl Model {
             seismic: None,
             wind: None,
             load_areas: Arena::new(),
+            groups: Arena::new(),
+            selection_rules: Arena::new(),
         }
     }
 
@@ -221,6 +231,7 @@ impl Model {
         }
         self.frame_loads.retain(|l| !ids.contains(&l.frame));
         self.prune_member_sets(ids);
+        self.prune_groups();
     }
 
     pub fn delete_areas(&mut self, ids: &BTreeSet<AreaId>) {
@@ -228,6 +239,7 @@ impl Model {
             self.areas.remove(*id);
         }
         self.area_loads.retain(|l| !ids.contains(&l.area));
+        self.prune_groups();
     }
 
     /// Deletes joints and every frame and area connected to them.
@@ -250,6 +262,7 @@ impl Model {
         }
         self.joint_loads.retain(|l| !ids.contains(&l.joint));
         self.joint_displacements.retain(|l| !ids.contains(&l.joint));
+        self.prune_groups();
     }
 
     /// Removes joints that are not connected to any frame and carry no restraint or load.
@@ -418,6 +431,7 @@ impl Model {
         for id in ids {
             self.load_areas.remove(*id);
         }
+        self.prune_groups();
         let mine = |g: Option<GeneratedBy>| g.and_then(GeneratedBy::load_area).is_some_and(|a| ids.contains(&a));
         if self.frame_loads.iter().any(|l| mine(l.generated)) {
             self.frame_loads.retain(|l| !mine(l.generated));
