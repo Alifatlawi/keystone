@@ -212,7 +212,7 @@ fn ctx_size(model: &Model) -> f64 {
 
 /// Net force and moment (about the origin) of the joint constraint forces of
 /// a result: zero for constraints whose forces balance.
-fn constraint_net(model: &Model, r: &keystone_solver::StaticResult) -> ([f64; 3], [f64; 3]) {
+pub(super) fn constraint_net(model: &Model, r: &keystone_solver::StaticResult) -> ([f64; 3], [f64; 3]) {
     let (mut f, mut m) = ([0.0; 3], [0.0; 3]);
     for (j, c) in &r.constraint_forces {
         let Some(jt) = model.joints.get(*j) else { continue };

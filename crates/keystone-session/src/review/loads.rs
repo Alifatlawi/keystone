@@ -316,14 +316,7 @@ pub(super) struct LoadContext {
 impl LoadContext {
     pub fn new(model: &Model) -> Self {
         let patterns = model.patterns.ids().map(|p| (p, pattern_resultant(model, p))).collect();
-        let mut connected = HashSet::new();
-        for f in model.frames.values() {
-            connected.insert(f.joint_i);
-            connected.insert(f.joint_j);
-        }
-        for a in model.areas.values() {
-            connected.extend(a.joints.iter().copied());
-        }
+        let connected = connected_joints(model);
         // Floor area per level (1 cm bins): horizontal shells and load areas.
         let mut levels: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
         let level = |pts: &[V3]| (pts.iter().map(|p| p[2]).sum::<f64>() / pts.len().max(1) as f64 * 100.0).round() as i64;
@@ -371,22 +364,40 @@ impl LoadContext {
     /// and that have no support or spring, or in directions the analysis
     /// does not include. Each (pattern, joint, reason).
     pub fn lost_joint_loads(&self, model: &Model) -> Vec<(PatternId, JointId, &'static str)> {
-        let active = model.options.active_dofs;
-        let mut out = Vec::new();
-        for l in model.joint_loads.iter() {
-            let Some(j) = model.joints.get(l.joint) else { continue };
-            if l.values.iter().all(|&v| v == 0.0) {
-                continue;
-            }
-            let supported = j.restraint.iter().any(|&r| r) || j.spring.iter().any(|&k| k > 0.0);
-            if !self.connected.contains(&l.joint) && !supported {
-                out.push((l.pattern, l.joint, "the joint is not connected to any element or support"));
-            } else if (0..6).any(|d| !active[d] && l.values[d] != 0.0) {
-                out.push((l.pattern, l.joint, "a component acts in a direction the analysis does not include"));
-            }
-        }
-        out
+        lost_joint_loads(model, &self.connected)
     }
+}
+
+/// Joints used by a frame or an area.
+pub(super) fn connected_joints(model: &Model) -> HashSet<JointId> {
+    let mut connected = HashSet::new();
+    for f in model.frames.values() {
+        connected.insert(f.joint_i);
+        connected.insert(f.joint_j);
+    }
+    for a in model.areas.values() {
+        connected.extend(a.joints.iter().copied());
+    }
+    connected
+}
+
+/// Joint loads without a load path (see [`LoadContext::lost_joint_loads`]).
+pub(super) fn lost_joint_loads(model: &Model, connected: &HashSet<JointId>) -> Vec<(PatternId, JointId, &'static str)> {
+    let active = model.options.active_dofs;
+    let mut out = Vec::new();
+    for l in model.joint_loads.iter() {
+        let Some(j) = model.joints.get(l.joint) else { continue };
+        if l.values.iter().all(|&v| v == 0.0) {
+            continue;
+        }
+        let supported = j.restraint.iter().any(|&r| r) || j.spring.iter().any(|&k| k > 0.0);
+        if !connected.contains(&l.joint) && !supported {
+            out.push((l.pattern, l.joint, "the joint is not connected to any element or support"));
+        } else if (0..6).any(|d| !active[d] && l.values[d] != 0.0) {
+            out.push((l.pattern, l.joint, "a component acts in a direction the analysis does not include"));
+        }
+    }
+    out
 }
 
 pub(super) fn joint_bounds(model: &Model) -> (V3, V3) {
