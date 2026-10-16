@@ -85,10 +85,16 @@ fn smoothed_values(state: &State, areas: &[AreaGeom], r: &StaticResult, comp: us
         .collect()
 }
 
-/// Smoothed nodal values of a shell resultant for each area and their (min, max) range.
+/// Nodal values of a shell resultant for each area (smoothed unless
+/// `display.smooth_contours` is off) and their (min, max) range.
 #[allow(clippy::type_complexity)]
 pub(crate) fn contour_values(state: &State, areas: &[AreaGeom], r: &StaticResult, comp: usize) -> Option<(Vec<Option<Vec<f64>>>, (f64, f64))> {
-    let values = smoothed_values(state, areas, r, comp);
+    let values = if state.display.smooth_contours {
+        smoothed_values(state, areas, r, comp)
+    } else {
+        // Each area's own corner values (jumps between areas show).
+        areas.iter().map(|a| r.areas.get(&a.id).map(|res| res.forces.iter().map(|f| f[comp]).collect())).collect()
+    };
     let (lo, hi) = values.iter().flatten().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
     lo.is_finite().then_some((values, (lo, hi)))
 }
@@ -184,10 +190,10 @@ pub(crate) fn caption(state: &State) -> Option<String> {
         let u = state.units();
         let extra = match state.result_view {
             ResultView::None => String::new(),
-            ResultView::Deformed(src) => format!("Deformed shape: {} (displacements in {})", m.source_name(src), u.label(Quantity::Displacement)),
+            ResultView::Deformed(src) => format!("Deformed shape: {} (values: {} in {})", m.source_name(src), state.display.deform_component.label(axis_naming(m)), u.label(Quantity::Displacement)),
             ResultView::Forces(src, c) => {
                 let q = if c < 3 { Quantity::Force } else { Quantity::Moment };
-                format!("{} diagram [{}]: {}", FORCE_LABELS[c], u.label(q), m.source_name(src))
+                format!("{} diagram [{}]: {}", force_name(m, c), u.label(q), m.source_name(src))
             }
             ResultView::Reactions(src) => format!("Reactions [{}, {}]: {}", u.label(Quantity::Force), u.label(Quantity::Moment), m.source_name(src)),
             ResultView::Mode(case, k) => {

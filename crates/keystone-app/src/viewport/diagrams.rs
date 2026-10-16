@@ -367,8 +367,21 @@ fn diagram_axis(rot: &Mat3, comp: usize) -> ([f64; 3], f64) {
     }
 }
 
+/// Member force diagrams with their value labels (see [`value_labels`]);
+/// returns the largest and smallest value shown, for the extremes panel.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_diagrams(painter: &egui::Painter, state: &State, frames: &[FrameGeom], max: &StaticResult, min: &StaticResult, comp: usize, cam: &crate::viewport::camera::Camera, rect: Rect, pal: &Palette) {
+pub(crate) fn draw_diagrams(
+    painter: &egui::Painter,
+    state: &State,
+    frames: &[FrameGeom],
+    max: &StaticResult,
+    min: &StaticResult,
+    comp: usize,
+    cam: &crate::viewport::camera::Camera,
+    rect: Rect,
+    pal: &Palette,
+    placed: &mut Vec<Rect>,
+) -> Vec<Extreme> {
     let mut peak = 0.0f64;
     for r in [max, min] {
         for f in frames {
@@ -380,23 +393,30 @@ pub(crate) fn draw_diagrams(painter: &egui::Painter, state: &State, frames: &[Fr
         }
     }
     if peak <= 0.0 {
-        return;
+        return Vec::new();
     }
     let (lo, hi) = state.model.bounds();
     let size = keystone_core::distance(lo, hi).max(1e-6);
     let scale = 0.08 * size / peak * state.display.scale as f64;
-    let units = state.units();
-    let q = if comp < 3 { Quantity::Force } else { Quantity::Moment };
-    let label_values = state.display.show_values && frames.len() <= 400;
-    let sides: &[&StaticResult] = if max == min { &[max] } else { &[max, min] };
-    let mut placed = Vec::new();
-    for (side, r) in sides.iter().enumerate() {
-        for f in frames {
+    let envelope = !std::ptr::eq(max, min);
+    let sides: &[&StaticResult] = if envelope { &[max, min] } else { &[max] };
+    // Per drawn frame: id, stations, and values, tips and bases on each side.
+    struct Drawn {
+        id: FrameId,
+        stations: Vec<f64>,
+        vals: [Vec<f64>; 2],
+        tips: [Vec<Pos2>; 2],
+        base: Vec<Pos2>,
+    }
+    let mut drawn: Vec<Drawn> = Vec::new();
+    for f in frames {
+        let frame = &state.model.frames[f.id];
+        let Some(rot) = local_axes(f.a, f.b, frame.local_angle(f.a, f.b)) else { continue };
+        let (axis, sign) = diagram_axis(&rot, comp);
+        let len = keystone_core::distance(f.a, f.b);
+        let mut d: Option<Drawn> = None;
+        for (side, r) in sides.iter().enumerate() {
             let Some(fr) = r.frames.get(&f.id) else { continue };
-            let frame = &state.model.frames[f.id];
-            let Some(rot) = local_axes(f.a, f.b, frame.local_angle(f.a, f.b)) else { continue };
-            let (axis, sign) = diagram_axis(&rot, comp);
-            let len = keystone_core::distance(f.a, f.b);
             let base: Vec<Pos2> = fr.stations.iter().map(|&x| cam.project(rect, lerp(f.a, f.b, x / len))).collect();
             let vals: Vec<f64> = fr.forces.iter().map(|v| v[comp]).collect();
             let tip: Vec<Pos2> = fr
@@ -426,15 +446,47 @@ pub(crate) fn draw_diagrams(painter: &egui::Painter, state: &State, frames: &[Fr
             let outline = if side == 0 { pal.text } else { pal.grid_text };
             painter.add(Shape::line(tip.clone(), Stroke::new(1.0, outline)));
             painter.line_segment([base[0], *base.last().unwrap()], Stroke::new(1.5, pal.faint));
-            if label_values {
-                if let Some((k, v)) = vals.iter().copied().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())) {
-                    if v.abs() > 1e-6 * peak {
-                        text_no_overlap(painter, &mut placed, tip[k], Align2::CENTER_BOTTOM, format!("{} {}", crate::util::fmt_result(&units, units.to_display(q, v), units.to_display(q, peak), q), units.label(q)), FontId::proportional(10.5), pal.text);
-                    }
+            match &mut d {
+                None => d = Some(Drawn { id: f.id, stations: fr.stations.clone(), vals: [vals.clone(), vals], tips: [tip.clone(), tip], base }),
+                Some(d) if d.vals[1].len() == vals.len() => {
+                    d.vals[1] = vals;
+                    d.tips[1] = tip;
                 }
+                Some(_) => {}
             }
         }
+        drawn.extend(d);
     }
+    let units = state.units();
+    let q = if comp < 3 { Quantity::Force } else { Quantity::Moment };
+    let peak_d = units.to_display(q, peak);
+    let text = |v: f64| format!("{} {}", crate::util::fmt_result(&units, units.to_display(q, v), peak_d, q), units.label(q));
+    let objects: Vec<value_labels::Sides> = drawn.iter().map(|d| [d.vals[0].as_slice(), d.vals[1].as_slice()]).collect();
+    let tol = 1e-6 * peak;
+    if state.display.show_values {
+        let picks = value_labels::pick(state.display.value_labels, &objects, envelope, tol);
+        let labels = picks.iter().take(4000).map(|p| {
+            let d = &drawn[p.obj];
+            let (tip, base) = (d.tips[p.side][p.at], d.base[p.at]);
+            // Beyond the tip, away from the member.
+            let anchor = if tip.y <= base.y { Align2::CENTER_BOTTOM } else { Align2::CENTER_TOP };
+            value_labels::Label { pos: tip, anchor, text: text(p.value) }
+        });
+        value_labels::place(painter, placed, labels, FontId::proportional(10.5), pal.text, pal.background.gamma_multiply(0.6));
+    }
+    let l = Quantity::Length;
+    value_labels::pick(ValueLabels::GlobalExtremes, &objects, envelope, tol)
+        .into_iter()
+        .map(|p| {
+            let d = &drawn[p.obj];
+            Extreme {
+                max: p.side == 0,
+                value: text(p.value),
+                object: Picked::Frame(d.id),
+                place: format!("frame {}, x = {} {}", state.model.frames.name_of(d.id), units.format(l, d.stations[p.at]), units.label(l)),
+            }
+        })
+        .collect()
 }
 
 /// Draws text unless it would overlap text already placed this frame.
@@ -456,33 +508,79 @@ pub(crate) fn tri(mesh: &mut Mesh, a: Pos2, b: Pos2, c: Pos2, color: Color32) {
     mesh.add_triangle(i, i + 1, i + 2);
 }
 
-pub(crate) fn draw_reactions(painter: &egui::Painter, state: &State, r: &StaticResult, cam: &crate::viewport::camera::Camera, rect: Rect, pal: &Palette) {
+/// Reaction arrows and values. Extremes of each object and all values label
+/// every support; extremes of the model only the supports with the largest
+/// and smallest value of a component (that component only).
+pub(crate) fn draw_reactions(painter: &egui::Painter, state: &State, r: &StaticResult, cam: &crate::viewport::camera::Camera, rect: Rect, pal: &Palette, placed: &mut Vec<Rect>) -> Vec<Extreme> {
     let units = state.units();
     let tol = state.model.merge_tolerance();
-    let mut placed = Vec::new();
-    for (id, v) in &r.reactions {
-        let j = &state.model.joints[*id];
-        if !state.view.contains(&state.model.grid, j.position, tol) || cam.depth(rect, j.position) < cam.near_depth(rect) || !ViewFilter::of(state).joint(*id, j.position) {
-            continue;
+    let names = ["FX", "FY", "FZ", "MX", "MY", "MZ"];
+    let shown: Vec<(JointId, &[f64; 6], Pos2)> = r
+        .reactions
+        .iter()
+        .filter_map(|(id, v)| {
+            let j = &state.model.joints[*id];
+            let visible = state.view.contains(&state.model.grid, j.position, tol) && cam.depth(rect, j.position) >= cam.near_depth(rect) && ViewFilter::of(state).joint(*id, j.position);
+            visible.then(|| (*id, v, cam.project(rect, j.position)))
+        })
+        .collect();
+    let peak = |k: usize| shown.iter().fold(0.0f64, |m, s| m.max(s.1[k].abs()));
+    let peaks: [f64; 6] = std::array::from_fn(peak);
+    let q = |k: usize| if k < 3 { Quantity::Force } else { Quantity::Moment };
+    let value = |k: usize, v: f64| {
+        let pd = units.to_display(q(k), peaks[if k < 3 { 2 } else { 5 }].max(peaks[k]));
+        format!("{}={} {}", names[k], crate::util::fmt_result(&units, units.to_display(q(k), v), pd, q(k)), units.label(q(k)))
+    };
+    // Supports with the largest and smallest value of each component.
+    let mut extremes = Vec::new();
+    for k in 0..6 {
+        let small = 1e-9 * peaks[k].max(1e-9);
+        let hi = shown.iter().filter(|s| s.1[k] > small).max_by(|a, b| a.1[k].total_cmp(&b.1[k]));
+        let lo = shown.iter().filter(|s| s.1[k] < -small).min_by(|a, b| a.1[k].total_cmp(&b.1[k]));
+        for (is_max, s) in [(true, hi), (false, lo)] {
+            if let Some(s) = s {
+                extremes.push((k, is_max, s.0));
+            }
         }
-        let at = cam.project(rect, j.position);
-        let mut lines = Vec::new();
-        for (k, name) in ["Fx", "Fy", "Fz"].iter().enumerate() {
+    }
+    let mut labels = Vec::new();
+    for (id, v, at) in &shown {
+        let j = &state.model.joints[*id];
+        for k in 0..3 {
             if v[k].abs() > 1e-9 {
                 let mut dir = [0.0; 3];
                 dir[k] = v[k].signum();
                 let d = screen_dir(cam, rect, j.position, dir);
-                painter.arrow(at - d * 36.0, d * 30.0, Stroke::new(2.0, pal.support));
-                lines.push(format!("{name}={} {}", crate::util::fmt_result(&units, units.to_display(Quantity::Force, v[k]), 0.0, Quantity::Force), units.label(Quantity::Force)));
+                painter.arrow(*at - d * 36.0, d * 30.0, Stroke::new(2.0, pal.support));
             }
         }
-        for (k, name) in ["Mx", "My", "Mz"].iter().enumerate() {
-            if v[3 + k].abs() > 1e-9 {
-                lines.push(format!("{name}={} {}", crate::util::fmt_result(&units, units.to_display(Quantity::Moment, v[3 + k]), 0.0, Quantity::Moment), units.label(Quantity::Moment)));
-            }
+        if !state.display.show_values {
+            continue;
         }
-        if !lines.is_empty() {
-            text_no_overlap(painter, &mut placed, at + vec2(8.0, 16.0), Align2::LEFT_TOP, lines.join("\n"), FontId::monospace(10.5), pal.text);
+        let comps: Vec<usize> = match state.display.value_labels {
+            ValueLabels::GlobalExtremes => extremes.iter().filter(|e| e.2 == *id).map(|e| e.0).collect(),
+            _ => (0..6).filter(|&k| v[k].abs() > 1e-9 * peaks[k].max(1e-9)).collect(),
+        };
+        let mut comps = comps;
+        comps.dedup();
+        if comps.is_empty() {
+            continue;
         }
+        let lines: Vec<String> = comps.iter().map(|&k| value(k, v[k])).collect();
+        // The supports of the model extremes first.
+        let rank = if extremes.iter().any(|e| e.2 == *id) { 0 } else { 1 };
+        labels.push((rank, value_labels::Label { pos: *at + vec2(8.0, 16.0), anchor: Align2::LEFT_TOP, text: lines.join("\n") }));
     }
+    labels.sort_by_key(|l| l.0);
+    value_labels::place(painter, placed, labels.into_iter().map(|l| l.1), FontId::monospace(10.5), pal.text, pal.background.gamma_multiply(0.6));
+    extremes
+        .into_iter()
+        .filter(|e| e.0 == 2 || matches!(e.0, 0 | 1) && peaks[e.0] > 1e-3 * peaks[2])
+        .map(|(k, is_max, id)| Extreme {
+            max: is_max,
+            value: value(k, r.reactions[&id][k]),
+            object: Picked::Joint(id),
+            place: format!("joint {}", state.model.joints.name_of(id)),
+        })
+        .collect()
 }

@@ -26,7 +26,13 @@ impl TablesView {
         let key = Arc::as_ptr(&results) as usize;
         let units = state.units();
         if self.cache.as_ref().is_none_or(|(k, u, _)| *k != key || *u != units) {
-            self.cache = Some((key, units, all_tables_in(&state.model, &results, TableFmt::display(&units))));
+            let mut all = all_tables_in(&state.model, &results, TableFmt::display(&units));
+            // On screen the base reactions carry the Σ loads check (CSV export keeps the plain table).
+            if let Some(t) = all.iter_mut().find(|t| t.name == "Base reactions") {
+                let sources = keystone_io::tables::results::static_sources(&state.model, &results);
+                *t = crate::tables::results::base_reactions_checked(&results, &state.post.balance(&state.session), &sources, &units);
+            }
+            self.cache = Some((key, units, all));
         }
         let all = &self.cache.as_ref().unwrap().2;
         let mut open = true;

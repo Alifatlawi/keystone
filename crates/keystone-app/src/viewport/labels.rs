@@ -100,7 +100,7 @@ pub(crate) fn tooltip_text(state: &State, joint: Option<JointId>, frame: Option<
                     let fv = |v: f64| crate::util::fmt_result(&u, u.to_display(q, v), peaks[c / 3], q);
                     s.push_str(&format!(
                         "\n{:<2}  i={:>10}  j={:>10}  max={:>10}  min={:>10} {}",
-                        FORCE_LABELS[c],
+                        force_name(m, c),
                         fv(ends.0),
                         fv(ends.1),
                         fv(hi),
