@@ -1,91 +1,38 @@
-//! Combination wizard (Define > Combination wizard…): assigns an action category to
-//! each load case, generates the EN 1990 or ASCE 7 combinations from the code rules in
-//! `keystone_loads::combinations`, previews them and adds them to the model.
+//! Combination wizard (Define > Combination wizard…): shows how each load case
+//! enters (action category from its pattern, signs, action group, seismic
+//! direction), generates the EN 1990 or ASCE 7 combinations from the code rules
+//! in `keystone_loads::combinations`, previews them and adds them to the model.
+//!
+//! The settings are saved with the model (`Model::combination_settings`) when
+//! combinations are added or replaced, so the wizard reopens as it was left and
+//! "Replace generated" reproduces the same combinations.
 
 use crate::state::State;
 use eframe::egui::{self, Context, RichText, Ui};
 use egui_extras::{Column, TableBuilder};
-use keystone_loads::combinations::{self as cg, Action, ActionCategory, Asce7Options, En1990Options, Generated, ImposedCategory, SnowSite, UlsMethod};
+use keystone_core::loads::combination_settings::{CombinationCode, PlanDirection};
 use keystone_core::*;
-use keystone_loads::notional;
+use keystone_loads::combinations::{
+    self as cg, ActionGroup, ActionRelation, CaseAction, CombinationSettings, Generated, SeismicDirections, SnowSite, UlsMethod,
+};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Code {
-    En1990,
-    Asce7,
-}
-
-struct Row {
-    case: CaseId,
-    name: String,
-    category: ActionCategory,
-    both_signs: bool,
-    include: bool,
-}
-
+#[derive(Default)]
 pub struct ComboWizard {
     pub open: bool,
-    code: Code,
-    rows: Vec<Row>,
-    en: En1990Options,
-    asce: Asce7Options,
-    envelope: bool,
+    settings: CombinationSettings,
+    rows: Vec<CaseAction>,
     generated: Generated,
     /// SDS, ρ and Ω0 of the model's ASCE 7 seismic loads, taken over when the
     /// wizard opens (Define › Seismic loads…).
     seismic: Option<(f64, f64, f64)>,
-    seismic_read: bool,
-}
-
-impl Default for ComboWizard {
-    fn default() -> Self {
-        Self {
-            open: false,
-            code: Code::En1990,
-            rows: Vec::new(),
-            en: En1990Options::default(),
-            asce: Asce7Options::default(),
-            envelope: true,
-            generated: Generated::default(),
-            seismic: None,
-            seismic_read: false,
-        }
-    }
-}
-
-/// The category suggested by the pattern a static case applies (or by its type).
-fn default_category(model: &Model, case: &LoadCase) -> ActionCategory {
-    match &case.kind {
-        LoadCaseKind::LinearStatic { loads, .. } => {
-            let pattern = loads.iter().find(|l| l.factor != 0.0).and_then(|l| model.patterns.get(l.pattern));
-            // A notional pattern is linked to the case of its gravity pattern.
-            if let Some(n) = pattern.and_then(|p| p.notional) {
-                if let Some(gravity) = notional::case_of_pattern(model, n.gravity) {
-                    return ActionCategory::Notional { gravity: ResultSource::Case(gravity), direction: n.direction };
-                }
-            }
-            let kind = pattern.map(|p| p.kind);
-            match kind {
-                Some(PatternType::Dead | PatternType::SuperDead) => ActionCategory::Permanent,
-                Some(PatternType::Live) => ActionCategory::Live,
-                Some(PatternType::RoofLive) => ActionCategory::RoofLive,
-                Some(PatternType::Snow) => ActionCategory::Snow(SnowSite::Low),
-                Some(PatternType::Wind) => ActionCategory::Wind,
-                Some(PatternType::Quake) => ActionCategory::Seismic,
-                Some(PatternType::Temperature) => ActionCategory::Temperature,
-                Some(PatternType::Other | PatternType::Notional) | None => ActionCategory::Other,
-            }
-        }
-        LoadCaseKind::ResponseSpectrum { .. } | LoadCaseKind::LinearTimeHistory { .. } => ActionCategory::Seismic,
-        LoadCaseKind::Modal { .. } => ActionCategory::Other,
-    }
+    loaded: bool,
 }
 
 /// The category names offered for a code.
-fn categories(code: Code) -> Vec<ActionCategory> {
+fn categories(code: CombinationCode) -> Vec<ActionCategory> {
     match code {
-        Code::En1990 => ActionCategory::all().into_iter().filter(|c| !matches!(c, ActionCategory::Live | ActionCategory::RoofLive)).collect(),
-        Code::Asce7 => vec![
+        CombinationCode::En1990 => ActionCategory::all().into_iter().filter(|c| !matches!(c, ActionCategory::Live | ActionCategory::RoofLive)).collect(),
+        CombinationCode::Asce7 => vec![
             ActionCategory::Permanent,
             ActionCategory::Live,
             ActionCategory::RoofLive,
@@ -100,23 +47,12 @@ fn categories(code: Code) -> Vec<ActionCategory> {
     }
 }
 
-fn category_label(code: Code, c: ActionCategory) -> String {
+pub(crate) fn category_label(code: CombinationCode, c: ActionCategory) -> String {
     match (code, c) {
-        (Code::Asce7, ActionCategory::Snow(_)) => "Snow (S)".into(),
-        (Code::Asce7, ActionCategory::Permanent) => "Dead (D)".into(),
-        (Code::Asce7, ActionCategory::Other) => "Rain / other (R)".into(),
+        (CombinationCode::Asce7, ActionCategory::Snow(_)) => "Snow (S)".into(),
+        (CombinationCode::Asce7, ActionCategory::Permanent) => "Dead (D)".into(),
+        (CombinationCode::Asce7, ActionCategory::Other) => "Rain / other (R)".into(),
         _ => c.label(),
-    }
-}
-
-/// Converts a category to the nearest one of `code` (live/roof-live versus imposed A..H).
-fn convert(code: Code, c: ActionCategory) -> ActionCategory {
-    match (code, c) {
-        (Code::En1990, ActionCategory::Live) => ActionCategory::Imposed(ImposedCategory::B),
-        (Code::En1990, ActionCategory::RoofLive) => ActionCategory::Imposed(ImposedCategory::H),
-        (Code::Asce7, ActionCategory::Imposed(ImposedCategory::H)) => ActionCategory::RoofLive,
-        (Code::Asce7, ActionCategory::Imposed(_)) => ActionCategory::Live,
-        _ => c,
     }
 }
 
@@ -129,69 +65,56 @@ fn fmt_num(v: f64) -> String {
 impl ComboWizard {
     pub fn open(&mut self) {
         self.open = true;
-        self.seismic_read = false;
+        self.loaded = false;
     }
 
-    /// Keeps one row per combinable case, preserving earlier assignments by case name.
+    /// Takes the saved settings (or new ones) and the per-case entries from the model.
+    fn load(&mut self, model: &Model) {
+        self.settings = model.combination_settings.clone().unwrap_or_default();
+        self.rows = cg::case_actions(model, &self.settings);
+        // E = ρ·QE ± 0.2·SDS·D: take SDS, ρ and Ω0 from the generated seismic loads.
+        self.seismic = keystone_loads::seismic::combination_hint(model);
+        if let Some((sds, rho, _)) = self.seismic {
+            self.settings.asce7.sds = sds;
+            self.settings.asce7.rho = rho;
+        }
+        self.loaded = true;
+    }
+
+    /// Keeps one row per combinable case, preserving the rows of cases still there.
     fn sync_rows(&mut self, model: &Model) {
         let wanted: Vec<CaseId> = model.cases.iter().filter(|(_, c)| c.is_combinable()).map(|(id, _)| id).collect();
-        if self.rows.len() == wanted.len() && self.rows.iter().zip(&wanted).all(|(r, &id)| r.case == id && r.name == model.cases.name_of(id)) {
+        if self.rows.len() == wanted.len() && self.rows.iter().zip(&wanted).all(|(r, &id)| r.case == id) {
             return;
         }
         let old = std::mem::take(&mut self.rows);
-        for id in wanted {
-            let case = &model.cases[id];
-            let row = match old.iter().find(|r| r.name == case.name) {
-                Some(r) => Row { case: id, name: case.name.clone(), category: r.category, both_signs: r.both_signs, include: r.include },
-                None => {
-                    let category = convert(self.code, default_category(model, case));
-                    Row { case: id, name: case.name.clone(), category, both_signs: category.default_both_signs(), include: true }
-                }
-            };
-            self.rows.push(row);
-        }
+        let mut draft = self.settings.clone();
+        draft.actions = old;
+        self.rows = cg::case_actions(model, &draft);
     }
 
-    fn actions(&self) -> Vec<Action> {
-        self.rows
-            .iter()
-            .filter(|r| r.include)
-            .map(|r| Action { name: r.name.clone(), source: ResultSource::Case(r.case), category: r.category, both_signs: r.both_signs })
-            .collect()
-    }
-
-    fn regenerate(&mut self) {
-        let actions = self.actions();
-        self.generated = match self.code {
-            Code::En1990 => cg::generate_en1990(&actions, &self.en),
-            Code::Asce7 => cg::generate_asce7(&actions, &self.asce),
-        };
+    fn regenerate(&mut self, model: &Model) {
+        self.generated = cg::generate_for(model, &self.settings, &self.rows);
     }
 
     pub fn show(&mut self, ctx: &Context, state: &mut State) {
         if !self.open {
             return;
         }
-        self.sync_rows(&state.model);
-        if !self.seismic_read {
-            // E = ρ·QE ± 0.2·SDS·D: take SDS and ρ from the generated seismic loads.
-            self.seismic = keystone_loads::seismic::combination_hint(&state.model);
-            if let Some((sds, rho, _)) = self.seismic {
-                self.asce.sds = sds;
-                self.asce.rho = rho;
-            }
-            self.seismic_read = true;
+        if !self.loaded {
+            self.load(&state.model);
         }
+        self.sync_rows(&state.model);
         let mut open = true;
-        crate::util::dialog(ctx, "Combination wizard").open(&mut open).default_size([1060.0, 560.0]).show(ctx, |ui| {
+        crate::util::dialog(ctx, "Combination wizard").open(&mut open).default_size([1100.0, 600.0]).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
-                    ui.set_width(440.0);
-                    self.settings_ui(ui);
+                    ui.set_width(500.0);
+                    self.settings_ui(ui, &state.model);
                 });
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
-                    self.regenerate();
+                    self.regenerate(&state.model);
                     self.preview_ui(ui, &state.model);
                 });
             });
@@ -201,57 +124,136 @@ impl ComboWizard {
         self.open = open && self.open;
     }
 
-    fn settings_ui(&mut self, ui: &mut Ui) {
+    fn settings_ui(&mut self, ui: &mut Ui, model: &Model) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Code").strong());
-            let before = self.code;
-            ui.radio_value(&mut self.code, Code::En1990, "EN 1990");
-            ui.radio_value(&mut self.code, Code::Asce7, "ASCE 7-22");
-            if before != self.code {
+            let before = self.settings.code;
+            ui.radio_value(&mut self.settings.code, CombinationCode::En1990, "EN 1990");
+            ui.radio_value(&mut self.settings.code, CombinationCode::Asce7, "ASCE 7-22");
+            if before != self.settings.code {
                 for r in &mut self.rows {
-                    r.category = convert(self.code, r.category);
-                    if self.code == Code::Asce7 && matches!(r.category, ActionCategory::Snow(_)) {
-                        r.category = ActionCategory::Snow(SnowSite::Low);
-                    }
+                    r.category = cg::convert_category(self.settings.code, r.category);
                 }
             }
         });
         ui.add_space(4.0);
         ui.label(RichText::new("Actions").strong());
-        let code = self.code;
-        egui::ScrollArea::vertical().id_salt("wizard_actions").max_height(190.0).show(ui, |ui| {
-            egui::Grid::new("wizard_rows").num_columns(4).striped(true).show(ui, |ui| {
+        ui.label(
+            RichText::new("A case that applies one pattern takes the pattern's category (Define › Load patterns); a change here is saved on the pattern.")
+                .small()
+                .weak(),
+        );
+        let code = self.settings.code;
+        egui::ScrollArea::vertical().id_salt("wizard_actions").max_height(200.0).show(ui, |ui| {
+            egui::Grid::new("wizard_rows").num_columns(6).striped(true).show(ui, |ui| {
                 ui.label("Case");
                 ui.label("Category");
                 ui.label("+/-").on_hover_text("Generate the action with both signs");
                 ui.label("Use");
+                ui.label("Group").on_hover_text("Cases with the same group name form one action: acting together or as alternatives (set below)");
+                ui.label("Dir").on_hover_text("Horizontal direction of a seismic case, for the directional combination");
                 ui.end_row();
                 for (k, r) in self.rows.iter_mut().enumerate() {
-                    ui.label(&r.name);
-                    let before = r.category;
-                    egui::ComboBox::from_id_salt(("wizard_cat", k)).selected_text(category_label(code, r.category)).width(190.0).show_ui(ui, |ui| {
-                        for c in categories(code) {
-                            ui.selectable_value(&mut r.category, c, category_label(code, c));
+                    ui.label(model.cases.name_of(r.case));
+                    if matches!(r.category, ActionCategory::Notional { .. }) {
+                        ui.label(category_label(code, r.category)).on_hover_text("Notional loads follow their gravity case");
+                    } else {
+                        let before = r.category;
+                        egui::ComboBox::from_id_salt(("wizard_cat", k)).selected_text(category_label(code, r.category)).width(190.0).show_ui(ui, |ui| {
+                            for c in categories(code) {
+                                ui.selectable_value(&mut r.category, c, category_label(code, c));
+                            }
+                        });
+                        if before != r.category {
+                            r.both_signs = r.category.default_both_signs();
+                            if r.category != ActionCategory::Seismic {
+                                r.direction = None;
+                            }
                         }
-                    });
-                    if before != r.category {
-                        r.both_signs = r.category.default_both_signs();
                     }
                     ui.checkbox(&mut r.both_signs, "");
                     ui.checkbox(&mut r.include, "");
+                    let mut group = r.group.clone().unwrap_or_default();
+                    if ui.add(egui::TextEdit::singleline(&mut group).desired_width(64.0).id_salt(("wizard_group", k))).changed() {
+                        let g = group.trim().to_string();
+                        r.group = (!g.is_empty()).then_some(g);
+                    }
+                    if r.category == ActionCategory::Seismic {
+                        let text = r.direction.map_or("—", |d| d.label());
+                        egui::ComboBox::from_id_salt(("wizard_dir", k)).selected_text(text).width(44.0).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut r.direction, None, "—");
+                            ui.selectable_value(&mut r.direction, Some(PlanDirection::X), "X");
+                            ui.selectable_value(&mut r.direction, Some(PlanDirection::Y), "Y");
+                        });
+                    } else {
+                        ui.label("");
+                    }
                     ui.end_row();
                 }
             });
         });
+        self.groups_ui(ui);
         ui.add_space(6.0);
-        egui::ScrollArea::vertical().id_salt("wizard_options").max_height(300.0).show(ui, |ui| match self.code {
-            Code::En1990 => self.en_options_ui(ui),
-            Code::Asce7 => self.asce_options_ui(ui),
+        egui::ScrollArea::vertical().id_salt("wizard_options").max_height(300.0).show(ui, |ui| match self.settings.code {
+            CombinationCode::En1990 => self.en_options_ui(ui),
+            CombinationCode::Asce7 => self.asce_options_ui(ui),
         });
     }
 
+    /// The action groups in use, each with its relation.
+    fn groups_ui(&mut self, ui: &mut Ui) {
+        let mut used: Vec<String> = Vec::new();
+        for r in &self.rows {
+            if let Some(g) = &r.group {
+                if !used.contains(g) {
+                    used.push(g.clone());
+                }
+            }
+        }
+        for name in &used {
+            if self.settings.group(name).is_none() {
+                // Wind or seismic directions are alternatives; parts of a load act together.
+                let alternative = self.rows.iter().find(|r| r.group.as_ref() == Some(name)).is_some_and(|r| r.category.is_alternative_kind());
+                let relation = if alternative { ActionRelation::Alternatives } else { ActionRelation::Together };
+                self.settings.groups.push(ActionGroup { name: name.clone(), relation });
+            }
+        }
+        if used.is_empty() {
+            return;
+        }
+        ui.add_space(4.0);
+        ui.label(RichText::new("Action groups").strong());
+        egui::Grid::new("wizard_groups").num_columns(3).show(ui, |ui| {
+            for g in self.settings.groups.iter_mut().filter(|g| used.contains(&g.name)) {
+                let n = self.rows.iter().filter(|r| r.group.as_ref() == Some(&g.name)).count();
+                ui.label(format!("{} ({n} case{})", g.name, if n == 1 { "" } else { "s" }));
+                for rel in ActionRelation::ALL {
+                    ui.radio_value(&mut g.relation, rel, rel.label());
+                }
+                ui.end_row();
+            }
+        });
+    }
+
+    fn seismic_directions_ui(ui: &mut Ui, value: &mut SeismicDirections, rows: &[CaseAction], choices: &[SeismicDirections]) {
+        let has = |d| rows.iter().any(|r| r.include && r.category == ActionCategory::Seismic && r.direction == Some(d));
+        let both = has(PlanDirection::X) && has(PlanDirection::Y);
+        ui.horizontal(|ui| {
+            ui.label("Seismic X and Y cases");
+            ui.add_enabled_ui(both, |ui| {
+                egui::ComboBox::from_id_salt("wizard_seismic_dirs").selected_text(value.label()).width(230.0).show_ui(ui, |ui| {
+                    for &d in choices {
+                        ui.selectable_value(value, d, d.label());
+                    }
+                });
+            });
+        })
+        .response
+        .on_hover_text("EN 1998-1 4.3.3.5.1: SRSS of the directions, or EEdx + 0.30 EEdy and 0.30 EEdx + EEdy. ASCE 7-22 12.5.1.2: orthogonal directional combination, 100 % + 30 % (required by 12.5.3 / 12.5.4 for the structures listed there).");
+    }
+
     fn en_options_ui(&mut self, ui: &mut Ui) {
-        let o = &mut self.en;
+        let o = &mut self.settings.en1990;
         ui.label(RichText::new("Design situations").strong());
         ui.horizontal(|ui| {
             ui.checkbox(&mut o.persistent, "ULS persistent / transient");
@@ -259,6 +261,7 @@ impl ComboWizard {
             ui.radio_value(&mut o.uls_method, UlsMethod::Eq610ab, "6.10a / 6.10b");
         });
         ui.checkbox(&mut o.seismic, "Seismic (6.12b: G + E + \u{3a3}\u{3c8}2 Q)");
+        Self::seismic_directions_ui(ui, &mut o.seismic_directions, &self.rows, &SeismicDirections::ALL);
         ui.checkbox(&mut o.accidental, "Accidental (6.11b)");
         ui.horizontal(|ui| {
             ui.label("SLS");
@@ -314,10 +317,11 @@ impl ComboWizard {
     }
 
     fn asce_options_ui(&mut self, ui: &mut Ui) {
-        let o = &mut self.asce;
+        let o = &mut self.settings.asce7;
         ui.label(RichText::new("Combination sets").strong());
-        ui.checkbox(&mut o.lrfd, "Strength design, LRFD (2.3, combinations 1-7)");
-        ui.checkbox(&mut o.asd, "Allowable stress design, ASD (2.4)");
+        ui.checkbox(&mut o.lrfd, "Strength design, LRFD (2.3.1, 2.3.6: combinations 1-7)");
+        ui.label(RichText::new("Snow S is the strength-level load of ASCE 7-22: 1.0S, 0.3S, 0.15S (LRFD), 0.7S, 0.1S (ASD).").small().weak());
+        ui.checkbox(&mut o.asd, "Allowable stress design, ASD (2.4.1, 2.4.5: combinations 1-10)");
         ui.add_space(4.0);
         egui::Grid::new("asce_params").num_columns(2).show(ui, |ui| {
             ui.label("SDS (vertical seismic 0.2 SDS D)");
@@ -326,13 +330,14 @@ impl ComboWizard {
             ui.label("Redundancy factor \u{3c1}");
             ui.add(egui::DragValue::new(&mut o.rho).speed(0.01).range(1.0..=1.5));
             ui.end_row();
-            ui.label("Factor on L in combinations 3, 4, 5");
+            ui.label("Factor on L in combinations 3, 4, 6");
             ui.add(egui::DragValue::new(&mut o.live_factor).speed(0.05).range(0.0..=1.0));
             ui.end_row();
             ui.label("Largest number of combinations");
             ui.add(egui::DragValue::new(&mut o.max_combos).range(10..=5000));
             ui.end_row();
         });
+        Self::seismic_directions_ui(ui, &mut o.seismic_directions, &self.rows, &[SeismicDirections::Alternatives, SeismicDirections::Percent30]);
         if let Some((_, _, omega0)) = self.seismic {
             let mut on = o.overstrength.is_some();
             ui.checkbox(&mut on, format!("Seismic combinations with overstrength, Ω0 = {omega0} (12.4.3)"))
@@ -341,7 +346,7 @@ impl ComboWizard {
         }
         ui.checkbox(&mut o.notional_in_all, "Notional loads in every combination")
             .on_hover_text("AISC 360-16 C2.2b(4): needed when Δ2nd/Δ1st > 1.7, and with the τb = 1 option of C2.3(c). Otherwise they enter the gravity-only combinations.");
-        ui.label("Wind and seismic actions are generated with both signs; \u{201c}Lr or S or R\u{201d} are alternatives. Notional cases take the factor of their gravity case, in ±X and ±Y.");
+        ui.label("Wind and static seismic actions are generated with both signs; \u{201c}Lr or S or R\u{201d} are alternatives. Notional cases take the factor of their gravity case, in ±X and ±Y.");
     }
 
     fn preview_ui(&mut self, ui: &mut Ui, model: &Model) {
@@ -357,14 +362,23 @@ impl ComboWizard {
                 ui.label(format!("({})", groups.join(", ")));
             }
         });
+        if !g.aux.is_empty() {
+            ui.label(RichText::new(format!("plus {} SRSS combination(s) of the seismic directions", g.aux.len())).small());
+        }
         for w in &g.warnings {
             ui.label(RichText::new(w).color(ui.visuals().warn_fg_color));
         }
+        let name_of = |s: ResultSource| -> String {
+            match s {
+                ResultSource::Case(id) => model.cases.name_of(id).to_string(),
+                ResultSource::Combo(id) => g.aux_of(id).map_or_else(|| model.combos.name_of(id).to_string(), |c| c.name.clone()),
+            }
+        };
         TableBuilder::new(ui)
             .striped(true)
             .resizable(true)
             .auto_shrink(false)
-            .max_scroll_height(380.0)
+            .max_scroll_height(400.0)
             .column(Column::exact(34.0))
             .column(Column::initial(330.0).at_least(120.0))
             .column(Column::remainder().at_least(120.0))
@@ -390,14 +404,7 @@ impl ComboWizard {
                         ui.monospace(&c.name);
                     });
                     row.col(|ui| {
-                        let text: Vec<String> = c
-                            .items
-                            .iter()
-                            .map(|i| match i.source {
-                                ResultSource::Case(id) => format!("{} {}", model.cases.name_of(id), fmt_num(i.factor)),
-                                ResultSource::Combo(id) => format!("{} {}", model.combos.name_of(id), fmt_num(i.factor)),
-                            })
-                            .collect();
+                        let text: Vec<String> = c.items.iter().map(|i| format!("{} {}", name_of(i.source), fmt_num(i.factor))).collect();
                         ui.label(text.join(", "));
                     });
                 });
@@ -405,10 +412,11 @@ impl ComboWizard {
     }
 
     fn buttons_ui(&mut self, ui: &mut Ui, state: &mut State) {
-        let existing = state.model.combos.values().filter(|c| cg::is_generated_name(&c.name)).count();
+        let existing = cg::generated_ids(&state.model).len();
         let n = self.generated.combos.len();
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.envelope, "Add envelope combinations (ULS, SLS / LRFD, ASD)");
+            ui.checkbox(&mut self.settings.envelope, "Add envelope combinations (ULS, SLS / LRFD, ASD)");
+            ui.label(RichText::new("The settings are saved with the model when combinations are added or replaced.").small().weak());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Close").clicked() {
                     self.open = false;
@@ -418,22 +426,20 @@ impl ComboWizard {
                     .add_enabled(n > 0 && existing > 0, egui::Button::new("Replace generated"))
                     .on_hover_text(format!("Removes the {existing} combination(s) made by the wizard earlier, then adds the previewed ones"));
                 if add.clicked() || replace.clicked() {
-                    let generated = self.generated.clone();
-                    let envelope = self.envelope;
+                    let settings = self.settings.clone();
+                    let rows = self.rows.clone();
                     let replacing = replace.clicked();
-                    let mut removed = 0;
-                    let mut added = 0;
+                    let mut applied = cg::Applied::default();
                     state.edit(if replacing { "Replaced generated combinations" } else { "Generated combinations" }, |m| {
-                        if replacing {
-                            removed = cg::remove_generated(m);
-                        }
-                        added = cg::add_to_model(m, &generated, envelope).len();
+                        applied = cg::apply(m, settings, rows, replacing);
                     });
                     state.status = if replacing {
-                        format!("Replaced {removed} generated combination(s) with {added}")
+                        format!("Replaced {} generated combination(s) with {}", applied.removed, applied.added)
                     } else {
-                        format!("Added {added} combination(s)")
+                        format!("Added {} combination(s)", applied.added)
                     };
+                    // Pick up what was saved (pattern categories, groups in use).
+                    self.load(&state.model);
                 }
             });
         });
@@ -445,6 +451,18 @@ mod tests {
     use super::*;
     use keystone_core::wind::{Asce7Wind, En1991Wind, WindCode, WindLoads};
 
+    fn wizard(code: CombinationCode, m: &Model) -> ComboWizard {
+        let mut w = ComboWizard::default();
+        w.load(m);
+        if w.settings.code != code {
+            w.settings.code = code;
+            for r in &mut w.rows {
+                r.category = cg::convert_category(code, r.category);
+            }
+        }
+        w
+    }
+
     /// Generated wind cases enter both generators as wind actions (both
     /// signs, alternatives of one another).
     #[test]
@@ -452,14 +470,13 @@ mod tests {
         let mut m = templates::space_frame(1, 6.0, 1, 6.0, 2, 3.5);
         m.add_pattern_with_case("DEAD", PatternType::Dead, 1.0);
         let (_, applied) = keystone_loads::wind::generate(&mut m, &WindLoads::new(WindCode::Asce7_22(Asce7Wind::default()))).unwrap();
-        for code in [Code::Asce7, Code::En1990] {
-            let mut w = ComboWizard { code, ..Default::default() };
-            w.sync_rows(&m);
+        for code in [CombinationCode::Asce7, CombinationCode::En1990] {
+            let mut w = wizard(code, &m);
             for r in w.rows.iter().filter(|r| applied.cases.contains(&r.case)) {
-                assert_eq!(r.category, ActionCategory::Wind, "{}", r.name);
+                assert_eq!(r.category, ActionCategory::Wind, "{}", m.cases[r.case].name);
                 assert!(r.both_signs);
             }
-            w.regenerate();
+            w.regenerate(&m);
             let uses = |case: CaseId, sign: f64| {
                 w.generated.combos.iter().any(|g| g.combo.items.iter().any(|i| i.source == ResultSource::Case(case) && i.factor * sign > 0.0))
             };
@@ -474,8 +491,50 @@ mod tests {
         }
         // EN wind loads too.
         let (_, en) = keystone_loads::wind::generate(&mut m, &WindLoads::new(WindCode::En1991_1_4(En1991Wind::default()))).unwrap();
-        let mut w = ComboWizard::default();
-        w.sync_rows(&m);
+        let w = wizard(CombinationCode::En1990, &m);
         assert!(w.rows.iter().filter(|r| en.cases.contains(&r.case)).all(|r| r.category == ActionCategory::Wind));
+    }
+
+    /// Reopening the wizard shows what was saved: the imposed category chosen
+    /// for a live case (stored on its pattern), the options and the groups;
+    /// replacing then reproduces exactly the same combinations.
+    #[test]
+    fn reopening_keeps_settings_and_regenerates_the_same() {
+        let mut m = templates::portal_frame_2d(1, 6.0, 1, 3.5);
+        m.combination_settings = None;
+        let mut w = wizard(CombinationCode::En1990, &m);
+        let live = m.cases.find("LIVE").unwrap();
+        let r = w.rows.iter_mut().find(|r| r.case == live).unwrap();
+        assert_eq!(r.category, ActionCategory::Imposed(ImposedCategory::B), "the default of a Live pattern");
+        r.category = ActionCategory::Imposed(ImposedCategory::E);
+        w.settings.en1990.uls_method = UlsMethod::Eq610ab;
+        w.settings.en1990.sls_frequent = false;
+        let rows = w.rows.clone();
+        let applied = cg::apply(&mut m, w.settings.clone(), rows, false);
+        assert!(applied.added > 0);
+        let first: Vec<Combination> = cg::generated_ids(&m).into_iter().map(|id| m.combos[id].clone()).collect();
+        assert!(first.iter().any(|c| c.name.contains("Q(E)")), "category E used");
+        // The pattern carries the category now.
+        let lp = m.patterns.find("LIVE").unwrap();
+        assert_eq!(m.patterns[lp].action, Some(ActionCategory::Imposed(ImposedCategory::E)));
+        // A fresh wizard (as after reopening the file) shows the same settings.
+        let text = keystone_io::to_string(&m).unwrap();
+        let mut m2 = keystone_io::from_str(&text).unwrap();
+        let w2 = wizard(CombinationCode::En1990, &m2);
+        assert_eq!(w2.settings.en1990.uls_method, UlsMethod::Eq610ab);
+        assert!(!w2.settings.en1990.sls_frequent);
+        assert_eq!(w2.rows.iter().find(|r| r.case == live).unwrap().category, ActionCategory::Imposed(ImposedCategory::E));
+        // Replace reproduces the same set (ψ of category E, not B).
+        cg::apply(&mut m2, w2.settings.clone(), w2.rows.clone(), true);
+        let second: Vec<Combination> = cg::generated_ids(&m2).into_iter().map(|id| m2.combos[id].clone()).collect();
+        assert_eq!(first.len(), second.len());
+        for (a, b) in first.iter().zip(&second) {
+            assert_eq!(a.name, b.name);
+            assert_eq!(a.kind, b.kind);
+            assert_eq!(a.items.len(), b.items.len());
+        }
+        // And so does regenerate.
+        let n = cg::regenerate(&mut m2).unwrap();
+        assert_eq!(n.added, first.len());
     }
 }

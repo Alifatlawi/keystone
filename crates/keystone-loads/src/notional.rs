@@ -101,6 +101,7 @@ pub fn add_notional_patterns(model: &mut Model, spec: &NotionalSpec) -> Notional
                         kind: PatternType::Notional,
                         self_weight: 0.0,
                         notional: Some(definition),
+                        action: None,
                     })
                 }
             };
