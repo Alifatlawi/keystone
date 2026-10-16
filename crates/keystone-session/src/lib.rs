@@ -49,6 +49,7 @@ pub mod recovery;
 pub mod review;
 mod seismic;
 mod selection;
+mod storeys;
 mod wind;
 
 pub use analysis::AnalysisJob;
