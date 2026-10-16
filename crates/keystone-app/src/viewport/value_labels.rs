@@ -129,7 +129,7 @@ mod tests {
         let p = pick(ValueLabels::ObjectExtremes, &objects, false, 1e-6);
         let of = |obj: usize| p.iter().filter(|x| x.obj == obj).map(|x| (x.at, x.value)).collect::<Vec<_>>();
         let mut b = of(0);
-        b.sort_by(|a, b| a.0.cmp(&b.0));
+        b.sort_by_key(|x| x.0);
         assert_eq!(b, vec![(0, -50.0), (2, 30.0)]);
         // All negative: only the largest negative (the max is not a positive peak).
         assert_eq!(of(1), vec![(0, -100.0)]);

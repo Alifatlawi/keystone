@@ -110,6 +110,9 @@ pub(crate) fn deformation_labels(
         .collect()
 }
 
+/// Contour values at the corners of each mesh element, per meshed area.
+pub(crate) type MeshValues = HashMap<AreaId, Vec<[f64; 4]>>;
+
 /// Contour values of the shown areas as labelled objects: per area its
 /// corner values (areas drawn whole) or its mesh element corners (meshed
 /// areas), with their points.
@@ -120,7 +123,7 @@ pub(crate) struct ContourObjects {
 }
 
 impl ContourObjects {
-    pub(crate) fn new(areas: &[AreaGeom], values: &[Option<Vec<f64>>], mesh: Option<(&keystone_solver::AnalysisMesh, &HashMap<AreaId, Vec<[f64; 4]>>)>) -> Self {
+    pub(crate) fn new(areas: &[AreaGeom], values: &[Option<Vec<f64>>], mesh: Option<(&keystone_solver::AnalysisMesh, &MeshValues)>) -> Self {
         let mut out = Self { ids: Vec::new(), values: Vec::new(), points: Vec::new() };
         for (a, v) in areas.iter().zip(values) {
             if let Some(v) = v {
