@@ -321,9 +321,19 @@ impl Session {
     /// Time until the next recovery write is due (zero when it is due now);
     /// `None` when autosave is off or nothing needs writing. A front end that
     /// only runs on input uses it to wake up.
+    ///
+    /// While the interval runs this only checks the dirty flag (a wake-up
+    /// may then find nothing new to write); the full comparison with what
+    /// the recovery file holds runs once the interval has passed.
     pub fn autosave_due_in(&self) -> Option<Duration> {
-        (self.autosave.enabled && self.autosave.job.is_none() && self.recovery_stale())
-            .then(|| self.autosave.interval.saturating_sub(self.autosave.last_write.elapsed()))
+        if !self.autosave.enabled || self.autosave.job.is_some() || !self.dirty {
+            return None;
+        }
+        let left = self.autosave.interval.saturating_sub(self.autosave.last_write.elapsed());
+        if left > Duration::ZERO {
+            return Some(left);
+        }
+        self.recovery_stale().then_some(Duration::ZERO)
     }
 
     /// Call regularly (every frame): reports a finished background write and
