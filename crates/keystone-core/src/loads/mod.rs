@@ -1,6 +1,6 @@
 //! Load patterns, applied loads, floor load areas, load cases and
-//! combinations, response spectrum functions, time functions and seismic and
-//! wind load definitions.
+//! combinations, response spectrum functions, time functions and seismic,
+//! wind and snow load definitions.
 
 mod actions;
 mod assign;
@@ -14,6 +14,7 @@ mod patterns;
 pub mod combination_settings;
 pub mod mass_source;
 pub mod seismic;
+pub mod snow;
 pub mod spectrum;
 pub mod time_function;
 pub mod wind;
