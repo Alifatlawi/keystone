@@ -21,7 +21,7 @@ pub use crate::seismic::Direction;
 pub use crate::trace::{TraceSection, TraceStep, TraceUnit};
 pub use common::roof::{RoofLoads, Zone};
 pub use common::{ForceSet, RoofCase, WindDirectionResult, WindPattern, WindStorey, WindStoreyForce, WindStoreys};
-pub use crate::snow::roof::RoofGeometry;
+pub use crate::snow::roof::{RoofGeometry, Shape};
 pub use generate::{Applied, apply, remove};
 pub use keystone_core::wind::*;
 
@@ -202,6 +202,14 @@ fn roof_pressures(
             return Err(format!("Roof '{}': the tributary width of the frames must be positive.", r.name));
         }
         let g = common::roof::geometry(model, r)?;
+        if !matches!(g.shape, Shape::Flat | Shape::Monopitch | Shape::Duopitch) {
+            return Err(format!(
+                "Roof '{}': {} roofs have no roof pressures in {} here (flat, monopitch and duopitch roofs only)",
+                r.name,
+                g.shape.label().to_lowercase(),
+                def.code.label()
+            ));
+        }
         let mut tr = TraceSection::new(format!("Roof '{}': roof pressures", r.name));
         let mut per: [[Variants; 2]; 2] = Default::default();
         let ints = match &def.code {

@@ -41,7 +41,7 @@ fn snow_definition_and_generated_loads_round_trip() {
     let mut us = m.clone();
     let s = us.snow.as_mut().unwrap();
     s.code = SnowCode::Asce7_22(Asce7Snow { risk_category: 3, w2: 0.4, rain_on_snow: false, ..Default::default() });
-    s.roofs[0].step = Some(RoofStep { at_end: true, h: 2.5, b1: 12.0, mu_s: 0.0 });
+    s.roofs[0].step = Some(RoofStep { at_end: true, h: 2.5, b1: 12.0, mu_s: 0.0, ..Default::default() });
     s.roofs[0].simple_rafters = true;
     assert_eq!(keystone_io::from_str(&keystone_io::to_string(&us).unwrap()).unwrap(), us);
 }

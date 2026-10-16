@@ -25,6 +25,8 @@ pub enum TraceUnit {
     Velocity,
     /// Area (m²).
     Area,
+    /// Force per length (N/m).
+    LineLoad,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -174,6 +176,7 @@ pub fn fmt_si(v: f64, unit: TraceUnit) -> String {
         TraceUnit::Pressure => format!("{} kN/m²", fmt_sig(v / 1e3)),
         TraceUnit::Velocity => format!("{} m/s", fmt_sig(v)),
         TraceUnit::Area => format!("{} m²", fmt_sig(v)),
+        TraceUnit::LineLoad => format!("{} kN/m", fmt_sig(v / 1e3)),
     }
 }
 

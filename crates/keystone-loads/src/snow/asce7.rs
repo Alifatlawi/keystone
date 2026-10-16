@@ -177,6 +177,9 @@ pub fn compute(p: &Asce7Snow, roofs: &[(&SnowRoof, &RoofGeometry)]) -> Result<(T
     let mut traces = Vec::new();
     let mut loads = Vec::new();
     for (roof, g) in roofs {
+        if !matches!(g.shape, Shape::Flat | Shape::Monopitch | Shape::Duopitch) {
+            return Err(format!("roof '{}': {} roofs are not generated for ASCE 7-22 yet", roof.name, g.shape.label().to_lowercase()));
+        }
         let mut tr = TraceSection::new(format!("Roof {}: {}", roof.name, g.shape.label().to_lowercase()));
         let slippery = roof.slippery && !roof.obstructed;
         let (_, label) = curve(ct, slippery);

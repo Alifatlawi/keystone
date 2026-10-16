@@ -36,11 +36,15 @@ pub struct En1991Snow {
     pub altitude: f64,
     /// Finland, Iceland, Norway or Sweden (the higher ψ factors at any altitude).
     pub nordic: bool,
+    /// Upper value of the shape coefficient μ4 of cylindrical roofs
+    /// (5.3.5(1) NOTE 1 as amended by A1:2015: nationally determined,
+    /// recommended 2.0).
+    pub mu4_max: f64,
 }
 
 impl Default for En1991Snow {
     fn default() -> Self {
-        Self { sk: 1000.0, ce: 1.0, ct: 1.0, mu1_0: 0.8, altitude: 0.0, nordic: false }
+        Self { sk: 1000.0, ce: 1.0, ct: 1.0, mu1_0: 0.8, altitude: 0.0, nordic: false, mu4_max: 2.0 }
     }
 }
 
@@ -153,6 +157,92 @@ pub struct SnowRoof {
     /// an abrupt change of height). Not written when unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<RoofStep>,
+    /// Parapets along the roof's edges and projections on it (drifts at
+    /// obstructions: EN 1991-1-3 6.2, ASCE 7-22 7.8). Not written when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub obstructions: Vec<Obstruction>,
+    /// ASCE 7-22 7.5 partial loads on continuous members. Not written when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partial: Option<PartialLoading>,
+}
+
+/// An edge of a roof's plan rectangle (global axes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RoofEdge {
+    #[default]
+    MinX,
+    MaxX,
+    MinY,
+    MaxY,
+}
+
+impl RoofEdge {
+    pub const ALL: [RoofEdge; 4] = [Self::MinX, Self::MaxX, Self::MinY, Self::MaxY];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MinX => "−X edge",
+            Self::MaxX => "+X edge",
+            Self::MinY => "−Y edge",
+            Self::MaxY => "+Y edge",
+        }
+    }
+
+    /// Global plan axis normal to the edge (0 = X, 1 = Y) and whether it is the high end.
+    pub fn axis_and_end(self) -> (usize, bool) {
+        match self {
+            Self::MinX => (0, false),
+            Self::MaxX => (0, true),
+            Self::MinY => (1, false),
+            Self::MaxY => (1, true),
+        }
+    }
+}
+
+/// What obstructs the snow on a roof.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ObstructionKind {
+    /// A parapet (or a wall) along an edge of the roof: the drift forms on the roof side.
+    Parapet(RoofEdge),
+    /// A projection on the roof (a rooftop unit, a penthouse) with its plan
+    /// rectangle (opposite corners, global X and Y): drifts form along its sides.
+    Projection { from: [f64; 2], to: [f64; 2] },
+}
+
+/// A parapet or a projection that makes snow drift on a roof (EN 1991-1-3
+/// 6.2, ASCE 7-22 7.8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Obstruction {
+    pub kind: ObstructionKind,
+    /// Height of the parapet or projection above the roof surface (m).
+    pub h: f64,
+}
+
+impl Default for Obstruction {
+    fn default() -> Self {
+        Self { kind: ObstructionKind::Parapet(RoofEdge::MinX), h: 1.0 }
+    }
+}
+
+/// ASCE 7-22 7.5 partial loads: continuous members (purlins, beams, slabs
+/// continuous over supports) loaded span by span with the balanced load or
+/// half of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PartialLoading {
+    /// The continuous members run along global X (else along global Y).
+    pub along_x: bool,
+    /// Lines of supports across the members (the global coordinate along
+    /// them) between the roof's ends. Empty: the ends of the roof's frames
+    /// that run along the members.
+    pub supports: Vec<f64>,
+}
+
+impl Default for PartialLoading {
+    fn default() -> Self {
+        Self { along_x: true, supports: Vec::new() }
+    }
 }
 
 /// A lower roof abutting a taller part (EN 1991-1-3 5.3.6, ASCE 7-22 7.7).
@@ -171,11 +261,16 @@ pub struct RoofStep {
     /// step: 0 when the upper roof's pitch is 15° or less (5.3.6(1));
     /// otherwise from 50 % of the upper slope's total load, an input.
     pub mu_s: f64,
+    /// The upper roof, when it is another roof of the definition: snow
+    /// sliding off it onto this roof (ASCE 7-22 7.9; for EN 1991-1-3 the
+    /// load μs is derived from, 5.3.6(1)). Not written when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upper_roof: Option<String>,
 }
 
 impl Default for RoofStep {
     fn default() -> Self {
-        Self { at_end: false, h: 3.0, b1: 10.0, mu_s: 0.0 }
+        Self { at_end: false, h: 3.0, b1: 10.0, mu_s: 0.0, upper_roof: None }
     }
 }
 
@@ -192,6 +287,8 @@ impl Default for SnowRoof {
             slippery: false,
             simple_rafters: false,
             step: None,
+            obstructions: Vec::new(),
+            partial: None,
         }
     }
 }
