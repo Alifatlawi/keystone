@@ -10,7 +10,7 @@
 //! the same way, without copying.
 
 use super::icons::{Icon, icon_button_sized};
-use crate::camera::Camera;
+use crate::viewport::camera::Camera;
 use crate::render::Gfx;
 use crate::state::{DisplayMode, State, ViewPlane};
 use crate::views::{ClipState, Visibility};

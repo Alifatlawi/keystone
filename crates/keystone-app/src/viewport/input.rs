@@ -1,0 +1,105 @@
+//! Navigation helpers and the drawing aids under the pointer (snapping, work plane, guide lines: see `crate::drawing`).
+
+use super::*;
+
+/// Exact intersection of the pointer ray with the plane of a 2D view.
+pub(crate) fn plane_point(state: &State, rect: Rect, h: Pos2) -> Option<[f64; 3]> {
+    let (axis, value) = state.view.coordinate(&state.model.grid)?;
+    let ray = state.camera.ray(rect, h);
+    if ray.dir[axis].abs() < 1e-12 {
+        return None;
+    }
+    let t = (value - ray.origin[axis]) / ray.dir[axis];
+    let mut p = ray.at(t).to_array();
+    p[axis] = value;
+    Some(p)
+}
+
+pub(crate) fn fit(state: &mut State, rect: Rect) {
+    if let Some((yaw, pitch)) = state.view.camera_angles() {
+        state.camera.set_view(yaw, pitch);
+    }
+    let tol = state.model.merge_tolerance();
+    let g = &state.model.grid;
+    let mut pts: Vec<[f64; 3]> = state
+        .model
+        .joints
+        .values()
+        .map(|j| j.position)
+        .filter(|p| state.view.contains(g, *p, tol))
+        .collect();
+    pts.extend(grid_points(state));
+    // Leave room for the grid-line extensions, bubbles and level labels.
+    let (lo, hi) = state.model.bounds();
+    let e = grid_extension(keystone_core::distance(lo, hi).max(1.0)) * 1.6;
+    let snapshot = pts.clone();
+    for p in snapshot {
+        for k in 0..3 {
+            let mut a = p;
+            a[k] -= e;
+            let mut b = p;
+            b[k] += e;
+            pts.push(a);
+            pts.push(b);
+        }
+    }
+    state.camera.fit(rect, &pts);
+}
+
+// ---- drawing aids (snapping, work plane, guide lines: see `crate::drawing`) ----------------
+
+/// True when clicks in a model window place points (a drawing tool or point picking).
+pub(crate) fn is_drawing(state: &State) -> bool {
+    matches!(state.tool, Tool::DrawFrame | Tool::DrawJoint | Tool::DrawArea) || state.aids.picking.is_some()
+}
+
+/// The drawing point under the pointer (snapped, on the work plane, or held by
+/// Shift); remembered in `state.aids` for the hovered window.
+pub(crate) fn locate_aid(state: &mut State, vp: &mut Viewport, response: &egui::Response, rect: Rect, hover: Option<Pos2>, drawing: bool) -> Option<[f64; 3]> {
+    let navigating = response.dragged_by(PointerButton::Middle) || response.dragged_by(PointerButton::Secondary);
+    let shift = response.ctx.input(|i| i.modifiers.shift);
+    let hit = match hover {
+        Some(h) if drawing && !navigating => crate::drawing::locate(state, &mut vp.snap, rect, h, shift),
+        _ => None,
+    };
+    if response.hovered() {
+        state.aids.last_hit = hit;
+        let from = crate::drawing::previous_point(state);
+        state.aids.direction = match (hit, from) {
+            (Some(hit), Some(from)) => (glam::DVec3::from_array(hit.point) - glam::DVec3::from_array(from)).try_normalize().map(|d| d.to_array()),
+            _ => None,
+        };
+        if let Some(hit) = &hit {
+            state.status = crate::drawing::status_text(state, hit);
+        }
+    }
+    hit.map(|h| h.point)
+}
+
+/// Guide lines (every window) and the work plane (active 3D window while drawing), under the model.
+pub(crate) fn draw_aid_underlay(painter: &egui::Painter, state: &State, rect: Rect, hover: Option<Pos2>, active: bool) {
+    crate::drawing::paint_guides(painter, state, rect);
+    if active && is_drawing(state) {
+        crate::drawing::paint_work_plane(painter, state, rect, hover);
+    }
+}
+
+/// Snap marker, label and length readout at the pointer.
+pub(crate) fn draw_aid_feedback(painter: &egui::Painter, state: &State, rect: Rect, hover: Option<Pos2>) {
+    if let (Some(hit), Some(h)) = (state.aids.last_hit, hover) {
+        crate::drawing::paint_feedback(painter, state, rect, &hit, h);
+    }
+}
+
+/// Clicks while picking points for a guide line or the work plane; right-click cancels.
+pub(crate) fn pick_clicks(state: &mut State, response: &egui::Response, snap: Option<[f64; 3]>) {
+    if response.clicked_by(PointerButton::Primary) {
+        if let Some(p) = snap {
+            crate::drawing::place_point(state, p);
+        }
+    }
+    if response.secondary_clicked() {
+        state.aids.picking = None;
+        state.status = "Point picking cancelled".into();
+    }
+}

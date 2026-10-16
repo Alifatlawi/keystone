@@ -17,7 +17,7 @@ mod targets;
 pub use scene::{SceneResults, scene_origin};
 pub use targets::pixel_aligned;
 
-use crate::camera::{Camera, CameraFrame};
+use crate::viewport::camera::{Camera, CameraFrame};
 use crate::state::Selection;
 use crate::views::{ClipState, Visibility};
 use eframe::egui::{self, Color32};

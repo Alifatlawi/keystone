@@ -1,6 +1,6 @@
 //! Application state: the model, undo history, selection, view and results.
 
-use crate::camera::Camera;
+use crate::viewport::camera::Camera;
 use eframe::egui;
 use keystone_core::*;
 use keystone_solver::{AnalysisError, AnalysisResults};
@@ -329,7 +329,7 @@ pub struct State {
     /// Work plane, guide lines and drawing input (not saved in the model file).
     pub aids: crate::drawing::DrawingAids,
     /// Design settings (saved with the model), design runs and design windows.
-    pub design: crate::design_ui::DesignState,
+    pub design: crate::design::DesignState,
 }
 
 impl State {

@@ -1,0 +1,753 @@
+//! The model view: drawing, navigation, picking and the drawing tools.
+
+use crate::render::picking::{ObjectRef, PickMode, PickScene};
+use crate::render::{self, Gfx, GridLine, SceneResults, ViewColors, ViewParams};
+use crate::state::*;
+use crate::views::{ClipState, ViewFilter};
+use eframe::egui::{self, Align2, Color32, FontId, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use keystone_core::*;
+use keystone_io::tables::fmt_num;
+use keystone_solver::element::{Mat3, local_axes};
+use keystone_solver::shell::{RESULTANT_LABELS, shell_axes};
+use keystone_solver::{FORCE_LABELS, StaticResult};
+use std::collections::HashMap;
+
+pub mod camera;
+mod colors;
+mod diagrams;
+mod grid;
+mod input;
+mod labels;
+mod overlays;
+mod results;
+pub(crate) use colors::*;
+pub(crate) use diagrams::*;
+pub(crate) use grid::*;
+pub(crate) use input::*;
+pub(crate) use labels::*;
+pub(crate) use overlays::*;
+pub(crate) use results::*;
+
+/// An object under the pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picked {
+    Joint(JointId),
+    Frame(FrameId),
+    Area(AreaId),
+}
+
+/// What happened in a model window this frame (handled by the workbench).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TileEvents {
+    /// A pointer button went down in the window (activates it).
+    pub pressed: bool,
+    /// Right-click (not a drag) at a position, on an object or on empty space.
+    pub context: Option<(Pos2, Option<Picked>)>,
+    /// The pointer is over the window.
+    pub hovered: bool,
+}
+
+/// What the picking geometry was built for: model revision, view plane, and the
+/// visibility and clipping keys of the window.
+type PickKey = (u64, ViewPlane, (u64, u64), u64);
+
+#[derive(Default)]
+pub struct Viewport {
+    box_start: Option<Pos2>,
+    last_rect: Option<Rect>,
+    /// Picking geometry for (model revision, view plane, visibility and clipping).
+    pick: Option<(PickKey, PickScene)>,
+    /// Snap candidates (drawing aids).
+    pub(crate) snap: crate::drawing::SnapCache,
+}
+
+/// Picking hit-test tolerance for centre lines, in pixels.
+const PICK_PIXELS: f64 = 6.0;
+
+impl Viewport {
+    /// Picking geometry of the objects shown in the current view (hidden objects
+    /// and objects wholly outside the clip region are left out).
+    fn pick_scene(&mut self, state: &State) -> &PickScene {
+        let filter = ViewFilter::of(state);
+        let key = (state.model_rev, state.view, filter.key(), scene_style(state).key());
+        if self.pick.as_ref().is_none_or(|(k, _)| *k != key) {
+            let model = &state.model;
+            let (view, tol) = (state.view, model.merge_tolerance());
+            let inside = |p: [f64; 3]| view.contains(&model.grid, p, tol);
+            let scene = PickScene::from_model_where(model, |o| match o {
+                ObjectRef::Frame(f) => {
+                    let (a, b) = model.frame_endpoints(f);
+                    state.display.show_frames && inside(a) && inside(b) && filter.frame(f, a, b)
+                }
+                ObjectRef::Area(a) => {
+                    let pts = model.area_points(a);
+                    state.display.show_areas && pts.iter().all(|p| inside(*p)) && filter.area(a, &pts)
+                }
+            });
+            self.pick = Some((key, scene));
+        }
+        &self.pick.as_ref().expect("pick scene").1
+    }
+}
+
+/// The classes shown and the colour mode (Display options), for the GPU scene.
+fn scene_style(state: &State) -> render::mesh_builder::SceneStyle {
+    let d = &state.display;
+    let frame_colors = crate::design::display::current_colors(state);
+    render::mesh_builder::SceneStyle { colors: d.color_mode, frames: d.show_frames, areas: d.show_areas, frame_colors }
+}
+
+/// Frame or area under the pointer ray. Solid views pick the nearest visible
+/// solid (falling back to a centre-line tolerance for thin members); wireframe
+/// views prefer frames within the pixel tolerance, then areas. With clipping
+/// the ray starts where it enters the clip region and hits beyond it are ignored.
+fn pick_object(pick: &PickScene, ray: &crate::viewport::camera::Ray, scale: f64, solid: bool, clip: &ClipState) -> Option<ObjectRef> {
+    let radius = PICK_PIXELS / scale.max(1e-9);
+    let (ray, reach) = clip.clip_ray(ray)?;
+    let ray = &ray;
+    let within = |h: Option<(ObjectRef, f64)>| h.filter(|h| h.1 <= reach + radius);
+    let is_frame = |o: ObjectRef| matches!(o, ObjectRef::Frame(_));
+    let is_area = |o: ObjectRef| matches!(o, ObjectRef::Area(_));
+    let hit = if solid {
+        within(pick.ray_pick(ray, PickMode::Solid)).or_else(|| within(pick.ray_pick_where(ray, PickMode::Wire { radius }, is_frame)))
+    } else {
+        within(pick.ray_pick_where(ray, PickMode::Wire { radius }, is_frame)).or_else(|| within(pick.ray_pick_where(ray, PickMode::Wire { radius }, is_area)))
+    };
+    hit.map(|h| h.0)
+}
+
+pub(crate) struct AreaGeom {
+    id: AreaId,
+    pts: Vec<[f64; 3]>,
+    screen: Vec<Pos2>,
+}
+
+impl AreaGeom {
+    fn centroid3(&self) -> [f64; 3] {
+        let n = self.pts.len() as f64;
+        let mut c = [0.0; 3];
+        for p in &self.pts {
+            c = add(c, *p, 1.0 / n);
+        }
+        c
+    }
+
+    fn centroid(&self) -> Pos2 {
+        let n = self.screen.len() as f32;
+        let sum = self.screen.iter().fold(Vec2::ZERO, |acc, p| acc + p.to_vec2());
+        (sum / n).to_pos2()
+    }
+}
+
+/// Triangles of a 3- or 4-sided polygon, choosing the diagonal that keeps a
+/// concave quad inside its outline.
+fn polygon_triangles(pts: &[Pos2]) -> Vec<[usize; 3]> {
+    if pts.len() != 4 {
+        return (1..pts.len().saturating_sub(1)).map(|k| [0, k, k + 1]).collect();
+    }
+    let cross = |a: usize, b: usize, c: usize| (pts[b] - pts[a]).x * (pts[c] - pts[a]).y - (pts[b] - pts[a]).y * (pts[c] - pts[a]).x;
+    if cross(0, 1, 2) * cross(0, 2, 3) >= 0.0 { vec![[0, 1, 2], [0, 2, 3]] } else { vec![[1, 2, 3], [1, 3, 0]] }
+}
+
+fn fill_polygon(painter: &egui::Painter, pts: &[Pos2], color: Color32) {
+    let mut mesh = Mesh::default();
+    for t in polygon_triangles(pts) {
+        tri(&mut mesh, pts[t[0]], pts[t[1]], pts[t[2]], color);
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+pub(crate) struct FrameGeom {
+    id: FrameId,
+    a: [f64; 3],
+    b: [f64; 3],
+    sa: Pos2,
+    sb: Pos2,
+}
+
+fn add(a: [f64; 3], b: [f64; 3], s: f64) -> [f64; 3] {
+    [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s]
+}
+
+fn lerp(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+/// Draws one model window into `area` and handles its navigation, picking and
+/// drawing tools. `key` identifies the window (GPU target, widget ids); `active`
+/// is true for the window whose fields are checked out into `state`.
+pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut Gfx>, key: u32, area: Rect, active: bool) -> TileEvents {
+    let response = ui.interact(area, ui.scope_id().with(("model_window", key)), Sense::click_and_drag());
+    let painter = ui.painter_at(area);
+    let mut events = TileEvents {
+        pressed: (response.hovered() || response.is_pointer_button_down_on()) && ui.input(|i| i.pointer.any_pressed()),
+        hovered: response.hovered(),
+        ..Default::default()
+    };
+    let ppp = ui.ctx().pixels_per_point();
+    let want_solid = state.display_mode == DisplayMode::Extruded && gfx.is_some();
+    let flying = state.flying && active;
+    // The offscreen image must sit on whole pixels so the overlays line up.
+    let rect = if want_solid { render::pixel_aligned(response.rect, ppp) } else { response.rect };
+    let pal = Palette::new(state.background);
+    // Filled in once we know whether the hardware view rendered.
+    let background = painter.add(Shape::Noop);
+    let tol = state.model.merge_tolerance();
+
+    // ---- navigation -------------------------------------------------------------------
+    if state.fit_requested || vp.last_rect.is_none() {
+        fit(state, rect);
+        state.fit_requested = false;
+    }
+    vp.last_rect = Some(rect);
+    state.viewport_rect = rect;
+    if response.hovered() {
+        let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+        if flying {
+            if scroll != 0.0 {
+                state.fly_speed = (state.fly_speed * (scroll as f64 * 0.003).exp()).clamp(0.05, 1.0e4);
+            }
+        } else if let Some(hp) = response.hover_pos() {
+            if scroll != 0.0 {
+                state.camera.zoom_at(rect, hp, (scroll as f64 * 0.0018).exp());
+            }
+            if zoom != 1.0 {
+                state.camera.zoom_at(rect, hp, zoom as f64);
+            }
+        }
+    }
+    if response.dragged_by(PointerButton::Middle) {
+        let d = response.drag_delta();
+        state.camera.pan(d.x, d.y);
+    }
+    if response.dragged_by(PointerButton::Secondary) {
+        let d = response.drag_delta();
+        if flying {
+            state.camera.fly_look(rect, d.x, d.y);
+        } else if state.view == ViewPlane::ThreeD {
+            state.camera.orbit(d.x, d.y);
+        } else {
+            state.camera.pan(d.x, d.y);
+        }
+    }
+
+    let cam = state.camera;
+    let project = |p: [f64; 3]| cam.project(rect, p);
+    // Overlays skip anything at or behind the eye (fly-through / perspective).
+    let in_front = |p: [f64; 3]| cam.depth(rect, p) >= cam.near_depth(rect);
+    let model = &state.model;
+    let view = state.view;
+    // Partial view and clipping of this window (also applied by the GPU view).
+    let filter = ViewFilter::of(state);
+    let clip = state.clip;
+
+    // ---- visible geometry -------------------------------------------------------------
+    // Frames wholly in front of the eye get overlays; the others are only drawn
+    // as clipped centre lines in the wireframe.
+    let mut clipped_frames: Vec<(FrameId, Pos2, Pos2)> = Vec::new();
+    let frames: Vec<FrameGeom> = model
+        .frames
+        .iter()
+        .filter_map(|(id, _)| {
+            if !state.display.show_frames {
+                return None;
+            }
+            let (a, b) = model.frame_endpoints(id);
+            if !(view.contains(&model.grid, a, tol) && view.contains(&model.grid, b, tol)) || !filter.frame(id, a, b) {
+                return None;
+            }
+            if in_front(a) && in_front(b) {
+                return Some(FrameGeom { id, a, b, sa: project(a), sb: project(b) });
+            }
+            let (a, b) = clip.clip_segment(a, b).unwrap_or((a, b));
+            if let Some((sa, sb)) = cam.project_segment(rect, a, b) {
+                clipped_frames.push((id, sa, sb));
+            }
+            None
+        })
+        .collect();
+    let joints: Vec<(JointId, Pos2)> = model
+        .joints
+        .iter()
+        .filter(|(id, j)| view.contains(&model.grid, j.position, tol) && in_front(j.position) && filter.joint(*id, j.position))
+        .map(|(id, j)| (id, project(j.position)))
+        .collect();
+    let areas: Vec<AreaGeom> = model
+        .areas
+        .ids()
+        .filter(|_| state.display.show_areas)
+        .filter_map(|id| {
+            let pts = model.area_points(id);
+            (pts.len() >= 3 && pts.iter().all(|p| view.contains(&model.grid, *p, tol) && in_front(*p)) && filter.area(id, &pts))
+                .then(|| AreaGeom { id, screen: pts.iter().map(|p| project(*p)).collect(), pts })
+        })
+        .collect();
+
+    // ---- hover picking ----------------------------------------------------------------
+    let hover = response.hover_pos();
+    let hovered_joint = hover.and_then(|h| {
+        joints
+            .iter()
+            .map(|(id, p)| (*id, p.distance(h)))
+            .filter(|(_, d)| *d < 8.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _)| id)
+    });
+    let hovered_object = match (hovered_joint, hover) {
+        (None, Some(h)) => pick_object(vp.pick_scene(state), &cam.ray(rect, h), cam.scale, want_solid, &clip),
+        _ => None,
+    };
+    let hovered_frame = match hovered_object {
+        Some(ObjectRef::Frame(f)) => Some(f),
+        _ => None,
+    };
+    let hovered_area = match hovered_object {
+        Some(ObjectRef::Area(a)) => Some(a),
+        _ => None,
+    };
+
+    // ---- hardware view ----------------------------------------------------------------
+    let results = state.results.clone();
+    let result_view = if results.is_some() { state.result_view } else { ResultView::None };
+    let time = ui.input(|i| i.time);
+    let amplitude = if state.display.animate && matches!(result_view, ResultView::Mode(..)) {
+        ui.ctx().request_repaint();
+        (time * std::f64::consts::TAU * 0.6).sin()
+    } else {
+        1.0
+    };
+    let design_view = crate::design::display_active(state);
+    let contour_data = match (&results, result_view) {
+        (Some(res), ResultView::AreaForces(src, comp)) => res.envelope(src).and_then(|(max, _)| contour_values(state, &areas, max, comp)),
+        _ => None,
+    };
+    let solid_image = match gfx {
+        Some(gfx) if want_solid => {
+            let origin = render::scene_origin(model);
+            let frame = cam.frame(rect, origin);
+            let solid = match &results {
+                Some(res) => solid_results(state, res, result_view, amplitude),
+                None => SolidResults::default(),
+            };
+            let corner_values: Option<HashMap<AreaId, [f32; 4]>> = contour_data.as_ref().map(|(vals, _)| {
+                areas
+                    .iter()
+                    .zip(vals)
+                    .filter_map(|(a, v)| {
+                        let v = v.as_ref().filter(|v| !v.is_empty())?;
+                        Some((a.id, std::array::from_fn(|k| v[k.min(v.len() - 1)] as f32)))
+                    })
+                    .collect()
+            });
+            let results_key = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (state.results_rev, format!("{result_view:?} {view:?}")).hash(&mut h);
+                h.finish()
+            };
+            let tol = model.merge_tolerance();
+            let lines = grid_lines(state);
+            let params = ViewParams {
+                model,
+                model_rev: state.model_rev,
+                selection: &state.selection,
+                camera: &cam,
+                frame: &frame,
+                ppp,
+                plane: view.coordinate(&model.grid).map(|(axis, v)| (axis, v, tol)),
+                hover: hovered_object,
+                colors: ViewColors { background: pal.background, grid: pal.grid, selected: pal.selected },
+                grid: &lines,
+                results: results.as_ref().map(|_| SceneResults { key: results_key, deform: solid.deform, contour: corner_values.as_ref() }),
+                deform_scale: solid.scale,
+                contour_range: contour_data.as_ref().map(|(_, range)| *range),
+                // Design ratios: slabs and walls fade so the members stand out.
+                fade: if design_view { [0.0, 0.6] } else { solid.fade },
+                style: scene_style(state),
+                visibility: &state.visibility,
+                clip,
+            };
+            gfx.render_window(key, &params)
+        }
+        _ => None,
+    };
+    let solid = solid_image.is_some();
+    painter.set(
+        background,
+        match solid_image {
+            Some(tex) => Shape::image(tex, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE),
+            None => Shape::rect_filled(rect, 0.0, pal.background),
+        },
+    );
+    draw_grid(&painter, state, rect, &pal, !solid);
+    draw_aid_underlay(&painter, state, rect, hover, active && !flying);
+    if !solid {
+        for (id, sa, sb) in &clipped_frames {
+            let color = if result_view != ResultView::None { pal.faint } else { frame_color(state, *id) };
+            painter.line_segment([*sa, *sb], Stroke::new(2.0, color));
+        }
+    }
+
+    // ---- model / results drawing --------------------------------------------------------
+    let showing_results = result_view != ResultView::None;
+    let contours = matches!(result_view, ResultView::AreaForces(..));
+    let mut placed_labels = Vec::new();
+    let mut legend = None;
+    if let (ResultView::AreaForces(_, comp), Some((values, range))) = (result_view, &contour_data) {
+        if !solid {
+            draw_contours(&painter, &areas, values, *range);
+        }
+        legend = Some((comp, *range));
+    }
+
+    for a in &areas {
+        let area = &model.areas[a.id];
+        let selected = state.selection.areas.contains(&a.id);
+        let hovered = hovered_area == Some(a.id);
+        let base = if showing_results || design_view { pal.faint } else { area_color(state, a.id) };
+        // The part inside the clip region (the whole area without clipping).
+        let shown: Vec<Pos2> = if clip.is_active() && !solid { clip.clip_polygon(&a.pts).into_iter().map(project).collect() } else { a.screen.clone() };
+        if shown.len() < 3 {
+            continue;
+        }
+        if !contours && !solid {
+            let fill = if selected {
+                pal.selected.gamma_multiply(0.35)
+            } else {
+                base.gamma_multiply(if hovered { 0.45 } else if showing_results { 0.18 } else { 0.28 })
+            };
+            fill_polygon(&painter, &shown, fill);
+        }
+        let mut outline = shown.clone();
+        outline.push(shown[0]);
+        if solid {
+            // Drawn on the GPU.
+        } else if selected {
+            painter.add(Shape::dashed_line(&outline, Stroke::new(2.0, pal.selected), 8.0, 4.0));
+        } else {
+            painter.add(Shape::line(outline, Stroke::new(if hovered { 2.0 } else { 1.0 }, base)));
+        }
+        let mut label = String::new();
+        if state.display.frame_labels {
+            label.push_str(&area.name);
+        }
+        if state.display.section_labels {
+            if !label.is_empty() {
+                label.push(' ');
+            }
+            label.push_str(model.shell_sections.name_of(area.section));
+        }
+        if !label.is_empty() {
+            let (at, anchor) = if state.display.loads.is_some() && !showing_results {
+                (a.centroid() + vec2(-6.0, -4.0), Align2::RIGHT_BOTTOM)
+            } else {
+                (a.centroid(), Align2::CENTER_CENTER)
+            };
+            text_no_overlap(&painter, &mut placed_labels, at, anchor, label, FontId::proportional(10.5), pal.grid_text);
+        }
+    }
+
+    for f in &frames {
+        let frame = &model.frames[f.id];
+        let selected = state.selection.frames.contains(&f.id);
+        let color = if showing_results { pal.faint } else { frame_color(state, f.id) };
+        let width = if f.id == hovered_frame.unwrap_or(FrameId(0)) { 3.0 } else { 2.0 };
+        // The part of the centre line inside the clip region.
+        let (la, lb) = match clip.clip_segment(f.a, f.b) {
+            Some((a, b)) if clip.is_active() => (project(a), project(b)),
+            _ => (f.sa, f.sb),
+        };
+        if solid {
+            // Drawn on the GPU.
+        } else if selected {
+            painter.add(Shape::dashed_line(&[la, lb], Stroke::new(3.0, pal.selected), 8.0, 4.0));
+        } else {
+            painter.line_segment([la, lb], Stroke::new(width, color));
+        }
+        if frame.releases.any() && !showing_results {
+            let dir = (f.sb - f.sa).normalized();
+            for (end, flags, base) in [(f.sa, frame.releases.i, 1.0f32), (f.sb, frame.releases.j, -1.0)] {
+                if flags[4] || flags[5] {
+                    painter.circle_stroke(end + dir * 9.0 * base, 3.0, Stroke::new(1.2, pal.text));
+                }
+            }
+        }
+        let mid = f.sa + (f.sb - f.sa) * 0.5;
+        let mut label = String::new();
+        if state.display.frame_labels {
+            label.push_str(&frame.name);
+        }
+        if state.display.section_labels {
+            if !label.is_empty() {
+                label.push(' ');
+            }
+            label.push_str(model.sections.name_of(frame.section));
+        }
+        if !label.is_empty() {
+            painter.text(mid + vec2(0.0, -8.0), Align2::CENTER_BOTTOM, label, FontId::proportional(11.0), pal.text);
+        }
+        if state.display.local_axes {
+            if let Some(rot) = local_axes(f.a, f.b, frame.angle) {
+                let pm = lerp(f.a, f.b, 0.5);
+                let size = 22.0 / cam.scale;
+                let colors = [Color32::from_rgb(230, 70, 70), Color32::from_rgb(70, 200, 90), Color32::from_rgb(80, 140, 255)];
+                for (k, c) in colors.into_iter().enumerate() {
+                    let axis = [rot[(k, 0)], rot[(k, 1)], rot[(k, 2)]];
+                    let tip = project(add(pm, axis, size));
+                    painter.arrow(project(pm), tip - project(pm), Stroke::new(1.5, c));
+                }
+            }
+        }
+    }
+
+    if design_view {
+        let lines: Vec<(FrameId, Pos2, Pos2)> = frames.iter().map(|f| (f.id, f.sa, f.sb)).collect();
+        let colors = crate::design::display::OverlayColors { text: pal.text, background: pal.background, frame: pal.grid };
+        crate::design::display::draw_overlay(&painter, state, &lines, rect, &colors);
+    }
+
+    if state.display.show_joints || !state.selection.joints.is_empty() {
+        for (id, p) in &joints {
+            let joint = &model.joints[*id];
+            let selected = state.selection.joints.contains(id);
+            let r = if Some(*id) == hovered_joint { 4.5 } else { 3.0 };
+            if state.display.show_joints || selected {
+                painter.circle_filled(*p, r, if selected { pal.selected } else { pal.joint });
+            }
+            if state.display.show_supports {
+                draw_support(&painter, *p, joint, &pal);
+            }
+            if state.display.joint_labels {
+                painter.text(*p + vec2(5.0, -5.0), Align2::LEFT_BOTTOM, &joint.name, FontId::proportional(11.0), pal.grid_text);
+            }
+        }
+    } else {
+        for (id, p) in joints.iter().filter(|_| state.display.show_supports) {
+            draw_support(&painter, *p, &model.joints[*id], &pal);
+        }
+    }
+
+    if let Some(pattern) = state.display.loads.filter(|_| !showing_results) {
+        draw_loads(&painter, state, pattern, &frames, &areas, rect, &pal);
+    }
+
+    if let Some(res) = &results {
+        match result_view {
+            ResultView::None => {}
+            ResultView::Deformed(src) => {
+                if let Some((max, min)) = res.envelope(src) {
+                    let scale = deformation_scale(state, max, min) * state.display.scale as f64;
+                    if !solid {
+                        draw_deformed(&painter, state, &frames, &areas, max, scale, &cam, rect, Stroke::new(2.0, pal.deformed));
+                    }
+                    if max != min {
+                        draw_deformed(&painter, state, &frames, &areas, min, scale, &cam, rect, Stroke::new(1.5, pal.positive.to_opaque()));
+                    }
+                }
+            }
+            ResultView::Mode(case, k) => {
+                if let Some(mode) = res.modal(case).and_then(|m| m.modes.get(k)) {
+                    let scale = deformation_scale(state, &mode.shape, &mode.shape) * state.display.scale as f64 * amplitude;
+                    if !solid {
+                        draw_deformed(&painter, state, &frames, &areas, &mode.shape, scale, &cam, rect, Stroke::new(2.0, pal.deformed));
+                    }
+                }
+            }
+            ResultView::Forces(src, comp) => {
+                if let Some((max, min)) = res.envelope(src) {
+                    draw_diagrams(&painter, state, &frames, max, min, comp, &cam, rect, &pal);
+                }
+            }
+            ResultView::Reactions(src) => {
+                if let Some((max, _)) = res.envelope(src) {
+                    draw_reactions(&painter, state, max, &cam, rect, &pal);
+                }
+            }
+            ResultView::AreaForces(..) => {
+                if let Some((comp, (lo, hi))) = legend {
+                    draw_legend(&painter, state, rect, comp, lo, hi, &pal);
+                }
+            }
+        }
+    }
+
+    if clip.is_active() {
+        draw_clip_outlines(&painter, state, rect);
+    }
+
+    // ---- interaction --------------------------------------------------------------------
+    let drawing = is_drawing(state) && !flying;
+    let snap = locate_aid(state, vp, &response, rect, hover, drawing);
+    if response.hovered() {
+        state.cursor = hover.and_then(|h| match view {
+            ViewPlane::ThreeD => snap.or_else(|| crate::drawing::free_point(state, rect, h)),
+            _ => plane_point(state, rect, h),
+        });
+    }
+    if let Some(p) = snap {
+        let sp = project(p);
+        if let (Tool::DrawFrame, Some(from)) = (state.tool, state.draw_from) {
+            painter.add(Shape::dashed_line(&[project(from), sp], Stroke::new(1.5, pal.selected), 6.0, 4.0));
+        }
+        draw_aid_feedback(&painter, state, rect, hover);
+        if state.tool == Tool::DrawArea {
+            let n = state.area_draft.len();
+            state.status.push_str(&format!(" — area corner {} of 3-4", n + 1));
+            if n >= 3 {
+                state.status.push_str(" (right-click or Enter to finish)");
+            }
+        }
+    } else if state.tool == Tool::DrawFrame && state.draw_from.is_some() {
+        if let (Some(from), Some(h)) = (state.draw_from, hover) {
+            painter.add(Shape::dashed_line(&[project(from), h], Stroke::new(1.0, pal.faint), 6.0, 4.0));
+        }
+    }
+
+    if state.tool == Tool::DrawArea && !state.area_draft.is_empty() {
+        let mut pts: Vec<Pos2> = state.area_draft.iter().map(|p| project(*p)).collect();
+        if let Some(h) = snap.map(project).or(hover) {
+            pts.push(h);
+        }
+        if pts.len() >= 3 {
+            fill_polygon(&painter, &pts, pal.selected.gamma_multiply(0.15));
+        }
+        let mut outline = pts.clone();
+        outline.push(pts[0]);
+        painter.add(Shape::dashed_line(&outline, Stroke::new(1.5, pal.selected), 6.0, 4.0));
+        for p in &pts[..state.area_draft.len()] {
+            painter.circle_filled(*p, 3.5, pal.selected);
+        }
+    }
+
+    // Right-click ends a frame chain or finishes an area; otherwise it asks for
+    // the information window (on an object) or the context menu (empty space).
+    let picking = state.aids.picking.is_some() && !flying;
+    let chain_active = picking || (state.tool == Tool::DrawFrame && state.draw_from.is_some()) || (state.tool == Tool::DrawArea && !state.area_draft.is_empty());
+    if response.secondary_clicked() && !chain_active && !flying {
+        let picked = hovered_joint.map(Picked::Joint).or(hovered_frame.map(Picked::Frame)).or(hovered_area.map(Picked::Area));
+        events.context = response.interact_pointer_pos().or(hover).map(|p| (p, picked));
+    }
+    let tool = if flying {
+        None
+    } else if picking {
+        pick_clicks(state, &response, snap);
+        None
+    } else {
+        Some(state.tool)
+    };
+    match tool {
+        None => {}
+        Some(Tool::Select) => {
+            if response.drag_started_by(PointerButton::Primary) {
+                vp.box_start = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos());
+            }
+            if let (Some(start), Some(now)) = (vp.box_start, response.interact_pointer_pos().or(hover)) {
+                let r = Rect::from_two_pos(start, now);
+                let crossing = now.x < start.x;
+                if crossing {
+                    for s in Shape::dashed_line(&[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()], Stroke::new(1.0, pal.selected), 5.0, 3.0) {
+                        painter.add(s);
+                    }
+                } else {
+                    painter.rect_stroke(r, 0.0, Stroke::new(1.0, pal.selected), StrokeKind::Inside);
+                }
+                if response.drag_stopped_by(PointerButton::Primary) {
+                    let additive = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+                    if !additive {
+                        state.selection.clear();
+                    }
+                    for (id, p) in &joints {
+                        if r.contains(*p) {
+                            state.selection.joints.insert(*id);
+                        }
+                    }
+                    let picked = vp.pick_scene(state).box_select(r, |p| cam.project_checked(rect, p.to_array()), crossing);
+                    for o in picked {
+                        match o {
+                            ObjectRef::Frame(f) => state.selection.frames.insert(f),
+                            ObjectRef::Area(a) => state.selection.areas.insert(a),
+                        };
+                    }
+                    vp.box_start = None;
+                }
+            }
+            if response.clicked_by(PointerButton::Primary) {
+                let toggle = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+                if !toggle {
+                    state.selection.clear();
+                }
+                if let Some(j) = hovered_joint {
+                    if !state.selection.joints.insert(j) {
+                        state.selection.joints.remove(&j);
+                    }
+                } else if let Some(f) = hovered_frame {
+                    if !state.selection.frames.insert(f) {
+                        state.selection.frames.remove(&f);
+                    }
+                } else if let Some(a) = hovered_area {
+                    if !state.selection.areas.insert(a) {
+                        state.selection.areas.remove(&a);
+                    }
+                }
+            }
+        }
+        Some(Tool::DrawFrame) => {
+            if response.clicked_by(PointerButton::Primary) {
+                if let Some(p) = snap {
+                    crate::drawing::place_point(state, p);
+                }
+            }
+            if response.secondary_clicked() {
+                state.draw_from = None;
+            }
+        }
+        Some(Tool::DrawJoint) => {
+            if response.clicked_by(PointerButton::Primary) {
+                if let Some(p) = snap {
+                    crate::drawing::place_point(state, p);
+                }
+            }
+        }
+        Some(Tool::DrawArea) => {
+            if response.clicked_by(PointerButton::Primary) {
+                if let Some(p) = snap {
+                    crate::drawing::place_point(state, p);
+                }
+            }
+            if response.secondary_clicked() {
+                if state.area_draft.len() >= 3 {
+                    state.finish_area();
+                } else {
+                    state.area_draft.clear();
+                }
+            }
+        }
+    }
+
+    // ---- hover tooltip ------------------------------------------------------------------
+    if state.tool == Tool::Select && vp.box_start.is_none() && !flying && state.aids.picking.is_none() {
+        let tip = tooltip_text(state, hovered_joint, hovered_frame, hovered_area, None);
+        if let Some(text) = tip {
+            response.on_hover_ui_at_pointer(|ui| {
+                ui.label(egui::RichText::new(text).monospace().size(11.5));
+            });
+        }
+    }
+
+    // Result caption (the view itself is named in the window title bar).
+    if let Some(text) = caption(state) {
+        painter.text(rect.left_top() + vec2(10.0, 8.0), Align2::LEFT_TOP, text, FontId::proportional(13.0), pal.grid_text);
+    }
+    if flying {
+        let text = format!(
+            "Fly-through: W/S forward/back, A/D sideways, Q/E down/up, right-drag to look, wheel: speed ({} m/s), Esc to leave",
+            fmt_num(state.fly_speed)
+        );
+        let galley = painter.layout(text, FontId::proportional(12.0), pal.text, rect.width() - 24.0);
+        let at = rect.center_bottom() + vec2(-galley.size().x / 2.0, -galley.size().y - 12.0);
+        painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(5.0), 4.0, pal.background.gamma_multiply(0.85));
+        painter.galley(at, galley, pal.text);
+    }
+    draw_axes_triad(&painter, rect, &cam);
+    events
+}

@@ -3,7 +3,7 @@
 //! and window/crossing box selection on projected points. Joints are picked
 //! elsewhere.
 
-use crate::camera::Ray;
+use crate::viewport::camera::Ray;
 use eframe::egui::{Pos2, Rect};
 use glam::DVec3;
 use keystone_core::{AreaId, FrameId, Model, SectionId};

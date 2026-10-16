@@ -1,0 +1,160 @@
+//! "Define" windows. Each edits a draft copy and commits it with one undoable edit.
+
+use crate::state::State;
+use crate::widgets;
+use eframe::egui::{self, Context, RichText, Ui};
+use keystone_core::*;
+use keystone_io::section_import;
+use keystone_io::tables::fmt_num;
+
+mod about;
+mod analysis_options;
+mod combinations;
+pub(crate) mod combo_wizard;
+mod diaphragms;
+pub(crate) mod edit_dialogs;
+mod frame_sections;
+mod grid;
+pub(crate) mod history;
+mod load_cases;
+mod load_patterns;
+mod materials;
+mod messages;
+pub(crate) mod model_check;
+mod new_model;
+mod notional_loads;
+mod plots;
+pub(crate) mod section_lists;
+mod shell_sections;
+mod spectra;
+mod time_functions;
+mod time_history_plot;
+pub(crate) use about::*;
+pub use analysis_options::*;
+pub use combinations::*;
+pub use diaphragms::*;
+pub use frame_sections::*;
+pub use grid::*;
+pub use load_cases::*;
+pub use load_patterns::*;
+pub use materials::*;
+pub(crate) use messages::*;
+pub use new_model::*;
+pub use notional_loads::*;
+pub(crate) use plots::*;
+pub use shell_sections::*;
+pub use spectra::*;
+pub use time_functions::*;
+pub use time_history_plot::*;
+
+#[derive(Default)]
+pub struct Dialogs {
+    pub new_model: NewModelDialog,
+    pub grid: GridDialog,
+    pub materials: MaterialsDialog,
+    pub sections: SectionsDialog,
+    pub shell_sections: ShellSectionsDialog,
+    pub diaphragms: DiaphragmsDialog,
+    pub patterns: PatternsDialog,
+    pub cases: CasesDialog,
+    pub combos: CombosDialog,
+    pub combo_wizard: crate::dialogs::combo_wizard::ComboWizard,
+    pub notional: NotionalDialog,
+    pub options: OptionsDialog,
+    pub spectra: SpectraDialog,
+    pub time_functions: TimeFunctionsDialog,
+    pub time_history_plot: TimeHistoryPlot,
+    pub about: bool,
+}
+
+impl Dialogs {
+    /// Shows every open window. Returns a model created by the "New model" window.
+    pub fn show(&mut self, ctx: &Context, state: &mut State) -> Option<Model> {
+        let created = self.new_model.show(ctx, state);
+        self.grid.show(ctx, state);
+        self.materials.show(ctx, state);
+        self.sections.show(ctx, state);
+        self.shell_sections.show(ctx, state);
+        self.diaphragms.show(ctx, state);
+        self.patterns.show(ctx, state);
+        self.cases.show(ctx, state);
+        self.combos.show(ctx, state);
+        self.combo_wizard.show(ctx, state);
+        self.notional.show(ctx, state);
+        self.options.show(ctx, state);
+        self.spectra.show(ctx, state);
+        self.time_functions.show(ctx, state);
+        self.time_history_plot.show(ctx, state);
+        messages_window(ctx, state);
+        if self.about {
+            about_window(ctx, &mut self.about);
+        }
+        created
+    }
+}
+
+// ---- Opening a define window at an item (navigator "Edit…") ------------------------------------
+
+/// A named item edited in one of the define windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefineItem {
+    Material(MaterialId),
+    Section(SectionId),
+    ShellSection(ShellSectionId),
+    Diaphragm(DiaphragmId),
+    Pattern(PatternId),
+    Case(CaseId),
+    Combo(ComboId),
+    Spectrum(SpectrumId),
+    TimeFunction(TimeFunctionId),
+}
+
+impl Dialogs {
+    /// Opens the define window of `item` with the item selected (the list
+    /// windows of diaphragms and patterns show every item at once).
+    pub fn edit_item(&mut self, state: &State, item: DefineItem) {
+        let m = &state.model;
+        match item {
+            DefineItem::Material(id) => {
+                let d = &mut self.materials;
+                d.open = true;
+                d.selected = Some(id);
+                d.draft = m.materials.get(id).cloned();
+            }
+            DefineItem::Section(id) => {
+                let d = &mut self.sections;
+                d.open = true;
+                d.selected = Some(id);
+                d.draft = m.sections.get(id).cloned();
+            }
+            DefineItem::ShellSection(id) => {
+                let d = &mut self.shell_sections;
+                d.open = true;
+                d.selected = Some(id);
+                d.draft = m.shell_sections.get(id).cloned();
+            }
+            DefineItem::Diaphragm(_) => self.diaphragms.open(),
+            DefineItem::Pattern(_) => self.patterns.open(),
+            DefineItem::Case(id) => {
+                let d = &mut self.cases;
+                d.open = true;
+                d.selected = Some(id);
+                d.draft = m.cases.get(id).cloned();
+            }
+            DefineItem::Combo(id) => {
+                let d = &mut self.combos;
+                d.open = true;
+                d.selected = Some(id);
+                d.draft = m.combos.get(id).cloned();
+            }
+            DefineItem::Spectrum(id) => {
+                self.spectra.open = true;
+                self.spectra.select(state, Some(id).filter(|&i| m.spectra.contains(i)));
+            }
+            DefineItem::TimeFunction(id) => {
+                self.time_functions.open = true;
+                self.time_functions.select(state, Some(id).filter(|&i| m.time_functions.contains(i)));
+            }
+        }
+    }
+}

@@ -1,0 +1,424 @@
+//! The data tree: categories, classes, folders and items, and flattening it into rows.
+
+use super::*;
+
+/// Top-level folders of the data tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Category {
+    Structure,
+    Properties,
+    Loading,
+    Functions,
+    Design,
+}
+
+impl Category {
+    pub const ALL: [Category; 5] = [Category::Structure, Category::Properties, Category::Loading, Category::Functions, Category::Design];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Category::Structure => "Structure",
+            Category::Properties => "Properties",
+            Category::Loading => "Load definitions",
+            Category::Functions => "Functions",
+            Category::Design => "Design",
+        }
+    }
+
+    pub fn classes(self) -> &'static [Class] {
+        match self {
+            Category::Structure => &[Class::Joints, Class::Frames, Class::Areas],
+            Category::Properties => &[Class::Materials, Class::Sections, Class::ShellSections, Class::Diaphragms],
+            Category::Loading => &[Class::Patterns, Class::Cases, Class::Combos],
+            Category::Functions => &[Class::Spectra, Class::TimeFunctions],
+            Category::Design => &[Class::SteelDesign, Class::ConcreteDesign, Class::MemberSets, Class::DesignOverwrites, Class::DesignUnsupported],
+        }
+    }
+}
+
+/// Object classes of the data tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Class {
+    Joints,
+    Frames,
+    Areas,
+    Materials,
+    Sections,
+    ShellSections,
+    Diaphragms,
+    Patterns,
+    Cases,
+    Combos,
+    Spectra,
+    TimeFunctions,
+    /// Steel frames (designed by the steel design).
+    SteelDesign,
+    /// Concrete frames.
+    ConcreteDesign,
+    MemberSets,
+    /// Frames with design overwrites.
+    DesignOverwrites,
+    /// Frames the design code does not cover (from the last design runs).
+    DesignUnsupported,
+}
+
+impl Class {
+    pub fn label(self) -> &'static str {
+        match self {
+            Class::Joints => "Joints",
+            Class::Frames => "Frames",
+            Class::Areas => "Areas",
+            Class::Materials => "Materials",
+            Class::Sections => "Frame sections",
+            Class::ShellSections => "Shell sections",
+            Class::Diaphragms => "Diaphragms",
+            Class::Patterns => "Load patterns",
+            Class::Cases => "Load cases",
+            Class::Combos => "Load combinations",
+            Class::Spectra => "Spectrum functions",
+            Class::TimeFunctions => "Time functions",
+            Class::SteelDesign => "Steel design",
+            Class::ConcreteDesign => "Concrete design",
+            Class::MemberSets => "Member sets",
+            Class::DesignOverwrites => "Frames with overwrites",
+            Class::DesignUnsupported => "Not supported by the code",
+        }
+    }
+
+    /// Design nodes without children: a click selects their frames.
+    pub fn is_design_node(self) -> bool {
+        matches!(self, Class::SteelDesign | Class::ConcreteDesign | Class::DesignOverwrites | Class::DesignUnsupported)
+    }
+
+    pub(crate) fn icon(self) -> Icon {
+        match self {
+            Class::Joints => Icon::DrawJoint,
+            Class::Frames => Icon::DrawFrame,
+            Class::Areas => Icon::DrawArea,
+            Class::Materials => Icon::Materials,
+            Class::Sections => Icon::FrameSections,
+            Class::ShellSections => Icon::ShellSections,
+            Class::Diaphragms => Icon::Diaphragm,
+            Class::Patterns => Icon::LoadPatterns,
+            Class::Cases => Icon::LoadCases,
+            Class::Combos => Icon::Combinations,
+            Class::Spectra => Icon::Spectrum,
+            Class::TimeFunctions => Icon::Deformed,
+            Class::SteelDesign => Icon::FrameSections,
+            Class::ConcreteDesign => Icon::Materials,
+            Class::MemberSets => Icon::DrawFrame,
+            Class::DesignOverwrites => Icon::Options,
+            Class::DesignUnsupported => Icon::Help,
+        }
+    }
+
+    pub(crate) fn is_geometry(self) -> bool {
+        matches!(self, Class::Joints | Class::Frames | Class::Areas)
+    }
+
+    /// Classes whose items cannot be deleted while something uses them.
+    pub(crate) fn is_protected(self) -> bool {
+        matches!(self, Class::Materials | Class::Sections | Class::ShellSections | Class::Spectra | Class::TimeFunctions)
+    }
+
+    pub(crate) fn len(self, m: &Model) -> usize {
+        match self {
+            Class::Joints => m.joints.len(),
+            Class::Frames => m.frames.len(),
+            Class::Areas => m.areas.len(),
+            Class::Materials => m.materials.len(),
+            Class::Sections => m.sections.len(),
+            Class::ShellSections => m.shell_sections.len(),
+            Class::Diaphragms => m.diaphragms.len(),
+            Class::Patterns => m.patterns.len(),
+            Class::Cases => m.cases.len(),
+            Class::Combos => m.combos.len(),
+            Class::Spectra => m.spectra.len(),
+            Class::TimeFunctions => m.time_functions.len(),
+            Class::SteelDesign => crate::design::member_count(m, crate::design::DesignKind::Steel),
+            Class::ConcreteDesign => crate::design::member_count(m, crate::design::DesignKind::Concrete),
+            Class::MemberSets => m.member_sets.len(),
+            // Counted from the design state when drawn (see `row_text`).
+            Class::DesignOverwrites | Class::DesignUnsupported => 0,
+        }
+    }
+}
+
+/// A folder of the data tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Node {
+    Category(Category),
+    Class(Class),
+    /// Joints at one elevation (Z in millimetres).
+    Level(i64),
+    /// Frames with one section.
+    FramesOf(SectionId),
+    /// Areas with one shell section.
+    AreasOf(ShellSectionId),
+}
+
+/// One object of the data tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Item {
+    Joint(JointId),
+    Frame(FrameId),
+    Area(AreaId),
+    Material(MaterialId),
+    Section(SectionId),
+    ShellSection(ShellSectionId),
+    Diaphragm(DiaphragmId),
+    Pattern(PatternId),
+    Case(CaseId),
+    Combo(ComboId),
+    Spectrum(SpectrumId),
+    TimeFunction(TimeFunctionId),
+    MemberSet(MemberSetId),
+}
+
+impl Item {
+    pub fn class(self) -> Class {
+        match self {
+            Item::Joint(_) => Class::Joints,
+            Item::Frame(_) => Class::Frames,
+            Item::Area(_) => Class::Areas,
+            Item::Material(_) => Class::Materials,
+            Item::Section(_) => Class::Sections,
+            Item::ShellSection(_) => Class::ShellSections,
+            Item::Diaphragm(_) => Class::Diaphragms,
+            Item::Pattern(_) => Class::Patterns,
+            Item::Case(_) => Class::Cases,
+            Item::Combo(_) => Class::Combos,
+            Item::Spectrum(_) => Class::Spectra,
+            Item::TimeFunction(_) => Class::TimeFunctions,
+            Item::MemberSet(_) => Class::MemberSets,
+        }
+    }
+
+    /// The object's name, or `None` when it no longer exists.
+    pub fn name(self, m: &Model) -> Option<&str> {
+        let name: &str = match self {
+            Item::Joint(id) => &m.joints.get(id)?.name,
+            Item::Frame(id) => &m.frames.get(id)?.name,
+            Item::Area(id) => &m.areas.get(id)?.name,
+            Item::Material(id) => &m.materials.get(id)?.name,
+            Item::Section(id) => &m.sections.get(id)?.name,
+            Item::ShellSection(id) => &m.shell_sections.get(id)?.name,
+            Item::Diaphragm(id) => &m.diaphragms.get(id)?.name,
+            Item::Pattern(id) => &m.patterns.get(id)?.name,
+            Item::Case(id) => &m.cases.get(id)?.name,
+            Item::Combo(id) => &m.combos.get(id)?.name,
+            Item::Spectrum(id) => &m.spectra.get(id)?.name,
+            Item::TimeFunction(id) => &m.time_functions.get(id)?.name,
+            Item::MemberSet(id) => &m.member_sets.get(id)?.name,
+        };
+        Some(name)
+    }
+
+    /// Kind of object, used in accessible names ("Frame 12").
+    pub(crate) fn noun(self) -> &'static str {
+        match self {
+            Item::Joint(_) => "Joint",
+            Item::Frame(_) => "Frame",
+            Item::Area(_) => "Area",
+            Item::Material(_) => "Material",
+            Item::Section(_) => "Frame section",
+            Item::ShellSection(_) => "Shell section",
+            Item::Diaphragm(_) => "Diaphragm",
+            Item::Pattern(_) => "Load pattern",
+            Item::Case(_) => "Load case",
+            Item::Combo(_) => "Combination",
+            Item::Spectrum(_) => "Spectrum function",
+            Item::TimeFunction(_) => "Time function",
+            Item::MemberSet(_) => "Member set",
+        }
+    }
+
+    pub(crate) fn define_item(self) -> Option<DefineItem> {
+        Some(match self {
+            Item::Material(id) => DefineItem::Material(id),
+            Item::Section(id) => DefineItem::Section(id),
+            Item::ShellSection(id) => DefineItem::ShellSection(id),
+            Item::Diaphragm(id) => DefineItem::Diaphragm(id),
+            Item::Pattern(id) => DefineItem::Pattern(id),
+            Item::Case(id) => DefineItem::Case(id),
+            Item::Combo(id) => DefineItem::Combo(id),
+            Item::Spectrum(id) => DefineItem::Spectrum(id),
+            Item::TimeFunction(id) => DefineItem::TimeFunction(id),
+            Item::Joint(_) | Item::Frame(_) | Item::Area(_) | Item::MemberSet(_) => return None,
+        })
+    }
+}
+
+/// A folder or an object of the data tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Entry {
+    Node(Node),
+    Item(Item),
+}
+
+impl Entry {
+    pub(crate) fn class(self) -> Option<Class> {
+        match self {
+            Entry::Node(Node::Category(_)) => None,
+            Entry::Node(Node::Class(c)) => Some(c),
+            Entry::Node(Node::Level(_)) => Some(Class::Joints),
+            Entry::Node(Node::FramesOf(_)) => Some(Class::Frames),
+            Entry::Node(Node::AreasOf(_)) => Some(Class::Areas),
+            Entry::Item(i) => Some(i.class()),
+        }
+    }
+}
+
+/// One line of the flattened tree.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Row {
+    pub(crate) depth: u8,
+    pub(crate) entry: Entry,
+    /// Children of a folder; users of a property (frames of a section, ...).
+    pub(crate) count: u32,
+}
+
+/// Elevation key of a joint (millimetres).
+pub(crate) fn level_key(z: f64) -> i64 {
+    (z * 1000.0).round() as i64
+}
+
+type Groups = Vec<(Option<Node>, Vec<(Item, u32)>)>;
+
+/// The objects of `class` grouped for the tree, keeping those whose name (or
+/// group name) contains `needle` (lower case; empty keeps everything).
+pub(crate) fn class_groups(m: &Model, class: Class, needle: &str) -> Groups {
+    let hit = |name: &str| needle.is_empty() || name.to_lowercase().contains(needle);
+    let flat = |items: Vec<(Item, u32)>| vec![(None, items)];
+    match class {
+        Class::Joints => {
+            let mut by_level: BTreeMap<i64, Vec<(Item, u32)>> = BTreeMap::new();
+            for (id, j) in m.joints.iter() {
+                if hit(&j.name) {
+                    by_level.entry(level_key(j.position[2])).or_default().push((Item::Joint(id), 0));
+                }
+            }
+            by_level.into_iter().map(|(k, v)| (Some(Node::Level(k)), v)).collect()
+        }
+        Class::Frames => {
+            let mut by_section: BTreeMap<SectionId, Vec<(Item, u32)>> = BTreeMap::new();
+            let group_hit: HashMap<SectionId, bool> = m.sections.iter().map(|(id, s)| (id, hit(&s.name))).collect();
+            for (id, f) in m.frames.iter() {
+                if group_hit.get(&f.section).copied().unwrap_or(false) || hit(&f.name) {
+                    by_section.entry(f.section).or_default().push((Item::Frame(id), 0));
+                }
+            }
+            by_section.into_iter().map(|(k, v)| (Some(Node::FramesOf(k)), v)).collect()
+        }
+        Class::Areas => {
+            let mut by_section: BTreeMap<ShellSectionId, Vec<(Item, u32)>> = BTreeMap::new();
+            let group_hit: HashMap<ShellSectionId, bool> = m.shell_sections.iter().map(|(id, s)| (id, hit(&s.name))).collect();
+            for (id, a) in m.areas.iter() {
+                if group_hit.get(&a.section).copied().unwrap_or(false) || hit(&a.name) {
+                    by_section.entry(a.section).or_default().push((Item::Area(id), 0));
+                }
+            }
+            by_section.into_iter().map(|(k, v)| (Some(Node::AreasOf(k)), v)).collect()
+        }
+        Class::Materials => {
+            let mut uses: HashMap<MaterialId, u32> = HashMap::new();
+            for s in m.sections.values() {
+                *uses.entry(s.material).or_default() += 1;
+            }
+            for s in m.shell_sections.values() {
+                *uses.entry(s.material).or_default() += 1;
+            }
+            flat(m.materials.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::Material(id), uses.get(&id).copied().unwrap_or(0))).collect())
+        }
+        Class::Sections => {
+            let mut uses: HashMap<SectionId, u32> = HashMap::new();
+            for f in m.frames.values() {
+                *uses.entry(f.section).or_default() += 1;
+            }
+            flat(m.sections.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::Section(id), uses.get(&id).copied().unwrap_or(0))).collect())
+        }
+        Class::ShellSections => {
+            let mut uses: HashMap<ShellSectionId, u32> = HashMap::new();
+            for a in m.areas.values() {
+                *uses.entry(a.section).or_default() += 1;
+            }
+            flat(m.shell_sections.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::ShellSection(id), uses.get(&id).copied().unwrap_or(0))).collect())
+        }
+        Class::Diaphragms => {
+            let mut uses: HashMap<DiaphragmId, u32> = HashMap::new();
+            for d in m.joints.values().filter_map(|j| j.diaphragm) {
+                *uses.entry(d).or_default() += 1;
+            }
+            flat(m.diaphragms.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::Diaphragm(id), uses.get(&id).copied().unwrap_or(0))).collect())
+        }
+        Class::Patterns => {
+            let mut uses: HashMap<PatternId, u32> = HashMap::new();
+            let patterns = m.joint_loads.iter().map(|l| l.pattern).chain(m.frame_loads.iter().map(|l| l.pattern)).chain(m.area_loads.iter().map(|l| l.pattern));
+            for p in patterns {
+                *uses.entry(p).or_default() += 1;
+            }
+            flat(m.patterns.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::Pattern(id), uses.get(&id).copied().unwrap_or(0))).collect())
+        }
+        Class::Cases => flat(m.cases.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::Case(id), 0)).collect()),
+        Class::Combos => flat(m.combos.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::Combo(id), 0)).collect()),
+        Class::Spectra => flat(m.spectra.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::Spectrum(id), 0)).collect()),
+        Class::TimeFunctions => flat(m.time_functions.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::TimeFunction(id), 0)).collect()),
+        Class::MemberSets => flat(m.member_sets.iter().filter(|(_, x)| hit(&x.name)).map(|(id, x)| (Item::MemberSet(id), x.frames.len() as u32)).collect()),
+        Class::SteelDesign | Class::ConcreteDesign | Class::DesignOverwrites | Class::DesignUnsupported => Vec::new(),
+    }
+}
+
+/// Flattens the tree: folders in `expanded` show their children. While
+/// searching (`needle` non-empty) every folder with a match is open and the
+/// others are left out.
+pub(crate) fn build_tree(m: &Model, expanded: &HashSet<Node>, needle: &str) -> Vec<Row> {
+    let search = !needle.is_empty();
+    let open = |n: Node| search || expanded.contains(&n);
+    let node = |depth: u8, n: Node, count: usize| Row { depth, entry: Entry::Node(n), count: count as u32 };
+    let mut rows = Vec::new();
+    for cat in Category::ALL {
+        if !open(Node::Category(cat)) {
+            rows.push(node(0, Node::Category(cat), cat.classes().len()));
+            continue;
+        }
+        let mut body = Vec::new();
+        for &class in cat.classes() {
+            if class.is_design_node() {
+                // No children; hidden while searching.
+                if !search {
+                    body.push(node(1, Node::Class(class), class.len(m)));
+                }
+                continue;
+            }
+            if !open(Node::Class(class)) {
+                body.push(node(1, Node::Class(class), class.len(m)));
+                continue;
+            }
+            let groups = class_groups(m, class, needle);
+            let total = if search { groups.iter().map(|g| g.1.len()).sum() } else { class.len(m) };
+            if search && total == 0 {
+                continue;
+            }
+            body.push(node(1, Node::Class(class), total));
+            for (group, leaves) in groups {
+                let depth = match group {
+                    Some(g) => {
+                        body.push(node(2, g, leaves.len()));
+                        if !open(g) {
+                            continue;
+                        }
+                        3
+                    }
+                    None => 2,
+                };
+                body.extend(leaves.into_iter().map(|(item, uses)| Row { depth, entry: Entry::Item(item), count: uses }));
+            }
+        }
+        if search && body.is_empty() {
+            continue;
+        }
+        rows.push(node(0, Node::Category(cat), cat.classes().len()));
+        rows.extend(body);
+    }
+    rows
+}
