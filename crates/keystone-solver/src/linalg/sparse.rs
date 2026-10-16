@@ -34,6 +34,11 @@ use std::sync::Arc;
 /// threading overhead would dominate).
 const PARALLEL_FROM: usize = 5_000;
 
+/// Right-hand sides solved together by one thread in `solve_many` (4: the
+/// 12-mode iteration of a 100k-equation frame takes 7 s instead of 11 to 14 s
+/// with single vectors; at 10k equations the width makes no difference).
+const SOLVE_BLOCK: usize = 4;
+
 /// Upper-triangle pattern in compressed columns: rows sorted, the diagonal
 /// always present and last in its column.
 #[derive(Debug, Clone, PartialEq)]
@@ -396,14 +401,15 @@ impl Factorization for SparseLdlt {
         self.solve_columns(b, 1, Par::Seq);
     }
 
-    /// The right-hand sides split into one block per thread; each block is
-    /// solved at once (matrix-matrix kernels in the supernodes).
+    /// The right-hand sides in blocks of [`SOLVE_BLOCK`], solved in parallel;
+    /// each block at once (matrix-matrix kernels in the supernodes). The
+    /// blocks do not depend on the number of threads, so neither do the results.
     fn solve_many(&self, bs: &mut [Vec<f64>]) {
         let n = self.size();
         if bs.is_empty() {
             return;
         }
-        let per_block = bs.len().div_ceil(rayon::current_num_threads()).max(1);
+        let per_block = SOLVE_BLOCK;
         bs.par_chunks_mut(per_block).for_each(|block| {
             let mut data: Vec<f64> = Vec::with_capacity(n * block.len());
             for b in block.iter() {
