@@ -27,7 +27,7 @@ impl<'a> Prepared<'a> {
 
     /// Converts pattern loads into per-element local loads and joint load vectors.
     pub(crate) fn case_loads(&self, factors: &[PatternFactor], warnings: &mut Vec<Message>, case: &str) -> CaseLoads {
-        self.case_loads_with(factors, warnings, case, true)
+        self.case_loads_with(factors, warnings, case, true, true)
     }
 
     /// Gravity load per joint (positive downward, −Z) of one pattern: its
@@ -36,7 +36,7 @@ impl<'a> Prepared<'a> {
     /// a member are shared between its joints by statics). Imposed
     /// displacements are not loads and are left out.
     pub(crate) fn gravity_joint_loads(&self, pattern: PatternId, warnings: &mut Vec<Message>, case: &str) -> Vec<f64> {
-        let loads = self.case_loads_with(&[PatternFactor { pattern, factor: 1.0 }], warnings, case, false);
+        let loads = self.case_loads_with(&[PatternFactor { pattern, factor: 1.0 }], warnings, case, false, true);
         let mut fz: Vec<f64> = loads.joint.iter().map(|l| l[2]).collect();
         for (e, el) in self.elements.iter().enumerate() {
             if loads.elements[e].is_empty() {
@@ -61,7 +61,16 @@ impl<'a> Prepared<'a> {
         fz.iter().map(|v| -v).collect()
     }
 
-    pub(crate) fn case_loads_with(&self, factors: &[PatternFactor], warnings: &mut Vec<Message>, case: &str, notional: bool) -> CaseLoads {
+    /// `notional`: add the notional loads of notional patterns; `self_weight`:
+    /// add the self weight of patterns with a self-weight multiplier.
+    pub(crate) fn case_loads_with(
+        &self,
+        factors: &[PatternFactor],
+        warnings: &mut Vec<Message>,
+        case: &str,
+        notional: bool,
+        self_weight: bool,
+    ) -> CaseLoads {
         let mut out = self.empty_loads();
         for pf in factors {
             let f = pf.factor;
@@ -73,7 +82,7 @@ impl<'a> Prepared<'a> {
                     out.joint[j][n.direction.index()] += n.ratio * y * f;
                 }
             }
-            if pattern.self_weight != 0.0 {
+            if self_weight && pattern.self_weight != 0.0 {
                 for (e, el) in self.elements.iter().enumerate() {
                     let w = el.props.weight_per_length * pattern.self_weight * f;
                     push_dist(&mut out.elements[e], el, LoadDirection::Gravity, 0.0, el.length, w, w);
@@ -84,8 +93,10 @@ impl<'a> Prepared<'a> {
             }
             for l in self.model.joint_loads.iter().filter(|l| l.pattern == pf.pattern) {
                 let j = self.joint_index[&l.joint];
+                // Loads in joint local axes turn to global here.
+                let values = l.global_values(&self.model.joints[l.joint]);
                 for d in 0..6 {
-                    out.joint[j][d] += l.values[d] * f;
+                    out.joint[j][d] += values[d] * f;
                 }
             }
             for l in self.model.joint_displacements.iter().filter(|l| l.pattern == pf.pattern) {
@@ -115,10 +126,15 @@ impl<'a> Prepared<'a> {
                 // Loads are given on the object; map them onto its pieces exactly.
                 let pieces = &self.frame_pieces[self.frame_index[&l.frame]];
                 let lengths: Vec<f64> = pieces.iter().map(|p| self.elements[p.element].length).collect();
-                match l.kind {
+                // Absolute distances are lengths along the frame object.
+                let kind = if l.absolute { l.relative_kind(self.model.frame_length(l.frame)) } else { l.kind.clone() };
+                match kind {
                     FrameLoadKind::Distributed { direction, start, end, value_start, value_end } => {
                         let (mut a, mut b) = (start.clamp(0.0, 1.0), end.clamp(0.0, 1.0));
-                        let (mut wa, mut wb) = (value_start * f, value_end * f);
+                        // Per projected length: value × |e₁ × d| per true length (the pieces are collinear).
+                        let rot = &self.elements[pieces[0].element].rot;
+                        let factor = l.intensity_factor([rot[(0, 0)], rot[(0, 1)], rot[(0, 2)]]);
+                        let (mut wa, mut wb) = (value_start * f * factor, value_end * f * factor);
                         if b < a {
                             std::mem::swap(&mut a, &mut b);
                             std::mem::swap(&mut wa, &mut wb);
@@ -143,28 +159,84 @@ impl<'a> Prepared<'a> {
                             out.elements[p.element].thermal_force += el.props.thermal_per_degree * delta * f;
                         }
                     }
+                    FrameLoadKind::PointMoment { direction, at, value } => {
+                        let (k, x) = frame_mesh::locate_point(pieces, &lengths, at.clamp(0.0, 1.0));
+                        let e = pieces[k].element;
+                        // A moment about an axis turns like a force along it.
+                        let axis = if direction == LoadDirection::Gravity { LoadDirection::GlobalZ } else { direction };
+                        let sign = if direction == LoadDirection::Gravity { -1.0 } else { 1.0 };
+                        for (dir, c) in direction_components(axis, &self.elements[e].rot).into_iter().enumerate() {
+                            if c != 0.0 {
+                                out.elements[e].moment.push(PointLoad { dir, x, p: sign * c * value * f });
+                            }
+                        }
+                    }
+                    FrameLoadKind::TemperatureGradient { direction, delta } => {
+                        // Free curvature −α·ΔT/h: the hotter + face lengthens,
+                        // so the member bends away from it.
+                        let frame = &self.model.frames[l.frame];
+                        let Some(section) = self.model.sections.get(frame.section) else { continue };
+                        let alpha = self.model.materials.get(section.material).map_or(0.0, |m| m.alpha);
+                        let (depth, width) = section.shape.outline();
+                        let (slot, h) = match direction {
+                            LoadDirection::Local3 => (1, width),
+                            _ => (0, depth),
+                        };
+                        if h > 0.0 {
+                            for p in pieces {
+                                out.elements[p.element].curvature[slot] -= alpha * delta * f / h;
+                            }
+                        }
+                    }
                 }
             }
             for l in self.model.area_loads.iter().filter(|l| l.pattern == pf.pattern) {
                 // The load of an area object applies to each of its elements.
+                if let AreaLoadKind::Linear { points, values, .. } = &l.kind {
+                    if linear_gradient(points, values).is_none() {
+                        let name = self.model.areas.get(l.area).map_or("?", |a| a.name.as_str());
+                        warnings.push(
+                            Message::warning(format!("Case '{case}': the linear load on area '{name}' is ignored because its three points are in a line"))
+                                .object(keystone_core::message::ObjectRef::Area(l.area))
+                                .help("Give three points that span a plane (Assign › Area loads…)."),
+                        );
+                        continue;
+                    }
+                }
                 for s in self.area_shells[self.area_index[&l.area]].clone() {
+                    let rot = &self.shells[s].rot;
+                    let g = l.kind.direction().map(|direction| match direction {
+                        LoadDirection::Local1 => rot.row(0).transpose(),
+                        LoadDirection::Local2 => rot.row(1).transpose(),
+                        LoadDirection::Local3 => rot.row(2).transpose(),
+                        LoadDirection::GlobalX => Vector3::x(),
+                        LoadDirection::GlobalY => Vector3::y(),
+                        LoadDirection::GlobalZ => Vector3::z(),
+                        LoadDirection::Gravity => -Vector3::z(),
+                    });
+                    // Per projected area: value × |n·d| per true area.
+                    let factor = l.intensity_factor([rot[(2, 0)], rot[(2, 1)], rot[(2, 2)]]);
                     match l.kind {
-                        AreaLoadKind::Uniform { direction, value } => {
-                            let rot = &self.shells[s].rot;
-                            let g = match direction {
-                                LoadDirection::Local1 => rot.row(0).transpose(),
-                                LoadDirection::Local2 => rot.row(1).transpose(),
-                                LoadDirection::Local3 => rot.row(2).transpose(),
-                                LoadDirection::GlobalX => Vector3::x(),
-                                LoadDirection::GlobalY => Vector3::y(),
-                                LoadDirection::GlobalZ => Vector3::z(),
-                                LoadDirection::Gravity => -Vector3::z(),
-                            };
+                        AreaLoadKind::Uniform { value, .. } => {
+                            let g = g.expect("force load");
                             for k in 0..3 {
-                                out.shells[s].pressure[k] += g[k] * value * f;
+                                out.shells[s].pressure[k] += g[k] * value * f * factor;
                             }
                         }
                         AreaLoadKind::Temperature { delta } => out.shells[s].delta_t += delta * f,
+                        AreaLoadKind::Linear { .. } | AreaLoadKind::Hydrostatic { .. } => {
+                            // Varying loads: the value at each corner, interpolated
+                            // over the element by its shape functions.
+                            let g = g.expect("force load");
+                            let nodes = &self.shell_joints[s];
+                            for corner in 0..4 {
+                                let p = self.positions[nodes[corner.min(nodes.len() - 1)]];
+                                let v = l.kind.value_at(p).unwrap_or(0.0) * f * factor;
+                                for k in 0..3 {
+                                    out.shells[s].nodal[corner][k] += g[k] * v;
+                                }
+                            }
+                        }
                     }
                 }
             }

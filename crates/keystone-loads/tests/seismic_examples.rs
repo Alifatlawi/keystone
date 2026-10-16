@@ -43,7 +43,7 @@ fn stick(levels: &[(f64, f64)], lx: f64, ly: f64) -> Model {
             below = j;
         }
     }
-    m.options.mass_source = MassSource { element_self_mass: false, joint_mass: true, patterns: Vec::new() };
+    m.options.mass_source = MassSource { element_self_mass: false, joint_mass: true, patterns: Vec::new(), ..Default::default() };
     m
 }
 

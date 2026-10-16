@@ -29,6 +29,7 @@ fn beam() -> SteelSection {
         flange_width: 0.2,
         flange_thickness: 0.016,
         web_thickness: 0.0095,
+        root_radius: 0.0,
     })
 }
 
@@ -198,6 +199,7 @@ fn column() -> SteelSection {
         flange_width: 0.3,
         flange_thickness: 0.02,
         web_thickness: 0.012,
+        root_radius: 0.0,
     })
 }
 
@@ -247,6 +249,7 @@ fn slender_web_i_column_effective_area() {
         flange_width: 0.25,
         flange_thickness: 0.02,
         web_thickness: 0.006,
+        root_radius: 0.0,
     });
     let c = s.classify();
     assert!(c.has_slender_compression_element());
@@ -272,6 +275,7 @@ fn noncompact_web_beam_uses_f4() {
         flange_width: 0.25,
         flange_thickness: 0.02,
         web_thickness: 0.006,
+        root_radius: 0.0,
     });
     let c = s.classify();
     assert_eq!(c.flexure_33_class(), ElementClass::Noncompact);
@@ -291,6 +295,7 @@ fn slender_web_beam_uses_f5() {
         flange_width: 0.25,
         flange_thickness: 0.02,
         web_thickness: 0.004,
+        root_radius: 0.0,
     });
     let c = s.classify();
     // aw = h·tw/(bf·tf) = 0.56·0.004/(0.25·0.02) = 0.448
@@ -470,6 +475,7 @@ fn channel_flexural_torsional_buckling_is_below_its_components() {
         flange_width: 0.075,
         flange_thickness: 0.011,
         web_thickness: 0.008,
+        root_radius: 0.0,
     });
     let c = s.classify();
     let p = compression(&s, &c, 3.0, 3.0, 3.0, LRFD).unwrap();

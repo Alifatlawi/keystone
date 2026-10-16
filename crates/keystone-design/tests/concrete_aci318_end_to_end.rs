@@ -295,6 +295,7 @@ fn unsupported_shapes_and_non_concrete_frames() {
             flange_width: 1.0,
             flange_thickness: 0.15,
             web_thickness: 0.3,
+            root_radius: 0.0,
         },
     ));
     let j0 = m.add_joint([0.0, 0.0, 3.0]);

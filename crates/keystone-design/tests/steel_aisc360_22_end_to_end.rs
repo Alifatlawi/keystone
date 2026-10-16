@@ -130,7 +130,7 @@ fn column(dam: bool) -> (Model, FrameId, Vec<ResultSource>) {
     let sec = m.sections.insert(FrameSection::new(
         "W450",
         steel,
-        SectionShape::ISection { depth: 0.45, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.0095 },
+        SectionShape::ISection { depth: 0.45, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.0095, root_radius: 0.0 },
     ));
     let a = m.add_joint([0.0, 0.0, 0.0]);
     let b = m.add_joint([0.0, 0.0, 4.0]);

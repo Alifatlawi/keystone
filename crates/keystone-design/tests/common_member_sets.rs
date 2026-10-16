@@ -248,6 +248,7 @@ fn column(pieces: usize) -> (Model, Vec<FrameId>, Vec<ResultSource>) {
             flange_width: 0.30,
             flange_thickness: 0.019,
             web_thickness: 0.011,
+            root_radius: 0.0,
         },
     ));
     let (p, c) = m.add_pattern_with_case("DEAD", PatternType::Dead, 0.0);
@@ -391,6 +392,7 @@ fn add_list(m: &mut Model) -> (SectionListId, Vec<SectionId>) {
                 flange_width: b,
                 flange_thickness: tf,
                 web_thickness: tw,
+                root_radius: 0.0,
             };
             m.sections
                 .insert(FrameSection::new(format!("I{k}"), steel, shape))

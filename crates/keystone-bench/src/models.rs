@@ -306,6 +306,7 @@ fn steel_frame(name: &str, nx: usize, ny: usize, storeys: usize) -> Model {
         flange_width: b,
         flange_thickness: tf,
         web_thickness: tw,
+        root_radius: 0.0,
     };
     // Columns get lighter in three bands up the height.
     let columns: [SectionId; 3] = [
@@ -331,13 +332,11 @@ fn steel_frame(name: &str, nx: usize, ny: usize, storeys: usize) -> Model {
         i_shape(0.45, 0.19, 0.0146, 0.0094),
     ));
     let g = add_gravity(&mut m);
-    m.cases.insert(LoadCase {
-        name: "MODAL".into(),
-        kind: LoadCaseKind::Modal {
-            modes: 12,
-            use_pdelta: false,
-        },
-    });
+    m.cases.insert(LoadCase::new("MODAL", LoadCaseKind::Modal {
+        modes: 12,
+        use_pdelta: false,
+        target: None,
+    }));
 
     let index = |i: usize, j: usize, k: usize| (k * (ny + 1) + j) * (nx + 1) + i;
     let mut ids = Vec::with_capacity((nx + 1) * (ny + 1) * (storeys + 1));

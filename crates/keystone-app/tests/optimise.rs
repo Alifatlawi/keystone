@@ -31,7 +31,7 @@ fn building() -> Model {
         for k in 0..6 {
             let s = 0.7 + 0.15 * k as f64;
             let [d, b, tf, tw] = base.map(|v| v * s);
-            let shape = SectionShape::ISection { depth: d, flange_width: b, flange_thickness: tf, web_thickness: tw };
+            let shape = SectionShape::ISection { depth: d, flange_width: b, flange_thickness: tf, web_thickness: tw, root_radius: 0.0 };
             m.sections.insert(FrameSection::new(format!("{prefix}{:.0}", d * 1000.0), steel, shape));
         }
     };

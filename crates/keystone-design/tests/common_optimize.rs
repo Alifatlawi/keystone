@@ -25,6 +25,7 @@ fn add_list(m: &mut Model, name: &str) -> (SectionListId, Vec<SectionId>) {
                 flange_width: b,
                 flange_thickness: tf,
                 web_thickness: tw,
+                root_radius: 0.0,
             };
             m.sections
                 .insert(FrameSection::new(format!("{name}-{n}"), steel, shape))
@@ -217,6 +218,7 @@ fn add_family(
                 flange_width: b,
                 flange_thickness: tf,
                 web_thickness: tw,
+                root_radius: 0.0,
             };
             m.sections.insert(FrameSection::new(
                 format!("{name}{:03}", (d * 1000.0).round()),

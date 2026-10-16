@@ -115,7 +115,9 @@ fn each_family_converts_to_its_shape() {
             depth: 300.0 * mm,
             flange_width: 150.0 * mm,
             flange_thickness: 10.7 * mm,
-            web_thickness: 7.1 * mm
+            web_thickness: 7.1 * mm,
+            // The table's r is the root radius: part of the shape.
+            root_radius: 15.0 * mm,
         }
     );
     assert_eq!(
@@ -124,7 +126,8 @@ fn each_family_converts_to_its_shape() {
             depth: 200.0 * mm,
             flange_width: 75.0 * mm,
             flange_thickness: 11.5 * mm,
-            web_thickness: 8.5 * mm
+            web_thickness: 8.5 * mm,
+            root_radius: 0.0,
         }
     );
     assert_eq!(
@@ -133,7 +136,8 @@ fn each_family_converts_to_its_shape() {
             depth: 150.0 * mm,
             flange_width: 150.0 * mm,
             flange_thickness: 14.0 * mm,
-            web_thickness: 10.0 * mm
+            web_thickness: 10.0 * mm,
+            root_radius: 0.0,
         }
     );
     assert_eq!(
@@ -142,7 +146,8 @@ fn each_family_converts_to_its_shape() {
             depth: 100.0 * mm,
             width: 75.0 * mm,
             flange_thickness: 8.0 * mm,
-            web_thickness: 8.0 * mm
+            web_thickness: 8.0 * mm,
+            root_radius: 0.0,
         }
     );
     // tf is the horizontal leg, tw the vertical leg.
@@ -152,7 +157,8 @@ fn each_family_converts_to_its_shape() {
             depth: 100.0 * mm,
             width: 75.0 * mm,
             flange_thickness: 7.0 * mm,
-            web_thickness: 9.0 * mm
+            web_thickness: 9.0 * mm,
+            root_radius: 0.0,
         }
     );
     assert_eq!(
@@ -162,7 +168,8 @@ fn each_family_converts_to_its_shape() {
             width: 75.0 * mm,
             flange_thickness: 8.0 * mm,
             web_thickness: 8.0 * mm,
-            separation: 10.0 * mm
+            separation: 10.0 * mm,
+            root_radius: 0.0,
         }
     );
     assert_eq!(
@@ -258,17 +265,20 @@ fn computed_against_tabulated() {
             assert!(c.as_expected() && !c.significant());
         }
     }
-    // The I section's tabulated area includes the four root fillets, which
-    // Keystone does not model: 3.6 % low, within the expected 10 %.
+    // The I section's tabulated area includes the four root fillets, and so
+    // does the computed one now that the table's r is part of the shape:
+    // 5188.06 + (4 − π)·15² = 5381.20 mm² (3.6 % low without them).
     let c = compare(get("EX-I 300"));
     assert_eq!(c.len(), 1);
     assert_eq!(c[0].prop, Prop::Area);
-    assert!(
-        close(c[0].difference(), 5188.06 / 5381.2 - 1.0, 1e-9),
-        "{}",
-        c[0].difference()
-    );
+    let exact = 5188.06 + (4.0 - std::f64::consts::PI) * 225.0;
+    assert!(close(c[0].computed, exact * 1e-6, 1e-12), "{}", c[0].computed);
+    assert!(c[0].difference().abs() < 1e-5, "{}", c[0].difference());
     assert!(c[0].as_expected() && c[0].difference().abs() < SIGNIFICANT);
+    // Without the radius (plates only) it is 3.6 % low.
+    let mut plates = get("EX-I 300").clone();
+    *plates.shape.root_radius_mut().unwrap() = 0.0;
+    assert!(close(compare(&plates)[0].difference(), 5188.06 / 5381.2 - 1.0, 1e-9));
 }
 
 #[test]
@@ -518,7 +528,8 @@ XX,TEST-XX,F,1,1,1,1,1,1,,,,,,,1,1,1,1,1,1,1,1,1
             depth: 10.0 * inch,
             flange_width: 6.0 * inch,
             flange_thickness: 0.4 * inch,
-            web_thickness: 0.25 * inch
+            web_thickness: 0.25 * inch,
+            root_radius: 0.0,
         }
     );
     // The first A column (in²), not the metric one.
@@ -540,7 +551,8 @@ XX,TEST-XX,F,1,1,1,1,1,1,,,,,,,1,1,1,1,1,1,1,1,1
             depth: 4.0 * inch,
             width: 3.0 * inch,
             flange_thickness: 0.5 * inch,
-            web_thickness: 0.5 * inch
+            web_thickness: 0.5 * inch,
+            root_radius: 0.0,
         }
     );
     // Double angles: d is the back-to-back leg; spacing from the label.
@@ -552,7 +564,8 @@ XX,TEST-XX,F,1,1,1,1,1,1,,,,,,,1,1,1,1,1,1,1,1,1
             width: 3.0 * inch,
             flange_thickness: 0.5 * inch,
             web_thickness: 0.5 * inch,
-            separation: 0.375 * inch
+            separation: 0.375 * inch,
+            root_radius: 0.0,
         }
     );
     let sl = get("TEST-2L4X3X1/2SLBB");
@@ -613,5 +626,139 @@ fn user_library_folder() {
         "{:?}",
         lib.warnings
     );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn parametric_names() {
+    use keystone_core::units::LengthUnit::{In, Mm};
+    use keystone_library::sections::names::{parse_parametric, producer_series};
+    let mm = 1e-3;
+    let shape = |text: &str| parse_parametric(text, Mm).unwrap_or_else(|| panic!("{text}"));
+    // RHS h × b × t with the EN 10219 cold-formed corner radius (2.5·t for 8 mm).
+    let p = shape("RHS 200x100x8");
+    assert_eq!(p.name, "RHS 200x100x8");
+    let SectionShape::Tube { depth, width, flange_thickness, web_thickness, corner_radius } = p.shape else { panic!() };
+    assert!(close(depth, 0.2, 1e-12) && close(width, 0.1, 1e-12));
+    assert!(close(flange_thickness, 8.0 * mm, 1e-12) && flange_thickness == web_thickness);
+    assert!(close(corner_radius, 20.0 * mm, 1e-12));
+    assert!(p.note.contains("EN 10219"), "{}", p.note);
+    // Spelling: case, spaces, × and * are accepted; the name is canonical.
+    for text in ["rhs200x100x8", "RHS 200 x 100 x 8", "RHS 200×100×8", "rhs 200*100*8mm"] {
+        assert_eq!(parse_parametric(text, Mm).map(|p| p.name), Some("RHS 200x100x8".into()), "{text}");
+    }
+    // SHS b × t: 6 mm wall → 2·t corners.
+    let p = shape("SHS 100x6");
+    assert!(matches!(p.shape, SectionShape::Tube { depth, width, corner_radius, .. }
+        if close(depth, 0.1, 1e-12) && depth == width && close(corner_radius, 12.0 * mm, 1e-12)));
+    assert_eq!(shape("SHS 100x100x6").name, "SHS 100x6");
+    assert!(parse_parametric("SHS 100x80x6", Mm).is_none());
+    // CHS D × t.
+    let p = shape("CHS 168.3x8");
+    assert_eq!(p.name, "CHS 168.3x8");
+    assert!(matches!(p.shape, SectionShape::Pipe { diameter, thickness }
+        if close(diameter, 0.1683, 1e-12) && close(thickness, 0.008, 1e-12)));
+    // Rect b × h: width first, as concrete beams are named.
+    let p = shape("Rect 300x600");
+    assert_eq!(p.shape, SectionShape::Rectangle { depth: 0.6, width: 0.3 });
+    assert_eq!(shape("R 300x600").name, "Rect 300x600");
+    // Circle, flat, square.
+    assert_eq!(shape("Circle 500").shape, SectionShape::Circle { diameter: 0.5 });
+    assert_eq!(shape("Circle 500").name, "RD 500");
+    assert_eq!(shape("Flat 100x10").shape, SectionShape::Rectangle { depth: 0.1, width: 0.01 });
+    assert_eq!(shape("PL 100x10").name, "FL 100x10");
+    assert_eq!(shape("SQ 50").shape, SectionShape::Rectangle { depth: 0.05, width: 0.05 });
+    // Angles: equal and unequal (long leg along local 2), no root radius.
+    let p = shape("L 100x10");
+    assert!(matches!(p.shape, SectionShape::Angle { depth, width, root_radius, .. }
+        if close(depth, 0.1, 1e-12) && depth == width && root_radius == 0.0));
+    assert!(p.note.contains("root radius"));
+    assert_eq!(shape("L 80x120x10").name, "L 120x80x10");
+    // Inches (U.S. models), fractions; the AISC HSS corner convention 2·t.
+    let p = parse_parametric("RHS 6x4x3/8", In).unwrap();
+    assert!(matches!(p.shape, SectionShape::Tube { depth, corner_radius, .. }
+        if close(depth, 6.0 * 0.0254, 1e-12) && close(corner_radius, 0.75 * 0.0254, 1e-12)));
+    assert!(p.note.contains("in"), "{}", p.note);
+    let SectionShape::Rectangle { depth, .. } = parse_parametric("Rect 12x24", In).unwrap().shape else { panic!() };
+    assert!(close(depth, 24.0 * 0.0254, 1e-12));
+    // An explicit unit wins.
+    assert_eq!(parse_parametric("Circle 50 cm", In).unwrap().shape, SectionShape::Circle { diameter: 0.5 });
+    // Not parametric: producer series, wrong counts, invalid geometry.
+    for text in ["IPE 240", "HEA 300", "W18X50", "RHS 200x100", "CHS 100x60", "Rect 300", "Circle", "", "300x600", "RHS 0x100x8"] {
+        assert!(parse_parametric(text, Mm).is_none(), "{text}");
+    }
+    assert_eq!(producer_series("IPE 240").map(|s| s.0), Some("IPE"));
+    assert_eq!(producer_series("hea300").map(|s| s.0), Some("HEA"));
+    assert_eq!(producer_series("HE 300 A").map(|s| s.0), Some("HE"));
+    assert_eq!(producer_series("W18X50").map(|s| s.0), Some("W"));
+    assert_eq!(producer_series("WT9X25").map(|s| s.0), Some("WT"));
+    assert_eq!(producer_series("UPE 200").map(|s| s.0), Some("UPE"));
+    for text in ["RHS 200x100x8", "Circle 500", "Rect 300x600", "Beam B1"] {
+        assert_eq!(producer_series(text), None, "{text}");
+    }
+}
+
+#[test]
+fn type_ahead_suggestions() {
+    use keystone_core::units::LengthUnit::Mm;
+    use keystone_library::Suggestion;
+    let mut lib = Library::built_in();
+    assert!(!lib.has_user_tables());
+    lib.add(format::parse(EXAMPLE, "example", None).unwrap());
+    // (A parsed table is "Memory" until saved: it counts as the user's.)
+    assert!(lib.has_user_tables());
+    let names = |s: &[Suggestion]| -> Vec<String> {
+        s.iter()
+            .map(|x| match x {
+                Suggestion::Entry(r) => lib.entry(*r).name.clone(),
+                Suggestion::Parametric(p) => format!("param {}", p.name),
+            })
+            .collect()
+    };
+    // A table entry, typed loosely.
+    assert_eq!(names(&lib.suggest("ex-i 300", Mm, 8)), ["EX-I 300"]);
+    // The built-in bars: the exact name first; the parametric "RD 20" is
+    // not offered again.
+    let s = lib.suggest("RD 20", Mm, 8);
+    assert_eq!(names(&s)[0], "RD 20");
+    assert!(!names(&s).iter().any(|n| n.starts_with("param")), "{:?}", names(&s));
+    // A name no table has but whose geometry it defines.
+    assert_eq!(names(&lib.suggest("RHS 250x150x10", Mm, 8)), ["param RHS 250x150x10"]);
+    assert_eq!(names(&lib.suggest("Rect 300x600", Mm, 8)), ["param Rect 300x600"]);
+    // A table entry with the parametric name wins over the parametric shape.
+    let fl = names(&lib.suggest("FL 100x10", Mm, 8));
+    assert_eq!(fl[0], "FL 100x10");
+    assert!(!fl.contains(&"param FL 100x10".to_string()), "{fl:?}");
+    // Partial names list several entries; the limit applies.
+    assert_eq!(lib.suggest("RD", Mm, 3).len(), 3);
+    // A producer section with no table installed: nothing to suggest.
+    assert!(lib.suggest("IPE 240", Mm, 8).is_empty());
+    assert!(lib.suggest("  ", Mm, 8).is_empty());
+}
+
+#[test]
+fn template_and_folder_choice() {
+    use keystone_library::sections::library::{read_folder_choice, write_folder_choice};
+    // The blank template parses: its two invented example rows, the I with
+    // its root radius in the shape.
+    let p = format::parse(format::TEMPLATE, "template", None).expect("template parses");
+    assert_eq!(p.table.entries.len(), 2, "{:?}", p.skipped);
+    assert!(p.skipped.is_empty());
+    assert_eq!(p.table.meta.title, "My sections");
+    assert!(p.table.entries.iter().all(|e| e.name.starts_with("EXAMPLE")));
+    assert!(close(p.table.entries[0].shape.root_radius(), 0.015, 1e-12));
+    for col in format::COLUMNS {
+        assert!(format::TEMPLATE.contains(col), "{col} missing from the template");
+    }
+    // A remembered folder: written, read back, forgotten.
+    let dir = temp_dir("choice");
+    let file = dir.join("section-library-folder.txt");
+    assert_eq!(read_folder_choice(&file), None);
+    let chosen = PathBuf::from("/some/office/share/Sections");
+    write_folder_choice(&file, Some(&chosen)).unwrap();
+    assert_eq!(read_folder_choice(&file), Some(chosen));
+    write_folder_choice(&file, None).unwrap();
+    assert_eq!(read_folder_choice(&file), None);
+    write_folder_choice(&file, None).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }

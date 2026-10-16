@@ -785,15 +785,12 @@ mod tests {
             name: "PULSE".into(),
             kind: TimeFunctionKind::Sine { period: 0.2, amplitude: 1.0, cycles: 1.0 },
         });
-        let case = m.cases.insert(LoadCase {
-            name: "TH".into(),
-            kind: LoadCaseKind::LinearTimeHistory {
-                method: TimeHistoryMethod::ModalSuperposition { modal_case: modal, damping: 0.05 },
-                loads: vec![TimeHistoryLoad { source: TimeHistorySource::GroundAcceleration { direction: 0 }, function: f, scale: 0.3 }],
-                steps: 50,
-                dt: 0.01,
-            },
-        });
+        let case = m.cases.insert(LoadCase::new("TH", LoadCaseKind::LinearTimeHistory {
+            method: TimeHistoryMethod::ModalSuperposition { modal_case: modal, damping: 0.05 },
+            loads: vec![TimeHistoryLoad { source: TimeHistorySource::GroundAcceleration { direction: 0 }, function: f, scale: 0.3 }],
+            steps: 50,
+            dt: 0.01,
+        }));
         let r = analyze(&m).unwrap();
         let tables = all_tables(&m, &r, &UnitSystem::KN_M_C);
         let disp = tables.iter().find(|t| t.name == "Joint displacements").unwrap();

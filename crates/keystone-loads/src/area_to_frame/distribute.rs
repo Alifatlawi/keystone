@@ -313,7 +313,7 @@ pub fn loads(id: LoadAreaId, area: &LoadArea, dist: &AreaDistribution, model: &M
             for (&frame, pieces) in &dist.frames {
                 for r in pieces {
                     let kind = FrameLoadKind::Distributed { direction, start: r.r0, end: r.r1, value_start: p * r.w0, value_end: p * r.w1 };
-                    frame_loads.push(FrameLoad { pattern: l.pattern, frame, kind, generated });
+                    frame_loads.push(FrameLoad { generated, ..FrameLoad::new(l.pattern, frame, kind) });
                 }
             }
             for (&joint, &a) in &dist.joints {
@@ -327,7 +327,7 @@ pub fn loads(id: LoadAreaId, area: &LoadArea, dist: &AreaDistribution, model: &M
     let joint_loads = joint_loads
         .into_iter()
         .filter(|(_, v)| v.iter().any(|x| *x != 0.0))
-        .map(|((pattern, joint), values)| JointLoad { pattern, joint, values, generated })
+        .map(|((pattern, joint), values)| JointLoad { generated, ..JointLoad::new(pattern, joint, values) })
         .collect();
     (frame_loads, joint_loads)
 }

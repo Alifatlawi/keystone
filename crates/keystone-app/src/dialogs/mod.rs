@@ -23,6 +23,7 @@ pub(crate) mod groups;
 pub(crate) mod history;
 mod load_cases;
 mod load_patterns;
+pub(crate) mod loads;
 pub(crate) mod material_library;
 mod materials;
 mod messages;
@@ -37,6 +38,7 @@ mod plots;
 pub(crate) mod project_standards;
 pub(crate) mod recovery;
 pub(crate) mod section_cuts;
+pub(crate) mod section_drawing;
 pub(crate) mod section_library;
 pub(crate) mod section_lists;
 pub(crate) mod select_by;
@@ -119,6 +121,8 @@ pub struct Dialogs {
     pub project_standards: project_standards::ProjectStandardsDialog,
     /// Options › Units and decimals… window.
     pub units: units::UnitsDialog,
+    /// Assign › Joint / Frame / Area loads… windows.
+    pub loads: loads::LoadDialogs,
     pub about: bool,
 }
 
@@ -147,6 +151,7 @@ impl Dialogs {
         self.add_opening.show(ctx, state);
         self.modelling.show(ctx, state);
         self.constraints.show(ctx, state);
+        self.loads.show(ctx, state);
         self.spectra.show(ctx, state);
         self.time_functions.show(ctx, state);
         self.time_history_plot.show(ctx, state);

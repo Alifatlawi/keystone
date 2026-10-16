@@ -59,11 +59,15 @@ pub struct ShellLoads {
     /// Uniform load per unit area, as a global vector.
     pub pressure: [f64; 3],
     pub delta_t: f64,
+    /// Varying load per unit area: its global vector at each of the four
+    /// corners (a triangle repeats its third), interpolated by the shape
+    /// functions.
+    pub nodal: [[f64; 3]; 4],
 }
 
 impl ShellLoads {
     pub fn is_empty(&self) -> bool {
-        self.pressure == [0.0; 3] && self.delta_t == 0.0
+        self.pressure == [0.0; 3] && self.delta_t == 0.0 && self.nodal == [[0.0; 3]; 4]
     }
 }
 
@@ -233,6 +237,18 @@ impl ShellElement {
             let q = self.rot * Vector3::from(loads.pressure);
             for &(xi, eta) in &GAUSS_POINTS {
                 let (n, _, _, det) = self.cartesian(xi, eta);
+                for node in 0..4 {
+                    for d in 0..3 {
+                        f[6 * node + d] -= n[node] * q[d] * det;
+                    }
+                }
+            }
+        }
+        if loads.nodal != [[0.0; 3]; 4] {
+            let local: Vec<Vector3<f64>> = loads.nodal.iter().map(|&v| self.rot * Vector3::from(v)).collect();
+            for &(xi, eta) in &GAUSS_POINTS {
+                let (n, _, _, det) = self.cartesian(xi, eta);
+                let q: Vector3<f64> = (0..4).map(|c| local[c] * n[c]).sum();
                 for node in 0..4 {
                     for d in 0..3 {
                         f[6 * node + d] -= n[node] * q[d] * det;

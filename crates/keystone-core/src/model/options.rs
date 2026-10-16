@@ -87,18 +87,68 @@ impl DirectAnalysis {
     }
 }
 
+/// Where the mass of modal and dynamic analysis comes from (SAP2000 "mass
+/// source", RFEM "import masses from load cases").
+///
+/// Two bases are offered in the window:
+/// * **from loads**: element self mass off; the gravity loads of the
+///   patterns, including their self-weight multiplier, are converted to mass;
+/// * **element self mass + loads**: element self mass on; only the applied
+///   loads of the patterns are converted (`pattern_self_weight` off), so the
+///   self weight cannot be counted twice.
+///
+/// Files written before the second basis existed keep their behaviour
+/// (`pattern_self_weight` on): with element self mass on and a pattern that
+/// carries self weight, the self weight counts twice, which the analysis
+/// options window and the model review point out.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MassSource {
     pub element_self_mass: bool,
     pub joint_mass: bool,
-    /// Gravity-direction loads from these patterns are converted to mass.
+    /// Gravity-direction loads from these patterns are converted to mass
+    /// (used when there is no `preset`).
     pub patterns: Vec<PatternFactor>,
+    /// Convert the patterns' self-weight multiplier to mass as well. Left
+    /// out of the file while on.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub pattern_self_weight: bool,
+    /// Pattern factors by a standard, resolved at analysis time
+    /// ([`MassPreset::pattern_factors`]); `None` takes `patterns` as entered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<MassPreset>,
 }
 
 impl Default for MassSource {
     fn default() -> Self {
-        Self { element_self_mass: true, joint_mass: true, patterns: Vec::new() }
+        Self { element_self_mass: true, joint_mass: true, patterns: Vec::new(), pattern_self_weight: true, preset: None }
     }
+}
+
+impl MassSource {
+    /// The pattern factors the analysis converts to mass.
+    pub fn pattern_factors(&self, model: &crate::Model) -> Vec<PatternFactor> {
+        match &self.preset {
+            Some(p) => p.pattern_factors(model),
+            None => self.patterns.clone(),
+        }
+    }
+
+    /// Patterns whose self weight is converted to mass while the element
+    /// self mass is also included: the self weight is counted twice.
+    pub fn self_weight_counted_twice(&self, model: &crate::Model) -> Vec<crate::PatternId> {
+        if !self.element_self_mass || !self.pattern_self_weight {
+            return Vec::new();
+        }
+        self.pattern_factors(model)
+            .iter()
+            .filter(|pf| pf.factor != 0.0 && model.patterns.get(pf.pattern).is_some_and(|p| p.self_weight != 0.0))
+            .map(|pf| pf.pattern)
+            .collect()
+    }
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

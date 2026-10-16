@@ -729,6 +729,7 @@ fn unsupported_frames_have_no_trace() {
         flange_width: 1.0,
         flange_thickness: 0.15,
         web_thickness: 0.3,
+        root_radius: 0.0,
     };
     let results = keystone_solver::analyze(&m).unwrap();
     let frame = m.frames.first_id().unwrap();

@@ -230,9 +230,12 @@ pub fn set_cell(
                 if to != frame_load_type(&l.kind) {
                     let dir = match l.kind {
                         FrameLoadKind::Distributed { direction, .. }
-                        | FrameLoadKind::Point { direction, .. } => direction,
-                        FrameLoadKind::Temperature { .. } => LoadDirection::Gravity,
+                        | FrameLoadKind::Point { direction, .. }
+                        | FrameLoadKind::PointMoment { direction, .. } => direction,
+                        FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } => LoadDirection::Gravity,
                     };
+                    // New kinds start relative (fractions of the length).
+                    l.absolute = false;
                     l.kind = match to {
                         "Distributed" => FrameLoadKind::uniform(dir, 0.0),
                         "Point" => FrameLoadKind::Point {
@@ -240,19 +243,42 @@ pub fn set_cell(
                             at: 0.5,
                             value: 0.0,
                         },
+                        "Point moment" => FrameLoadKind::PointMoment {
+                            direction: if dir == LoadDirection::Gravity { LoadDirection::Local3 } else { dir },
+                            at: 0.5,
+                            value: 0.0,
+                        },
+                        "Temperature gradient" => FrameLoadKind::TemperatureGradient { direction: LoadDirection::Local2, delta: 0.0 },
                         _ => FrameLoadKind::Temperature { delta: 0.0 },
                     };
                 }
             }
-            3 => match &mut l.kind {
-                FrameLoadKind::Distributed { direction, .. }
-                | FrameLoadKind::Point { direction, .. } => {
-                    *direction = LoadDirection::ALL[parse_choice(text, &options())?];
+            3 => {
+                let to = LoadDirection::ALL[parse_choice(text, &options())?];
+                match &mut l.kind {
+                    FrameLoadKind::Distributed { direction, .. } | FrameLoadKind::Point { direction, .. } => *direction = to,
+                    FrameLoadKind::PointMoment { direction, .. } => {
+                        if to == LoadDirection::Gravity {
+                            return Err("a moment turns about an axis: give a local or global axis".into());
+                        }
+                        *direction = to;
+                    }
+                    FrameLoadKind::TemperatureGradient { direction, .. } => {
+                        if !matches!(to, LoadDirection::Local2 | LoadDirection::Local3) {
+                            return Err("a temperature gradient runs across local 2 or local 3".into());
+                        }
+                        *direction = to;
+                    }
+                    FrameLoadKind::Temperature { .. } => not_used(text, "a temperature load")?,
                 }
-                FrameLoadKind::Temperature { .. } => not_used(text, "a temperature load")?,
-            },
+            }
             4..=7 => {
                 let q = frame_load_quantity(&l.kind);
+                // The table shows relative distances: edit them relative and
+                // keep the load's own way of storing them.
+                let absolute = l.absolute;
+                let length = if m.frames.contains(l.frame) { m.frame_length(l.frame) } else { 1.0 };
+                l.make_relative(length);
                 match (&mut l.kind, col) {
                     (FrameLoadKind::Distributed { start, .. }, 4) => *start = rel(text, ctx, unit)?,
                     (FrameLoadKind::Distributed { end, .. }, 5) => *end = rel(text, ctx, unit)?,
@@ -260,17 +286,20 @@ pub fn set_cell(
                         *value_start = number(q)?
                     }
                     (FrameLoadKind::Distributed { value_end, .. }, 7) => *value_end = number(q)?,
-                    (FrameLoadKind::Point { at, .. }, 4) => *at = rel(text, ctx, unit)?,
-                    (FrameLoadKind::Point { value, .. }, 6) => *value = number(q)?,
-                    (FrameLoadKind::Temperature { delta }, 6) => *delta = number(q)?,
+                    (FrameLoadKind::Point { at, .. } | FrameLoadKind::PointMoment { at, .. }, 4) => *at = rel(text, ctx, unit)?,
+                    (FrameLoadKind::Point { value, .. } | FrameLoadKind::PointMoment { value, .. }, 6) => *value = number(q)?,
+                    (FrameLoadKind::Temperature { delta } | FrameLoadKind::TemperatureGradient { delta, .. }, 6) => *delta = number(q)?,
                     (k, _) => not_used(
                         text,
-                        if matches!(k, FrameLoadKind::Point { .. }) {
-                            "a point load"
-                        } else {
-                            "a temperature load"
+                        match k {
+                            FrameLoadKind::Point { .. } => "a point load",
+                            FrameLoadKind::PointMoment { .. } => "a point moment",
+                            _ => "a temperature load",
                         },
                     )?,
+                }
+                if absolute {
+                    l.make_absolute(length);
                 }
             }
             _ => {}
@@ -284,26 +313,49 @@ pub fn set_cell(
             }
             2 => {
                 let to = parse_choice(text, &options())?;
+                let dir = l.kind.direction().unwrap_or(LoadDirection::Gravity);
+                // Corners of the area: a new linear load starts from its first
+                // three, a hydrostatic one with the level at its top.
+                let corners: Vec<[f64; 3]> = m
+                    .areas
+                    .get(l.area)
+                    .map(|a| a.joints.iter().filter_map(|&j| m.joints.get(j).map(|j| j.position)).collect())
+                    .unwrap_or_default();
                 l.kind = match (to, &l.kind) {
-                    (0, AreaLoadKind::Temperature { .. }) => AreaLoadKind::Uniform {
-                        direction: LoadDirection::Gravity,
-                        value: 0.0,
+                    (0, k) if !matches!(k, AreaLoadKind::Uniform { .. }) => AreaLoadKind::Uniform { direction: dir, value: 0.0 },
+                    (1, k) if !matches!(k, AreaLoadKind::Temperature { .. }) => AreaLoadKind::Temperature { delta: 0.0 },
+                    (2, k) if !matches!(k, AreaLoadKind::Linear { .. }) => {
+                        if corners.len() < 3 {
+                            return Err("the area needs three corners".into());
+                        }
+                        AreaLoadKind::Linear { direction: dir, points: [corners[0], corners[1], corners[2]], values: [0.0; 3] }
+                    }
+                    (3, k) if !matches!(k, AreaLoadKind::Hydrostatic { .. }) => AreaLoadKind::Hydrostatic {
+                        direction: LoadDirection::Local3,
+                        level: corners.iter().map(|p| p[2]).fold(f64::NEG_INFINITY, f64::max).max(0.0),
+                        unit_weight: 0.0,
                     },
-                    (1, AreaLoadKind::Uniform { .. }) => AreaLoadKind::Temperature { delta: 0.0 },
                     (_, k) => k.clone(),
                 };
             }
-            3 => match &mut l.kind {
-                AreaLoadKind::Uniform { direction, .. } => {
-                    *direction = LoadDirection::ALL[parse_choice(text, &options())?]
+            3 => {
+                let to = LoadDirection::ALL[parse_choice(text, &options())?];
+                match &mut l.kind {
+                    AreaLoadKind::Uniform { direction, .. }
+                    | AreaLoadKind::Linear { direction, .. }
+                    | AreaLoadKind::Hydrostatic { direction, .. } => *direction = to,
+                    AreaLoadKind::Temperature { .. } => not_used(text, "a temperature load")?,
                 }
-                AreaLoadKind::Temperature { .. } => not_used(text, "a temperature load")?,
-            },
+            }
             4 => {
                 let q = area_load_quantity(&l.kind);
                 match &mut l.kind {
                     AreaLoadKind::Uniform { value, .. } => *value = number(q)?,
                     AreaLoadKind::Temperature { delta } => *delta = number(q)?,
+                    AreaLoadKind::Hydrostatic { unit_weight, .. } => *unit_weight = number(q)?,
+                    AreaLoadKind::Linear { .. } => {
+                        return Err("a linear load has three values: edit it in Assign › Area loads…".into());
+                    }
                 }
             }
             _ => {}

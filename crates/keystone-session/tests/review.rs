@@ -190,7 +190,7 @@ fn too_few_modes_warn_about_mass_participation() {
     assert_eq!(x.status, Status::Warn);
     assert!(x.message.contains("usual practice target of 90 %"), "{}", x.message);
     // Enough modes: both directions pass and say how many modes were needed.
-    s.edit("modes", |m| m.cases[modal].kind = LoadCaseKind::Modal { modes: 30, use_pdelta: false });
+    s.edit("modes", |m| m.cases[modal].kind = LoadCaseKind::Modal { modes: 30, use_pdelta: false, target: None });
     let r = s.analyze_and_review();
     for d in ["UX", "UY"] {
         let it = item(&r, &format!("modal.participation.MODAL.{d}"));
@@ -223,7 +223,7 @@ fn torsional_first_mode_is_noted() {
         m.joints[c].mass = [1e4, 1e4, 0.0, 0.0, 0.0, 0.0];
         m.add_frame(top, c, beam);
     }
-    m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 3, use_pdelta: false } });
+    m.cases.insert(LoadCase::new("MODAL", LoadCaseKind::Modal { modes: 3, use_pdelta: false, target: None }));
     let mut s = Session::new(m);
     let r = s.analyze_and_review();
     let first = item(&r, "modal.first_mode.MODAL");

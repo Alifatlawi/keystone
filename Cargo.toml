@@ -29,6 +29,12 @@ eframe = "0.37"
 egui_extras = "0.37"
 rfd = "0.17"
 
+# Our own crates lightly optimised in dev/test builds: the test suite runs about
+# 10x faster (summed test time 335 s -> 35 s on the M3 Max) for a modest
+# compile-time cost; dependencies are optimised more since they rarely rebuild.
+[profile.dev]
+opt-level = 1
+
 [profile.dev.package."*"]
 opt-level = 2
 

@@ -213,7 +213,7 @@ fn mass_modifier_scales_period() {
         let (mut m, [a, _], f) = plane_beam(4.0);
         m.joints[a].restraint = restraint::FIXED;
         m.frames[f].modifiers = Some(PropertyModifiers { mass, ..Default::default() });
-        let case = m.cases.insert(LoadCase { name: "Modal".into(), kind: LoadCaseKind::Modal { modes: 1, use_pdelta: false } });
+        let case = m.cases.insert(LoadCase::new("Modal", LoadCaseKind::Modal { modes: 1, use_pdelta: false, target: None }));
         let r = analyze(&m).unwrap();
         r.modal(case).unwrap().modes[0].period
     };

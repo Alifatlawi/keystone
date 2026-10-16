@@ -113,6 +113,18 @@ pub(super) fn xform_frame_kind(kind: &FrameLoadKind, xf: &Xform) -> Vec<FrameLoa
             .map(|(d, s)| FrameLoadKind::Point { direction: d, at: *at, value: value * s })
             .collect(),
         FrameLoadKind::Temperature { delta } => vec![FrameLoadKind::Temperature { delta: *delta }],
+        // Moments are pseudovectors: a reflection negates them on top of
+        // the direction mapping (which already flips the frame's local 3).
+        FrameLoadKind::PointMoment { direction, at, value } => {
+            let s = if xf.reflects { -1.0 } else { 1.0 };
+            xf.direction(*direction, true).into_iter().map(|(d, c)| FrameLoadKind::PointMoment { direction: d, at: *at, value: value * c * s }).collect()
+        }
+        // Mirrored frames have local 3 reversed: the + and − faces swap.
+        FrameLoadKind::TemperatureGradient { direction, delta } => xf
+            .direction(*direction, true)
+            .into_iter()
+            .map(|(d, s)| FrameLoadKind::TemperatureGradient { direction: d, delta: delta * s })
+            .collect(),
     }
 }
 
@@ -125,6 +137,19 @@ pub(super) fn xform_area_kind(kind: &AreaLoadKind, xf: &Xform) -> Vec<AreaLoadKi
             .map(|(d, s)| AreaLoadKind::Uniform { direction: d, value: value * s })
             .collect(),
         AreaLoadKind::Temperature { delta } => vec![AreaLoadKind::Temperature { delta: *delta }],
+        AreaLoadKind::Linear { direction, points, values } => xf
+            .direction(*direction, false)
+            .into_iter()
+            .map(|(d, s)| AreaLoadKind::Linear { direction: d, points: points.map(|p| xf.point(p)), values: values.map(|v| v * s) })
+            .collect(),
+        // The free surface moves with the copy (exact for copies that keep Z vertical).
+        AreaLoadKind::Hydrostatic { direction, level, unit_weight } => {
+            let level = xf.point([0.0, 0.0, *level])[2];
+            xf.direction(*direction, false)
+                .into_iter()
+                .map(|(d, s)| AreaLoadKind::Hydrostatic { direction: d, level, unit_weight: unit_weight * s })
+                .collect()
+        }
     }
 }
 
@@ -232,7 +257,9 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
                 // Generated loads belong to their load area, which is not copied.
                 let jl: Vec<JointLoad> = model.joint_loads.iter().filter(|l| l.joint == old && l.generated.is_none()).cloned().collect();
                 for l in jl {
-                    model.joint_loads.push(JointLoad::new(l.pattern, id, xf.joint_values(l.values)));
+                    // Joint local axes are copied unchanged, so local loads are too.
+                    let values = if l.local { l.values } else { xf.joint_values(l.values) };
+                    model.joint_loads.push(JointLoad { local: l.local, ..JointLoad::new(l.pattern, id, values) });
                 }
                 let jd: Vec<JointDisplacement> =
                     model.joint_displacements.iter().filter(|l| l.joint == old).cloned().collect();
@@ -280,7 +307,7 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
                 let fl: Vec<_> = model.frame_loads.iter().filter(|l| l.frame == fid && l.generated.is_none()).cloned().collect();
                 for l in fl {
                     for kind in xform_frame_kind(&l.kind, xf) {
-                        model.add_frame_load(l.pattern, nf, kind);
+                        model.frame_loads.push(crate::loads::FrameLoad { frame: nf, kind, ..l.clone() });
                     }
                 }
             }
@@ -309,7 +336,7 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
                 let al: Vec<_> = model.area_loads.iter().filter(|l| l.area == aid).cloned().collect();
                 for l in al {
                     for kind in xform_area_kind(&l.kind, xf) {
-                        model.add_area_load(l.pattern, na, kind);
+                        model.area_loads.push(crate::loads::AreaLoad { area: na, kind, ..l.clone() });
                     }
                 }
             }

@@ -9,6 +9,7 @@ use crate::util::fmt_num;
 use keystone_solver::FORCE_LABELS;
 use keystone_solver::elements::shell::RESULTANT_LABELS;
 use std::collections::BTreeSet;
+use crate::dialogs::loads::LoadTarget;
 
 // ---------------------------------------------------------------------------------------------
 // Explorer
@@ -128,46 +129,21 @@ pub fn explorer(ui: &mut Ui, state: &mut State) {
 // Inspector
 // ---------------------------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FrameLoadForm {
-    Uniform,
-    Trapezoidal,
-    Point,
-    Temperature,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AreaLoadForm {
-    Uniform,
-    Temperature,
-}
-
 pub struct Inspector {
     restraint: [bool; 6],
     spring: [f64; 6],
     joint_mass: [f64; 6],
-    load_pattern: Option<PatternId>,
-    joint_load: [f64; 6],
     section: Option<SectionId>,
     releases: Releases,
     angle: f64,
     offsets: EndOffsets,
-    frame_form: FrameLoadForm,
-    direction: LoadDirection,
-    w: [f64; 2],
-    range: [f64; 2],
-    point_at: f64,
-    point_value: f64,
-    delta_t: f64,
     coords: [f64; 3],
     coords_for: Option<JointId>,
     diaphragm: Option<DiaphragmId>,
     shell_section: Option<ShellSectionId>,
-    area_form: AreaLoadForm,
-    area_direction: LoadDirection,
-    pressure: f64,
-    area_delta_t: f64,
     divide: [usize; 2],
+    /// A load dialog the loads sections asked for (opened by the app).
+    open_loads: Option<LoadTarget>,
 }
 
 impl Default for Inspector {
@@ -176,53 +152,108 @@ impl Default for Inspector {
             restraint: restraint::FIXED,
             spring: [0.0; 6],
             joint_mass: [0.0; 6],
-            load_pattern: None,
-            joint_load: [0.0; 6],
             section: None,
             releases: Releases::NONE,
             angle: 0.0,
             offsets: EndOffsets::default(),
-            frame_form: FrameLoadForm::Uniform,
-            direction: LoadDirection::Gravity,
-            w: [10.0e3, 10.0e3],
-            range: [0.0, 1.0],
-            point_at: 0.5,
-            point_value: 10.0e3,
-            delta_t: 20.0,
             coords: [0.0; 3],
             coords_for: None,
             diaphragm: None,
             shell_section: None,
-            area_form: AreaLoadForm::Uniform,
-            area_direction: LoadDirection::Gravity,
-            pressure: 5.0e3,
-            area_delta_t: 20.0,
             divide: [2, 2],
+            open_loads: None,
         }
     }
 }
 
-#[derive(Clone, Copy)]
-enum Mode {
-    Add,
-    Replace,
-    Delete,
+impl Inspector {
+    /// The load dialog asked for by the loads sections since the last call.
+    pub(crate) fn take_load_request(&mut self) -> Option<LoadTarget> {
+        self.open_loads.take()
+    }
 }
 
-fn mode_buttons(ui: &mut Ui) -> Option<Mode> {
-    let mut out = None;
-    ui.horizontal(|ui| {
-        if ui.button("Add").clicked() {
-            out = Some(Mode::Add);
+/// Most rows listed in a loads section.
+const LOAD_ROWS: usize = 12;
+
+/// The loads section of the selection: its loads in every pattern (type,
+/// value, one row each) and the button that opens the load dialog.
+fn loads_section(ui: &mut Ui, f: &mut Inspector, target: LoadTarget, rows: Vec<(String, String, String)>, button: &str) {
+    egui::CollapsingHeader::new(button.trim_end_matches('…')).id_salt(("loads_section", button)).default_open(true).show(ui, |ui| {
+        if rows.is_empty() {
+            ui.label(RichText::new("No loads on the selection.").weak());
+        } else {
+            egui::Grid::new(("loads_list", button)).num_columns(3).striped(true).spacing([8.0, 2.0]).show(ui, |ui| {
+                for (pattern, kind, value) in rows.iter().take(LOAD_ROWS) {
+                    ui.label(pattern);
+                    ui.label(kind);
+                    ui.label(value);
+                    ui.end_row();
+                }
+            });
+            if rows.len() > LOAD_ROWS {
+                ui.label(RichText::new(format!("and {} more (Display › Tables)", rows.len() - LOAD_ROWS)).weak());
+            }
         }
-        if ui.button("Replace").on_hover_text("Remove existing loads of this kind in the pattern first").clicked() {
-            out = Some(Mode::Replace);
-        }
-        if ui.button("Delete").on_hover_text("Remove loads of this kind in the pattern").clicked() {
-            out = Some(Mode::Delete);
+        if ui.button(button).on_hover_text("Open the load dialog for the selection (also in the Assign menu)").clicked() {
+            f.open_loads = Some(target);
         }
     });
-    out
+}
+
+/// (pattern, type, value) of the joint loads and imposed displacements on `joints`.
+fn joint_load_rows(state: &State, joints: &BTreeSet<JointId>, units: &UnitSystem) -> Vec<(String, String, String)> {
+    let m = &state.model;
+    let mut rows = Vec::new();
+    for l in m.joint_loads.iter().filter(|l| joints.contains(&l.joint)) {
+        let names = if l.local { ["F1", "F2", "F3", "M1", "M2", "M3"] } else { ["FX", "FY", "FZ", "MX", "MY", "MZ"] };
+        let parts: Vec<String> = (0..6)
+            .filter(|&k| l.values[k] != 0.0)
+            .map(|k| {
+                let q = if k < 3 { Quantity::Force } else { Quantity::Moment };
+                format!("{} {} {}", names[k], fmt_num(units.to_display(q, l.values[k])), q.label(units))
+            })
+            .collect();
+        rows.push((m.patterns.name_of(l.pattern).to_string(), if l.local { "Load (local)".into() } else { "Load".into() }, parts.join(", ")));
+    }
+    for l in m.joint_displacements.iter().filter(|l| joints.contains(&l.joint)) {
+        let parts: Vec<String> = (0..6)
+            .filter(|&k| l.values[k] != 0.0)
+            .map(|k| {
+                if k < 3 {
+                    format!("{} {} {}", DOF_LABELS[k], fmt_num(units.to_display(Quantity::Length, l.values[k])), Quantity::Length.label(units))
+                } else {
+                    format!("{} {} rad", DOF_LABELS[k], fmt_num(l.values[k]))
+                }
+            })
+            .collect();
+        rows.push((m.patterns.name_of(l.pattern).to_string(), "Imposed displacement".into(), parts.join(", ")));
+    }
+    rows
+}
+
+fn frame_load_rows(state: &State, frames: &BTreeSet<FrameId>, units: &UnitSystem) -> Vec<(String, String, String)> {
+    let m = &state.model;
+    m.frame_loads
+        .iter()
+        .filter(|l| frames.contains(&l.frame))
+        .map(|l| {
+            let (kind, value) = crate::dialogs::loads::frame_load_summary(l, units);
+            (m.patterns.name_of(l.pattern).to_string(), kind, value)
+        })
+        .collect()
+}
+
+fn area_load_rows(state: &State, areas: &BTreeSet<AreaId>, units: &UnitSystem) -> Vec<(String, String, String)> {
+    let m = &state.model;
+    m.area_loads
+        .iter()
+        .filter(|l| areas.contains(&l.area))
+        .map(|l| {
+            let (kind, value) = crate::dialogs::loads::area_load_summary(l, units);
+            (m.patterns.name_of(l.pattern).to_string(), kind, value)
+        })
+        .collect()
 }
 
 pub fn inspector(ui: &mut Ui, state: &mut State, f: &mut Inspector) {
@@ -252,9 +283,6 @@ pub fn inspector(ui: &mut Ui, state: &mut State, f: &mut Inspector) {
                 state.delete_selection();
             }
         });
-        if f.load_pattern.is_none_or(|p| !state.model.patterns.contains(p)) {
-            f.load_pattern = state.model.patterns.first_id();
-        }
         if nj > 0 {
             joint_forms(ui, state, f, &units);
         }
@@ -398,32 +426,8 @@ fn joint_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSy
         }
     });
 
-    egui::CollapsingHeader::new("Joint loads").default_open(true).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Pattern");
-            widgets::pick(ui, "jl_pattern", &mut f.load_pattern, &state.model.patterns);
-        });
-        egui::Grid::new("jloads").num_columns(2).show(ui, |ui| {
-            for (k, n) in ["Fx", "Fy", "Fz", "Mx", "My", "Mz"].iter().enumerate() {
-                let q = if k < 3 { Quantity::Force } else { Quantity::Moment };
-                widgets::quantity_row(ui, n, &mut f.joint_load[k], q, units);
-            }
-        });
-        if let (Some(mode), Some(pattern)) = (mode_buttons(ui), f.load_pattern) {
-            let values = f.joint_load;
-            state.edit("Assigned joint loads", |m| {
-                if matches!(mode, Mode::Replace | Mode::Delete) {
-                    // Loads generated by floor load areas stay (they are regenerated).
-                    m.joint_loads.retain(|l| !(l.pattern == pattern && joints.contains(&l.joint) && l.generated.is_none()));
-                }
-                if matches!(mode, Mode::Add | Mode::Replace) {
-                    for &j in &joints {
-                        m.add_joint_load(pattern, j, values);
-                    }
-                }
-            });
-        }
-    });
+    let rows = joint_load_rows(state, &joints, units);
+    loads_section(ui, f, LoadTarget::Joints, rows, "Joint loads…");
 }
 
 fn frame_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSystem) {
@@ -526,82 +530,8 @@ fn frame_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSy
         });
     });
 
-    egui::CollapsingHeader::new("Frame loads").default_open(true).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Pattern");
-            widgets::pick(ui, "fl_pattern", &mut f.load_pattern, &state.model.patterns);
-        });
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut f.frame_form, FrameLoadForm::Uniform, "Uniform");
-            ui.selectable_value(&mut f.frame_form, FrameLoadForm::Trapezoidal, "Trapezoidal");
-            ui.selectable_value(&mut f.frame_form, FrameLoadForm::Point, "Point");
-            ui.selectable_value(&mut f.frame_form, FrameLoadForm::Temperature, "Temperature");
-        });
-        egui::Grid::new("floads").num_columns(2).show(ui, |ui| {
-            if f.frame_form != FrameLoadForm::Temperature {
-                ui.label("Direction");
-                egui::ComboBox::from_id_salt("fl_dir").selected_text(f.direction.label()).show_ui(ui, |ui| {
-                    for d in LoadDirection::ALL {
-                        ui.selectable_value(&mut f.direction, d, d.label());
-                    }
-                });
-                ui.end_row();
-            }
-            match f.frame_form {
-                FrameLoadForm::Uniform => {
-                    if widgets::quantity_row(ui, "Load", &mut f.w[0], Quantity::ForcePerLength, units).changed() {
-                        f.w[1] = f.w[0];
-                    }
-                }
-                FrameLoadForm::Trapezoidal => {
-                    ui.label("Start (relative)");
-                    ui.add(egui::DragValue::new(&mut f.range[0]).range(0.0..=1.0).speed(0.01));
-                    ui.end_row();
-                    ui.label("End (relative)");
-                    ui.add(egui::DragValue::new(&mut f.range[1]).range(0.0..=1.0).speed(0.01));
-                    ui.end_row();
-                    widgets::quantity_row(ui, "Load at start", &mut f.w[0], Quantity::ForcePerLength, units);
-                    widgets::quantity_row(ui, "Load at end", &mut f.w[1], Quantity::ForcePerLength, units);
-                }
-                FrameLoadForm::Point => {
-                    ui.label("At (relative)");
-                    ui.add(egui::DragValue::new(&mut f.point_at).range(0.0..=1.0).speed(0.01));
-                    ui.end_row();
-                    widgets::quantity_row(ui, "Force", &mut f.point_value, Quantity::Force, units);
-                }
-                FrameLoadForm::Temperature => {
-                    widgets::quantity_row(ui, "Temperature change", &mut f.delta_t, Quantity::TemperatureChange, units);
-                }
-            }
-        });
-        if let (Some(mode), Some(pattern)) = (mode_buttons(ui), f.load_pattern) {
-            let kind = match f.frame_form {
-                FrameLoadForm::Uniform => FrameLoadKind::uniform(f.direction, f.w[0]),
-                FrameLoadForm::Trapezoidal => FrameLoadKind::Distributed {
-                    direction: f.direction,
-                    start: f.range[0],
-                    end: f.range[1],
-                    value_start: f.w[0],
-                    value_end: f.w[1],
-                },
-                FrameLoadForm::Point => FrameLoadKind::Point { direction: f.direction, at: f.point_at, value: f.point_value },
-                FrameLoadForm::Temperature => FrameLoadKind::Temperature { delta: f.delta_t },
-            };
-            let same_kind = |a: &FrameLoadKind, b: &FrameLoadKind| std::mem::discriminant(a) == std::mem::discriminant(b);
-            state.edit("Assigned frame loads", |m| {
-                if matches!(mode, Mode::Replace | Mode::Delete) {
-                    // Loads generated by floor load areas stay (they are regenerated).
-                    m.frame_loads.retain(|l| !(l.pattern == pattern && frames.contains(&l.frame) && same_kind(&l.kind, &kind) && l.generated.is_none()));
-                }
-                if matches!(mode, Mode::Add | Mode::Replace) {
-                    for &id in &frames {
-                        m.add_frame_load(pattern, id, kind.clone());
-                    }
-                }
-            });
-            state.display.loads = Some(pattern);
-        }
-    });
+    let rows = frame_load_rows(state, &frames, units);
+    loads_section(ui, f, LoadTarget::Frames, rows, "Frame loads…");
 }
 
 fn area_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSystem) {
@@ -640,49 +570,8 @@ fn area_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSys
         });
     });
 
-    egui::CollapsingHeader::new("Area loads").default_open(true).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Pattern");
-            widgets::pick(ui, "al_pattern", &mut f.load_pattern, &state.model.patterns);
-        });
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut f.area_form, AreaLoadForm::Uniform, "Uniform");
-            ui.selectable_value(&mut f.area_form, AreaLoadForm::Temperature, "Temperature");
-        });
-        egui::Grid::new("aloads").num_columns(2).show(ui, |ui| match f.area_form {
-            AreaLoadForm::Uniform => {
-                ui.label("Direction");
-                egui::ComboBox::from_id_salt("al_dir").selected_text(f.area_direction.label()).show_ui(ui, |ui| {
-                    for d in LoadDirection::ALL {
-                        ui.selectable_value(&mut f.area_direction, d, d.label());
-                    }
-                });
-                ui.end_row();
-                widgets::quantity_row(ui, "Load", &mut f.pressure, Quantity::Pressure, units);
-            }
-            AreaLoadForm::Temperature => {
-                widgets::quantity_row(ui, "Temperature change", &mut f.area_delta_t, Quantity::TemperatureChange, units);
-            }
-        });
-        if let (Some(mode), Some(pattern)) = (mode_buttons(ui), f.load_pattern) {
-            let kind = match f.area_form {
-                AreaLoadForm::Uniform => AreaLoadKind::Uniform { direction: f.area_direction, value: f.pressure },
-                AreaLoadForm::Temperature => AreaLoadKind::Temperature { delta: f.area_delta_t },
-            };
-            let same_kind = |a: &AreaLoadKind, b: &AreaLoadKind| std::mem::discriminant(a) == std::mem::discriminant(b);
-            state.edit("Assigned area loads", |m| {
-                if matches!(mode, Mode::Replace | Mode::Delete) {
-                    m.area_loads.retain(|l| !(l.pattern == pattern && areas.contains(&l.area) && same_kind(&l.kind, &kind)));
-                }
-                if matches!(mode, Mode::Add | Mode::Replace) {
-                    for &id in &areas {
-                        m.add_area_load(pattern, id, kind.clone());
-                    }
-                }
-            });
-            state.display.loads = Some(pattern);
-        }
-    });
+    let rows = area_load_rows(state, &areas, units);
+    loads_section(ui, f, LoadTarget::Areas, rows, "Area loads…");
 
     egui::CollapsingHeader::new("Divide").default_open(false).show(ui, |ui| {
         egui::Grid::new("divide").num_columns(2).show(ui, |ui| {

@@ -255,13 +255,14 @@ impl FrameElement {
             }
             let sum = |dir: usize| loads.integrate(dir, a, x, true, |_| 1.0) + sumf[dir];
             let arm = |dir: usize| loads.integrate(dir, a, x, true, |s| x - s) + armf[dir];
+            let mom = |dir: usize| loads.moments(dir, a, x, true);
             [
                 -(fk[0] + sum(0)),
                 -(fk[1] + sum(1)),
                 -(fk[2] + sum(2)),
-                -fk[3],
-                -(fk[4] + xl * fk[2] + arm(2)),
-                -(fk[5] - xl * fk[1] - arm(1)),
+                -(fk[3] + mom(0)),
+                -(fk[4] + xl * fk[2] + arm(2) + mom(1)),
+                -(fk[5] - xl * fk[1] - arm(1) + mom(2)),
             ]
         };
         let mut forces = Vec::with_capacity(xs.len());
@@ -285,7 +286,7 @@ impl FrameElement {
                 Vector3::from_fn(|r, _| nodes[n][r] + (u_local[6 + r] - nodes[n][r]) * t)
             } else {
                 let k = piece_at(x);
-                self.piece_deflection(&|y| inside(k, y), chain.starts[k], chain.h, &nodes[k], &nodes[k + 1], x)
+                self.piece_deflection(&|y| inside(k, y), loads.curvature, chain.starts[k], chain.h, &nodes[k], &nodes[k + 1], x)
             };
             let g = self.rot.transpose() * local;
             deflections.push([g.x, g.y, g.z]);
@@ -297,13 +298,14 @@ impl FrameElement {
     /// displacements `ui`, `uj`: axial linear, transverse from the curvature
     /// of the section forces `forces(x)` integrated twice (trapezoidal rule)
     /// and matched to the end translations.
-    fn piece_deflection(&self, forces: &dyn Fn(f64) -> [f64; 6], a: f64, h: f64, ui: &V6, uj: &V6, x: f64) -> Vector3<f64> {
+    #[allow(clippy::too_many_arguments)]
+    fn piece_deflection(&self, forces: &dyn Fn(f64) -> [f64; 6], kappa: [f64; 2], a: f64, h: f64, ui: &V6, uj: &V6, x: f64) -> Vector3<f64> {
         const N: usize = 16;
         let step = h / N as f64;
         let curvature = |y: f64| -> (f64, f64) {
             let s = forces(y);
-            let k3 = if self.props.ei33 > 0.0 { s[5] / self.props.ei33 } else { 0.0 };
-            let k2 = if self.props.ei22 > 0.0 { -s[4] / self.props.ei22 } else { 0.0 };
+            let k3 = if self.props.ei33 > 0.0 { s[5] / self.props.ei33 } else { 0.0 } + kappa[0];
+            let k2 = if self.props.ei22 > 0.0 { -s[4] / self.props.ei22 } else { 0.0 } + kappa[1];
             (k3, k2)
         };
         let mut dv = [0.0; N + 1];
@@ -367,13 +369,14 @@ impl FrameElement {
         let l = self.length;
         let sum = |d: usize| loads.integrate(d, x, l, true, |_| 1.0) - loads.integrate(d, x, x, true, |_| 1.0);
         let arm = |d: usize| loads.integrate(d, x, l, true, |s| s - x);
+        let mom = |d: usize| loads.moments(d, x, l, true) - loads.moments(d, x, x, true);
         [
             end[6] + sum(0),
             end[7] + sum(1),
             end[8] + sum(2),
-            end[9],
-            end[10] - (l - x) * end[8] - arm(2),
-            end[11] + (l - x) * end[7] + arm(1),
+            end[9] + mom(0),
+            end[10] - (l - x) * end[8] - arm(2) + mom(1),
+            end[11] + (l - x) * end[7] + arm(1) + mom(2),
         ]
     }
 }
@@ -437,6 +440,8 @@ mod tests {
             dist: vec![DistLoad { dir: 1, a: 0.0, b: l, wa: -3.0, wb: -5.0 }, DistLoad { dir: 2, a: 1.0, b: 4.0, wa: 2.0, wb: 2.0 }],
             point: vec![PointLoad { dir: 1, x: 2.5, p: -7.0 }, PointLoad { dir: 2, x: 5.9, p: 4.0 }, PointLoad { dir: 0, x: 3.0, p: 1.5 }],
             thermal_force: 0.0,
+            moment: vec![PointLoad { dir: 2, x: 2.0, p: 3.0 }, PointLoad { dir: 1, x: 4.4, p: -2.0 }, PointLoad { dir: 0, x: 1.2, p: 0.7 }, PointLoad { dir: 2, x: 0.1, p: 1.1 }, PointLoad { dir: 1, x: 5.8, p: 0.6 }],
+            curvature: [1.0e-4, -2.0e-4],
         };
         let (_, f) = e.local_matrices(0.0, &loads);
         for x in [0.0, 0.2, 1.7, 2.5, 3.3, 5.8, 5.95, 6.0] {

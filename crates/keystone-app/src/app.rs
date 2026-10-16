@@ -558,6 +558,9 @@ impl eframe::App for KeystoneApp {
         }
         if self.show_inspector {
             egui::Panel::right("inspector").default_size(310.0).show(ui, |ui| crate::panels::properties::panel(ui, &mut self.state, &mut self.inspector));
+            if let Some(target) = self.inspector.take_load_request() {
+                self.dialogs.loads.open(target, &self.state);
+            }
         }
         // Docked under the model windows, between the side panels.
         self.table_editor.show(ui, &mut self.state);

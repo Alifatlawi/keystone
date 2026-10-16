@@ -21,7 +21,8 @@
 //! | HSS (round), PIPE   | pipe           | `OD`, design wall `tdes`                              |
 //!
 //! Tabulated values kept: `W` (mass), `A`, `Ix`→I33, `Iy`→I22, `J`, `Sx`,
-//! `Sy`, `Zx`, `Zy`. No root radius is recorded (AISC lists k distances, not r).
+//! `Sy`, `Zx`, `Zy`. The root radius of W, HP and WT shapes is
+//! `kdes − tf` (AISC lists k distances, not r).
 //! S, C, MC and ST shapes, and M and MT shapes flagged `T_F` = T, have sloped
 //! flanges ([`SectionEntry::sloped_flanges`]): their `tf` is the mean thickness.
 
@@ -117,7 +118,7 @@ fn row_entry(
     let ipe = || -> Result<(f64, f64, f64, f64), String> {
         Ok((need("d")?, need("bf")?, need("tf")?, need("tw")?))
     };
-    let (shape, series) = match ty {
+    let (mut shape, series) = match ty {
         "W" | "M" | "S" | "HP" => {
             let (d, b, tf, tw) = ipe()?;
             (
@@ -126,6 +127,7 @@ fn row_entry(
                     flange_width: b,
                     flange_thickness: tf,
                     web_thickness: tw,
+                    root_radius: 0.0,
                 },
                 ty.to_string(),
             )
@@ -138,6 +140,7 @@ fn row_entry(
                     flange_width: b,
                     flange_thickness: tf,
                     web_thickness: tw,
+                    root_radius: 0.0,
                 },
                 ty.to_string(),
             )
@@ -150,6 +153,7 @@ fn row_entry(
                     flange_width: b,
                     flange_thickness: tf,
                     web_thickness: tw,
+                    root_radius: 0.0,
                 },
                 ty.to_string(),
             )
@@ -164,6 +168,7 @@ fn row_entry(
                     width: need("d")?,
                     flange_thickness: t,
                     web_thickness: t,
+                    root_radius: 0.0,
                 },
                 "L".into(),
             )
@@ -179,6 +184,7 @@ fn row_entry(
                 flange_thickness: t,
                 web_thickness: t,
                 separation: spacing * l,
+                root_radius: 0.0,
             };
             (s, "2L".into())
         }
@@ -220,6 +226,29 @@ fn row_entry(
     shape
         .validate()
         .map_err(|e| format!("invalid dimensions ({e})"))?;
+    // Root radius r = kdes − tf of W, HP and WT shapes: kdes is the design
+    // distance from the outer face of the flange to the toe of the fillet.
+    // Measured on v16.0 it brings A, I, S and Z of W shapes within 1.5 % and
+    // J within 1.2 % (`data/sections/README.md`). M, MT and the
+    // sloped-flange S, ST, C and MC shapes keep plates only (their kdes does
+    // not give a radius that improves the properties), and so do angles:
+    // with r = kdes − t their A, I and Z get worse, the toe radii (not
+    // modelled) taking away about as much as the root fillet adds.
+    let plate = match ty {
+        "W" | "HP" | "WT" => get("tf")?,
+        _ => None,
+    };
+    let mut root_radius = None;
+    if let (Some(k), Some(t)) = (get("kdes")?, plate) {
+        let mut rounded = shape.clone();
+        if let Some(slot) = rounded.root_radius_mut() {
+            *slot = k - t;
+        }
+        if k > t && rounded.validate().is_ok() {
+            shape = rounded;
+            root_radius = Some(k - t);
+        }
+    }
     let p = |c: &str, power: i32| -> Result<Option<f64>, String> {
         Ok(h.num(row, c)?.map(|v| v * l.powi(power)))
     };
@@ -242,7 +271,7 @@ fn row_entry(
         series,
         shape,
         sloped_flanges,
-        root_radius: None,
+        root_radius,
         mass: h.num(row, "W")?.map(|w| w * MassUnit::LbPerFt.to_si()),
         tabulated,
     })

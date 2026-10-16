@@ -137,7 +137,9 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
             continue;
         }
         let at = cam.project(rect, j.position);
-        let f = [l.values[0], l.values[1], l.values[2]];
+        // Loads in joint local axes are drawn in their global direction.
+        let values = l.global_values(j);
+        let f = [values[0], values[1], values[2]];
         let mag = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
         if mag > 0.0 {
             let d = screen_dir(cam, rect, j.position, [f[0] / mag, f[1] / mag, f[2] / mag]);
@@ -151,13 +153,36 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
             painter.text(at + vec2(14.0, -12.0), Align2::LEFT_BOTTOM, format!("M {}", u.format_with_unit(Quantity::Moment, mmag)), font.clone(), pal.load);
         }
     }
+    // Imposed displacements: a dashed arrow from the joint, in the joint's
+    // restraint axes.
+    for l in m.joint_displacements.iter().filter(|l| l.pattern == pattern) {
+        let Some(j) = m.joints.get(l.joint) else { continue };
+        if !state.view.contains(&m.grid, j.position, tol) || cam.depth(rect, j.position) < cam.near_depth(rect) || !ViewFilter::of(state).joint(l.joint, j.position) {
+            continue;
+        }
+        let at = cam.project(rect, j.position);
+        let g = keystone_core::to_global(&j.rotation().unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]), &l.values);
+        let mag = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
+        let text = if mag > 0.0 {
+            let d = screen_dir(cam, rect, j.position, [g[0] / mag, g[1] / mag, g[2] / mag]);
+            painter.extend(Shape::dashed_line(&[at, at + d * 26.0], stroke, 3.0, 2.0));
+            painter.arrow(at + d * 20.0, d * 8.0, stroke);
+            format!("δ {}", u.format_with_unit(Quantity::Displacement, mag))
+        } else {
+            "θ imposed".to_string()
+        };
+        painter.text(at + vec2(10.0, 14.0), Align2::LEFT_TOP, text, font.clone(), pal.load);
+    }
     let visible: std::collections::HashMap<FrameId, &FrameGeom> = frames.iter().map(|f| (f.id, f)).collect();
     for l in m.frame_loads.iter().filter(|l| l.pattern == pattern) {
         let Some(fg) = visible.get(&l.frame) else { continue };
         let frame = &m.frames[l.frame];
         let Some(rot) = local_axes(fg.a, fg.b, frame.local_angle(fg.a, fg.b)) else { continue };
         let dir_of = |d: LoadDirection| global_direction(d, Some(&rot));
-        match l.kind {
+        // Positions as fractions of the frame (absolute loads included).
+        let kind = l.relative_kind(m.frame_length(l.frame));
+        let projected = if l.uses_projection() { " (proj.)" } else { "" };
+        match kind {
             FrameLoadKind::Distributed { direction, start, end, value_start, value_end } => {
                 let dir = dir_of(direction);
                 let peak = value_start.abs().max(value_end.abs()).max(f64::MIN_POSITIVE);
@@ -180,7 +205,7 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
                 } else {
                     format!("{}…{} {}", u.format(Quantity::ForcePerLength, value_start), u.format(Quantity::ForcePerLength, value_end), u.label(Quantity::ForcePerLength))
                 };
-                painter.text(tails[3] + vec2(0.0, -3.0), Align2::CENTER_BOTTOM, text, font.clone(), pal.load);
+                painter.text(tails[3] + vec2(0.0, -3.0), Align2::CENTER_BOTTOM, format!("{text}{projected}"), font.clone(), pal.load);
             }
             FrameLoadKind::Point { direction, at, value } => {
                 let at3 = lerp(fg.a, fg.b, at);
@@ -189,9 +214,27 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
                 painter.arrow(p - d * 32.0, d * 30.0, stroke);
                 painter.text(p - d * 36.0, Align2::CENTER_CENTER, u.format_with_unit(Quantity::Force, value.abs()), font.clone(), pal.load);
             }
+            FrameLoadKind::PointMoment { direction, at, value } => {
+                // A curved arrow (with the axis as a double-headed arrow when
+                // it does not point at the viewer) and the value.
+                let at3 = lerp(fg.a, fg.b, at);
+                let p = cam.project(rect, at3);
+                let axis = screen_dir(cam, rect, at3, dir_of(direction)) * value.signum() as f32;
+                if axis.length() > 0.3 {
+                    painter.arrow(p, axis * 22.0, stroke);
+                    painter.arrow(p, axis * 16.0, stroke);
+                }
+                crate::dialogs::loads::moment_arrow(painter, p, 11.0, value >= 0.0, stroke);
+                painter.text(p + vec2(0.0, -15.0), Align2::CENTER_BOTTOM, format!("M {}", u.format_with_unit(Quantity::Moment, value.abs())), font.clone(), pal.load);
+            }
             FrameLoadKind::Temperature { delta } => {
                 let p = fg.sa + (fg.sb - fg.sa) * 0.5;
                 painter.text(p + vec2(0.0, 6.0), Align2::CENTER_TOP, format!("ΔT={}", u.format_with_unit(Quantity::TemperatureChange, delta)), font.clone(), pal.load);
+            }
+            FrameLoadKind::TemperatureGradient { direction, delta } => {
+                let p = fg.sa + (fg.sb - fg.sa) * 0.5;
+                let axis = if direction == LoadDirection::Local3 { "3" } else { "2" };
+                painter.text(p + vec2(0.0, 6.0), Align2::CENTER_TOP, format!("ΔT{axis}={}", u.format_with_unit(Quantity::TemperatureChange, delta)), font.clone(), pal.load);
             }
         }
     }
@@ -219,7 +262,34 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
                 u.format_with_unit(Quantity::Pressure, value.abs())
             }
             AreaLoadKind::Temperature { delta } => format!("ΔT={}", u.format_with_unit(Quantity::TemperatureChange, delta)),
+            AreaLoadKind::Linear { direction, .. } | AreaLoadKind::Hydrostatic { direction, .. } => {
+                // The pressure diagram: arrows at the corners and edge
+                // midpoints, as long as the load there, joined at their tails.
+                let rot = shell_axes(&a.pts);
+                let dir = global_direction(direction, rot.as_ref());
+                let n = a.pts.len();
+                let samples: Vec<[f64; 3]> = (0..n).flat_map(|k| [a.pts[k], lerp(a.pts[k], a.pts[(k + 1) % n], 0.5)]).collect();
+                let values: Vec<f64> = samples.iter().map(|&p| l.kind.value_at(p).unwrap_or(0.0)).collect();
+                let peak = values.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+                if peak > 0.0 {
+                    let mut tails = Vec::with_capacity(samples.len() + 1);
+                    for (p3, v) in samples.iter().zip(&values) {
+                        let d = screen_dir(cam, rect, *p3, dir) * v.signum() as f32;
+                        let len = 30.0 * (v.abs() / peak) as f32;
+                        let p = cam.project(rect, *p3);
+                        if len > 2.0 {
+                            painter.arrow(p - d * len, d * (len - 1.0), Stroke::new(1.0, pal.load));
+                        }
+                        tails.push(p - d * len);
+                    }
+                    tails.push(tails[0]);
+                    painter.add(Shape::line(tails, Stroke::new(1.0, pal.load)));
+                }
+                let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
+                format!("{}…{} {}", u.format(Quantity::Pressure, lo), u.format(Quantity::Pressure, peak), u.label(Quantity::Pressure))
+            }
         };
+        let text = if l.projected && l.kind.direction().is_some_and(|d| d.is_global()) { format!("{text} (proj.)") } else { text };
         text_no_overlap(painter, &mut placed, text_at, Align2::CENTER_TOP, text, font.clone(), pal.load);
     }
 }

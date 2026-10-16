@@ -7,7 +7,7 @@
 use super::*;
 use keystone_core::loads::combination_settings::CombinationCode;
 use keystone_core::model::standards::NATIONAL_ANNEXES;
-use keystone_core::{AxisNaming, ProjectStandards, Region, SeismicMass, SpectrumStandard};
+use keystone_core::{AxisNaming, En1998Occupancy, MassPreset, ProjectStandards, Region, SpectrumStandard};
 use keystone_design::common::edition::{CodeEdition, CodeFamily};
 use keystone_design::common::registry;
 use keystone_library::materials::StarterSet;
@@ -145,38 +145,37 @@ pub(crate) fn standards_form(
         }
 
         ui.label("Seismic mass").on_hover_text(
-            "Mass source of the model: which loads become mass. EN 1998-1 3.2.4 and 4.2.4: G + ψE·Q with ψE = φ·ψ2 \
-             (φ from EN 1998-1 Table 4.2: 1.0 for roofs and categories D–F, 0.8 or 0.5 for storeys of categories A–C). \
-             ASCE 7-22 12.7.2: the dead load, plus 25 % of the floor live load in storage areas; partitions, operating \
-             equipment and flat-roof snow are applied loads you put into the dead patterns.",
+            "The mass source preset (Analyze › Analysis options), resolved at analysis time from the patterns' action \
+             categories. EN 1998-1 3.2.4 and 4.2.4: G + ψE·Q with ψE = φ·ψ2 (φ of Table 4.2 for imposed categories A–C: \
+             1.0 roof, 0.8 storeys with correlated occupancies, 0.5 independently occupied storeys; 1.0 for D–F). \
+             ASCE 7-22 12.7.2: the dead load, 25 % of the storage live load (category E), the partitions pattern, 20 % of \
+             the snow where the flat roof snow load exceeds 1.44 kN/m².",
         );
-        let kinds = [SeismicMass::En1998 { phi: 1.0 }, SeismicMass::Asce7 { storage_live: false }, SeismicMass::DeadOnly];
-        let kind_label = |m: &SeismicMass| match m {
-            SeismicMass::En1998 { .. } => "EN 1998-1: G + ψE·Q",
-            SeismicMass::Asce7 { .. } => "ASCE 7-22 12.7.2: D",
-            SeismicMass::DeadOnly => "Dead load only",
-        };
+        let kinds = [Some(MassPreset::en1998()), Some(MassPreset::asce7()), None];
+        let kind_label = |m: &Option<MassPreset>| m.map_or("Keep the model's mass source", |m| m.label());
+        let same = |a: &Option<MassPreset>, b: &Option<MassPreset>| std::mem::discriminant(&a.map(|x| x.label())) == std::mem::discriminant(&b.map(|x| x.label())) && a.map(|x| x.label()) == b.map(|x| x.label());
         egui::ComboBox::from_id_salt((id, "mass")).selected_text(kind_label(&s.seismic_mass)).width(220.0).show_ui(ui, |ui| {
             for k in kinds {
-                if ui.selectable_label(std::mem::discriminant(&s.seismic_mass) == std::mem::discriminant(&k), kind_label(&k)).clicked()
-                    && std::mem::discriminant(&s.seismic_mass) != std::mem::discriminant(&k)
-                {
+                if ui.selectable_label(same(&s.seismic_mass, &k), kind_label(&k)).clicked() && !same(&s.seismic_mass, &k) {
                     s.seismic_mass = k;
                 }
             }
         });
         match &mut s.seismic_mass {
-            SeismicMass::En1998 { phi } => {
-                ui.horizontal(|ui| {
-                    ui.label("φ");
-                    ui.add(egui::DragValue::new(phi).range(0.0..=1.0).speed(0.05).max_decimals(2))
-                        .on_hover_text("EN 1998-1 Table 4.2 (recommended): roof 1.0; storeys with correlated occupancies 0.8; independently occupied storeys 0.5 (categories A–C); 1.0 for D–F and archives");
+            Some(MassPreset::En1998 { occupancy }) => {
+                egui::ComboBox::from_id_salt((id, "occupancy")).selected_text(occupancy.label()).width(240.0).show_ui(ui, |ui| {
+                    for o in En1998Occupancy::ALL {
+                        ui.selectable_value(occupancy, o, o.label());
+                    }
                 });
             }
-            SeismicMass::Asce7 { storage_live } => {
-                ui.checkbox(storage_live, "+ 25 % of live load (storage areas)");
+            Some(MassPreset::Asce7 { storage_live, roof_snow, .. }) => {
+                ui.horizontal(|ui| {
+                    ui.checkbox(storage_live, "25 % storage live");
+                    ui.checkbox(roof_snow, "20 % snow");
+                });
             }
-            SeismicMass::DeadOnly => {
+            None => {
                 ui.label("");
             }
         }
@@ -301,7 +300,7 @@ pub(crate) fn apply_to_state(state: &mut State, standards: &ProjectStandards, de
     state.edit("Project standards", |m| {
         m.standards = Some(s.clone());
         if mass {
-            s.seismic_mass.apply(m);
+            s.apply_seismic_mass(m);
         }
         if combinations {
             if let Some(code) = s.combination {

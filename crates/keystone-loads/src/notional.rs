@@ -114,10 +114,7 @@ pub fn add_notional_patterns_named(model: &mut Model, spec: &NotionalSpec, prefi
             };
             if case_of_pattern(model, id).is_none() {
                 let name = model.cases.unique_name(&model.patterns[id].name.clone());
-                out.cases.push(model.cases.insert(LoadCase {
-                    name,
-                    kind: LoadCaseKind::LinearStatic { loads: vec![PatternFactor { pattern: id, factor: 1.0 }], use_pdelta },
-                }));
+                out.cases.push(model.cases.insert(LoadCase::new(name, LoadCaseKind::LinearStatic { loads: vec![PatternFactor { pattern: id, factor: 1.0 }], use_pdelta })));
             }
             out.patterns.push(id);
         }

@@ -10,16 +10,20 @@
 //! were.
 
 use crate::loads::combination_settings::CombinationCode;
-use crate::loads::spectrum::{SoilClass, SpectrumKind};
+use crate::loads::spectrum::{Ec8Spectrum, SoilClass, SpectrumKind};
 use crate::loads::{ActionCategory, ImposedCategory, LoadCaseKind, PatternType};
 use crate::model::standards::{ProjectStandards, SpectrumStandard};
 use crate::model::Model;
 
-/// Example EN 1998-1 design spectrum of the templates: ag = 0.25 g, ground
-/// type B, type 1 spectrum, 5 % damping, behaviour factor q = 4. These are
-/// placeholders like the ASCE 7 example (SDS = 1.0, SD1 = 0.6, R = 8): the
-/// engineer replaces them with the project's values.
-pub const EXAMPLE_EC8: SpectrumKind = SpectrumKind::Eurocode8 { ag: 0.25, soil: SoilClass::B, spectrum_type: 1, damping: 0.05, q: Some(4.0) };
+/// Example EN 1998-1 design spectrum of the templates (`Ec8Spectrum`):
+/// horizontal, agR = 0.25 g, importance class II (γI = 1.0), ground type B,
+/// type 1 spectrum, 5 % damping, design spectrum with behaviour factor
+/// q = 4 and β = 0.2. These are placeholders like the ASCE 7 example
+/// (SDS = 1.0, SD1 = 0.6, R = 8): the engineer replaces them with the
+/// project's values.
+pub fn example_ec8() -> SpectrumKind {
+    SpectrumKind::Eurocode8(Ec8Spectrum::new(0.25, SoilClass::B, 1, Some(4.0)))
+}
 
 /// Gives a template model the defaults of `standards` that live in the
 /// model: the standards themselves, the display units of the standard's
@@ -46,7 +50,7 @@ pub fn apply_standards(m: &mut Model, standards: &ProjectStandards) {
     }
     // Templates without a mass source (none today) keep the default.
     if !m.options.mass_source.patterns.is_empty() {
-        standards.seismic_mass.apply(m);
+        standards.apply_seismic_mass(m);
     }
 }
 
@@ -58,7 +62,7 @@ fn use_en1998_spectra(m: &mut Model) {
     let mut replaced = Vec::new();
     for (id, f) in m.spectra.iter_mut() {
         if matches!(f.kind, SpectrumKind::Asce7 { .. }) {
-            f.kind = EXAMPLE_EC8;
+            f.kind = example_ec8();
             if f.name == "ASCE7" {
                 f.name = "EC8".into();
             }
@@ -97,11 +101,15 @@ mod tests {
                 assert!(loads.iter().all(|l| l.scale == 1.0));
             }
         }
-        // Mass: G + 0.3 Q (φ = 1.0, ψ2 = 0.3 for category B).
+        // Mass: the EN 1998-1 preset, G + 0.24 Q (φ = 0.8, ψ2 = 0.3 for category B).
         let dead = m.patterns.find("DEAD").unwrap();
         let ms = &m.options.mass_source;
         assert!(!ms.element_self_mass);
-        assert_eq!(ms.patterns.iter().map(|p| (p.pattern, p.factor)).collect::<Vec<_>>(), vec![(dead, 1.0), (live, 0.3)]);
+        assert_eq!(ms.preset, s.seismic_mass);
+        let f: Vec<_> = ms.pattern_factors(&m).iter().map(|p| (p.pattern, p.factor)).collect();
+        assert_eq!(f.len(), 2);
+        assert_eq!(f[0], (dead, 1.0));
+        assert!(f[1].0 == live && (f[1].1 - 0.24).abs() < 1e-12);
         let errors: Vec<_> = m.validate().into_iter().filter(|i| i.severity == crate::Severity::Error).collect();
         assert!(errors.is_empty(), "{errors:?}");
     }
@@ -113,18 +121,17 @@ mod tests {
         let mut m = plain.clone();
         apply_standards(&mut m, &s);
         assert_eq!(m.display_units, crate::UnitSystem::KIP_FT_F);
-        // Same patterns, spectra, cases and mass source as the plain template.
+        // Same patterns, spectra and cases as the plain template; the mass
+        // source gets the ASCE 7-22 preset, which gives the same mass (dead
+        // load only: the template has no storage live load).
         assert_eq!(m.patterns, plain.patterns);
         assert_eq!(m.spectra, plain.spectra);
         assert_eq!(m.cases, plain.cases);
-        assert_eq!(m.options, plain.options);
-        // Storage live load in the mass when chosen.
-        let mut storage = s.clone();
-        storage.seismic_mass = crate::SeismicMass::Asce7 { storage_live: true };
-        let mut m2 = plain.clone();
-        apply_standards(&mut m2, &storage);
-        assert_eq!(m2.options.mass_source.patterns.len(), 2);
-        assert_eq!(m2.options.mass_source.patterns[1].factor, 0.25);
+        assert_eq!(m.options.mass_source.preset, s.seismic_mass);
+        assert_eq!(m.options.mass_source.pattern_factors(&m), plain.options.mass_source.patterns);
+        let mut options = m.options.clone();
+        options.mass_source.preset = None;
+        assert_eq!(options, plain.options);
     }
 
     #[test]

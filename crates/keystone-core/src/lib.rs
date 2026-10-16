@@ -36,14 +36,14 @@ pub mod units;
 
 pub use groups::{Group, MemberSet, SelectionRule, SetLayout, SetPiece};
 pub use ids::*;
-pub use loads::spectrum::{SoilClass, SpectrumFunction, SpectrumKind};
-pub use loads::time_function::{SeriesLayout, TimeFunction, TimeFunctionKind, parse_time_series};
+pub use loads::spectrum::{Asce7Reduction, Asce7Spectrum, EC8_IMPORTANCE, Ec8Component, Ec8Spectrum, SoilClass, SpectrumFunction, SpectrumKind};
+pub use loads::time_function::{RecordUnit, SeriesLayout, TimeFunction, TimeFunctionKind, parse_time_series};
 pub use loads::*;
 pub use message::{Message, Topic};
 pub use model::*;
 pub use properties::{
     FrameSection, GRAVITY, Material, MaterialGrade, MaterialKind, PropertyModifiers,
-    SectionProfile, SectionProperties, SectionShape, ShellKind, ShellModifiers, ShellSection,
+    SectionProfile, SectionProperties, SectionShape, SectionUsage, ShellKind, ShellModifiers, ShellSection,
     ThicknessRange,
 };
 pub use pvec::PVec;

@@ -169,7 +169,8 @@ fn loads(s: &State, p: Picked, pattern: PatternId) -> Vec<(String, String)> {
     match p {
         Picked::Joint(j) => {
             for l in m.joint_loads.iter().filter(|l| l.pattern == pattern && l.joint == j) {
-                for (k, n) in ["Fx", "Fy", "Fz", "Mx", "My", "Mz"].iter().enumerate() {
+                let names = if l.local { ["F1", "F2", "F3", "M1", "M2", "M3"] } else { ["Fx", "Fy", "Fz", "Mx", "My", "Mz"] };
+                for (k, n) in names.iter().enumerate() {
                     if l.values[k] != 0.0 {
                         out.push((n.to_string(), f(if k < 3 { Quantity::Force } else { Quantity::Moment }, l.values[k])));
                     }
@@ -178,26 +179,12 @@ fn loads(s: &State, p: Picked, pattern: PatternId) -> Vec<(String, String)> {
         }
         Picked::Frame(fr) => {
             for l in m.frame_loads.iter().filter(|l| l.pattern == pattern && l.frame == fr) {
-                out.push(match l.kind {
-                    FrameLoadKind::Distributed { direction, start, end, value_start, value_end } => (
-                        format!("Distributed, {}", direction.label()),
-                        if value_start == value_end && start == 0.0 && end == 1.0 {
-                            f(Quantity::ForcePerLength, value_start)
-                        } else {
-                            format!("{} to {} over {}..{}", f(Quantity::ForcePerLength, value_start), f(Quantity::ForcePerLength, value_end), fmt_num(start), fmt_num(end))
-                        },
-                    ),
-                    FrameLoadKind::Point { direction, at, value } => (format!("Point, {}", direction.label()), format!("{} at {}", f(Quantity::Force, value), fmt_num(at))),
-                    FrameLoadKind::Temperature { delta } => ("Temperature change".into(), f(Quantity::TemperatureChange, delta)),
-                });
+                out.push(crate::dialogs::loads::frame_load_summary(l, &u));
             }
         }
         Picked::Area(a) => {
             for l in m.area_loads.iter().filter(|l| l.pattern == pattern && l.area == a) {
-                out.push(match l.kind {
-                    AreaLoadKind::Uniform { direction, value } => (format!("Uniform, {}", direction.label()), f(Quantity::Pressure, value)),
-                    AreaLoadKind::Temperature { delta } => ("Temperature change".into(), f(Quantity::TemperatureChange, delta)),
-                });
+                out.push(crate::dialogs::loads::area_load_summary(l, &u));
             }
         }
     }

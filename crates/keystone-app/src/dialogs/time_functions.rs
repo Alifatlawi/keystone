@@ -8,12 +8,14 @@ struct TimeImport {
     header_lines: usize,
     pairs: bool,
     dt: f64,
+    /// Unit of the record's values; converted to g on import.
+    unit: RecordUnit,
     message: Option<Result<String, String>>,
 }
 
 impl Default for TimeImport {
     fn default() -> Self {
-        Self { file: None, header_lines: 0, pairs: false, dt: 0.01, message: None }
+        Self { file: None, header_lines: 0, pairs: false, dt: 0.01, unit: RecordUnit::G, message: None }
     }
 }
 
@@ -63,10 +65,18 @@ impl TimeFunctionsDialog {
     fn apply_import(&mut self) {
         let Some((name, text)) = &self.import.file else { return };
         let layout = if self.import.pairs { SeriesLayout::TimeValue } else { SeriesLayout::EqualSpacing { dt: self.import.dt } };
+        let unit = self.import.unit;
         match parse_time_series(text, self.import.header_lines, layout) {
             Ok(kind) => {
+                let raw_peak = kind.peak();
+                let kind = if unit == RecordUnit::G { kind } else { kind.scaled(unit.to_g()) };
+                let converted = if unit == RecordUnit::G {
+                    String::new()
+                } else {
+                    format!(" (converted from {} {})", fmt_num(raw_peak), unit.label())
+                };
                 self.import.message = Some(Ok(format!(
-                    "{name}: {} values over {} s, peak {}",
+                    "{name}: {} values over {} s, peak {} g{converted}",
                     kind.sample_count(),
                     fmt_num(kind.duration()),
                     fmt_num(kind.peak())
@@ -206,7 +216,7 @@ impl TimeFunctionsDialog {
                         ui.add(egui::DragValue::new(dt).speed(0.001).range(1e-6..=100.0).max_decimals(6));
                     });
                     if values.len() <= MAX_EDITABLE_VALUES {
-                        ui.label("Values at t = 0, dt, 2 dt, ... (any separators):");
+                        ui.label("Values at t = 0, dt, 2 dt, ... (any separators; g for ground accelerations):");
                         let edit = egui::TextEdit::multiline(&mut self.text).desired_rows(6).desired_width(240.0);
                         if egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| ui.add(edit)).inner.changed() {
                             match parse_time_series(&self.text, 0, SeriesLayout::EqualSpacing { dt: *dt }) {
@@ -242,6 +252,15 @@ impl TimeFunctionsDialog {
             ui.horizontal(|ui| {
                 changed |= ui.radio_value(&mut imp.pairs, false, "Values at equal steps").changed();
                 changed |= ui.radio_value(&mut imp.pairs, true, "Time, value pairs").changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Values in")
+                    .on_hover_text("Ground accelerations are stored in g (acceleration = f(t) · scale · g); other units are converted on import");
+                egui::ComboBox::from_id_salt("tf_unit").selected_text(imp.unit.label()).show_ui(ui, |ui| {
+                    for u in RecordUnit::ALL {
+                        changed |= ui.selectable_value(&mut imp.unit, u, u.label()).changed();
+                    }
+                });
             });
             ui.horizontal(|ui| {
                 ui.label("Header lines to skip");

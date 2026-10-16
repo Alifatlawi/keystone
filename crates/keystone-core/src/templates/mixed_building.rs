@@ -217,7 +217,7 @@ pub fn mixed_building(p: &MixedBuilding) -> Model {
     beam_section.modifiers = cracked(0.35, 0.1);
     let conc_beam = m.sections.insert(beam_section);
     let i_shape = |&(n, d, b, tf, tw): &(&str, f64, f64, f64, f64)| {
-        (n.to_string(), SectionShape::ISection { depth: d, flange_width: b, flange_thickness: tf, web_thickness: tw })
+        (n.to_string(), SectionShape::ISection { depth: d, flange_width: b, flange_thickness: tf, web_thickness: tw, root_radius: 0.0 })
     };
     let beam_list = shape_list(&mut m, "BEAMS", BEAM_SHAPES.iter().map(i_shape).collect(), steel);
     for &id in &m.section_lists[beam_list].sections.clone() {
@@ -434,19 +434,16 @@ pub fn mixed_building(p: &MixedBuilding) -> Model {
     }
 
     // Modal and response spectrum cases.
-    let modal = m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 5, use_pdelta: false } });
-    let f = m.spectra.insert(SpectrumFunction { name: "ASCE7-22".into(), kind: SpectrumKind::Asce7 { sds: 0.8, sd1: 0.4, tl: 8.0 } });
+    let modal = m.cases.insert(LoadCase::new("MODAL", LoadCaseKind::Modal { modes: 5, use_pdelta: false, target: None }));
+    let f = m.spectra.insert(SpectrumFunction { name: "ASCE7-22".into(), kind: SpectrumKind::Asce7(crate::Asce7Spectrum::new(0.8, 0.4, 8.0)) });
     for (name, direction) in [("RSX", 0), ("RSY", 1)] {
-        m.cases.insert(LoadCase {
-            name: name.into(),
-            kind: LoadCaseKind::ResponseSpectrum {
-                modal_case: modal,
-                loads: vec![SpectrumLoad { direction, function: f, scale: 1.0 / 6.0 }],
-                modal_combination: ModalCombination::Cqc,
-                directional_combination: DirectionalCombination::Srss,
-                damping: 0.05,
-            },
-        });
+        m.cases.insert(LoadCase::new(name, LoadCaseKind::ResponseSpectrum {
+            modal_case: modal,
+            loads: vec![SpectrumLoad { direction, function: f, scale: 1.0 / 6.0 }],
+            modal_combination: ModalCombination::Cqc,
+            directional_combination: DirectionalCombination::Srss,
+            damping: 0.05,
+        }));
     }
     // No combinations: the front ends add the ASCE 7-22 ones from the
     // combination wizard (see the module docs of `templates`).

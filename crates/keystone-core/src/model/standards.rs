@@ -17,8 +17,8 @@
 //! The model keeps it in [`crate::Model::standards`], left out of the file
 //! when unset, so models saved before it existed load (and save) unchanged.
 
-use crate::loads::combination_settings::{CombinationCode, En1990Params};
-use crate::loads::{ActionCategory, ImposedCategory, PatternFactor, PatternType};
+use crate::loads::combination_settings::CombinationCode;
+use crate::loads::{En1998Occupancy, MassPreset};
 use crate::model::Model;
 use crate::units::{ForceUnit, LengthUnit, TemperatureUnit, UnitSystem};
 use serde::{Deserialize, Serialize};
@@ -204,82 +204,6 @@ impl UnitTemplate {
     }
 }
 
-/// Which loads make up the seismic mass (the mass source of the model).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub enum SeismicMass {
-    /// EN 1998-1 3.2.4(2)P and 4.2.4: Σ Gk,j "+" Σ ψE,i·Qk,i with
-    /// ψE,i = φ·ψ2,i; ψ2 of each variable pattern from EN 1990 Table A1.1
-    /// (the combination settings' values when saved, else the recommended
-    /// ones). φ (EN 1998-1 Table 4.2: 1.0 for roofs and categories D–F,
-    /// 0.8 / 0.5 for storeys of categories A–C) is one value for the model.
-    En1998 { phi: f64 },
-    /// ASCE 7-22 12.7.2: the dead load D, plus 25 % of the floor live load
-    /// when `storage_live` is chosen (item 1: areas used for storage).
-    /// Partitions, operating equipment and flat-roof snow (items 2–4) are
-    /// applied loads the engineer puts into the dead patterns.
-    Asce7 { storage_live: bool },
-    /// The dead load only (regions whose rules are not implemented).
-    DeadOnly,
-}
-
-impl SeismicMass {
-    pub fn label(self) -> String {
-        match self {
-            Self::En1998 { phi } => format!("EN 1998-1: G + ψE·Q, ψE = φ·ψ2 with φ = {phi}"),
-            Self::Asce7 { storage_live: false } => "ASCE 7-22 12.7.2: D".into(),
-            Self::Asce7 { storage_live: true } => "ASCE 7-22 12.7.2: D + 0.25·L (storage)".into(),
-            Self::DeadOnly => "Dead load only".into(),
-        }
-    }
-
-    /// The pattern factors of the mass source of `model`: 1.0 for every
-    /// permanent pattern (dead and superimposed dead) and, by the rule, a
-    /// factor for the variable patterns that carry mass. Self weight comes
-    /// in through the patterns' self-weight multipliers, so the element self
-    /// mass must be off (else it would be counted twice).
-    pub fn pattern_factors(self, model: &Model) -> Vec<PatternFactor> {
-        let en_params = model
-            .combination_settings
-            .as_ref()
-            .filter(|s| s.code == CombinationCode::En1990)
-            .map_or_else(En1990Params::default, |s| s.en1990.params.clone());
-        let mut out = Vec::new();
-        for (id, p) in model.patterns.iter() {
-            if p.notional.is_some() || matches!(p.kind, PatternType::Notional | PatternType::Quake | PatternType::Wind) {
-                continue;
-            }
-            let cat = p.category();
-            let factor = if cat == ActionCategory::Permanent {
-                1.0
-            } else {
-                match self {
-                    Self::En1998 { phi } => match cat {
-                        ActionCategory::Imposed(_) | ActionCategory::Live | ActionCategory::RoofLive | ActionCategory::Snow(_) => {
-                            phi * en_params.psi(cat).psi2
-                        }
-                        _ => 0.0,
-                    },
-                    Self::Asce7 { storage_live: true } if cat == ActionCategory::Live => 0.25,
-                    Self::Asce7 { storage_live: true } if matches!(cat, ActionCategory::Imposed(c) if c != ImposedCategory::H) => 0.25,
-                    _ => 0.0,
-                }
-            };
-            if factor != 0.0 {
-                out.push(PatternFactor { pattern: id, factor });
-            }
-        }
-        out
-    }
-
-    /// Sets the mass source of `model` by this rule (keeping joint masses).
-    pub fn apply(self, model: &mut Model) {
-        let patterns = self.pattern_factors(model);
-        let ms = &mut model.options.mass_source;
-        ms.element_self_mass = false;
-        ms.patterns = patterns;
-    }
-}
-
 /// Type of the response spectrum functions a standard uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SpectrumStandard {
@@ -325,8 +249,12 @@ pub struct ProjectStandards {
     /// Concrete design code and edition ("ACI 318-19", "EN 1992-1-1:2004").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub concrete_design: Option<String>,
-    /// Rule of the seismic mass.
-    pub seismic_mass: SeismicMass,
+    /// Rule of the seismic mass: the mass source preset
+    /// ([`crate::MassSource::preset`], resolved at analysis time) that
+    /// applying the standards sets; `None` leaves the mass source as it is
+    /// (framework-only regions: the template's dead load).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seismic_mass: Option<MassPreset>,
     /// Type of the response spectrum functions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spectrum: Option<SpectrumStandard>,
@@ -346,7 +274,9 @@ impl ProjectStandards {
                 combination: Some(CombinationCode::En1990),
                 steel_design: Some("EN 1993-1-1:2005".into()),
                 concrete_design: Some("EN 1992-1-1:2004".into()),
-                seismic_mass: SeismicMass::En1998 { phi: 1.0 },
+                // φ = 0.8 (EN 1998-1 Table 4.2, storeys with correlated
+                // occupancies), as the mass source preset's default.
+                seismic_mass: Some(MassPreset::En1998 { occupancy: En1998Occupancy::Correlated }),
                 spectrum: Some(SpectrumStandard::En1998),
                 axis_naming: AxisNaming::Eurocode,
                 units: UnitTemplate::Metric,
@@ -357,7 +287,7 @@ impl ProjectStandards {
                 combination: Some(CombinationCode::Asce7),
                 steel_design: Some("AISC 360-16".into()),
                 concrete_design: Some("ACI 318-19".into()),
-                seismic_mass: SeismicMass::Asce7 { storage_live: false },
+                seismic_mass: Some(MassPreset::asce7()),
                 spectrum: Some(SpectrumStandard::Asce7),
                 axis_naming: AxisNaming::Sap,
                 units: UnitTemplate::UsCustomary,
@@ -369,12 +299,35 @@ impl ProjectStandards {
                 combination: None,
                 steel_design: None,
                 concrete_design: None,
-                seismic_mass: SeismicMass::DeadOnly,
+                seismic_mass: None,
                 spectrum: None,
                 axis_naming: AxisNaming::Eurocode,
                 units: UnitTemplate::Metric,
             },
         }
+    }
+
+    /// Sets the mass source of `model` by the standards' rule: the preset
+    /// (kept resolved at analysis time, so later changes of pattern
+    /// categories or ψ2 follow), the element self mass off (self weight
+    /// comes in through the patterns' self-weight multipliers, as in the
+    /// templates) and the preset's current factors as the entered pattern
+    /// factors. An ASCE 7 partitions pattern already chosen in the mass
+    /// source is kept. Without a rule the mass source is not changed.
+    pub fn apply_seismic_mass(&self, model: &mut Model) {
+        let Some(mut preset) = self.seismic_mass else { return };
+        if let (MassPreset::Asce7 { partitions, .. }, Some(MassPreset::Asce7 { partitions: kept, .. })) =
+            (&mut preset, model.options.mass_source.preset)
+        {
+            if partitions.is_none() {
+                *partitions = kept;
+            }
+        }
+        let factors = preset.pattern_factors(model);
+        let ms = &mut model.options.mass_source;
+        ms.preset = Some(preset);
+        ms.element_self_mass = false;
+        ms.patterns = factors;
     }
 
     /// The National Annex, when the region has one.
@@ -451,29 +404,38 @@ mod tests {
     }
 
     #[test]
-    fn seismic_mass_by_standard() {
+    fn seismic_mass_sets_the_mass_source_preset() {
+        use crate::{ActionCategory, ImposedCategory, PatternType};
         let mut m = Model::new("mass");
         let (dead, _) = m.add_pattern_with_case("DEAD", PatternType::Dead, 1.0);
-        let (sdead, _) = m.add_pattern_with_case("SDEAD", PatternType::SuperDead, 0.0);
         let (live, _) = m.add_pattern_with_case("LIVE", PatternType::Live, 0.0);
-        let (office, _) = m.add_pattern_with_case("LIVE-E", PatternType::Live, 0.0);
-        m.patterns[office].action = Some(ActionCategory::Imposed(ImposedCategory::E));
-        let (roof, _) = m.add_pattern_with_case("LROOF", PatternType::RoofLive, 0.0);
+        let (storage, _) = m.add_pattern_with_case("STORAGE", PatternType::Live, 0.0);
+        m.patterns[storage].action = Some(ActionCategory::Imposed(ImposedCategory::E));
         m.add_pattern_with_case("WIND", PatternType::Wind, 0.0);
-        let f = |v: Vec<PatternFactor>| v.into_iter().map(|p| (p.pattern, p.factor)).collect::<Vec<_>>();
-        // EN: ψ2 = 0.3 for live (category B), 0.8 for storage (E), 0 for roofs (H).
-        assert_eq!(f(SeismicMass::En1998 { phi: 1.0 }.pattern_factors(&m)), vec![(dead, 1.0), (sdead, 1.0), (live, 0.3), (office, 0.8)]);
-        let half = f(SeismicMass::En1998 { phi: 0.5 }.pattern_factors(&m));
-        assert!((half[2].1 - 0.15).abs() < 1e-12);
-        let _ = roof;
-        assert_eq!(f(SeismicMass::Asce7 { storage_live: false }.pattern_factors(&m)), vec![(dead, 1.0), (sdead, 1.0)]);
-        assert_eq!(
-            f(SeismicMass::Asce7 { storage_live: true }.pattern_factors(&m)),
-            vec![(dead, 1.0), (sdead, 1.0), (live, 0.25), (office, 0.25)]
-        );
-        assert_eq!(f(SeismicMass::DeadOnly.pattern_factors(&m)), vec![(dead, 1.0), (sdead, 1.0)]);
-        SeismicMass::DeadOnly.apply(&mut m);
+        let f = |m: &Model| m.options.mass_source.patterns.iter().map(|p| (p.pattern, p.factor)).collect::<Vec<_>>();
+        // EN: φ = 0.8 for the office live load (ψ2 = 0.3), φ = 1 for storage (ψ2 = 0.8).
+        let en = ProjectStandards::for_region(Region::Eurocode);
+        en.apply_seismic_mass(&mut m);
+        assert_eq!(m.options.mass_source.preset, en.seismic_mass);
         assert!(!m.options.mass_source.element_self_mass);
-        assert_eq!(m.options.mass_source.patterns.len(), 2);
+        let factors = f(&m);
+        assert_eq!(factors.len(), 3);
+        assert_eq!(factors[0], (dead, 1.0));
+        assert!(factors[1].0 == live && (factors[1].1 - 0.24).abs() < 1e-12);
+        assert!(factors[2].0 == storage && (factors[2].1 - 0.8).abs() < 1e-12);
+        // US: D plus 25 % of the storage live load.
+        let us = ProjectStandards::for_region(Region::Us);
+        us.apply_seismic_mass(&mut m);
+        assert_eq!(f(&m), vec![(dead, 1.0), (storage, 0.25)]);
+        // A chosen partitions pattern stays.
+        if let Some(MassPreset::Asce7 { partitions, .. }) = &mut m.options.mass_source.preset {
+            *partitions = Some(live);
+        }
+        us.apply_seismic_mass(&mut m);
+        assert!(matches!(m.options.mass_source.preset, Some(MassPreset::Asce7 { partitions: Some(p), .. }) if p == live));
+        // Egypt (framework only): unchanged.
+        let before = m.options.mass_source.clone();
+        ProjectStandards::for_region(Region::Egypt).apply_seismic_mass(&mut m);
+        assert_eq!(m.options.mass_source, before);
     }
 }

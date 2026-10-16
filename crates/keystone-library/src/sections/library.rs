@@ -2,8 +2,19 @@
 //! section library folder, with search and filters.
 
 use super::format::{self, Parsed};
+use super::names::{self, Parametric};
 use super::{Origin, SectionEntry, SectionTable, ShapeKind};
+use keystone_core::units::LengthUnit;
 use std::path::{Path, PathBuf};
+
+/// One type-ahead suggestion for a typed section name ([`Library::suggest`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Suggestion {
+    /// An entry of an installed table.
+    Entry(EntryRef),
+    /// A shape built from the name itself.
+    Parametric(Parametric),
+}
 
 /// Built-in tables: (identifier, text), embedded from `data/sections/`.
 ///
@@ -30,19 +41,70 @@ pub fn built_in_tables() -> Vec<SectionTable> {
         .collect()
 }
 
-/// The user's section library folder: `KEYSTONE_SECTION_LIBRARY` if set, else
+/// The user's section library folder: `KEYSTONE_SECTION_LIBRARY` if set,
+/// else the folder the user chose in the library window (remembered by
+/// [`remember_user_library_dir`]), else [`default_user_library_dir`].
+pub fn user_library_dir() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("KEYSTONE_SECTION_LIBRARY").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(d));
+    }
+    folder_choice_file()
+        .and_then(|f| read_folder_choice(&f))
+        .or_else(default_user_library_dir)
+}
+
+/// True when `KEYSTONE_SECTION_LIBRARY` decides the folder (a choice made in
+/// the window would not apply).
+pub fn library_dir_from_environment() -> bool {
+    std::env::var_os("KEYSTONE_SECTION_LIBRARY").is_some_and(|v| !v.is_empty())
+}
+
+/// The file that remembers a section library folder chosen by the user:
+/// `section-library-folder.txt` next to the default folder.
+pub fn folder_choice_file() -> Option<PathBuf> {
+    default_user_library_dir().and_then(|d| d.parent().map(|p| p.join("section-library-folder.txt")))
+}
+
+/// The folder named in a choice file (first line), if any.
+pub fn read_folder_choice(file: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let line = text.lines().next()?.trim();
+    (!line.is_empty()).then(|| PathBuf::from(line))
+}
+
+/// Writes (`Some`) or removes (`None`) a folder choice file.
+pub fn write_folder_choice(file: &Path, dir: Option<&Path>) -> std::io::Result<()> {
+    match dir {
+        Some(d) => {
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(file, format!("{}\n", d.display()))
+        }
+        None => match std::fs::remove_file(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// Remembers `dir` as the section library folder (`None`: back to the default).
+pub fn remember_user_library_dir(dir: Option<&Path>) -> std::io::Result<()> {
+    let file = folder_choice_file()
+        .ok_or_else(|| std::io::Error::other("no application data folder (HOME / APPDATA not set)"))?;
+    write_folder_choice(&file, dir)
+}
+
+/// The default section library folder:
 /// `~/Library/Application Support/Keystone/Sections` on macOS and iPadOS,
 /// `%APPDATA%\Keystone\Sections` on Windows and
 /// `$XDG_DATA_HOME/keystone/sections` (or `~/.local/share/…`) elsewhere.
-pub fn user_library_dir() -> Option<PathBuf> {
+pub fn default_user_library_dir() -> Option<PathBuf> {
     let var = |k: &str| {
         std::env::var_os(k)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
     };
-    if let Some(d) = var("KEYSTONE_SECTION_LIBRARY") {
-        return Some(d);
-    }
     if cfg!(any(target_os = "macos", target_os = "ios")) {
         var("HOME").map(|h| h.join("Library/Application Support/Keystone/Sections"))
     } else if cfg!(windows) {
@@ -280,6 +342,48 @@ impl Library {
             .collect();
         out.sort();
         out.dedup();
+        out
+    }
+
+    /// True when a table other than the built-in ones is loaded.
+    pub fn has_user_tables(&self) -> bool {
+        self.tables.iter().any(|t| t.meta.origin != Origin::BuiltIn)
+    }
+
+    /// Type-ahead for a section name typed by the user (RFEM-style "IPE 240"
+    /// in the name field): entries whose name matches, the same name (spaces,
+    /// case and `x`/`×` ignored) first, then the parametric shape the name
+    /// describes ([`names::parse_parametric`], dimensions in `unit`) unless a
+    /// table entry already has that name. At most `limit` suggestions.
+    pub fn suggest(&self, text: &str, unit: LengthUnit, limit: usize) -> Vec<Suggestion> {
+        let text = text.trim();
+        if text.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let typed = normalise(text);
+        let q = Query {
+            text: text.to_string(),
+            ..Query::default()
+        };
+        let mut hits = self.search(&q);
+        // Exact names first (stable within each group).
+        hits.sort_by_key(|&r| normalise(&self.entry(r).name) != typed);
+        let mut out: Vec<Suggestion> = Vec::new();
+        let parametric = names::parse_parametric(text, unit).filter(|p| {
+            let n = normalise(&p.name);
+            !self.tables.iter().flat_map(|t| &t.entries).any(|e| normalise(&e.name) == n)
+        });
+        let exact_entry = hits.first().is_some_and(|&r| normalise(&self.entry(r).name) == typed);
+        if let Some(p) = parametric.clone().filter(|_| !exact_entry) {
+            out.push(Suggestion::Parametric(p));
+        }
+        out.extend(hits.into_iter().map(Suggestion::Entry));
+        if exact_entry {
+            if let Some(p) = parametric {
+                out.push(Suggestion::Parametric(p));
+            }
+        }
+        out.truncate(limit);
         out
     }
 

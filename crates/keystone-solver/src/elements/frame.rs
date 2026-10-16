@@ -73,13 +73,25 @@ pub struct PointLoad {
 pub struct ElemLoads {
     pub dist: Vec<DistLoad>,
     pub point: Vec<PointLoad>,
+    /// Concentrated moments: `dir` is the local axis (0, 1, 2) they turn
+    /// about (right-hand rule), `p` the moment.
+    pub moment: Vec<PointLoad>,
     /// E·A·α·ΔT summed over the applied temperature loads.
     pub thermal_force: f64,
+    /// Free (thermal) curvature of the flexible part from temperature
+    /// gradients: [d²u2/ds², d²u3/ds²] (α·ΔT/h with the sign of the bend).
+    pub curvature: [f64; 2],
 }
 
 impl ElemLoads {
     pub fn is_empty(&self) -> bool {
-        self.dist.is_empty() && self.point.is_empty() && self.thermal_force == 0.0
+        self.dist.is_empty() && self.point.is_empty() && self.moment.is_empty() && self.thermal_force == 0.0 && self.curvature == [0.0; 2]
+    }
+
+    /// Σ of the concentrated moments about local axis `dir` in [lo, hi]
+    /// (those at `hi` only when `closed`).
+    fn moments(&self, dir: usize, lo: f64, hi: f64, closed: bool) -> f64 {
+        self.moment.iter().filter(|m| m.dir == dir && m.x >= lo && (m.x < hi || (closed && m.x <= hi))).map(|m| m.p).sum()
     }
 
     /// ∫ q_dir(s)·g(s) ds over [lo, hi] plus Σ P·g(x) for point loads in the range.
@@ -216,6 +228,9 @@ impl FrameElement {
             }
             f[base + 4] += loads.integrate(2, lo, hi, closed, |s| s - origin);
             f[base + 5] -= loads.integrate(1, lo, hi, closed, |s| s - origin);
+            for d in 0..3 {
+                f[base + 3 + d] -= loads.moments(d, lo, hi, closed);
+            }
         }
         f
     }
@@ -251,13 +266,14 @@ impl FrameElement {
     pub fn section_forces(&self, end: &Vec12, loads: &ElemLoads, x: f64) -> [f64; 6] {
         let sum = |d: usize| loads.integrate(d, 0.0, x, true, |_| 1.0);
         let arm = |d: usize| loads.integrate(d, 0.0, x, true, |s| x - s);
+        let mom = |d: usize| loads.moments(d, 0.0, x, true);
         [
             -(end[0] + sum(0)),
             -(end[1] + sum(1)),
             -(end[2] + sum(2)),
-            -end[3],
-            -(end[4] + x * end[2] + arm(2)),
-            -(end[5] - x * end[1] - arm(1)),
+            -(end[3] + mom(0)),
+            -(end[4] + x * end[2] + arm(2) + mom(1)),
+            -(end[5] - x * end[1] - arm(1) + mom(2)),
         ]
     }
 
@@ -274,8 +290,9 @@ impl FrameElement {
                 return (0.0, 0.0);
             }
             let s = self.section_forces(end, loads, x);
-            let k3 = if self.props.ei33 > 0.0 { s[5] / self.props.ei33 } else { 0.0 };
-            let k2 = if self.props.ei22 > 0.0 { -s[4] / self.props.ei22 } else { 0.0 };
+            // Elastic curvature M/EI plus the free thermal curvature.
+            let k3 = if self.props.ei33 > 0.0 { s[5] / self.props.ei33 } else { 0.0 } + loads.curvature[0];
+            let k2 = if self.props.ei22 > 0.0 { -s[4] / self.props.ei22 } else { 0.0 } + loads.curvature[1];
             (k3, k2)
         };
         // Double integration of curvature with the trapezoidal rule.
@@ -350,15 +367,40 @@ fn span_fixed_end_forces(props: &ElementProps, loads: &ElemLoads, ai: f64, hi: f
     f[6] = -int(0, &|s| s / lf);
     f[0] += loads.thermal_force;
     f[6] -= loads.thermal_force;
+    // Concentrated torques: shared like an axial point load.
+    for m in loads.moment.iter().filter(|m| m.dir == 0 && m.x >= ai && (m.x < hi || (closed && m.x <= hi))) {
+        let s = m.x - ai;
+        f[3] -= m.p * (lf - s) / lf;
+        f[9] -= m.p * s / lf;
+    }
 
+    // Bending in the plane of local direction `dir` (1: u2 with r3, 2: u3
+    // with −r2): concentrated moments in the plane's own sign (about 3, or
+    // about −2) and the free curvature d²u/ds².
     let plane = |dir: usize, ei: f64, gas: f64| -> [f64; 4] {
         if ei <= 0.0 {
             return [0.0; 4];
         }
+        let (maxis, msign) = if dir == 1 { (2, 1.0) } else { (1, -1.0) };
+        let moments: Vec<(f64, f64)> = loads
+            .moment
+            .iter()
+            .filter(|m| m.dir == maxis && m.x >= ai && (m.x < hi || (closed && m.x <= hi)))
+            .map(|m| (m.x - ai, msign * m.p))
+            .collect();
+        let kappa = loads.curvature[dir - 1];
         let shear = |a: f64| if gas > 0.0 { a / gas } else { 0.0 };
-        // Cantilever fixed at i: tip displacement and rotation due to span loads.
-        let v_load = int(dir, &|a| a * a * (3.0 * lf - a) / (6.0 * ei) + shear(a));
-        let th_load = int(dir, &|a| a * a / (2.0 * ei));
+        // Cantilever fixed at i: tip displacement and rotation due to span
+        // loads, concentrated moments (M at a: θ = M·a/EI, v = M·a·(L − a/2)/EI)
+        // and the free curvature (θ = κ·L, v = κ·L²/2).
+        let mut v_load = int(dir, &|a| a * a * (3.0 * lf - a) / (6.0 * ei) + shear(a));
+        let mut th_load = int(dir, &|a| a * a / (2.0 * ei));
+        for &(a, m) in &moments {
+            v_load += m * a * (lf - a / 2.0) / ei;
+            th_load += m * a / ei;
+        }
+        v_load += kappa * lf * lf / 2.0;
+        th_load += kappa * lf;
         let f11 = lf.powi(3) / (3.0 * ei) + shear(lf);
         let f12 = lf * lf / (2.0 * ei);
         let f22 = lf / ei;
@@ -366,7 +408,7 @@ fn span_fixed_end_forces(props: &ElementProps, loads: &ElemLoads, ai: f64, hi: f
         let vj = -(f22 * v_load - f12 * th_load) / det;
         let mj = -(-f12 * v_load + f11 * th_load) / det;
         let total = int(dir, &|_| 1.0);
-        let moment = int(dir, &|a| a);
+        let moment = int(dir, &|a| a) + moments.iter().map(|m| m.1).sum::<f64>();
         [-vj - total, -mj - vj * lf - moment, vj, mj]
     };
     let [vi, mi, vj, mj] = plane(1, props.ei33, props.gas2);

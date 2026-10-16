@@ -94,7 +94,7 @@ fn starting_without_a_file_is_empty_and_opens_the_new_model_window() {
 
 use keystone_app::layout::commands::Cmd as C;
 use keystone_core::loads::combination_settings::CombinationCode;
-use keystone_core::{Quantity, Region, SeismicMass, UnitSystem};
+use keystone_core::{MassPreset, Quantity, Region, UnitSystem};
 
 fn run(h: &mut Harness<'_, KeystoneApp>, cmd: C) {
     let ctx = h.ctx.clone();
@@ -142,7 +142,8 @@ fn a_eurocode_model_gets_eurocode_defaults_everywhere() {
     assert_eq!(s.design.settings.concrete_code, keystone_design::ConcreteCode::En1992_1_1);
     let live = m.patterns.find("LIVE").unwrap();
     let ms = &m.options.mass_source;
-    assert!(ms.patterns.iter().any(|p| p.pattern == live && (p.factor - 0.3).abs() < 1e-12), "G + 0.3 Q");
+    assert!(matches!(ms.preset, Some(MassPreset::En1998 { .. })), "the EN 1998-1 mass source preset");
+    assert!(ms.pattern_factors(m).iter().any(|p| p.pattern == live && (p.factor - 0.24).abs() < 1e-12), "G + 0.8·0.3 Q");
     // Section dimensions in mm and properties in cm^4 in this unit system.
     assert_eq!(m.display_units.label(Quantity::SectionDimension), "mm");
     assert_eq!(m.display_units.label(Quantity::Inertia), "cm^4");
@@ -155,19 +156,21 @@ fn us_and_egyptian_standards() {
     choose_region(&mut h, "Eurocode (EN)", Region::Us);
     // US customary units and US grades with the US standards.
     assert!(h.query_by_value("US (ACI/AISC): 4000 psi, A992, A615 Gr 60").is_some());
-    h.get_by_label("+ 25 % of live load (storage areas)").click();
+    h.get_by_label("20 % snow").click();
     h.run_steps(2);
     create(&mut h, "2D frame");
     {
         let s = h.state().state();
         let m = &s.model;
         assert_eq!(m.display_units, UnitSystem::KIP_FT_F);
-        assert_eq!(m.standards.as_ref().unwrap().seismic_mass, SeismicMass::Asce7 { storage_live: true });
+        let preset = Some(MassPreset::Asce7 { storage_live: true, partitions: None, roof_snow: true });
+        assert_eq!(m.standards.as_ref().unwrap().seismic_mass, preset);
+        assert_eq!(m.options.mass_source.preset, preset);
         assert!(m.combos.values().any(|c| c.name.starts_with("LRFD")), "ASCE 7-22 combinations");
         assert!(s.design.settings.is_default(), "AISC 360-16 LRFD and ACI 318-19");
         assert!(m.materials.find("A992").is_some());
-        let live = m.patterns.find("LIVE").unwrap();
-        assert!(m.options.mass_source.patterns.iter().any(|p| p.pattern == live && p.factor == 0.25));
+        // The template's live load is not storage: the mass is the dead load.
+        assert_eq!(m.options.mass_source.pattern_factors(m).len(), 1);
     }
     // Egypt: framework only, no code combinations; the window says so.
     new_model_window(&mut h);

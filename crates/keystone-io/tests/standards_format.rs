@@ -14,7 +14,7 @@ fn standards_and_unit_choices_round_trip() {
     assert!(!without.contains("section_property") && !without.contains("\"decimals\""));
     for r in Region::ALL {
         let mut s = ProjectStandards::for_region(r);
-        s.seismic_mass = SeismicMass::En1998 { phi: 0.8 };
+        s.seismic_mass = Some(MassPreset::En1998 { occupancy: En1998Occupancy::Independent });
         s.annex = "de".into();
         m.standards = Some(s);
         m.display_units.section = Some(LengthUnit::Cm);
