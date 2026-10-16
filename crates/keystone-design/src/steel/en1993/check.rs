@@ -407,6 +407,51 @@ fn check_segment(
 /// Section data, classes, resistances and flexural buckling of one frame,
 /// shared by every station and result source. Notes for the member go to
 /// `out`; `Err` gives the reason the member is not supported.
+/// fy and fu by element thickness (EN 1993-1-1 3.2.1, Table 3.1 or the
+/// product standard) when the material is a library grade with thickness
+/// ranges: the range of the thickest element applies to the whole section.
+/// A material whose fy or fu was changed from the grade's thinnest range
+/// keeps the user's values; a thickness above the ranges keeps the
+/// material's values with a note. Materials without grade data are not
+/// affected.
+fn thickness_strengths(sec: &mut SteelSection, material: &keystone_core::Material, out: &mut Ec3MemberCheck) {
+    let Some(g) = material.grade.as_ref() else { return };
+    let Some(first) = g.thickness.first() else { return };
+    let same = |a: f64, b: f64| (a - b).abs() <= 1.0e-6 * a.abs().max(1.0);
+    let t = sec.shape.max_thickness();
+    let mpa = |v: f64| v / 1.0e6;
+    if !same(first.fy, material.fy) || !same(first.fu, material.fu) {
+        out.notes.push(format!(
+            "fy and fu of '{}' differ from {} {}; the material's values are used for every thickness",
+            material.name, g.grade, g.thickness_source
+        ));
+        return;
+    }
+    match g.range_for_thickness(t) {
+        Some(r) => {
+            if !same(r.fy, sec.fy) || !same(r.fu, sec.fu) {
+                out.notes.push(format!(
+                    "fy = {:.0} MPa, fu = {:.0} MPa for the thickest element t = {:.1} mm ({}, {})",
+                    mpa(r.fy),
+                    mpa(r.fu),
+                    t * 1.0e3,
+                    g.grade,
+                    g.thickness_source
+                ));
+            }
+            sec.fy = r.fy;
+            sec.fu = r.fu;
+        }
+        None => out.notes.push(format!(
+            "element thickness t = {:.1} mm is above the ranges of {} ({}); fy = {:.0} MPa of the material is used: check it",
+            t * 1.0e3,
+            g.grade,
+            g.thickness_source,
+            mpa(material.fy)
+        )),
+    }
+}
+
 fn prepare<'a>(
     model: &Model,
     frame_id: FrameId,
@@ -434,7 +479,8 @@ fn prepare<'a>(
             section.shape.kind_label()
         ));
     }
-    let sec = SteelSection::new(&section.shape, material)?;
+    let mut sec = SteelSection::new(&section.shape, material)?;
+    thickness_strengths(&mut sec, material, out);
     let classes = Ec3Classes {
         compression: classify_compression(&sec),
         bending_y: classify_bending_y(&sec),
