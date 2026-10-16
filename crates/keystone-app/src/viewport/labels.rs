@@ -6,13 +6,12 @@ pub(crate) fn area_tooltip(state: &State, id: AreaId, src: Option<ResultSource>)
     let m = &state.model;
     let u = state.units();
     let area = &m.areas[id];
-    let pts = m.area_points(id);
     let joints: Vec<&str> = area.joints.iter().map(|&j| m.joints.name_of(j)).collect();
     let mut s = format!(
         "Area {}  section {}  A={} {}\nJoints {}",
         area.name,
         m.shell_sections.name_of(area.section),
-        fmt_num(u.to_display(Quantity::Area, polygon_area(&pts))),
+        fmt_num(u.to_display(Quantity::Area, m.area_size(id))),
         Quantity::Area.label(&u),
         joints.join(", ")
     );

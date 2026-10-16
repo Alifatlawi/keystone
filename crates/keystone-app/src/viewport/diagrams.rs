@@ -24,6 +24,85 @@ pub(crate) fn draw_support(painter: &egui::Painter, p: Pos2, joint: &Joint, pal:
     }
 }
 
+/// Colour of joint constraint links.
+const CONSTRAINT: Color32 = Color32::from_rgb(170, 110, 230);
+
+/// Joint constraints: dashed links from each visible joint of a constraint to
+/// their centre, a small diamond there with the constraint's name. Welds
+/// link only the joints within their tolerance (pairwise).
+pub(crate) fn draw_constraints(painter: &egui::Painter, model: &Model, joints: &[(JointId, Pos2)]) {
+    if model.constraints.is_empty() {
+        return;
+    }
+    let stroke = Stroke::new(1.2, CONSTRAINT);
+    let at: HashMap<JointId, Pos2> = joints.iter().copied().collect();
+    for (id, c) in model.constraints.iter() {
+        let members: Vec<(JointId, Pos2)> = model.constraint_joints(id).into_iter().filter_map(|j| at.get(&j).map(|p| (j, *p))).collect();
+        if members.len() < 2 {
+            continue;
+        }
+        if let ConstraintKind::Weld { tolerance, .. } = c.kind {
+            for (n, (a, pa)) in members.iter().enumerate() {
+                for (b, pb) in &members[n + 1..] {
+                    if distance(model.joints[*a].position, model.joints[*b].position) <= tolerance {
+                        painter.circle_stroke(*pa, 6.0, stroke);
+                        painter.line_segment([*pa, *pb], stroke);
+                    }
+                }
+            }
+            continue;
+        }
+        let n = members.len() as f32;
+        let centre = (members.iter().fold(Vec2::ZERO, |s, (_, p)| s + p.to_vec2()) / n).to_pos2();
+        for (_, p) in &members {
+            painter.add(Shape::dashed_line(&[*p, centre], stroke, 5.0, 3.0));
+        }
+        let d = 4.5;
+        let diamond = vec![centre + vec2(0.0, -d), centre + vec2(d, 0.0), centre + vec2(0.0, d), centre + vec2(-d, 0.0)];
+        painter.add(Shape::convex_polygon(diamond, CONSTRAINT, Stroke::NONE));
+        painter.text(centre + vec2(6.0, -6.0), Align2::LEFT_BOTTOM, &c.name, FontId::proportional(10.0), CONSTRAINT);
+    }
+}
+
+/// A small spring symbol (zigzag) from `p` along the screen direction `dir`.
+fn spring_symbol(painter: &egui::Painter, p: Pos2, dir: Vec2, stroke: Stroke) {
+    let side = vec2(-dir.y, dir.x);
+    let pts: Vec<Pos2> = (0..=6).map(|k| p + dir * (3.0 + k as f32 * 2.2) + side * if k == 0 || k == 6 { 0.0 } else if k % 2 == 0 { -3.5 } else { 3.5 }).collect();
+    painter.add(Shape::line(pts, stroke));
+    let base = p + dir * 16.0;
+    painter.line_segment([base - side * 5.0, base + side * 5.0], stroke);
+}
+
+/// Line springs (spring symbols along the frame, on the side away from its
+/// screen normal) and area springs (symbols at the area's centre).
+pub(crate) fn draw_distributed_springs(painter: &egui::Painter, model: &Model, frames: &[FrameGeom], areas: &[AreaGeom], pal: &Palette) {
+    let stroke = Stroke::new(1.2, pal.support);
+    for f in frames {
+        if !model.frames[f.id].line_spring.is_some_and(|s| !s.is_zero()) {
+            continue;
+        }
+        let along = f.sb - f.sa;
+        if along.length() < 20.0 {
+            continue;
+        }
+        let normal = vec2(-along.y, along.x).normalized();
+        // Hang the symbols below the member on screen.
+        let down = if normal.y >= 0.0 { normal } else { -normal };
+        for t in [0.2f32, 0.5, 0.8] {
+            spring_symbol(painter, f.sa + along * t, down, stroke);
+        }
+    }
+    for a in areas {
+        if !model.areas[a.id].springs.is_some_and(|s| !s.is_zero()) {
+            continue;
+        }
+        let c = a.centroid();
+        for dx in [-10.0f32, 10.0] {
+            spring_symbol(painter, c + vec2(dx, 0.0), vec2(0.0, 1.0), stroke);
+        }
+    }
+}
+
 /// Unit screen direction of a world-space direction at point `at`.
 fn screen_dir(cam: &crate::viewport::camera::Camera, rect: Rect, at: [f64; 3], dir: [f64; 3]) -> Vec2 {
     let s = 1.0 / cam.scale;

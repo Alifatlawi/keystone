@@ -183,6 +183,24 @@ pub fn joint_reactions(model: &Model, results: &AnalysisResults, sources: &[(Res
     Table { name: "Joint reactions", headers, rows: rows.finish() }
 }
 
+/// Forces the joint constraints exert on their joints (global axes).
+pub fn joint_constraint_forces(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: &UnitSystem) -> Table {
+    let f = u.label(Quantity::Force);
+    let m = u.label(Quantity::Moment);
+    let mut headers = vec!["Joint".to_string(), "Output case".into(), "Step".into()];
+    headers.extend(["F1", "F2", "F3"].map(|h| format!("{h} ({f})")));
+    headers.extend(["M1", "M2", "M3"].map(|h| format!("{h} ({m})")));
+    let mut rows = NumRows::default();
+    for (src, name) in sources {
+        for (step, r) in sides(results, *src) {
+            for (jid, v) in &r.constraint_forces {
+                rows.push(u, vec![model.joints.name_of(*jid).to_string(), name.clone(), step.to_string()], v, &FORCE_Q);
+            }
+        }
+    }
+    Table { name: "Joint constraint forces", headers, rows: rows.finish() }
+}
+
 pub fn base_reactions(results: &AnalysisResults, sources: &[(ResultSource, String)], u: &UnitSystem) -> Table {
     let f = u.label(Quantity::Force);
     let m = u.label(Quantity::Moment);
@@ -542,6 +560,9 @@ pub fn all_tables(model: &Model, results: &AnalysisResults, u: &UnitSystem) -> V
         spectrum_modes(model, results),
         joint_time_histories(model, results, None, u),
     ];
+    if !model.constraints.is_empty() {
+        out.insert(3, joint_constraint_forces(model, results, &sources, u));
+    }
     out.extend(post_tables);
     out
 }

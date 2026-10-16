@@ -1,12 +1,12 @@
 //! The prepared model: joints, analysis elements, shells and equation numbering.
 
-use crate::elements::frame::{ElementProps, FrameElement, Mat12, local_axes};
+use crate::elements::frame::{ElementProps, Foundation, FrameElement, Mat12, local_axes};
 use crate::elements::shell::{ShellElement, ShellProps};
 use crate::error::AnalysisError;
 use crate::linalg::skyline::Skyline;
 use crate::linalg::sparse::{SparsePattern, SparseSymbolic, SparseSymmetric};
 use crate::linalg::{SolverKind, SymmetricMatrix};
-use crate::assembly::{assemble_all, DofMap, Master, Owner};
+use crate::assembly::{assemble_all, DofMap, Master, MasterSource, Owner};
 use super::area_mesh::{self, EdgeConstraint, GeneratedJoint};
 use super::frame_mesh::{self, ObjectStations, Piece};
 use crate::results::AnalysisMesh;
@@ -55,6 +55,12 @@ pub(crate) struct Prepared<'a> {
     pub(crate) shell_joints: Vec<Vec<usize>>,
     pub(crate) area_index: HashMap<AreaId, usize>,
     pub(crate) dof: Vec<[DofMap; 6]>,
+    /// DOFs taken over by a constraint (floor diaphragm or joint
+    /// constraint); local DOFs at joints with local axes.
+    pub(crate) slaved: Vec<[bool; 6]>,
+    /// DOFs taken over by a joint constraint (not a floor diaphragm): their
+    /// constraint forces are reported.
+    pub(crate) constrained: Vec<[bool; 6]>,
     /// DOFs that report reactions.
     pub(crate) reaction_dof: Vec<[bool; 6]>,
     pub(crate) owners: Vec<Owner>,
@@ -74,6 +80,9 @@ pub(crate) struct Prepared<'a> {
     /// of the direct analysis method.
     pub(crate) element_frame: Vec<usize>,
     pub(crate) element_steel: Vec<Option<f64>>,
+    /// Area springs lumped to nodes: (node, 3×3 translational stiffness in
+    /// global axes), ordered by node; empty without area springs.
+    pub(crate) area_springs: Vec<(usize, [[f64; 3]; 3])>,
     pub(crate) warnings: Vec<String>,
 }
 
@@ -201,7 +210,14 @@ impl<'a> Prepared<'a> {
                     rigid_j *= scale;
                 }
                 pieces.push(Piece { element: elements.len(), t0, t1 });
-                elements.push(FrameElement { length, rigid_i, rigid_j, rot, props, releases, eccentricity });
+                let mut element = FrameElement { length, rigid_i, rigid_j, rot, props, releases, eccentricity, foundation: None };
+                if let Some(spring) = frame.line_spring.filter(|s| !s.is_zero()) {
+                    let rows: [[f64; 3]; 3] = std::array::from_fn(|a| std::array::from_fn(|b| rot[(a, b)]));
+                    let k = spring.local_matrix(&rows);
+                    let k = Matrix3::from_fn(|a, b| k[a][b]);
+                    element.foundation = Some(Foundation::new(k, &props, element.flex_length()));
+                }
+                elements.push(element);
                 element_frame.push(frame_ids.len());
                 element_steel.push((material.kind == MaterialKind::Steel).then_some(material.fy.max(0.0) * p.area));
                 element_joints.push([a, b]);
@@ -290,6 +306,7 @@ impl<'a> Prepared<'a> {
             area_ids.push(aid);
         }
         let area_index: HashMap<AreaId, usize> = area_ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+        let area_springs = Self::lump_area_springs(model, &area_ids, &area_shells, &shells, &shell_joints);
 
         let stations = Self::stations(model, &frame_ids, &frame_pieces, &frame_lengths, &elements);
         let mut prepared = Self {
@@ -313,6 +330,8 @@ impl<'a> Prepared<'a> {
             shell_joints,
             area_index,
             dof: Vec::new(),
+            slaved: Vec::new(),
+            constrained: Vec::new(),
             reaction_dof: Vec::new(),
             owners: Vec::new(),
             masters: Vec::new(),
@@ -323,6 +342,7 @@ impl<'a> Prepared<'a> {
             stations,
             element_frame,
             element_steel,
+            area_springs,
             warnings,
         };
         prepared.number_equations();
@@ -363,9 +383,85 @@ impl<'a> Prepared<'a> {
                     frame_mesh::to_object(&last, ll, l, ll - elements[last.element].rigid_j),
                 ];
                 let loads = extra.get(fid).map_or(&[][..], |v| v.as_slice());
+                // Elements on an elastic foundation: stations at their
+                // sub-element nodes too (at most about 40 per element), where
+                // the forces change quickly.
+                let mut rigid = rigid.to_vec();
+                for p in pieces {
+                    let el = &elements[p.element];
+                    if let Some(fd) = &el.foundation {
+                        let h = el.flex_length() / fd.pieces as f64;
+                        let step = fd.pieces.div_ceil(40).max(1);
+                        for k in (0..=fd.pieces).step_by(step) {
+                            rigid.push(frame_mesh::to_object(p, el.length, l, el.rigid_i + k as f64 * h));
+                        }
+                    }
+                }
                 frame_mesh::object_stations(n, l, loads, &rigid, pieces, &lengths)
             })
             .collect()
+    }
+
+    /// Area springs lumped to the corners of every element of the areas that
+    /// have them: node i of an element gets ∫Nᵢ dA times the stiffness per
+    /// unit area (in-plane in local 1 and 2, normal along 3), turned to
+    /// global axes; summed per node.
+    fn lump_area_springs(
+        model: &Model,
+        area_ids: &[AreaId],
+        area_shells: &[std::ops::Range<usize>],
+        shells: &[ShellElement],
+        shell_joints: &[Vec<usize>],
+    ) -> Vec<(usize, [[f64; 3]; 3])> {
+        let mut out: std::collections::BTreeMap<usize, [[f64; 3]; 3]> = std::collections::BTreeMap::new();
+        for (o, aid) in area_ids.iter().enumerate() {
+            let Some(spring) = model.areas[*aid].springs.filter(|s| !s.is_zero()) else { continue };
+            let local = [spring.in_plane, spring.in_plane, spring.normal];
+            for s in area_shells[o].clone() {
+                let r = &shells[s].rot;
+                let g: [[f64; 3]; 3] = std::array::from_fn(|a| std::array::from_fn(|b| (0..3).map(|l| r[(l, a)] * local[l] * r[(l, b)]).sum()));
+                for (&j, w) in shell_joints[s].iter().zip(shells[s].node_weights()) {
+                    let e = out.entry(j).or_insert([[0.0; 3]; 3]);
+                    for a in 0..3 {
+                        for b in 0..3 {
+                            e[a][b] += w * g[a][b];
+                        }
+                    }
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Force of the joint and area springs of node `j` on it (global) at
+    /// displacements `u`: −K·u.
+    pub(crate) fn spring_force(&self, j: usize, u: &[f64; 6]) -> [f64; 6] {
+        let k = self.spring(j);
+        let mut f = [0.0; 6];
+        match &self.joint_rot[j] {
+            Some(r) if k.iter().any(|&v| v != 0.0) => {
+                let g = local_to_global_6(r, &k);
+                for a in 0..6 {
+                    f[a] = -(0..6).map(|b| g[a][b] * u[b]).sum::<f64>();
+                }
+            }
+            _ => {
+                for d in 0..6 {
+                    f[d] = -k[d] * u[d];
+                }
+            }
+        }
+        if let Some(ka) = self.area_spring(j) {
+            for a in 0..3 {
+                f[a] -= (0..3).map(|b| ka[a][b] * u[b]).sum::<f64>();
+            }
+        }
+        f
+    }
+
+    /// Area spring stiffness at node `j` (3×3, global), if any.
+    pub(crate) fn area_spring(&self, j: usize) -> Option<&[[f64; 3]; 3]> {
+        self.area_springs.binary_search_by_key(&j, |e| e.0).ok().map(|k| &self.area_springs[k].1)
     }
 
     /// Number of nodes (model joints and generated joints).
@@ -446,7 +542,14 @@ impl<'a> Prepared<'a> {
                 let labels = if self.joint_rot[j].is_some() { &LOCAL_DOF_LABELS } else { &DOF_LABELS };
                 (self.node_name(j), labels[d])
             }
-            Owner::Master(m, d) => (format!("diaphragm {} master", self.masters[m].name), DOF_LABELS[d]),
+            Owner::Master(m, d) => {
+                let master = &self.masters[m];
+                let labels = if master.local.is_some() { &LOCAL_DOF_LABELS } else { &DOF_LABELS };
+                match master.source {
+                    MasterSource::Diaphragm(_) => (format!("diaphragm {} master", master.name), labels[d]),
+                    MasterSource::Constraint(_) => (format!("constraint {} master", master.name), labels[d]),
+                }
+            }
         }
     }
 
@@ -546,25 +649,28 @@ impl<'a> Prepared<'a> {
             .map(|(r, k)| r.filter(|_| k.iter().any(|&v| v != 0.0)).map(|r| local_to_global_6(&r, k)))
             .collect();
         let mut k = self.empty_matrix(self.solver)?;
-        // Frames, then shells, then joint springs.
-        let (nf, ns) = (frame_k.len(), shell_k.len());
+        // Frames, then shells, then joint springs, then area springs.
+        let (nf, ns, nj) = (frame_k.len(), shell_k.len(), springs.len());
         assemble_all(
             &mut k,
             parallel,
-            nf + ns + springs.len(),
+            nf + ns + nj + self.area_springs.len(),
             |e| match e {
                 e if e < nf => self.maps(&self.element_joints[e]),
                 e if e < nf + ns => self.maps(&self.shell_joints[e - nf]),
-                e => self.dof[e - nf - ns].to_vec(),
+                e if e < nf + ns + nj => self.dof[e - nf - ns].to_vec(),
+                e => self.dof[self.area_springs[e - nf - ns - nj].0].to_vec(),
             },
             |e, a, b| match e {
                 e if e < nf => frame_k[e][(a, b)],
                 e if e < nf + ns => shell_k[e - nf][(a, b)],
-                e => match &rotated_springs[e - nf - ns] {
+                e if e < nf + ns + nj => match &rotated_springs[e - nf - ns] {
                     Some(k) => k[a][b],
                     None if a == b => springs[e - nf - ns][a],
                     None => 0.0,
                 },
+                e if a < 3 && b < 3 => self.area_springs[e - nf - ns - nj].1[a][b],
+                _ => 0.0,
             },
         );
         Ok(k)

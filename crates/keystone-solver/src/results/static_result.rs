@@ -62,6 +62,13 @@ pub struct StaticResult {
     /// index into `AnalysisMesh::generated`; included in `base_reaction`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub generated_reactions: BTreeMap<u32, [f64; 6]>,
+    /// Joint constraint forces: the force the joint constraints exert on
+    /// each of their joints, [Fx, Fy, Fz, Mx, My, Mz] in global axes, in the
+    /// DOFs they constrain (floor diaphragms are not reported). The forces of
+    /// one constraint balance each other; a rigid constraint passes forces
+    /// and moments between its joints this way (e.g. across a section cut).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub constraint_forces: BTreeMap<JointId, [f64; 6]>,
     /// Sum of reactions [Fx, Fy, Fz, Mx, My, Mz] about the global origin.
     pub base_reaction: [f64; 6],
 }
@@ -103,6 +110,9 @@ impl StaticResult {
         for r in self.generated_reactions.values() {
             v.extend_from_slice(r);
         }
+        for r in self.constraint_forces.values() {
+            v.extend_from_slice(r);
+        }
         v.extend_from_slice(&self.base_reaction);
         v
     }
@@ -138,6 +148,9 @@ impl StaticResult {
         for r in out.generated_reactions.values_mut() {
             fill(r);
         }
+        for r in out.constraint_forces.values_mut() {
+            fill(r);
+        }
         fill(&mut out.base_reaction);
         out
     }
@@ -158,6 +171,10 @@ impl StaticResult {
         chop(&mut self.displacements.values_mut().flat_map(|d| d[3..].iter_mut()));
         chop(&mut self.reactions.values_mut().chain(self.generated_reactions.values_mut()).flat_map(|r| r[..3].iter_mut()).chain(self.base_reaction[..3].iter_mut()));
         chop(&mut self.reactions.values_mut().chain(self.generated_reactions.values_mut()).flat_map(|r| r[3..].iter_mut()).chain(self.base_reaction[3..].iter_mut()));
+        if !self.constraint_forces.is_empty() {
+            chop(&mut self.constraint_forces.values_mut().flat_map(|r| r[..3].iter_mut()));
+            chop(&mut self.constraint_forces.values_mut().flat_map(|r| r[3..].iter_mut()));
+        }
         chop(&mut self.frames.values_mut().flat_map(|f| f.forces.iter_mut().flat_map(|s| s[..3].iter_mut())));
         chop(&mut self.frames.values_mut().flat_map(|f| f.forces.iter_mut().flat_map(|s| s[3..].iter_mut())));
         chop(&mut self.frames.values_mut().flat_map(|f| f.deflections.iter_mut().flat_map(|d| d.iter_mut())));

@@ -35,6 +35,10 @@ pub struct Joint {
     /// these axes (an inclined support). Not written to files when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_axes: Option<[f64; 3]>,
+    /// Joint constraints this joint belongs to (see
+    /// [`super::constraints`]). Not written to files when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<ConstraintId>,
 }
 
 impl Named for Joint {
@@ -53,6 +57,7 @@ impl Joint {
             mass: [0.0; 6],
             diaphragm: None,
             local_axes: None,
+            constraints: Vec::new(),
         }
     }
 

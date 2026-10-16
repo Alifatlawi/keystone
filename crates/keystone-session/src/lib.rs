@@ -18,6 +18,10 @@
 //! the design criteria and assumptions record ([`Session::model_review`],
 //! [`Session::design_basis`]).
 //!
+//! [`openings`] adds polygon areas (any number of corners, checked and
+//! meshed automatically) and openings ([`Session::add_opening`],
+//! [`Session::add_opening_in_areas`]).
+//!
 //! [`profile`] builds the anonymised performance report of the open model
 //! (counts and timings of the last analysis and design runs).
 //!
@@ -40,11 +44,13 @@
 
 pub mod analysis;
 pub mod commands;
+pub mod constraints;
 pub mod design;
 mod floor_loads;
 mod groups;
 mod history;
 pub mod modelling;
+pub mod openings;
 pub mod profile;
 pub mod recovery;
 pub mod review;
@@ -55,11 +61,13 @@ mod wind;
 
 pub use analysis::AnalysisJob;
 pub use commands::{CommandError, CommandResult};
+pub use constraints::ConstraintAssign;
 pub use design::{DesignKind, DesignRun, DesignSession, RunOutput};
 pub use floor_loads::FloorLoadsUpdated;
 pub use groups::SelectMode;
 pub use history::{Changed, HistoryInfo};
 pub use modelling::LabelTargets;
+pub use openings::OpeningShape;
 pub use recovery::{Autosave, AutosaveEvent, Recovery, RecoveryCheck};
 pub use review::{DesignBasis, ModelReview, ReviewItem, ReviewOptions};
 pub use seismic::SeismicGenerated;

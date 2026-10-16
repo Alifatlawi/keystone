@@ -70,3 +70,29 @@ fn area_loads_and_notional_loads_are_summed() {
     let rn = pattern_resultant(&m, n);
     assert!((rn.force[0] - 0.002 * 45e3).abs() < 1e-6 * 45e3, "{:?}", rn.force);
 }
+
+#[test]
+fn area_loads_and_self_weight_leave_openings_out_and_concave_areas_count_right() {
+    let mut m = templates::slab_building(1, 6.0, 1, 5.0, 1, 3.5, 2);
+    let p = m.add_pattern("SDL", PatternType::SuperDead, 0.0);
+    let aid = m.areas.first_id().unwrap();
+    m.area_loads.push(AreaLoad { pattern: p, area: aid, kind: AreaLoadKind::Uniform { direction: LoadDirection::Gravity, value: 1e3 } });
+    let pts = m.area_points(aid);
+    let (x0, x1) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q[0]), b.max(q[0])));
+    let (y0, y1) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q[1]), b.max(q[1])));
+    let (dx, dy, z) = (x1 - x0, y1 - y0, pts[0][2]);
+    let corners = [[x0 + 0.1 * dx, y0 + 0.2 * dy], [x0 + 0.4 * dx, y0 + 0.2 * dy], [x0 + 0.4 * dx, y0 + 0.6 * dy], [x0 + 0.1 * dx, y0 + 0.6 * dy]];
+    let o: Vec<JointId> = corners.iter().map(|q| m.add_joint([q[0], q[1], z])).collect();
+    m.add_opening(o);
+    let (gross, hole) = (dx * dy, 0.3 * dx * 0.4 * dy);
+    let r = pattern_resultant(&m, p);
+    assert!(close(r.gravity(), 1e3 * (gross - hole)), "{}", r.gravity());
+    // The resultant acts at the centroid of what remains.
+    let x = (gross * (x0 + 0.5 * dx) - hole * (x0 + 0.25 * dx)) / (gross - hole);
+    let w = 1e3 * (gross - hole);
+    assert!((r.moment[1] - w * x).abs() < 1e-9 * w * x, "{:?} vs {}", r.moment, w * x);
+    // An L-shaped area by fanned triangles from a re-entrant corner: signed, 12 m².
+    let l = [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 2.0, 0.0], [2.0, 2.0, 0.0], [2.0, 4.0, 0.0], [0.0, 4.0, 0.0]];
+    let (a, c) = polygon(&[l[3], l[4], l[5], l[0], l[1], l[2]]);
+    assert!(close(a, 12.0) && close(c[0], 5.0 / 3.0) && close(c[1], 5.0 / 3.0), "{a} {c:?}");
+}

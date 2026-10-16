@@ -30,6 +30,7 @@ pub fn disconnect_joints(model: &mut Model, joints: &BTreeSet<JointId>) -> Vec<J
             copy.restraint = original.restraint;
             copy.local_axes = original.local_axes;
             copy.diaphragm = original.diaphragm;
+            copy.constraints = original.constraints.clone();
             let nj = model.joints.insert(copy);
             for &g in &groups {
                 model.groups[g].objects.joints.insert(nj);

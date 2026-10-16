@@ -150,7 +150,7 @@ pub fn one_way(layout: &Layout, w: V2) -> SideLoads {
 
 /// The region of side `k` of a convex polygon: the points nearer to its
 /// line than to any other side's line (bounded by the angle bisectors).
-fn bisector_face(layout: &Layout, k: usize) -> Vec<V2> {
+pub(super) fn bisector_face(layout: &Layout, k: usize) -> Vec<V2> {
     let mut face = layout.poly.clone();
     let side = &layout.sides[k];
     for (f, other) in layout.sides.iter().enumerate() {
@@ -221,7 +221,8 @@ const REFINE: u32 = 2;
 /// Deposits the load of a polygon piece on the nodes of its nearest site,
 /// at the foot of its centroid. A piece whose corners are nearer to other
 /// sites is cut into 4 × 4 smaller pieces first (`depth` more times).
-fn deposit_piece(segs: &[(V2, V2, f64, f64)], nodes: &[usize], deposit: &mut [Vec<f64>], piece: &[V2], span: f64, depth: u32) {
+#[allow(clippy::too_many_arguments)]
+fn deposit_piece(segs: &[(V2, V2, f64, f64)], nodes: &[usize], deposit: &mut [Vec<f64>], piece: &[V2], span: f64, depth: u32, sign: f64) {
     let (a, c) = area_centroid(piece);
     if a <= 0.0 {
         return;
@@ -241,12 +242,12 @@ fn deposit_piece(segs: &[(V2, V2, f64, f64)], nodes: &[usize], deposit: &mut [Ve
                 let (x0, y0) = (lo[0] + i as f64 * hx, lo[1] + j as f64 * hy);
                 let (x1, y1) = (x0 + hx, y0 + hy);
                 let sub = clip(&clip(&clip(&clip(piece, |p| x0 - p[0]), |p| p[0] - x1), |p| y0 - p[1]), |p| p[1] - y1);
-                deposit_piece(segs, nodes, deposit, &sub, span, depth - 1);
+                deposit_piece(segs, nodes, deposit, &sub, span, depth - 1, sign);
             }
         }
         return;
     }
-    let share = a / near.len() as f64;
+    let share = sign * a / near.len() as f64;
     for &k in &near {
         let m = nodes[k] as f64;
         let x = segment_foot(c, segs[k].0, segs[k].1).0 * m;
@@ -273,8 +274,10 @@ fn deposit_piece(segs: &[(V2, V2, f64, f64)], nodes: &[usize], deposit: &mut [Ve
 /// line load integrates exactly to the load deposited. The shape of the
 /// result is approximate (within about a cell), the total is exact.
 ///
-/// `sites` lists (side, stretch) pairs that may receive load.
-pub fn tributary(layout: &Layout, sites: &[(usize, usize)]) -> SideLoads {
+/// `sites` lists (side, stretch) pairs that may receive load. The parts of
+/// the `excluded` triangles (openings) in each cell are deposited with a
+/// negative sign, so only the area outside them is distributed.
+pub fn tributary(layout: &Layout, sites: &[(usize, usize)], excluded: &[[V2; 3]]) -> SideLoads {
     let mut out = SideLoads::new(layout.sides.len());
     if sites.is_empty() {
         return out;
@@ -325,7 +328,13 @@ pub fn tributary(layout: &Layout, sites: &[(usize, usize)]) -> SideLoads {
                 continue;
             }
             let near = nearest(&segs, c, span);
-            deposit_piece(&segs, &nodes, &mut deposit, &piece, span, REFINE);
+            deposit_piece(&segs, &nodes, &mut deposit, &piece, span, REFINE, 1.0);
+            for t in excluded {
+                let hole = clip(&clip(&clip(&clip(t, |p| x0 - p[0]), |p| p[0] - x1), |p| y0 - p[1]), |p| p[1] - y1);
+                if hole.len() >= 3 {
+                    deposit_piece(&segs, &nodes, &mut deposit, &hole, span, REFINE, -1.0);
+                }
+            }
             let single = near.len() == 1 && (a - full).abs() <= 1e-9 * full;
             let extend = single && matches!(run, Some((_, i1, site)) if site == near[0] && i1 + 1 == i);
             if extend {

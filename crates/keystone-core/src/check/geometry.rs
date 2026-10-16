@@ -37,7 +37,11 @@ pub(super) fn coincident_joints(model: &Model, tol: f64, out: &mut Vec<ModelIssu
                 for dz in -1..=1 {
                     let Some(cell) = grid.get(&(cx + dx, cy + dy, cz + dz)) else { continue };
                     for &o in cell {
-                        if o > k && distance(*p, list[o].1) <= tol {
+                        let share = || {
+                            let (a, b) = (&model.joints[list[k].0].constraints, &model.joints[list[o].0].constraints);
+                            a.iter().any(|c| b.contains(c))
+                        };
+                        if o > k && distance(*p, list[o].1) <= tol && !share() {
                             union(&mut parent, k, o);
                         }
                     }
