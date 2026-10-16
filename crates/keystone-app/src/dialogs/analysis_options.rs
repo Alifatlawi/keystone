@@ -6,23 +6,80 @@ use super::*;
 pub struct OptionsDialog {
     pub open: bool,
     draft: Option<AnalysisOptions>,
+    /// A close waiting for an answer about unapplied edits.
+    unsaved: widgets::Unsaved<()>,
 }
 
 impl OptionsDialog {
     pub fn open(&mut self) {
+        if !self.open {
+            self.draft = None;
+        }
         self.open = true;
-        self.draft = None;
     }
+
+    fn dirty(&self, state: &State) -> bool {
+        self.draft.as_ref().is_some_and(|d| *d != state.model.options)
+    }
+
+    fn close(&mut self) {
+        self.open = false;
+        self.draft = None;
+        self.unsaved.clear();
+    }
+
+    /// Applies the working copy (one undo step).
+    fn apply(&mut self, state: &mut State) -> bool {
+        if let Some(opts) = self.draft.clone().filter(|d| *d != state.model.options) {
+            state.edit("Edited analysis options", |m| m.options = opts);
+        }
+        true
+    }
+
+    /// "… has changes that are not applied" after the title-bar close.
+    fn prompt(&mut self, ui: &mut Ui, state: &mut State) {
+        match self.unsaved.prompt(ui, "Analysis options") {
+            Some((widgets::Answer::Apply, _)) => {
+                if self.apply(state) {
+                    self.close();
+                }
+            }
+            Some((widgets::Answer::Discard, _)) => self.close(),
+            _ => {}
+        }
+    }
+
+    /// OK, Apply, Cancel or the title-bar close.
+    fn finish(&mut self, footer: Option<widgets::Footer>, open: bool, state: &mut State) {
+        match footer {
+            Some(widgets::Footer::Ok) => {
+                if self.apply(state) {
+                    self.close();
+                }
+            }
+            Some(widgets::Footer::Apply) => {
+                self.apply(state);
+            }
+            Some(widgets::Footer::Cancel) => self.close(),
+            None if !open && self.unsaved.request(widgets::Pending::Close, self.dirty(state)).is_some() => self.close(),
+            None => {}
+        }
+    }
+
 
     pub(crate) fn show(&mut self, ctx: &Context, state: &mut State) {
         if !self.open {
             return;
         }
-        let d = self.draft.get_or_insert_with(|| state.model.options.clone());
+        if self.draft.is_none() {
+            self.draft = Some(state.model.options.clone());
+        }
         let mut open = true;
-        let mut apply = false;
+        let mut footer = None;
         crate::util::dialog(ctx, "Analysis options").open(&mut open).default_width(560.0).show(ctx, |ui| {
-            egui::ScrollArea::vertical().id_salt("analysis_options").max_height(620.0).show(ui, |ui| {
+            self.prompt(ui, state);
+            let Some(d) = self.draft.as_mut() else { return };
+            widgets::window_body(ui, |ui| {
                 ui.label(RichText::new("Active degrees of freedom").strong());
                 ui.horizontal(|ui| {
                     for (label, preset) in [
@@ -37,7 +94,7 @@ impl OptionsDialog {
                     }
                 });
                 ui.horizontal(|ui| {
-                    for (k, n) in DOF_LABELS.iter().enumerate() {
+                    for (k, n) in crate::terms::global_dofs(&state.model).iter().enumerate() {
                         ui.checkbox(&mut d.active_dofs[k], *n);
                     }
                 });
@@ -117,14 +174,10 @@ impl OptionsDialog {
                 ui.separator();
                 mass_source_editor(ui, &mut d.mass_source, &state.model);
             });
-            ui.separator();
-            apply = ui.button("Apply").clicked();
+            let dirty = *d != state.model.options;
+            footer = widgets::edit_footer(ui, dirty, None);
         });
-        if apply {
-            let opts = d.clone();
-            state.edit("Edited analysis options", |m| m.options = opts);
-        }
-        self.open = open;
+        self.finish(footer, open, state);
     }
 }
 

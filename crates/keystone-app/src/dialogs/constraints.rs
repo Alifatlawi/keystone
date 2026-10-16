@@ -1,7 +1,9 @@
 //! Define › Joint constraints…, Assign › Joint › Constraints…, Assign ›
 //! Frame › Line springs… and Assign › Area › Area springs…: small windows
 //! over the session's constraint and spring commands (each Apply is one
-//! undo step).
+//! undo step). The definitions are a working copy (OK / Apply / Cancel,
+//! asking before unapplied edits are dropped); the assign windows act on the
+//! selection (OK / Cancel / Apply, or their own buttons and Close).
 
 use super::*;
 use keystone_session::ConstraintAssign;
@@ -17,6 +19,25 @@ pub struct ConstraintDialogs {
 
 struct DefineForm {
     draft: Vec<(Option<ConstraintId>, JointConstraint)>,
+    /// A close waiting for an answer about unapplied edits.
+    unsaved: widgets::Unsaved<()>,
+}
+
+impl DefineForm {
+    /// The working copy differs from the model's constraints.
+    fn dirty(&self, model: &Model) -> bool {
+        !self.draft.iter().map(|(id, c)| (*id, c)).eq(model.constraints.iter().map(|(id, c)| (Some(id), c)))
+    }
+}
+
+/// OK / Cancel / Apply as (apply, close).
+fn action_buttons(ui: &mut Ui) -> (bool, bool) {
+    match widgets::action_footer(ui, None) {
+        Some(widgets::Footer::Ok) => (true, true),
+        Some(widgets::Footer::Apply) => (true, false),
+        Some(widgets::Footer::Cancel) => (false, true),
+        None => (false, false),
+    }
 }
 
 struct AssignForm {
@@ -31,8 +52,6 @@ struct AreaForm {
     spring: AreaSpring,
 }
 
-const DOF_NAMES: [&str; 6] = ["UX", "UY", "UZ", "RX", "RY", "RZ"];
-const LOCAL_NAMES: [&str; 6] = ["U1", "U2", "U3", "R1", "R2", "R3"];
 
 /// What each kind ties, in a sentence (shown under the list).
 fn kind_hint(kind: &ConstraintKind) -> &'static str {
@@ -59,7 +78,7 @@ fn dof_checks(ui: &mut Ui, dofs: &mut [bool; 6], names: &[&str; 6]) {
 impl ConstraintDialogs {
     pub fn open_define(&mut self, state: &State) {
         let draft = state.model.constraints.iter().map(|(id, c)| (Some(id), c.clone())).collect();
-        self.define = Some(DefineForm { draft });
+        self.define = Some(DefineForm { draft, unsaved: widgets::Unsaved::default() });
     }
 
     pub fn open_assign(&mut self, state: &State) {
@@ -87,8 +106,14 @@ impl ConstraintDialogs {
     fn show_define(&mut self, ctx: &Context, state: &mut State) {
         let Some(form) = &mut self.define else { return };
         let units = state.units();
+        let naming = crate::terms::naming(&state.model);
         let (mut open, mut apply, mut close) = (true, false, false);
         crate::util::dialog(ctx, "Joint constraints").open(&mut open).default_width(560.0).show(ctx, |ui| {
+            match form.unsaved.prompt(ui, "Joint constraints") {
+                Some((widgets::Answer::Apply, _)) => (apply, close) = (true, true),
+                Some((widgets::Answer::Discard, _)) => close = true,
+                _ => {}
+            }
             ui.label(RichText::new("Constraints tie degrees of freedom of their joints together. Assign joints with Assign › Joint › Constraints…; floor diaphragms are under Define › Diaphragms….").weak());
             ui.add_space(4.0);
             let mut remove = None;
@@ -127,10 +152,10 @@ impl ConstraintDialogs {
                                 }
                             });
                         }
-                        ConstraintKind::Local { dofs } => dof_checks(ui, dofs, &LOCAL_NAMES),
-                        ConstraintKind::Body { dofs } | ConstraintKind::Equal { dofs } => dof_checks(ui, dofs, &DOF_NAMES),
+                        ConstraintKind::Local { dofs } => dof_checks(ui, dofs, &naming.local_dofs()),
+                        ConstraintKind::Body { dofs } | ConstraintKind::Equal { dofs } => dof_checks(ui, dofs, &naming.global_dofs()),
                         ConstraintKind::Weld { dofs, tolerance } => {
-                            dof_checks(ui, dofs, &DOF_NAMES);
+                            dof_checks(ui, dofs, &naming.global_dofs());
                             ui.horizontal(|ui| {
                                 ui.label("Tolerance");
                                 widgets::quantity(ui, tolerance, Quantity::Length, &units);
@@ -174,11 +199,12 @@ impl ConstraintDialogs {
                     .small()
                     .weak(),
             );
-            ui.separator();
-            ui.horizontal(|ui| {
-                apply = ui.button("Apply").clicked();
-                close = ui.button("Close").clicked();
-            });
+            match widgets::edit_footer(ui, form.dirty(&state.model), None) {
+                Some(widgets::Footer::Ok) => (apply, close) = (true, true),
+                Some(widgets::Footer::Apply) => apply = true,
+                Some(widgets::Footer::Cancel) => close = true,
+                None => {}
+            }
         });
         if apply {
             let r = state.session.set_joint_constraints(&form.draft);
@@ -186,9 +212,15 @@ impl ConstraintDialogs {
             state.apply(r);
             if ok {
                 form.draft = state.model.constraints.iter().map(|(id, c)| (Some(id), c.clone())).collect();
+            } else {
+                close = false;
             }
         }
-        if !open || close {
+        // The title-bar close asks first when there are unapplied edits.
+        if !open && !close && !apply && form.unsaved.request(widgets::Pending::Close, form.dirty(&state.model)).is_some() {
+            close = true;
+        }
+        if close {
             self.define = None;
         }
     }
@@ -247,8 +279,8 @@ impl ConstraintDialogs {
                     form.target = None;
                 }
                 define = ui.button("Define constraints…").clicked();
-                close = ui.button("Close").clicked();
             });
+            close = widgets::close_footer(ui);
         });
         match (action, form.target) {
             (Some(how), Some(id)) => {
@@ -272,6 +304,7 @@ impl ConstraintDialogs {
 
     fn show_line(&mut self, ctx: &Context, state: &mut State) {
         let Some(form) = &mut self.line else { return };
+        let naming = crate::terms::naming(&state.model);
         let frames = state.selection.frames.clone();
         let units = state.units();
         let (mut open, mut apply, mut remove, mut close) = (true, false, false, false);
@@ -282,7 +315,8 @@ impl ConstraintDialogs {
             ));
             ui.horizontal(|ui| {
                 ui.label("Directions");
-                ui.radio_value(&mut form.spring.global, false, "frame local 1, 2, 3");
+                let a = |k| naming.member_axis(k);
+                ui.radio_value(&mut form.spring.global, false, format!("{} local {}, {}, {}", crate::terms::object(&state.model, "frame"), a(1), a(2), a(3)));
                 ui.radio_value(&mut form.spring.global, true, "global X, Y, Z");
             });
             let names = if form.spring.global { ["kX", "kY", "kZ"] } else { ["k1 (axial)", "k2", "k3"] };
@@ -296,12 +330,8 @@ impl ConstraintDialogs {
                     .small()
                     .weak(),
             );
-            ui.separator();
-            ui.horizontal(|ui| {
-                apply = ui.button("Apply").clicked();
-                remove = ui.button("Remove springs").clicked();
-                close = ui.button("Close").clicked();
-            });
+            remove = ui.button("Remove springs").clicked();
+            (apply, close) = action_buttons(ui);
         });
         if apply || remove {
             let r = state.session.assign_line_springs(&frames, (!remove).then_some(form.spring));
@@ -314,26 +344,24 @@ impl ConstraintDialogs {
 
     fn show_area(&mut self, ctx: &Context, state: &mut State) {
         let Some(form) = &mut self.area else { return };
+        let naming = crate::terms::naming(&state.model);
         let areas = state.selection.areas.clone();
         let units = state.units();
         let (mut open, mut apply, mut remove, mut close) = (true, false, false, false);
         crate::util::dialog(ctx, "Area springs").open(&mut open).default_width(400.0).show(ctx, |ui| {
             ui.label(format!("{} selected area(s). An elastic foundation under the area: stiffness per unit area (a subgrade modulus).", areas.len()));
             egui::Grid::new("area_springs").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
-                widgets::quantity_row(ui, "Normal (local 3)", &mut form.spring.normal, Quantity::UnitWeight, &units);
-                widgets::quantity_row(ui, "In plane (local 1 and 2)", &mut form.spring.in_plane, Quantity::UnitWeight, &units);
+                let a = |k| naming.local_axis(k);
+                widgets::quantity_row(ui, &format!("Normal (local {})", a(3)), &mut form.spring.normal, Quantity::UnitWeight, &units);
+                widgets::quantity_row(ui, &format!("In plane (local {} and {})", a(1), a(2)), &mut form.spring.in_plane, Quantity::UnitWeight, &units);
             });
             ui.label(
                 RichText::new("Lumped to the corners of every analysis element (meshed areas included) by the element's shape functions, like a pressure. Linear, in tension and compression.")
                     .small()
                     .weak(),
             );
-            ui.separator();
-            ui.horizontal(|ui| {
-                apply = ui.button("Apply").clicked();
-                remove = ui.button("Remove springs").clicked();
-                close = ui.button("Close").clicked();
-            });
+            remove = ui.button("Remove springs").clicked();
+            (apply, close) = action_buttons(ui);
         });
         if apply || remove {
             let r = state.session.assign_area_springs(&areas, (!remove).then_some(form.spring));

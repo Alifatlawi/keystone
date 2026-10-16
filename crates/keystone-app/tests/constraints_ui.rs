@@ -72,7 +72,7 @@ fn define_and_assign_constraints_and_springs() {
     h.run_steps(3);
     let id = h.state().state().model.constraints.find("B1").expect("B1 defined");
     assert_eq!(h.state().state().model.constraints[id].kind, ConstraintKind::Body { dofs: [true; 6] });
-    h.get_by_label("Close").click();
+    h.get_by_label("Cancel").click();
     h.run_steps(2);
     // Assign › Joint › Constraints…: two roof joints join it.
     let joints = roof(&h);
@@ -100,7 +100,7 @@ fn define_and_assign_constraints_and_springs() {
     h.get_by_label("Remove springs").click();
     h.run_steps(3);
     assert!(h.state().state().model.frames[beam].line_spring.is_none());
-    h.get_by_label("Close").click();
+    h.get_by_label("Cancel").click();
     h.run_steps(2);
     // Area springs the same way.
     let area = {
@@ -156,7 +156,7 @@ fn ui_constraints_and_springs() {
     shot(&mut h, "constraints_01_model");
     execute(&mut h, Cmd::JointConstraints);
     shot(&mut h, "constraints_02_define");
-    h.get_by_label("Close").click();
+    h.get_by_label("Cancel").click();
     h.run_steps(2);
     execute(&mut h, Cmd::AssignConstraints);
     shot(&mut h, "constraints_03_assign");
@@ -170,7 +170,7 @@ fn ui_constraints_and_springs() {
     }
     execute(&mut h, Cmd::LineSprings);
     shot(&mut h, "constraints_04_line_springs");
-    h.get_by_label("Close").click();
+    h.get_by_label("Cancel").click();
     h.run_steps(2);
     {
         let s = h.state_mut().state_mut();

@@ -213,16 +213,22 @@ pub(crate) fn standards_form(
 pub struct ProjectStandardsDialog {
     pub open: bool,
     draft: Option<ProjectStandards>,
+    /// The standards as last applied (or as opened).
+    original: Option<ProjectStandards>,
     design: bool,
     combinations: bool,
     mass: bool,
+    /// A close waiting for an answer about unapplied edits.
+    unsaved: widgets::Unsaved<()>,
 }
 
 impl ProjectStandardsDialog {
     pub fn open(&mut self, state: &State) {
         self.open = true;
         self.draft = Some(state.model.standards.clone().unwrap_or_else(|| standards_of_model(state)));
+        self.original = self.draft.clone();
         (self.design, self.combinations, self.mass) = (true, true, false);
+        self.unsaved.clear();
     }
 
     pub(crate) fn show(&mut self, ctx: &Context, state: &mut State) {
@@ -237,38 +243,46 @@ impl ProjectStandardsDialog {
         let mut apply = false;
         let mut close = false;
         let units = state.units();
+        let dirty = Some(&*draft) != self.original.as_ref();
         crate::util::dialog(ctx, "Project standards").open(&mut open).default_width(640.0).show(ctx, |ui| {
-            if state.model.standards.is_none() {
-                ui.label(RichText::new("This model has no project standards yet: the rows show what its design preferences and combination wizard use.").small().weak());
+            match self.unsaved.prompt(ui, "Project standards") {
+                Some((widgets::Answer::Apply, _)) => (apply, close) = (true, true),
+                Some((widgets::Answer::Discard, _)) => close = true,
+                _ => {}
             }
-            standards_form(ui, draft, None, "project_standards");
-            ui.separator();
-            ui.label(RichText::new("Also apply to the model").strong());
-            ui.checkbox(&mut self.design, "Steel and concrete design codes, editions and NDPs (Design › preferences)");
-            ui.checkbox(&mut self.combinations, "Combination standard (regenerates the wizard's combinations)");
-            ui.checkbox(&mut self.mass, "Seismic mass (Analyze › Analysis options › mass source)");
-            ui.label(RichText::new("Materials, sections and display units are not changed: add grades in Define › Materials, units in Options › Units and decimals.").small().weak());
-            ui.horizontal(|ui| {
-                if ui.button("OK").clicked() {
-                    apply = true;
-                    close = true;
+            widgets::window_body(ui, |ui| {
+                if state.model.standards.is_none() {
+                    ui.label(RichText::new("This model has no project standards yet: the rows show what its design preferences and combination wizard use.").small().weak());
                 }
-                if ui.button("Apply").clicked() {
-                    apply = true;
-                }
-                if ui.button("Cancel").clicked() {
-                    close = true;
-                }
+                standards_form(ui, draft, None, "project_standards");
+                ui.separator();
+                ui.label(RichText::new("Also apply to the model").strong());
+                ui.checkbox(&mut self.design, "Steel and concrete design codes, editions and NDPs (Design › preferences)");
+                ui.checkbox(&mut self.combinations, "Combination standard (regenerates the wizard's combinations)");
+                ui.checkbox(&mut self.mass, "Seismic mass (Analyze › Analysis options › mass source)");
+                ui.label(RichText::new("Materials, sections and display units are not changed: add grades in Define › Materials, units in Options › Units and decimals.").small().weak());
             });
+            match widgets::edit_footer(ui, dirty, None) {
+                Some(widgets::Footer::Ok) => (apply, close) = (true, true),
+                Some(widgets::Footer::Apply) => apply = true,
+                Some(widgets::Footer::Cancel) => close = true,
+                None => {}
+            }
         });
         if apply {
             let mut standards = draft.clone();
             standards.units = template_of(&units);
             apply_to_state(state, &standards, self.design, self.combinations, self.mass);
+            self.original = Some(draft.clone());
         }
-        if !open || close {
+        // The title-bar close asks first when there are unapplied edits.
+        if !open && !close && !apply && self.unsaved.request(widgets::Pending::Close, dirty).is_some() {
+            close = true;
+        }
+        if close {
             self.open = false;
             self.draft = None;
+            self.unsaved.clear();
         }
     }
 }

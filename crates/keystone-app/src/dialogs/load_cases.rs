@@ -9,9 +9,86 @@ pub struct CasesDialog {
     pub(crate) draft: Option<LoadCase>,
     /// Rayleigh helper inputs: damping ratio and two periods (s).
     rayleigh_helper: Option<[f64; 3]>,
+    /// A switch or close waiting for an answer about unapplied edits.
+    unsaved: widgets::Unsaved<CaseId>,
 }
 
 impl CasesDialog {
+    /// The working copy differs from the item in the model.
+    fn dirty(&self, state: &State) -> bool {
+        match (self.selected.and_then(|id| state.model.cases.get(id)), &self.draft) {
+            (Some(s), Some(d)) => s != d,
+            _ => false,
+        }
+    }
+
+    /// Switches to `target` now, or asks first when there are unapplied edits.
+    pub(crate) fn request(&mut self, target: widgets::Pending<CaseId>, state: &State) {
+        if let Some(t) = self.unsaved.request(target, self.dirty(state)) {
+            self.perform(t, state);
+        }
+    }
+
+    fn perform(&mut self, target: widgets::Pending<CaseId>, state: &State) {
+        self.unsaved.clear();
+        match target {
+            widgets::Pending::Select(id) => {
+                self.selected = id;
+                self.draft = id.and_then(|id| state.model.cases.get(id)).cloned();
+            }
+            widgets::Pending::Close => {
+                self.open = false;
+                // Reopening shows the model's values.
+                self.draft = self.selected.and_then(|id| state.model.cases.get(id)).cloned();
+            }
+        }
+    }
+
+    /// Applies the working copy (one undo step); false when it cannot be.
+    fn apply(&mut self, state: &mut State) -> bool {
+        let (Some(id), Some(d)) = (self.selected, &self.draft) else { return true };
+        let item = d.clone();
+        if state.model.cases.find(&item.name).is_some_and(|o| o != id) {
+            state.status = format!("A load case named '{}' already exists", item.name);
+            return false;
+        }
+        if state.model.cases.get(id) != Some(&item) {
+            state.edit("Edited load case", |m| m.cases[id] = item);
+        }
+        true
+    }
+
+    /// "… has changes that are not applied": the answer, inside the window.
+    fn prompt(&mut self, ui: &mut Ui, state: &mut State) {
+        let name = self.draft.as_ref().map(|d| d.name.clone()).unwrap_or_default();
+        match self.unsaved.prompt(ui, &name) {
+            Some((widgets::Answer::Apply, target)) => {
+                if self.apply(state) {
+                    self.perform(target, state);
+                }
+            }
+            Some((widgets::Answer::Discard, target)) => self.perform(target, state),
+            _ => {}
+        }
+    }
+
+    /// OK, Apply, Cancel or the title-bar close.
+    fn finish(&mut self, footer: Option<widgets::Footer>, open: bool, state: &mut State) {
+        match footer {
+            Some(widgets::Footer::Ok) => {
+                if self.apply(state) {
+                    self.perform(widgets::Pending::Close, state);
+                }
+            }
+            Some(widgets::Footer::Apply) => {
+                self.apply(state);
+            }
+            Some(widgets::Footer::Cancel) => self.perform(widgets::Pending::Close, state),
+            None if !open => self.request(widgets::Pending::Close, state),
+            None => {}
+        }
+    }
+
     pub(crate) fn show(&mut self, ctx: &Context, state: &mut State) {
         if !self.open {
             return;
@@ -19,223 +96,221 @@ impl CasesDialog {
         if self.selected.is_none_or(|id| !state.model.cases.contains(id)) {
             self.selected = state.model.cases.first_id();
             self.draft = self.selected.map(|id| state.model.cases[id].clone());
+            self.unsaved.clear();
         }
         let mut open = true;
+        let mut footer = None;
         crate::util::dialog(ctx, "Load cases").open(&mut open).default_size([560.0, 360.0]).show(ctx, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(160.0);
-                    for (id, c) in state.model.cases.iter() {
-                        let label = format!("{} ({}){}", c.name, c.type_label(), if c.solve { "" } else { " – off" });
-                        let resp = ui.selectable_label(self.selected == Some(id), label);
-                        let resp = if c.description.is_empty() { resp } else { resp.on_hover_text(&c.description) };
-                        if resp.clicked() {
-                            self.selected = Some(id);
-                            self.draft = Some(c.clone());
+            self.prompt(ui, state);
+            widgets::window_body(ui, |ui| {
+                let mut select = None;
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(160.0);
+                        for (id, c) in state.model.cases.iter() {
+                            let label = format!("{} ({}){}", c.name, c.type_label(), if c.solve { "" } else { " – off" });
+                            let resp = ui.selectable_label(self.selected == Some(id), label);
+                            let resp = if c.description.is_empty() { resp } else { resp.on_hover_text(&c.description) };
+                            if resp.clicked() && self.selected != Some(id) {
+                                select = Some(Some(id));
+                            }
                         }
-                    }
-                    ui.separator();
-                    let mut add = None;
-                    if ui.button("Add static case").clicked() {
-                        add = Some(LoadCase::new(state.model.cases.unique_name("CASE"), LoadCaseKind::LinearStatic { loads: Vec::new(), use_pdelta: false }));
-                    }
-                    if ui.button("Add modal case").clicked() {
-                        add = Some(LoadCase::modal(state.model.cases.unique_name("MODAL"), 12));
-                    }
-                    let modal = state.model.cases.iter().find(|(_, c)| matches!(c.kind, LoadCaseKind::Modal { .. })).map(|(id, _)| id);
-                    let spectrum = state.model.spectra.first_id();
-                    let can_rs = modal.is_some() && spectrum.is_some();
-                    if ui
-                        .add_enabled(can_rs, egui::Button::new("Add response spectrum case"))
-                        .on_disabled_hover_text("Needs a modal case and a response spectrum function")
-                        .clicked()
-                    {
-                        if let (Some(modal_case), Some(function)) = (modal, spectrum) {
-                            add = Some(LoadCase::new(state.model.cases.unique_name("RS"), LoadCaseKind::ResponseSpectrum {
-                                modal_case,
-                                loads: vec![SpectrumLoad { direction: 0, function, scale: 1.0 }],
-                                modal_combination: ModalCombination::Cqc,
-                                directional_combination: DirectionalCombination::Srss,
-                                damping: 0.05,
-                            }));
+                        ui.separator();
+                        let mut add = None;
+                        if ui.button("Add static case").clicked() {
+                            add = Some(LoadCase::new(state.model.cases.unique_name("CASE"), LoadCaseKind::LinearStatic { loads: Vec::new(), use_pdelta: false }));
                         }
-                    }
-                    let function = state.model.time_functions.first_id();
-                    if ui
-                        .add_enabled(function.is_some(), egui::Button::new("Add time history case"))
-                        .on_disabled_hover_text("Needs a time function (Define > Time functions)")
-                        .clicked()
-                    {
-                        if let Some(function) = function {
-                            add = Some(new_time_history_case(&state.model, modal, function));
+                        if ui.button("Add modal case").clicked() {
+                            add = Some(LoadCase::modal(state.model.cases.unique_name("MODAL"), 12));
                         }
-                    }
-                    if let Some(c) = add {
-                        let draft = c.clone();
-                        let mut new_id = None;
-                        state.edit("Added load case", |m| new_id = Some(m.cases.insert(c)));
-                        self.selected = new_id;
-                        self.draft = Some(draft);
-                    }
-                    if let Some(id) = self.selected {
-                        if ui.button("Delete").clicked() {
-                            state.edit("Deleted load case", |m| m.delete_case(id));
-                            self.selected = None;
-                            self.draft = None;
+                        let modal = state.model.cases.iter().find(|(_, c)| matches!(c.kind, LoadCaseKind::Modal { .. })).map(|(id, _)| id);
+                        let spectrum = state.model.spectra.first_id();
+                        let can_rs = modal.is_some() && spectrum.is_some();
+                        if ui
+                            .add_enabled(can_rs, egui::Button::new("Add response spectrum case"))
+                            .on_disabled_hover_text("Needs a modal case and a response spectrum function")
+                            .clicked()
+                        {
+                            if let (Some(modal_case), Some(function)) = (modal, spectrum) {
+                                add = Some(LoadCase::new(state.model.cases.unique_name("RS"), LoadCaseKind::ResponseSpectrum {
+                                    modal_case,
+                                    loads: vec![SpectrumLoad { direction: 0, function, scale: 1.0 }],
+                                    modal_combination: ModalCombination::Cqc,
+                                    directional_combination: DirectionalCombination::Srss,
+                                    damping: 0.05,
+                                }));
+                            }
                         }
-                    }
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    let Some(d) = &mut self.draft else {
-                        ui.label("Select a load case.");
-                        return;
-                    };
-                    egui::Grid::new("case_head").num_columns(2).show(ui, |ui| {
-                        ui.label("Name");
-                        ui.text_edit_singleline(&mut d.name);
-                        ui.end_row();
-                        ui.label("Description");
-                        ui.add(egui::TextEdit::singleline(&mut d.description).hint_text("optional"));
-                        ui.end_row();
+                        let function = state.model.time_functions.first_id();
+                        if ui
+                            .add_enabled(function.is_some(), egui::Button::new("Add time history case"))
+                            .on_disabled_hover_text("Needs a time function (Define > Time functions)")
+                            .clicked()
+                        {
+                            if let Some(function) = function {
+                                add = Some(new_time_history_case(&state.model, modal, function));
+                            }
+                        }
+                        if let Some(c) = add {
+                            let mut new_id = None;
+                            state.edit("Added load case", |m| new_id = Some(m.cases.insert(c)));
+                            select = Some(new_id);
+                        }
+                        if let Some(id) = self.selected {
+                            if ui.button("Delete").clicked() {
+                                state.edit("Deleted load case", |m| m.delete_case(id));
+                                self.selected = None;
+                                self.draft = None;
+                                self.unsaved.clear();
+                            }
+                        }
                     });
-                    ui.checkbox(&mut d.solve, "Analyse this case").on_hover_text(
-                        "When off, the case is analysed only if a combination, a response spectrum or a time history case needs it (RFEM: To solve).",
-                    );
-                    let pdelta_defined = state.model.options.p_delta.is_some();
-                    match &mut d.kind {
-                        LoadCaseKind::LinearStatic { loads, use_pdelta } => {
-                            ui.label(RichText::new("Loads applied").strong());
-                            let mut remove = None;
-                            egui::Grid::new("case_loads").num_columns(3).show(ui, |ui| {
-                                for (k, pf) in loads.iter_mut().enumerate() {
-                                    let mut p = Some(pf.pattern);
-                                    widgets::pick(ui, ("case_pat", k), &mut p, &state.model.patterns);
-                                    if let Some(p) = p {
-                                        pf.pattern = p;
-                                    }
-                                    ui.add(egui::DragValue::new(&mut pf.factor).speed(0.05));
-                                    if ui.small_button("x").clicked() {
-                                        remove = Some(k);
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                            if let Some(k) = remove {
-                                loads.remove(k);
-                            }
-                            if ui.button("Add load pattern").clicked() {
-                                if let Some(p) = state.model.patterns.first_id() {
-                                    loads.push(PatternFactor { pattern: p, factor: 1.0 });
-                                }
-                            }
-                            ui.add_enabled(pdelta_defined, egui::Checkbox::new(use_pdelta, "Use P-Delta stiffness"))
-                                .on_disabled_hover_text("Define P-Delta loads under Analyze > Options first");
-                        }
-                        LoadCaseKind::Modal { modes, use_pdelta, target } => {
-                            modal_editor(ui, modes, use_pdelta, target, pdelta_defined);
-                            if let Some(r) = self.selected.and_then(|id| state.results.as_ref()?.modal(id)) {
-                                ui.separator();
-                                participation_readout(ui, r, target.as_ref(), state.model.options.active_dofs);
-                            }
-                        }
-                        LoadCaseKind::ResponseSpectrum { modal_case, loads, modal_combination, directional_combination, damping } => {
-                            egui::Grid::new("rs_settings").num_columns(2).show(ui, |ui| {
-                                ui.label("Modal case");
-                                let name = state.model.cases.name_of(*modal_case).to_string();
-                                egui::ComboBox::from_id_salt("rs_modal").selected_text(name).show_ui(ui, |ui| {
-                                    for (id, c) in state.model.cases.iter() {
-                                        if matches!(c.kind, LoadCaseKind::Modal { .. }) {
-                                            ui.selectable_value(modal_case, id, &c.name);
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        let Some(d) = &mut self.draft else {
+                            ui.label("Select a load case.");
+                            return;
+                        };
+                        egui::Grid::new("case_head").num_columns(2).show(ui, |ui| {
+                            ui.label("Name");
+                            ui.text_edit_singleline(&mut d.name);
+                            ui.end_row();
+                            ui.label("Description");
+                            ui.add(egui::TextEdit::singleline(&mut d.description).hint_text("optional"));
+                            ui.end_row();
+                        });
+                        ui.checkbox(&mut d.solve, "Analyse this case").on_hover_text(
+                            "When off, the case is analysed only if a combination, a response spectrum or a time history case needs it (RFEM: To solve).",
+                        );
+                        let pdelta_defined = state.model.options.p_delta.is_some();
+                        match &mut d.kind {
+                            LoadCaseKind::LinearStatic { loads, use_pdelta } => {
+                                ui.label(RichText::new("Loads applied").strong());
+                                let mut remove = None;
+                                egui::Grid::new("case_loads").num_columns(3).show(ui, |ui| {
+                                    for (k, pf) in loads.iter_mut().enumerate() {
+                                        let mut p = Some(pf.pattern);
+                                        widgets::pick(ui, ("case_pat", k), &mut p, &state.model.patterns);
+                                        if let Some(p) = p {
+                                            pf.pattern = p;
                                         }
+                                        ui.add(egui::DragValue::new(&mut pf.factor).speed(0.05));
+                                        if ui.small_button("x").clicked() {
+                                            remove = Some(k);
+                                        }
+                                        ui.end_row();
                                     }
                                 });
-                                ui.end_row();
-                                ui.label("Modal combination");
-                                egui::ComboBox::from_id_salt("rs_mc").selected_text(modal_combination.label()).show_ui(ui, |ui| {
-                                    for c in ModalCombination::ALL {
-                                        ui.selectable_value(modal_combination, c, c.label());
+                                if let Some(k) = remove {
+                                    loads.remove(k);
+                                }
+                                if ui.button("Add load pattern").clicked() {
+                                    if let Some(p) = state.model.patterns.first_id() {
+                                        loads.push(PatternFactor { pattern: p, factor: 1.0 });
                                     }
-                                });
-                                ui.end_row();
-                                ui.label("Directional combination");
-                                egui::ComboBox::from_id_salt("rs_dc").selected_text(directional_combination.label()).show_ui(ui, |ui| {
-                                    for c in DirectionalCombination::ALL {
-                                        ui.selectable_value(directional_combination, c, c.label());
-                                    }
-                                });
-                                ui.end_row();
-                                ui.label("Damping ratio");
-                                ui.add(egui::DragValue::new(damping).range(0.0..=0.5).speed(0.005));
-                                ui.end_row();
-                            });
-                            ui.label(RichText::new("Ground accelerations (acceleration = Sa · g · scale)").strong());
-                            let mut remove = None;
-                            egui::Grid::new("rs_loads").num_columns(4).show(ui, |ui| {
-                                ui.label("Direction");
-                                ui.label("Function");
-                                ui.label("Scale");
-                                ui.end_row();
-                                for (k, l) in loads.iter_mut().enumerate() {
-                                    egui::ComboBox::from_id_salt(("rs_dir", k)).selected_text(["X", "Y", "Z"][l.direction.min(2)]).width(50.0).show_ui(ui, |ui| {
-                                        for (d, n) in ["X", "Y", "Z"].iter().enumerate() {
-                                            ui.selectable_value(&mut l.direction, d, *n);
+                                }
+                                ui.add_enabled(pdelta_defined, egui::Checkbox::new(use_pdelta, "Use P-Delta stiffness"))
+                                    .on_disabled_hover_text("Define P-Delta loads under Analyze > Options first");
+                            }
+                            LoadCaseKind::Modal { modes, use_pdelta, target } => {
+                                modal_editor(ui, modes, use_pdelta, target, pdelta_defined);
+                                if let Some(r) = self.selected.and_then(|id| state.results.as_ref()?.modal(id)) {
+                                    ui.separator();
+                                    participation_readout(ui, r, target.as_ref(), state.model.options.active_dofs);
+                                }
+                            }
+                            LoadCaseKind::ResponseSpectrum { modal_case, loads, modal_combination, directional_combination, damping } => {
+                                egui::Grid::new("rs_settings").num_columns(2).show(ui, |ui| {
+                                    ui.label("Modal case");
+                                    let name = state.model.cases.name_of(*modal_case).to_string();
+                                    egui::ComboBox::from_id_salt("rs_modal").selected_text(name).show_ui(ui, |ui| {
+                                        for (id, c) in state.model.cases.iter() {
+                                            if matches!(c.kind, LoadCaseKind::Modal { .. }) {
+                                                ui.selectable_value(modal_case, id, &c.name);
+                                            }
                                         }
                                     });
-                                    let mut f = Some(l.function);
-                                    widgets::pick(ui, ("rs_fn", k), &mut f, &state.model.spectra);
-                                    if let Some(f) = f {
-                                        l.function = f;
-                                    }
-                                    ui.add(egui::DragValue::new(&mut l.scale).speed(0.01)).on_hover_text("Multiplies Sa. An ASCE 7 spectrum without R/Ie needs Ie/R here; EN 1998 design spectra (with q) and ASCE spectra with R/Ie take 1.");
-                                    if ui.small_button("x").clicked() {
-                                        remove = Some(k);
-                                    }
                                     ui.end_row();
+                                    ui.label("Modal combination");
+                                    egui::ComboBox::from_id_salt("rs_mc").selected_text(modal_combination.label()).show_ui(ui, |ui| {
+                                        for c in ModalCombination::ALL {
+                                            ui.selectable_value(modal_combination, c, c.label());
+                                        }
+                                    });
+                                    ui.end_row();
+                                    ui.label("Directional combination");
+                                    egui::ComboBox::from_id_salt("rs_dc").selected_text(directional_combination.label()).show_ui(ui, |ui| {
+                                        for c in DirectionalCombination::ALL {
+                                            ui.selectable_value(directional_combination, c, c.label());
+                                        }
+                                    });
+                                    ui.end_row();
+                                    ui.label("Damping ratio");
+                                    ui.add(egui::DragValue::new(damping).range(0.0..=0.5).speed(0.005));
+                                    ui.end_row();
+                                });
+                                ui.label(RichText::new("Ground accelerations (acceleration = Sa · g · scale)").strong());
+                                let mut remove = None;
+                                egui::Grid::new("rs_loads").num_columns(4).show(ui, |ui| {
+                                    ui.label("Direction");
+                                    ui.label("Function");
+                                    ui.label("Scale");
+                                    ui.end_row();
+                                    for (k, l) in loads.iter_mut().enumerate() {
+                                        egui::ComboBox::from_id_salt(("rs_dir", k)).selected_text(["X", "Y", "Z"][l.direction.min(2)]).width(50.0).show_ui(ui, |ui| {
+                                            for (d, n) in ["X", "Y", "Z"].iter().enumerate() {
+                                                ui.selectable_value(&mut l.direction, d, *n);
+                                            }
+                                        });
+                                        let mut f = Some(l.function);
+                                        widgets::pick(ui, ("rs_fn", k), &mut f, &state.model.spectra);
+                                        if let Some(f) = f {
+                                            l.function = f;
+                                        }
+                                        ui.add(egui::DragValue::new(&mut l.scale).speed(0.01)).on_hover_text("Multiplies Sa. An ASCE 7 spectrum without R/Ie needs Ie/R here; EN 1998 design spectra (with q) and ASCE spectra with R/Ie take 1.");
+                                        if ui.small_button("x").clicked() {
+                                            remove = Some(k);
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+                                if let Some(k) = remove {
+                                    loads.remove(k);
                                 }
-                            });
-                            if let Some(k) = remove {
-                                loads.remove(k);
-                            }
-                            let reduced: Vec<&str> = loads
-                                .iter()
-                                .filter(|l| matches!(state.model.spectra.get(l.function).map(|f| &f.kind), Some(SpectrumKind::Asce7(a)) if a.reduction.is_some()))
-                                .map(|l| state.model.spectra.name_of(l.function))
-                                .collect();
-                            if !reduced.is_empty() {
-                                ui.label(
-                                    RichText::new(format!("{} already include Ie/R: keep the scale at 1.", reduced.join(", ")))
-                                        .small()
-                                        .weak(),
-                                );
-                            }
-                            if ui.button("Add direction").clicked() {
-                                if let Some(f) = state.model.spectra.first_id() {
-                                    let used: Vec<usize> = loads.iter().map(|l| l.direction).collect();
-                                    let direction = (0..3).find(|d| !used.contains(d)).unwrap_or(0);
-                                    loads.push(SpectrumLoad { direction, function: f, scale: 1.0 });
+                                let reduced: Vec<&str> = loads
+                                    .iter()
+                                    .filter(|l| matches!(state.model.spectra.get(l.function).map(|f| &f.kind), Some(SpectrumKind::Asce7(a)) if a.reduction.is_some()))
+                                    .map(|l| state.model.spectra.name_of(l.function))
+                                    .collect();
+                                if !reduced.is_empty() {
+                                    ui.label(
+                                        RichText::new(format!("{} already include Ie/R: keep the scale at 1.", reduced.join(", ")))
+                                            .small()
+                                            .weak(),
+                                    );
+                                }
+                                if ui.button("Add direction").clicked() {
+                                    if let Some(f) = state.model.spectra.first_id() {
+                                        let used: Vec<usize> = loads.iter().map(|l| l.direction).collect();
+                                        let direction = (0..3).find(|d| !used.contains(d)).unwrap_or(0);
+                                        loads.push(SpectrumLoad { direction, function: f, scale: 1.0 });
+                                    }
                                 }
                             }
-                        }
-                        LoadCaseKind::LinearTimeHistory { method, loads, steps, dt } => {
-                            let helper = self.rayleigh_helper.get_or_insert([0.05, 1.0, 0.1]);
-                            time_history_case_editor(ui, &state.model, method, loads, steps, dt, helper);
-                        }
-                    }
-                    if ui.button("Apply").clicked() {
-                        if let Some(id) = self.selected {
-                            let c = d.clone();
-                            if state.model.cases.find(&c.name).is_some_and(|o| o != id) {
-                                state.status = format!("A load case named '{}' already exists", c.name);
-                            } else {
-                                state.edit("Edited load case", |m| m.cases[id] = c);
+                            LoadCaseKind::LinearTimeHistory { method, loads, steps, dt } => {
+                                let helper = self.rayleigh_helper.get_or_insert([0.05, 1.0, 0.1]);
+                                time_history_case_editor(ui, &state.model, method, loads, steps, dt, helper);
                             }
                         }
-                    }
+                    });
                 });
+                if let Some(id) = select {
+                    self.request(widgets::Pending::Select(id), state);
+                }
             });
+            footer = widgets::edit_footer(ui, self.dirty(state), None);
         });
-        self.open = open;
+        self.finish(footer, open, state);
     }
 }
 

@@ -524,7 +524,7 @@ mod tests {
         assert_eq!(forces.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["N", "Vy", "Vz", "MT", "My", "Mz"]);
         assert_eq!(forces[4].1, ResultTarget::Force(5), "My is SAP M3");
         assert_eq!(forces[1].1, ResultTarget::Force(2), "Vy is SAP V3");
-        assert!(rows.iter().any(|r| r.text == "uz" && r.target == Some(ResultTarget::Deform(DeformComponent::Z))));
+        assert!(rows.iter().any(|r| r.text == "uZ" && r.target == Some(ResultTarget::Deform(DeformComponent::Z))));
         assert!(rows.iter().any(|r| r.target == Some(ResultTarget::Design)));
         // Storeys bring the building results.
         let mut s = State::new(m);

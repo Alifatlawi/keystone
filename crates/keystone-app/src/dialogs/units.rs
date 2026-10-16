@@ -62,6 +62,8 @@ fn length_choice(ui: &mut Ui, id: &str, value: &mut Option<LengthUnit>, default:
 pub struct UnitsDialog {
     pub open: bool,
     draft: Option<UnitSystem>,
+    /// A close waiting for an answer about unapplied edits.
+    unsaved: widgets::Unsaved<()>,
 }
 
 impl UnitsDialog {
@@ -80,111 +82,118 @@ impl UnitsDialog {
         };
         let mut open = true;
         let (mut apply, mut close) = (false, false);
+        let current = state.units();
         crate::util::dialog(ctx, "Units and decimals").open(&mut open).default_width(620.0).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Templates");
-                for t in UnitTemplate::ALL {
-                    if ui.button(match t {
-                        UnitTemplate::Metric => "Metric (kN, m, mm, MPa)",
-                        UnitTemplate::UsCustomary => "US customary (kip, ft, in, ksi)",
-                    }).on_hover_text(t.label()).clicked() {
-                        *u = t.units();
+            match self.unsaved.prompt(ui, "Units and decimals") {
+                Some((widgets::Answer::Apply, _)) => (apply, close) = (true, true),
+                Some((widgets::Answer::Discard, _)) => close = true,
+                _ => {}
+            }
+            widgets::window_body(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Templates");
+                    for t in UnitTemplate::ALL {
+                        if ui.button(match t {
+                            UnitTemplate::Metric => "Metric (kN, m, mm, MPa)",
+                            UnitTemplate::UsCustomary => "US customary (kip, ft, in, ksi)",
+                        }).on_hover_text(t.label()).clicked() {
+                            *u = t.units();
+                        }
                     }
-                }
-                if let Some(s) = &state.model.standards {
-                    if ui.button("Project standards").on_hover_text("The units of the project standards (Define › Project standards…)").clicked() {
-                        *u = s.units.units();
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Base units");
-                egui::ComboBox::from_id_salt("units_force").selected_text(u.force.label()).width(70.0).show_ui(ui, |ui| {
-                    for f in ForceUnit::ALL {
-                        ui.selectable_value(&mut u.force, f, f.label());
+                    if let Some(s) = &state.model.standards {
+                        if ui.button("Project standards").on_hover_text("The units of the project standards (Define › Project standards…)").clicked() {
+                            *u = s.units.units();
+                        }
                     }
                 });
-                egui::ComboBox::from_id_salt("units_length").selected_text(u.length.label()).width(70.0).show_ui(ui, |ui| {
-                    for l in LengthUnit::ALL {
-                        ui.selectable_value(&mut u.length, l, l.label());
-                    }
-                });
-                egui::ComboBox::from_id_salt("units_temperature").selected_text(u.temperature.label()).width(50.0).show_ui(ui, |ui| {
-                    for t in [TemperatureUnit::C, TemperatureUnit::F] {
-                        ui.selectable_value(&mut u.temperature, t, t.label());
-                    }
-                });
-            });
-            ui.separator();
-            egui::Grid::new("units_table").num_columns(5).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
-                for h in ["Values", "Unit", "", "Decimals", "Example"] {
-                    ui.label(RichText::new(h).strong());
-                }
-                ui.end_row();
-                for c in UnitCategory::ALL {
-                    ui.label(c.label());
-                    match c {
-                        UnitCategory::SectionDimension => {
-                            let d = u.base().section_unit();
-                            length_choice(ui, "units_section", &mut u.section, d);
-                        }
-                        UnitCategory::SectionProperty => {
-                            let d = u.base().section_property_unit();
-                            length_choice(ui, "units_property", &mut u.section_property, d);
-                        }
-                        UnitCategory::Displacement => {
-                            let d = u.base().displacement_unit();
-                            length_choice(ui, "units_displacement", &mut u.displacement, d);
-                        }
-                        UnitCategory::Rotation => {
-                            let d = u.base().rotation_unit();
-                            let text = |v: &Option<RotationUnit>| v.map_or_else(|| format!("Default ({})", d.label()), |r| r.label().to_string());
-                            egui::ComboBox::from_id_salt("units_rotation").selected_text(text(&u.rotation)).width(110.0).show_ui(ui, |ui| {
-                                ui.selectable_value(&mut u.rotation, None, text(&None));
-                                for r in RotationUnit::ALL {
-                                    ui.selectable_value(&mut u.rotation, Some(r), r.label());
-                                }
-                            });
-                        }
-                        _ => {
-                            ui.label(RichText::new("from the base units").weak());
-                        }
-                    }
-                    ui.label(unit_text(u, c));
-                    ui.horizontal(|ui| {
-                        let mut d = u.decimals_of(c);
-                        if ui.add(egui::DragValue::new(&mut d).range(0..=keystone_core::units::MAX_DECIMALS)).changed() {
-                            u.decimals.set(c, Some(d));
-                        }
-                        if u.decimals.get(c).is_some() && ui.small_button("Default").on_hover_text("The default number for the unit").clicked() {
-                            u.decimals.set(c, None);
+                ui.horizontal(|ui| {
+                    ui.label("Base units");
+                    egui::ComboBox::from_id_salt("units_force").selected_text(u.force.label()).width(70.0).show_ui(ui, |ui| {
+                        for f in ForceUnit::ALL {
+                            ui.selectable_value(&mut u.force, f, f.label());
                         }
                     });
-                    let (q, v) = sample(c);
-                    ui.monospace(u.format_with_unit(q, v));
+                    egui::ComboBox::from_id_salt("units_length").selected_text(u.length.label()).width(70.0).show_ui(ui, |ui| {
+                        for l in LengthUnit::ALL {
+                            ui.selectable_value(&mut u.length, l, l.label());
+                        }
+                    });
+                    egui::ComboBox::from_id_salt("units_temperature").selected_text(u.temperature.label()).width(50.0).show_ui(ui, |ui| {
+                        for t in [TemperatureUnit::C, TemperatureUnit::F] {
+                            ui.selectable_value(&mut u.temperature, t, t.label());
+                        }
+                    });
+                });
+                ui.separator();
+                egui::Grid::new("units_table").num_columns(5).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
+                    for h in ["Values", "Unit", "", "Decimals", "Example"] {
+                        ui.label(RichText::new(h).strong());
+                    }
                     ui.end_row();
-                }
+                    for c in UnitCategory::ALL {
+                        ui.label(c.label());
+                        match c {
+                            UnitCategory::SectionDimension => {
+                                let d = u.base().section_unit();
+                                length_choice(ui, "units_section", &mut u.section, d);
+                            }
+                            UnitCategory::SectionProperty => {
+                                let d = u.base().section_property_unit();
+                                length_choice(ui, "units_property", &mut u.section_property, d);
+                            }
+                            UnitCategory::Displacement => {
+                                let d = u.base().displacement_unit();
+                                length_choice(ui, "units_displacement", &mut u.displacement, d);
+                            }
+                            UnitCategory::Rotation => {
+                                let d = u.base().rotation_unit();
+                                let text = |v: &Option<RotationUnit>| v.map_or_else(|| format!("Default ({})", d.label()), |r| r.label().to_string());
+                                egui::ComboBox::from_id_salt("units_rotation").selected_text(text(&u.rotation)).width(110.0).show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut u.rotation, None, text(&None));
+                                    for r in RotationUnit::ALL {
+                                        ui.selectable_value(&mut u.rotation, Some(r), r.label());
+                                    }
+                                });
+                            }
+                            _ => {
+                                ui.label(RichText::new("from the base units").weak());
+                            }
+                        }
+                        ui.label(unit_text(u, c));
+                        ui.horizontal(|ui| {
+                            let mut d = u.decimals_of(c);
+                            if ui.add(egui::DragValue::new(&mut d).range(0..=keystone_core::units::MAX_DECIMALS)).changed() {
+                                u.decimals.set(c, Some(d));
+                            }
+                            if u.decimals.get(c).is_some() && ui.small_button("Default").on_hover_text("The default number for the unit").clicked() {
+                                u.decimals.set(c, None);
+                            }
+                        });
+                        let (q, v) = sample(c);
+                        ui.monospace(u.format_with_unit(q, v));
+                        ui.end_row();
+                    }
+                });
+                ui.label(RichText::new("Values are stored in SI units; the display units are saved with the model. CSV export keeps full precision.").small().weak());
             });
-            ui.label(RichText::new("Values are stored in SI units; the display units are saved with the model. CSV export keeps full precision.").small().weak());
-            ui.horizontal(|ui| {
-                if ui.button("OK").clicked() {
-                    apply = true;
-                    close = true;
-                }
-                if ui.button("Apply").clicked() {
-                    apply = true;
-                }
-                if ui.button("Cancel").clicked() {
-                    close = true;
-                }
-            });
+            match widgets::edit_footer(ui, *u != current, None) {
+                Some(widgets::Footer::Ok) => (apply, close) = (true, true),
+                Some(widgets::Footer::Apply) => apply = true,
+                Some(widgets::Footer::Cancel) => close = true,
+                None => {}
+            }
         });
-        if apply {
+        if apply && *u != current {
             state.set_units(*u);
         }
-        if !open || close {
+        // The title-bar close asks first when there are unapplied edits.
+        if !open && !close && !apply && self.unsaved.request(widgets::Pending::Close, *u != current).is_some() {
+            close = true;
+        }
+        if close {
             self.open = false;
             self.draft = None;
+            self.unsaved.clear();
         }
     }
 }

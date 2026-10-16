@@ -30,6 +30,8 @@ pub struct TimeFunctionsDialog {
     text: String,
     text_error: Option<String>,
     import: TimeImport,
+    /// A switch or close waiting for an answer about unapplied edits.
+    unsaved: widgets::Unsaved<TimeFunctionId>,
 }
 
 fn values_to_text(values: &[f64]) -> String {
@@ -46,7 +48,86 @@ impl TimeFunctionsDialog {
         self.open = true;
     }
 
+    /// The working copy differs from the item in the model.
+    fn dirty(&self, state: &State) -> bool {
+        match (self.selected.and_then(|id| state.model.time_functions.get(id)), &self.draft) {
+            (Some(s), Some(d)) => s != d,
+            _ => false,
+        }
+    }
+
+    /// Switches to `target` now, or asks first when there are unapplied edits.
+    pub(crate) fn request(&mut self, target: widgets::Pending<TimeFunctionId>, state: &State) {
+        if let Some(t) = self.unsaved.request(target, self.dirty(state)) {
+            self.perform(t, state);
+        }
+    }
+
+    fn perform(&mut self, target: widgets::Pending<TimeFunctionId>, state: &State) {
+        self.unsaved.clear();
+        match target {
+            widgets::Pending::Select(id) => self.select(state, id),
+            widgets::Pending::Close => {
+                self.open = false;
+                // Reopening shows the model's values.
+                self.select(state, self.selected);
+            }
+        }
+    }
+
+    /// Applies the working copy (one undo step); false when it cannot be.
+    fn apply(&mut self, state: &mut State) -> bool {
+        let (Some(id), Some(d)) = (self.selected, &self.draft) else { return true };
+        if let Some(e) = d.kind.validate().err().or_else(|| self.text_error.clone()) {
+            state.status = e;
+            return false;
+        }
+        let item = d.clone();
+        if state.model.time_functions.find(&item.name).is_some_and(|o| o != id) {
+            state.status = format!("A time function named '{}' already exists", item.name);
+            return false;
+        }
+        if state.model.time_functions.get(id) != Some(&item) {
+            state.edit("Edited time function", |m| m.time_functions[id] = item);
+        }
+        true
+    }
+
+    /// "… has changes that are not applied": the answer, inside the window.
+    fn prompt(&mut self, ui: &mut Ui, state: &mut State) {
+        let name = self.draft.as_ref().map(|d| d.name.clone()).unwrap_or_default();
+        match self.unsaved.prompt(ui, &name) {
+            Some((widgets::Answer::Apply, target)) => {
+                if self.apply(state) {
+                    self.perform(target, state);
+                }
+            }
+            Some((widgets::Answer::Discard, target)) => self.perform(target, state),
+            _ => {}
+        }
+    }
+
+    /// OK, Apply, Cancel or the title-bar close.
+    fn finish(&mut self, footer: Option<widgets::Footer>, open: bool, state: &mut State) {
+        match footer {
+            Some(widgets::Footer::Ok) => {
+                if self.apply(state) {
+                    self.perform(widgets::Pending::Close, state);
+                }
+            }
+            Some(widgets::Footer::Apply) => {
+                self.apply(state);
+            }
+            Some(widgets::Footer::Cancel) => self.perform(widgets::Pending::Close, state),
+            None if !open => self.request(widgets::Pending::Close, state),
+            None => {}
+        }
+    }
+
+    /// Shows `id` (no prompt: see [`Self::request`]).
     pub(crate) fn select(&mut self, state: &State, id: Option<TimeFunctionId>) {
+        self.unsaved.clear();
+        let id = id.filter(|&i| state.model.time_functions.contains(i));
         self.selected = id;
         self.draft = id.map(|i| state.model.time_functions[i].clone());
         self.refresh_text();
@@ -99,69 +180,75 @@ impl TimeFunctionsDialog {
             self.select(state, first);
         }
         let mut open = true;
+        let mut footer = None;
         crate::util::dialog(ctx, "Time functions").open(&mut open).default_size([680.0, 500.0]).show(ctx, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(160.0);
-                    let mut clicked = None;
-                    for (id, f) in state.model.time_functions.iter() {
-                        if ui.selectable_label(self.selected == Some(id), format!("{} ({})", f.name, f.kind.label())).clicked() {
-                            clicked = Some(id);
-                        }
-                    }
-                    if let Some(id) = clicked {
-                        self.select(state, Some(id));
-                    }
-                    ui.separator();
-                    let names = &state.model.time_functions;
-                    let mut add = None;
-                    if ui.button("Add sine").clicked() {
-                        add = Some(TimeFunction {
-                            name: names.unique_name("SINE"),
-                            kind: TimeFunctionKind::Sine { period: 0.5, amplitude: 1.0, cycles: 4.0 },
-                        });
-                    }
-                    if ui.button("Add ramp").clicked() {
-                        add = Some(TimeFunction { name: names.unique_name("RAMP"), kind: TimeFunctionKind::Ramp { rise_time: 1.0, amplitude: 1.0 } });
-                    }
-                    if ui.button("Add points").clicked() {
-                        add = Some(TimeFunction {
-                            name: names.unique_name("POINTS"),
-                            kind: TimeFunctionKind::Points { points: vec![[0.0, 0.0], [0.1, 1.0], [0.2, 0.0]] },
-                        });
-                    }
-                    if ui.button("Add table").clicked() {
-                        add = Some(TimeFunction {
-                            name: names.unique_name("RECORD"),
-                            kind: TimeFunctionKind::Table { dt: 0.01, values: vec![0.0, 0.05, -0.08, 0.1, -0.04, 0.0] },
-                        });
-                    }
-                    if let Some(f) = add {
-                        let mut new_id = None;
-                        state.edit("Added time function", |m| new_id = Some(m.time_functions.insert(f)));
-                        self.select(state, new_id);
-                    }
-                    if let Some(id) = self.selected {
-                        if ui.button("Delete").clicked() {
-                            if state.model.time_function_in_use(id) {
-                                state.status = "Time function is used by a load case and cannot be deleted".into();
-                            } else {
-                                state.edit("Deleted time function", |m| {
-                                    m.time_functions.remove(id);
-                                });
-                                self.select(state, None);
+            self.prompt(ui, state);
+            widgets::window_body(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(160.0);
+                        let mut clicked = None;
+                        for (id, f) in state.model.time_functions.iter() {
+                            if ui.selectable_label(self.selected == Some(id), format!("{} ({})", f.name, f.kind.label())).clicked() {
+                                clicked = Some(id);
                             }
                         }
-                    }
+                        if let Some(id) = clicked.filter(|&id| self.selected != Some(id)) {
+                            self.request(widgets::Pending::Select(Some(id)), state);
+                        }
+                        ui.separator();
+                        let names = &state.model.time_functions;
+                        let mut add = None;
+                        if ui.button("Add sine").clicked() {
+                            add = Some(TimeFunction {
+                                name: names.unique_name("SINE"),
+                                kind: TimeFunctionKind::Sine { period: 0.5, amplitude: 1.0, cycles: 4.0 },
+                            });
+                        }
+                        if ui.button("Add ramp").clicked() {
+                            add = Some(TimeFunction { name: names.unique_name("RAMP"), kind: TimeFunctionKind::Ramp { rise_time: 1.0, amplitude: 1.0 } });
+                        }
+                        if ui.button("Add points").clicked() {
+                            add = Some(TimeFunction {
+                                name: names.unique_name("POINTS"),
+                                kind: TimeFunctionKind::Points { points: vec![[0.0, 0.0], [0.1, 1.0], [0.2, 0.0]] },
+                            });
+                        }
+                        if ui.button("Add table").clicked() {
+                            add = Some(TimeFunction {
+                                name: names.unique_name("RECORD"),
+                                kind: TimeFunctionKind::Table { dt: 0.01, values: vec![0.0, 0.05, -0.08, 0.1, -0.04, 0.0] },
+                            });
+                        }
+                        if let Some(f) = add {
+                            let mut new_id = None;
+                            state.edit("Added time function", |m| new_id = Some(m.time_functions.insert(f)));
+                            self.request(widgets::Pending::Select(new_id), state);
+                        }
+                        if let Some(id) = self.selected {
+                            if ui.button("Delete").clicked() {
+                                if state.model.time_function_in_use(id) {
+                                    state.status = "Time function is used by a load case and cannot be deleted".into();
+                                } else {
+                                    state.edit("Deleted time function", |m| {
+                                        m.time_functions.remove(id);
+                                    });
+                                    self.select(state, None);
+                                }
+                            }
+                        }
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| self.editor(ui));
                 });
-                ui.separator();
-                ui.vertical(|ui| self.editor(ui, state));
             });
+            let error = self.draft.as_ref().and_then(|d| d.kind.validate().err()).or_else(|| self.text_error.clone());
+            footer = widgets::edit_footer(ui, self.dirty(state), error.as_deref());
         });
-        self.open = open;
+        self.finish(footer, open, state);
     }
 
-    fn editor(&mut self, ui: &mut Ui, state: &mut State) {
+    fn editor(&mut self, ui: &mut Ui) {
         if self.draft.is_none() {
             ui.label("Add a time function. Accelerograms can be imported from text files into a table or points function.");
             return;
@@ -308,24 +395,5 @@ impl TimeFunctionsDialog {
             self.apply_import();
         }
 
-        let d = self.draft.as_ref().unwrap();
-        match d.kind.validate() {
-            Err(e) => {
-                ui.colored_label(ui.visuals().error_fg_color, e);
-            }
-            Ok(()) if self.text_error.is_none() => {
-                if ui.button("Apply").clicked() {
-                    if let Some(id) = self.selected {
-                        let f = d.clone();
-                        if state.model.time_functions.find(&f.name).is_some_and(|o| o != id) {
-                            state.status = format!("A time function named '{}' already exists", f.name);
-                        } else {
-                            state.edit("Edited time function", |m| m.time_functions[id] = f);
-                        }
-                    }
-                }
-            }
-            Ok(()) => {}
-        }
     }
 }

@@ -93,6 +93,8 @@ fn map_columns(
         }
         nonempty += 1;
         let (title, unit) = split_header(h);
+        // Headers copied from the screen in EN names ("Iy", "uX") map too.
+        let title = [TermKind::Section, TermKind::GlobalDof].into_iter().find_map(|k| sap_name(k, title.trim())).unwrap_or(title);
         match titles.iter().position(|t| *t == title.to_ascii_lowercase()) {
             Some(k) => {
                 matched += 1;

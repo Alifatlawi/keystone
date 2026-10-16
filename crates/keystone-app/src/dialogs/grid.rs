@@ -265,6 +265,8 @@ pub struct GridDialog {
     note: Option<String>,
     /// The row under the pointer, highlighted in the preview.
     hover: Option<usize>,
+    /// A close waiting for an answer about unapplied edits.
+    unsaved: widgets::Unsaved<()>,
 }
 
 impl Default for GridDialog {
@@ -282,6 +284,7 @@ impl Default for GridDialog {
             error: None,
             note: None,
             hover: None,
+            unsaved: widgets::Unsaved::default(),
         }
     }
 }
@@ -302,6 +305,17 @@ impl GridDialog {
         self.pattern_error = None;
         self.error = None;
         self.loaded = true;
+    }
+
+    /// The drafts differ from the model's grid systems (or a pattern is
+    /// being typed).
+    pub fn dirty(&self, state: &State) -> bool {
+        if !self.loaded {
+            return false;
+        }
+        let g = &state.model.grid;
+        let model = std::iter::once(g.global()).chain(g.systems.iter().cloned());
+        self.pattern.iter().any(Option::is_some) || self.drafts.iter().map(Draft::to_def).ne(model)
     }
 
     /// The last error (Apply refused) or note shown in the window.
@@ -375,40 +389,46 @@ impl GridDialog {
         let mut action: Option<bool> = None; // Some(close)
         let mut cancel = false;
         crate::util::dialog(ctx, "Grid systems").open(&mut open).default_width(900.0).resizable(false).show(ctx, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(560.0);
-                    self.systems_ui(ui, &u);
-                    ui.separator();
-                    self.lines_ui(ui, &u);
-                });
-                ui.add_space(12.0);
-                ui.vertical(|ui| {
-                    let d = &self.drafts[self.selected];
-                    preview(ui, d, self.axis, &u, self.hover);
-                    ui.label(RichText::new(preview_note(d)).small().weak());
-                });
-            });
-            ui.separator();
-            ui.checkbox(&mut self.glue, "Glue joints to grid lines")
-                .on_hover_text("Moving a grid line moves the joints on it (and the frames and areas on them), in one undo step. Joints on a line keep their other coordinates.");
-            if let Some(e) = &self.error {
-                ui.colored_label(ui.visuals().error_fg_color, e);
-            } else if let Some(n) = &self.note {
-                ui.label(RichText::new(n).weak());
+            match self.unsaved.prompt(ui, "Grid systems") {
+                Some((widgets::Answer::Apply, _)) => action = Some(true),
+                Some((widgets::Answer::Discard, _)) => cancel = true,
+                _ => {}
             }
-            ui.horizontal(|ui| {
-                if ui.button("OK").on_hover_text("Apply and close").clicked() {
-                    action = Some(true);
-                }
-                if ui.button("Apply").on_hover_text("Apply and keep the window open").clicked() {
-                    action = Some(false);
-                }
-                if ui.button("Cancel").on_hover_text("Close without applying the changes since the last Apply").clicked() {
-                    cancel = true;
+            widgets::window_body(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(560.0);
+                        self.systems_ui(ui, &u);
+                        ui.separator();
+                        self.lines_ui(ui, &u);
+                    });
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        let d = &self.drafts[self.selected];
+                        preview(ui, d, self.axis, &u, self.hover);
+                        ui.label(RichText::new(preview_note(d)).small().weak());
+                    });
+                });
+                ui.separator();
+                ui.checkbox(&mut self.glue, "Glue joints to grid lines")
+                    .on_hover_text("Moving a grid line moves the joints on it (and the frames and areas on them), in one undo step. Joints on a line keep their other coordinates.");
+                if let Some(e) = &self.error {
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                } else if let Some(n) = &self.note {
+                    ui.label(RichText::new(n).weak());
                 }
             });
+            match widgets::edit_footer(ui, self.dirty(state), None) {
+                Some(widgets::Footer::Ok) => action = Some(true),
+                Some(widgets::Footer::Apply) => action = Some(false),
+                Some(widgets::Footer::Cancel) => cancel = true,
+                None => {}
+            }
         });
+        // The title-bar close asks first when there are unapplied edits.
+        if !open && !cancel && action.is_none() && self.unsaved.request(widgets::Pending::Close, self.dirty(state)).is_none() {
+            open = true;
+        }
         if let Some(close) = action {
             self.commit_pattern(&u);
             match self.apply(state) {
@@ -426,6 +446,7 @@ impl GridDialog {
         }
         if !open {
             self.loaded = false;
+            self.unsaved.clear();
         }
         self.open = open;
     }

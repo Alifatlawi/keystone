@@ -72,15 +72,15 @@ impl AddOpeningDialog {
                 .small()
                 .weak(),
             );
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!areas.is_empty(), egui::Button::new("Add")).clicked() {
+            match widgets::action_footer(ui, areas.is_empty().then_some("Select areas first")) {
+                Some(widgets::Footer::Ok) => {
                     apply = true;
-                }
-                if ui.button("Close").clicked() {
                     self.open = false;
                 }
-            });
+                Some(widgets::Footer::Apply) => apply = true,
+                Some(widgets::Footer::Cancel) => self.open = false,
+                None => {}
+            }
         });
         if apply {
             let r = state.session.add_opening_in_areas(&areas, self.shape(), self.offset);

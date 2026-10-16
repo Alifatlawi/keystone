@@ -9,7 +9,7 @@ use crate::state::{ResultView, Selection, State};
 use eframe::egui::{self, Checkbox, Id, RichText, TextEdit, Ui};
 use keystone_core::*;
 use crate::util::fmt_num;
-use keystone_solver::{AnalysisResults, FORCE_LABELS, StaticResult};
+use keystone_solver::{AnalysisResults, StaticResult};
 
 // ---------------------------------------------------------------------------
 // Shared / varies summarisation
@@ -429,7 +429,8 @@ fn joint_group(
     changes: &mut Vec<Change>,
 ) {
     let s = JointSummary::new(joints);
-    let title = group_title("Joint", s.n, joints.first().map(|j| j.name.as_str()));
+    let title = group_title(crate::terms::object(model, "Joint"), s.n, joints.first().map(|j| j.name.as_str()));
+    let dofs = crate::terms::global_dofs(model);
     egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt("props_joint").default_open(true).show(ui, |ui| {
         egui::Grid::new("props_joint_pos").num_columns(2).show(ui, |ui| {
             for (k, n) in ["X", "Y", "Z"].iter().enumerate() {
@@ -481,7 +482,7 @@ fn joint_group(
                 } else {
                     (Quantity::RotationalStiffness, Quantity::MassMomentOfInertia)
                 };
-                ui.label(DOF_LABELS[k]).on_hover_text(format!("Spring in {}, mass in {}", sq.label(units), mq.label(units)));
+                ui.label(dofs[k]).on_hover_text(format!("Spring in {}, mass in {}", sq.label(units), mq.label(units)));
                 if let Some(v) = tri_check(ui, s.restraint[k], "") {
                     changes.push(Change::JointRestraint(k, v));
                 }
@@ -592,7 +593,7 @@ fn joint_results(ui: &mut Ui, model: &Model, sel: &Selection, res: &AnalysisResu
             Quantity::Rotation,
         ];
         let r: Vec<_> = (0..6).map(|k| range_of(disp.iter().copied(), k)).collect();
-        result_grid(ui, "props_jdisp", &DOF_LABELS, &q, &r, single, units);
+        result_grid(ui, "props_jdisp", &crate::terms::global_dofs(model), &q, &r, single, units);
         if !react.is_empty() {
             ui.label(RichText::new(format!("Reactions ({} / {})", units.label(Quantity::Force), units.label(Quantity::Moment))).weak());
             let q = [Quantity::Force, Quantity::Force, Quantity::Force, Quantity::Moment, Quantity::Moment, Quantity::Moment];
@@ -614,7 +615,8 @@ fn frame_group(
     changes: &mut Vec<Change>,
 ) {
     let s = FrameSummary::new(model, frames);
-    let title = group_title("Frame", s.n, frames.first().map(|f| f.1.name.as_str()));
+    let title = group_title(crate::terms::object(model, "Frame"), s.n, frames.first().map(|f| f.1.name.as_str()));
+    let force_names = crate::terms::forces(model);
     egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt("props_frame").default_open(true).show(ui, |ui| {
         egui::Grid::new("props_frame_main").num_columns(2).show(ui, |ui| {
             ui.label("Section");
@@ -690,7 +692,7 @@ fn frame_group(
             ui.label(RichText::new("End J").weak());
             ui.end_row();
             for k in 0..6 {
-                ui.label(FORCE_LABELS[k]);
+                ui.label(force_names[k]);
                 if let Some(on) = tri_check(ui, s.rel_i[k], "") {
                     changes.push(Change::FrameRelease { end_j: false, dof: k, on });
                 }
@@ -815,14 +817,14 @@ fn frame_results(ui: &mut Ui, model: &Model, sel: &Selection, res: &AnalysisResu
         ui.label(RichText::new("Member forces, all stations: min / max").weak());
         let q = [Quantity::Force, Quantity::Force, Quantity::Force, Quantity::Moment, Quantity::Moment, Quantity::Moment];
         let r: Vec<_> = (0..6).map(|k| range_of(forces.iter().copied(), k)).collect();
-        result_grid(ui, "props_fforces", &FORCE_LABELS, &q, &r, false, units);
+        result_grid(ui, "props_fforces", &crate::terms::forces(model), &q, &r, false, units);
     });
 }
 
 fn area_group(ui: &mut Ui, model: &Model, areas: &[(AreaId, &Area)], changes: &mut Vec<Change>) {
     let s = AreaSummary::new(model, areas);
     let units = &model.display_units;
-    let title = group_title("Area", s.n, areas.first().map(|a| a.1.name.as_str()));
+    let title = group_title(crate::terms::object(model, "Area"), s.n, areas.first().map(|a| a.1.name.as_str()));
     egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt("props_area").default_open(true).show(ui, |ui| {
         egui::Grid::new("props_area_main").num_columns(2).show(ui, |ui| {
             ui.label("Shell section");

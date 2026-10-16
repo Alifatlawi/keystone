@@ -171,15 +171,15 @@ impl AreaMeshDialog {
                     Err(e) => ui.label(RichText::new(e).small().color(ui.visuals().error_fg_color)),
                 };
             }
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("Apply").clicked() {
+            match widgets::action_footer(ui, None) {
+                Some(widgets::Footer::Ok) => {
                     apply = true;
-                }
-                if ui.button("Close").clicked() {
                     self.open = false;
                 }
-            });
+                Some(widgets::Footer::Apply) => apply = true,
+                Some(widgets::Footer::Cancel) => self.open = false,
+                None => {}
+            }
         });
         if apply {
             let result = match self.target {

@@ -6,7 +6,6 @@ use crate::widgets;
 use eframe::egui::{self, RichText, Ui};
 use keystone_core::*;
 use crate::util::fmt_num;
-use keystone_solver::FORCE_LABELS;
 use keystone_solver::elements::shell::RESULTANT_LABELS;
 use std::collections::BTreeSet;
 use crate::dialogs::loads::LoadTarget;
@@ -204,9 +203,11 @@ fn loads_section(ui: &mut Ui, f: &mut Inspector, target: LoadTarget, rows: Vec<(
 /// (pattern, type, value) of the joint loads and imposed displacements on `joints`.
 fn joint_load_rows(state: &State, joints: &BTreeSet<JointId>, units: &UnitSystem) -> Vec<(String, String, String)> {
     let m = &state.model;
+    let naming = crate::terms::naming(m);
+    let dofs = naming.global_dofs();
     let mut rows = Vec::new();
     for l in m.joint_loads.iter().filter(|l| joints.contains(&l.joint)) {
-        let names = if l.local { ["F1", "F2", "F3", "M1", "M2", "M3"] } else { ["FX", "FY", "FZ", "MX", "MY", "MZ"] };
+        let names = if l.local { naming.local_loads() } else { ["FX", "FY", "FZ", "MX", "MY", "MZ"] };
         let parts: Vec<String> = (0..6)
             .filter(|&k| l.values[k] != 0.0)
             .map(|k| {
@@ -221,9 +222,9 @@ fn joint_load_rows(state: &State, joints: &BTreeSet<JointId>, units: &UnitSystem
             .filter(|&k| l.values[k] != 0.0)
             .map(|k| {
                 if k < 3 {
-                    format!("{} {} {}", DOF_LABELS[k], fmt_num(units.to_display(Quantity::Length, l.values[k])), Quantity::Length.label(units))
+                    format!("{} {} {}", dofs[k], fmt_num(units.to_display(Quantity::Length, l.values[k])), Quantity::Length.label(units))
                 } else {
-                    format!("{} {} rad", DOF_LABELS[k], fmt_num(l.values[k]))
+                    format!("{} {} rad", dofs[k], fmt_num(l.values[k]))
                 }
             })
             .collect();
@@ -238,7 +239,7 @@ fn frame_load_rows(state: &State, frames: &BTreeSet<FrameId>, units: &UnitSystem
         .iter()
         .filter(|l| frames.contains(&l.frame))
         .map(|l| {
-            let (kind, value) = crate::dialogs::loads::frame_load_summary(l, units);
+            let (kind, value) = crate::dialogs::loads::frame_load_summary(l, units, crate::terms::naming(&state.model));
             (m.patterns.name_of(l.pattern).to_string(), kind, value)
         })
         .collect()
@@ -250,7 +251,7 @@ fn area_load_rows(state: &State, areas: &BTreeSet<AreaId>, units: &UnitSystem) -
         .iter()
         .filter(|l| areas.contains(&l.area))
         .map(|l| {
-            let (kind, value) = crate::dialogs::loads::area_load_summary(l, units);
+            let (kind, value) = crate::dialogs::loads::area_load_summary(l, units, crate::terms::naming(&state.model));
             (m.patterns.name_of(l.pattern).to_string(), kind, value)
         })
         .collect()
@@ -274,7 +275,8 @@ pub fn inspector(ui: &mut Ui, state: &mut State, f: &mut Inspector) {
             ui.label("Wheel: zoom · Middle-drag: pan · Right-drag: rotate (3D)");
             return;
         }
-        ui.label(format!("{nj} joint(s), {nf} frame(s), {na} area(s)"));
+        let o = |sap| crate::terms::object(&state.model, sap);
+        ui.label(format!("{nj} {}(s), {nf} {}(s), {na} {}(s)", o("joint"), o("frame"), o("area")));
         ui.horizontal(|ui| {
             if ui.button("Clear").clicked() {
                 state.selection.clear();
@@ -298,7 +300,8 @@ pub fn inspector(ui: &mut Ui, state: &mut State, f: &mut Inspector) {
 fn joint_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSystem) {
     let joints: BTreeSet<JointId> = state.selection.joints.clone();
     ui.separator();
-    ui.label(RichText::new("Joints").strong());
+    ui.label(RichText::new(crate::terms::object(&state.model, "Joints")).strong());
+    let dofs = crate::terms::global_dofs(&state.model);
 
     if joints.len() == 1 {
         let id = *joints.iter().next().unwrap();
@@ -335,7 +338,7 @@ fn joint_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSy
             }
         });
         ui.horizontal(|ui| {
-            for (k, n) in DOF_LABELS.iter().enumerate() {
+            for (k, n) in dofs.iter().enumerate() {
                 ui.checkbox(&mut f.restraint[k], *n);
             }
         });
@@ -353,7 +356,7 @@ fn joint_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSy
         egui::Grid::new("springs").num_columns(2).show(ui, |ui| {
             for k in 0..6 {
                 let q = if k < 3 { Quantity::TranslationalStiffness } else { Quantity::RotationalStiffness };
-                widgets::quantity_row(ui, DOF_LABELS[k], &mut f.spring[k], q, units);
+                widgets::quantity_row(ui, dofs[k], &mut f.spring[k], q, units);
             }
         });
         if ui.button("Assign springs").clicked() {
@@ -370,7 +373,7 @@ fn joint_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSy
         egui::Grid::new("jmass").num_columns(2).show(ui, |ui| {
             for k in 0..6 {
                 let q = if k < 3 { Quantity::Mass } else { Quantity::MassMomentOfInertia };
-                widgets::quantity_row(ui, DOF_LABELS[k], &mut f.joint_mass[k], q, units);
+                widgets::quantity_row(ui, dofs[k], &mut f.joint_mass[k], q, units);
             }
         });
         if ui.button("Assign mass").clicked() {
@@ -433,7 +436,7 @@ fn joint_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSy
 fn frame_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSystem) {
     let frames: BTreeSet<FrameId> = state.selection.frames.clone();
     ui.separator();
-    ui.label(RichText::new("Frames").strong());
+    ui.label(RichText::new(crate::terms::object(&state.model, "Frames")).strong());
     if frames.len() == 1 {
         let id = *frames.iter().next().unwrap();
         let fr = &state.model.frames[id];
@@ -476,7 +479,7 @@ fn frame_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSy
         });
         egui::Grid::new("releases").num_columns(7).show(ui, |ui| {
             ui.label("");
-            for n in FORCE_LABELS {
+            for n in crate::terms::forces(&state.model) {
                 ui.label(n);
             }
             ui.end_row();
@@ -537,7 +540,7 @@ fn frame_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSy
 fn area_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSystem) {
     let areas: BTreeSet<AreaId> = state.selection.areas.clone();
     ui.separator();
-    ui.label(RichText::new("Areas").strong());
+    ui.label(RichText::new(crate::terms::object(&state.model, "Areas")).strong());
     if areas.len() == 1 {
         let id = *areas.iter().next().unwrap();
         let m = &state.model;
@@ -605,6 +608,7 @@ fn results_controls(ui: &mut Ui, state: &mut State) {
     let Some(res) = state.results.clone() else { return };
     ui.heading("Results");
     let model = &state.model;
+    let force_names = crate::terms::forces(model);
     let sources = keystone_io::tables::results::static_sources(model, &res);
     let modal_cases: Vec<(CaseId, String)> =
         model.cases.iter().filter(|(id, _)| res.modal(*id).is_some()).map(|(id, c)| (id, c.name.clone())).collect();
@@ -685,7 +689,7 @@ fn results_controls(ui: &mut Ui, state: &mut State) {
     }
     if let ResultView::Forces(_, comp) = &mut view {
         ui.horizontal(|ui| {
-            for (k, n) in FORCE_LABELS.iter().enumerate() {
+            for (k, n) in force_names.iter().enumerate() {
                 ui.selectable_value(comp, k, *n);
             }
         });

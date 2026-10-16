@@ -12,6 +12,10 @@ pub struct SectionCutsDialog {
     /// The cut being edited (`None`: a new one).
     pub selected: Option<SectionCutId>,
     pub draft: Option<SectionCut>,
+    /// The new cut as first proposed (a new cut is "edited" once it differs).
+    fresh: Option<SectionCut>,
+    /// A switch or close waiting for an answer about unapplied edits.
+    unsaved: widgets::Unsaved<SectionCutId>,
 }
 
 const AXES: [&str; 3] = ["X", "Y", "Z"];
@@ -37,11 +41,61 @@ fn vector_row(ui: &mut Ui, label: &str, v: &mut [f64; 3], q: Option<(Quantity, &
 impl SectionCutsDialog {
     /// Opens the window at cut `id` (or a new cut).
     pub fn open_at(&mut self, state: &State, id: Option<SectionCutId>) {
-        self.open = true;
-        self.select(state, id);
+        if std::mem::replace(&mut self.open, true) {
+            self.request(widgets::Pending::Select(id), state);
+        } else {
+            self.select(state, id);
+        }
+    }
+
+    /// The working copy differs from the cut in the model (or a new cut
+    /// from what was proposed).
+    fn dirty(&self, state: &State) -> bool {
+        match self.selected {
+            Some(id) => self.draft.as_ref() != state.model.section_cuts.get(id),
+            None => self.draft != self.fresh,
+        }
+    }
+
+    /// Switches to `target` now, or asks first when there are unapplied edits.
+    fn request(&mut self, target: widgets::Pending<SectionCutId>, state: &State) {
+        if let Some(t) = self.unsaved.request(target, self.dirty(state)) {
+            self.perform(t, state);
+        }
+    }
+
+    fn perform(&mut self, target: widgets::Pending<SectionCutId>, state: &State) {
+        match target {
+            widgets::Pending::Select(id) => self.select(state, id),
+            widgets::Pending::Close => {
+                self.open = false;
+                self.select(state, self.selected);
+            }
+        }
+    }
+
+    /// Adds or changes the cut (one undo step); false when refused.
+    fn apply(&mut self, state: &mut State) -> bool {
+        let Some(c) = self.draft.clone() else { return true };
+        if self.selected.is_some() && !self.dirty(state) {
+            return true;
+        }
+        let selected = self.selected;
+        let r = match selected {
+            Some(id) => state.session.change_section_cut(id, c),
+            None => state.session.add_section_cut(c),
+        };
+        let ok = r.is_ok();
+        state.apply(r);
+        if ok {
+            let id = selected.or_else(|| state.model.section_cuts.ids().last());
+            self.select(state, id);
+        }
+        ok
     }
 
     fn select(&mut self, state: &State, id: Option<SectionCutId>) {
+        self.unsaved.clear();
         self.selected = id.filter(|&i| state.model.section_cuts.contains(i));
         self.draft = match self.selected {
             Some(i) => state.model.section_cuts.get(i).cloned(),
@@ -52,6 +106,7 @@ impl SectionCutsDialog {
                 Some(SectionCut::horizontal(state.session.next_section_cut_name(), z))
             }
         };
+        self.fresh = if self.selected.is_none() { self.draft.clone() } else { None };
     }
 
     pub(crate) fn show(&mut self, ctx: &Context, state: &mut State) {
@@ -63,7 +118,19 @@ impl SectionCutsDialog {
         }
         let u = state.units();
         let mut open = true;
+        let mut footer = None;
         crate::util::dialog(ctx, "Section cuts").open(&mut open).default_width(720.0).show(ctx, |ui| {
+            let name = self.draft.as_ref().map(|d| d.name.clone()).unwrap_or_default();
+            match self.unsaved.prompt(ui, &name) {
+                Some((widgets::Answer::Apply, target)) => {
+                    if self.apply(state) {
+                        self.perform(target, state);
+                    }
+                }
+                Some((widgets::Answer::Discard, target)) => self.perform(target, state),
+                _ => {}
+            }
+            widgets::window_body(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(170.0);
@@ -82,15 +149,30 @@ impl SectionCutsDialog {
                         pick = Some(None);
                     }
                     ui.label(RichText::new("Or Draw › Section cut: drag a line in a plan or elevation window.").weak().small());
-                    if let Some(p) = pick {
-                        self.select(state, p);
+                    if let Some(p) = pick.filter(|&p| p != self.selected || p.is_none()) {
+                        self.request(widgets::Pending::Select(p), state);
                     }
                 });
                 ui.separator();
                 ui.vertical(|ui| self.editor(ui, state, &u));
             });
+            });
+            // A new cut can always be added; closing asks only once it was edited.
+            footer = widgets::edit_footer(ui, self.selected.is_none() || self.dirty(state), None);
         });
-        self.open = open;
+        match footer {
+            Some(widgets::Footer::Ok) => {
+                if self.apply(state) {
+                    self.perform(widgets::Pending::Close, state);
+                }
+            }
+            Some(widgets::Footer::Apply) => {
+                self.apply(state);
+            }
+            Some(widgets::Footer::Cancel) => self.perform(widgets::Pending::Close, state),
+            None if !open => self.request(widgets::Pending::Close, state),
+            None => {}
+        }
     }
 
     fn editor(&mut self, ui: &mut Ui, state: &mut State, u: &UnitSystem) {
@@ -188,22 +270,11 @@ impl SectionCutsDialog {
             ui.end_row();
         });
         let selected = self.selected;
-        let (mut apply, mut delete) = (false, false);
-        ui.horizontal(|ui| {
-            apply = ui.button(if selected.is_some() { "Apply" } else { "Add cut" }).clicked();
-            delete = selected.is_some() && ui.button("Delete").clicked();
-        });
-        if apply {
-            let c = cut.clone();
-            let r = match selected {
-                Some(id) => state.session.change_section_cut(id, c),
-                None => state.session.add_section_cut(c),
-            };
-            let ok = r.is_ok();
-            state.apply(r);
-            if ok && selected.is_none() {
-                self.selected = state.model.section_cuts.ids().last();
-            }
+        let mut delete = false;
+        if selected.is_none() {
+            ui.label(RichText::new("A new cut: OK or Apply adds it.").weak().small());
+        } else {
+            delete = ui.button("Delete cut").clicked();
         }
         if let (true, Some(id)) = (delete, selected) {
             let r = state.session.delete_section_cuts(&[id]);

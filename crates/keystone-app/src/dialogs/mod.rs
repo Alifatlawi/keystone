@@ -1,4 +1,7 @@
-//! "Define" windows. Each edits a draft copy and commits it with one undoable edit.
+//! "Define" windows. Each edits a working copy and commits it with one
+//! undoable edit: OK applies and closes, Apply applies, Cancel discards;
+//! closing with unapplied edits or switching items asks first (see
+//! `widgets::footer`).
 
 use crate::state::State;
 use crate::widgets;
@@ -205,46 +208,37 @@ impl Dialogs {
     /// windows of diaphragms and patterns show every item at once).
     pub fn edit_item(&mut self, state: &State, item: DefineItem) {
         let m = &state.model;
+        // Each window asks before dropping unapplied edits of another item.
         match item {
             DefineItem::Material(id) => {
-                let d = &mut self.materials;
-                d.open = true;
-                d.selected = Some(id);
-                d.draft = m.materials.get(id).cloned();
+                self.materials.open = true;
+                self.materials.request(widgets::Pending::Select(Some(id)), state);
             }
             DefineItem::Section(id) => {
-                let d = &mut self.sections;
-                d.open = true;
-                d.selected = Some(id);
-                d.draft = m.sections.get(id).cloned();
+                self.sections.open = true;
+                self.sections.request(widgets::Pending::Select(Some(id)), state);
             }
             DefineItem::ShellSection(id) => {
-                let d = &mut self.shell_sections;
-                d.open = true;
-                d.selected = Some(id);
-                d.draft = m.shell_sections.get(id).cloned();
+                self.shell_sections.open = true;
+                self.shell_sections.request(widgets::Pending::Select(Some(id)), state);
             }
             DefineItem::Diaphragm(_) => self.diaphragms.open(),
             DefineItem::Pattern(_) => self.patterns.open(),
             DefineItem::Case(id) => {
-                let d = &mut self.cases;
-                d.open = true;
-                d.selected = Some(id);
-                d.draft = m.cases.get(id).cloned();
+                self.cases.open = true;
+                self.cases.request(widgets::Pending::Select(Some(id)), state);
             }
             DefineItem::Combo(id) => {
-                let d = &mut self.combos;
-                d.open = true;
-                d.selected = Some(id);
-                d.draft = m.combos.get(id).cloned();
+                self.combos.open = true;
+                self.combos.request(widgets::Pending::Select(Some(id)), state);
             }
             DefineItem::Spectrum(id) => {
                 self.spectra.open = true;
-                self.spectra.select(state, Some(id).filter(|&i| m.spectra.contains(i)));
+                self.spectra.request(widgets::Pending::Select(Some(id).filter(|&i| m.spectra.contains(i))), state);
             }
             DefineItem::TimeFunction(id) => {
                 self.time_functions.open = true;
-                self.time_functions.select(state, Some(id).filter(|&i| m.time_functions.contains(i)));
+                self.time_functions.request(widgets::Pending::Select(Some(id).filter(|&i| m.time_functions.contains(i))), state);
             }
         }
     }

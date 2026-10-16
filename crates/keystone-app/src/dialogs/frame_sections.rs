@@ -172,6 +172,8 @@ pub struct SectionsDialog {
     typeahead: TypeAhead,
     /// The "Add from library…" window.
     pub library: super::section_library::SectionLibraryWindow,
+    /// A switch or close waiting for an answer about unapplied edits.
+    unsaved: widgets::Unsaved<SectionId>,
 }
 
 /// State of the "Import from CSV" window.
@@ -212,7 +214,7 @@ fn root_radius_row(ui: &mut Ui, r: &mut f64, u: &UnitSystem) {
     );
 }
 
-fn shape_fields(ui: &mut Ui, shape: &mut SectionShape, u: &UnitSystem) {
+fn shape_fields(ui: &mut Ui, shape: &mut SectionShape, u: &UnitSystem, naming: AxisNaming) {
     match shape {
         SectionShape::Rectangle { depth, width } => {
             dim_row(ui, "Depth h (along 2)", depth, u);
@@ -283,39 +285,45 @@ fn shape_fields(ui: &mut Ui, shape: &mut SectionShape, u: &UnitSystem) {
             root_radius_row(ui, root_radius, u);
         }
         SectionShape::General(p) => {
+            let n = |sap| naming.term(TermKind::Section, sap);
             widgets::quantity_row(ui, "Area", &mut p.area, Quantity::SectionArea, u);
-            widgets::quantity_row(ui, "Torsional constant J", &mut p.torsion, Quantity::Inertia, u);
-            widgets::quantity_row(ui, "I33 (major)", &mut p.i33, Quantity::Inertia, u);
-            widgets::quantity_row(ui, "I22 (minor)", &mut p.i22, Quantity::Inertia, u);
-            widgets::quantity_row(ui, "Shear area As2", &mut p.as2, Quantity::SectionArea, u);
-            widgets::quantity_row(ui, "Shear area As3", &mut p.as3, Quantity::SectionArea, u);
+            widgets::quantity_row(ui, &format!("Torsional constant {}", n("J")), &mut p.torsion, Quantity::Inertia, u);
+            widgets::quantity_row(ui, &format!("{} (major)", n("I33")), &mut p.i33, Quantity::Inertia, u);
+            widgets::quantity_row(ui, &format!("{} (minor)", n("I22")), &mut p.i22, Quantity::Inertia, u);
+            widgets::quantity_row(ui, &format!("Shear area {}", n("As2")), &mut p.as2, Quantity::SectionArea, u);
+            widgets::quantity_row(ui, &format!("Shear area {}", n("As3")), &mut p.as3, Quantity::SectionArea, u);
         }
     }
 }
 
-/// The property table: Keystone's 2/3 names with the Eurocode symbols.
-fn properties_grid(ui: &mut Ui, p: &SectionProperties, mass_per_m: f64, u: &UnitSystem) {
+/// The property table in the project's naming (EN: Iy, Wel,y …; SAP:
+/// I33, S33 …); the other convention's name is in the hover text.
+fn properties_grid(ui: &mut Ui, p: &SectionProperties, mass_per_m: f64, u: &UnitSystem, naming: AxisNaming) {
     let pu = PropertyUnits::new(u);
     let gyration = |i: f64| if p.area > 0.0 { (i / p.area).sqrt() } else { 0.0 };
-    let rows: [(&str, &str, String); 13] = [
-        ("A", "area", pu.show(p.area, 2)),
-        ("m", "mass per length (A × density)", pu.mass(mass_per_m)),
-        ("As2 (Avz)", "shear area along 2", pu.show(p.as2, 2)),
-        ("As3 (Avy)", "shear area along 3", pu.show(p.as3, 2)),
-        ("I33 (Iy)", "second moment of area, major axis", pu.show(p.i33, 4)),
-        ("I22 (Iz)", "second moment of area, minor axis", pu.show(p.i22, 4)),
-        ("S33 (Wel,y)", "elastic section modulus", pu.show(p.s33, 3)),
-        ("S22 (Wel,z)", "elastic section modulus", pu.show(p.s22, 3)),
-        ("Z33 (Wpl,y)", "plastic section modulus", pu.show(p.z33, 3)),
-        ("Z22 (Wpl,z)", "plastic section modulus", pu.show(p.z22, 3)),
-        ("r33 (iy)", "radius of gyration", pu.show(gyration(p.i33), 1)),
-        ("r22 (iz)", "radius of gyration", pu.show(gyration(p.i22), 1)),
-        ("J (It)", "St. Venant torsion constant", pu.show(p.torsion, 4)),
+    let (minor, major) = (naming.member_axis(2), naming.member_axis(3));
+    let rows: [(&str, String, String); 13] = [
+        ("A", "area".into(), pu.show(p.area, 2)),
+        ("m", "mass per length (A × density)".into(), pu.mass(mass_per_m)),
+        ("As2", format!("shear area along {minor}"), pu.show(p.as2, 2)),
+        ("As3", format!("shear area along {major}"), pu.show(p.as3, 2)),
+        ("I33", "second moment of area, major axis".into(), pu.show(p.i33, 4)),
+        ("I22", "second moment of area, minor axis".into(), pu.show(p.i22, 4)),
+        ("S33", "elastic section modulus, major axis".into(), pu.show(p.s33, 3)),
+        ("S22", "elastic section modulus, minor axis".into(), pu.show(p.s22, 3)),
+        ("Z33", "plastic section modulus, major axis".into(), pu.show(p.z33, 3)),
+        ("Z22", "plastic section modulus, minor axis".into(), pu.show(p.z22, 3)),
+        ("r33", "radius of gyration, major axis".into(), pu.show(gyration(p.i33), 1)),
+        ("r22", "radius of gyration, minor axis".into(), pu.show(gyration(p.i22), 1)),
+        ("J", "St. Venant torsion constant".into(), pu.show(p.torsion, 4)),
     ];
+    let other = if naming == AxisNaming::Sap { AxisNaming::Eurocode } else { AxisNaming::Sap };
     egui::Grid::new("sec_props").num_columns(4).striped(true).spacing([10.0, 3.0]).show(ui, |ui| {
         for pair in rows.chunks(2) {
-            for (sym, what, value) in pair {
-                ui.label(*sym).on_hover_text(*what);
+            for (sap, what, value) in pair {
+                let (sym, alt) = (naming.term(TermKind::Section, sap), other.term(TermKind::Section, sap));
+                let tip = if sym == alt { what.clone() } else { format!("{what} ({alt} in {})", if other == AxisNaming::Sap { "SAP2000" } else { "EN / RFEM" }) };
+                ui.label(sym).on_hover_text(tip);
                 ui.monospace(value);
             }
             ui.end_row();
@@ -355,134 +363,196 @@ impl SectionsDialog {
         if self.selected.is_none_or(|id| !state.model.sections.contains(id)) {
             self.selected = state.model.sections.first_id();
             self.draft = self.selected.map(|id| state.model.sections[id].clone());
+            self.unsaved.clear();
         }
         let u = state.units();
         let mut open = true;
         let mut name_field: Option<egui::Response> = None;
+        let mut footer = None;
         crate::util::dialog(ctx, "Frame sections").open(&mut open).default_size([1000.0, 620.0]).show(ctx, |ui| {
-            ui.horizontal_top(|ui| {
-                self.list_and_buttons(ui, state);
-                ui.separator();
-                let Some(d) = &mut self.draft else {
-                    ui.label("Select a section.");
-                    return;
-                };
-                let mut valid = Ok(());
-                ui.vertical(|ui| {
-                    ui.set_width(330.0);
-                    egui::Grid::new("sec_edit").num_columns(2).show(ui, |ui| {
-                        let label = ui.label("Name");
-                        let r = ui
-                            .add(
-                                egui::TextEdit::singleline(&mut d.name)
-                                    .hint_text("e.g. IPE 240, W18X50, RHS 200x100x8")
-                                    .desired_width(190.0),
-                            )
-                            .labelled_by(label.id)
-                            .on_hover_text("Type a section name: matching sections of your tables, or a shape built from the name (RHS 200x100x8, Rect 300x600), are listed");
-                        if r.changed() {
-                            self.typeahead.refresh(&d.name, self.library.loaded(), dim_unit(&u));
-                        }
-                        name_field = Some(r);
-                        ui.end_row();
-                        ui.label("Material");
-                        let mut mat = Some(d.material);
-                        widgets::pick(ui, "sec_mat", &mut mat, &state.model.materials);
-                        if let Some(m) = mat {
-                            d.material = m;
-                        }
-                        ui.end_row();
-                        ui.label("Shape");
-                        let current = d.shape.kind_label();
-                        egui::ComboBox::from_id_salt("sec_shape").selected_text(current).show_ui(ui, |ui| {
-                            for k in SHAPE_KINDS {
-                                if ui.selectable_label(current == k, k).clicked() && current != k {
-                                    d.shape = default_shape(k);
+            let name = self.draft.as_ref().map(|d| d.name.clone()).unwrap_or_default();
+            match self.unsaved.prompt(ui, &name) {
+                Some((widgets::Answer::Apply, target)) => {
+                    if self.apply(state) {
+                        self.perform(target, state);
+                    }
+                }
+                Some((widgets::Answer::Discard, target)) => self.perform(target, state),
+                _ => {}
+            }
+            widgets::window_body(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    self.list_and_buttons(ui, state);
+                    ui.separator();
+                    let Some(d) = &mut self.draft else {
+                        ui.label("Select a section.");
+                        return;
+                    };
+                    let mut valid = Ok(());
+                    ui.vertical(|ui| {
+                        ui.set_width(330.0);
+                        egui::Grid::new("sec_edit").num_columns(2).show(ui, |ui| {
+                            let label = ui.label("Name");
+                            let r = ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut d.name)
+                                        .hint_text("e.g. IPE 240, W18X50, RHS 200x100x8")
+                                        .desired_width(190.0),
+                                )
+                                .labelled_by(label.id)
+                                .on_hover_text("Type a section name: matching sections of your tables, or a shape built from the name (RHS 200x100x8, Rect 300x600), are listed");
+                            if r.changed() {
+                                self.typeahead.refresh(&d.name, self.library.loaded(), dim_unit(&u));
+                            }
+                            name_field = Some(r);
+                            ui.end_row();
+                            ui.label("Material");
+                            let mut mat = Some(d.material);
+                            widgets::pick(ui, "sec_mat", &mut mat, &state.model.materials);
+                            if let Some(m) = mat {
+                                d.material = m;
+                            }
+                            ui.end_row();
+                            ui.label("Shape");
+                            let current = d.shape.kind_label();
+                            egui::ComboBox::from_id_salt("sec_shape").selected_text(current).show_ui(ui, |ui| {
+                                for k in SHAPE_KINDS {
+                                    if ui.selectable_label(current == k, k).clicked() && current != k {
+                                        d.shape = default_shape(k);
+                                    }
                                 }
-                            }
+                            });
+                            ui.end_row();
+                            shape_fields(ui, &mut d.shape, &u, crate::terms::naming(&state.model));
                         });
-                        ui.end_row();
-                        shape_fields(ui, &mut d.shape, &u);
-                    });
-                    ui.weak(format!("Dimensions in {}.", dim_unit(&u).label()));
-                    egui::CollapsingHeader::new("Property modifiers").show(ui, |ui| {
-                        egui::Grid::new("mods").num_columns(2).show(ui, |ui| {
-                            let m = &mut d.modifiers;
-                            for (label, v) in [
-                                ("Area", &mut m.area),
-                                ("Shear area 2", &mut m.as2),
-                                ("Shear area 3", &mut m.as3),
-                                ("Torsion", &mut m.torsion),
-                                ("I22", &mut m.i22),
-                                ("I33", &mut m.i33),
-                                ("Mass", &mut m.mass),
-                                ("Weight", &mut m.weight),
-                            ] {
-                                ui.label(label);
-                                ui.add(egui::DragValue::new(v).range(0.0..=100.0).speed(0.01));
-                                ui.end_row();
-                            }
-                        });
-                    });
-                    valid = d.shape.validate();
-                    if let Err(e) = &valid {
-                        ui.colored_label(ui.visuals().error_fg_color, e);
-                    }
-                    let pending = self.selected.is_some_and(|id| state.model.sections.get(id) != Some(&*d));
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(valid.is_ok(), egui::Button::new("Apply")).clicked() {
-                            if let Some(id) = self.selected {
-                                let sec = d.clone();
-                                if state.model.sections.find(&sec.name).is_some_and(|o| o != id) {
-                                    state.status = format!("A section named '{}' already exists", sec.name);
-                                } else {
-                                    state.edit("Edited section", |m| m.sections[id] = sec);
+                        ui.weak(format!("Dimensions in {}.", dim_unit(&u).label()));
+                        egui::CollapsingHeader::new("Property modifiers").show(ui, |ui| {
+                            egui::Grid::new("mods").num_columns(2).show(ui, |ui| {
+                                let m = &mut d.modifiers;
+                                let naming = crate::terms::naming(&state.model);
+                                let n = |sap| naming.term(TermKind::Section, sap);
+                                for (label, v) in [
+                                    ("Area".to_string(), &mut m.area),
+                                    (format!("Shear area {}", n("As2")), &mut m.as2),
+                                    (format!("Shear area {}", n("As3")), &mut m.as3),
+                                    ("Torsion".to_string(), &mut m.torsion),
+                                    (n("I22").to_string(), &mut m.i22),
+                                    (n("I33").to_string(), &mut m.i33),
+                                    ("Mass".to_string(), &mut m.mass),
+                                    ("Weight".to_string(), &mut m.weight),
+                                ] {
+                                    ui.label(label);
+                                    ui.add(egui::DragValue::new(v).range(0.0..=100.0).speed(0.01));
+                                    ui.end_row();
                                 }
-                            }
+                            });
+                        });
+                        valid = d.shape.validate();
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        section_drawing::section_drawing(ui, &d.shape, egui::vec2(400.0, 300.0), &u, true);
+                        if valid.is_ok() {
+                            let p = d.properties();
+                            let density = state.model.materials.get(d.material).map_or(0.0, |m| m.unit_mass);
+                            ui.add_space(4.0);
+                            ui.label(RichText::new("Section properties").strong());
+                            properties_grid(ui, &p, p.area * density, &u, crate::terms::naming(&state.model));
                         }
-                        if pending {
-                            ui.weak("Changes not applied yet");
+                        if let Some(id) = self.selected {
+                            ui.add_space(4.0);
+                            ui.label(usage_text(&state.model.section_usage(id), &u)).on_hover_text(
+                                "Frames assigned this section (as applied, not the draft); mass = A × density × length",
+                            );
                         }
                     });
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    section_drawing::section_drawing(ui, &d.shape, egui::vec2(400.0, 300.0), &u, true);
-                    if valid.is_ok() {
-                        let p = d.properties();
-                        let density = state.model.materials.get(d.material).map_or(0.0, |m| m.unit_mass);
-                        ui.add_space(4.0);
-                        ui.label(RichText::new("Section properties").strong());
-                        properties_grid(ui, &p, p.area * density, &u);
-                    }
-                    if let Some(id) = self.selected {
-                        ui.add_space(4.0);
-                        ui.label(usage_text(&state.model.section_usage(id), &u)).on_hover_text(
-                            "Frames assigned this section (as applied, not the draft); mass = A × density × length",
-                        );
-                    }
                 });
             });
+            let error = self.draft.as_ref().and_then(|d| d.shape.validate().err());
+            footer = widgets::edit_footer(ui, self.dirty(state), error.as_deref());
         });
         if let Some(r) = name_field {
             self.typeahead_list(ctx, &r, state, &u);
         }
-        self.open = open;
+        match footer {
+            Some(widgets::Footer::Ok) => {
+                if self.apply(state) {
+                    self.perform(widgets::Pending::Close, state);
+                }
+            }
+            Some(widgets::Footer::Apply) => {
+                self.apply(state);
+            }
+            Some(widgets::Footer::Cancel) => self.perform(widgets::Pending::Close, state),
+            None if !open => self.request(widgets::Pending::Close, state),
+            None => {}
+        }
         self.show_import(ctx, state);
+    }
+
+    /// The working copy differs from the section in the model.
+    fn dirty(&self, state: &State) -> bool {
+        match (self.selected.and_then(|id| state.model.sections.get(id)), &self.draft) {
+            (Some(s), Some(d)) => s != d,
+            _ => false,
+        }
+    }
+
+    /// Switches to `target` now, or asks first when there are unapplied edits.
+    pub(crate) fn request(&mut self, target: widgets::Pending<SectionId>, state: &State) {
+        if let Some(t) = self.unsaved.request(target, self.dirty(state)) {
+            self.perform(t, state);
+        }
+    }
+
+    fn perform(&mut self, target: widgets::Pending<SectionId>, state: &State) {
+        self.unsaved.clear();
+        self.typeahead.open = false;
+        match target {
+            widgets::Pending::Select(id) => {
+                self.selected = id;
+                self.draft = id.and_then(|id| state.model.sections.get(id)).cloned();
+            }
+            widgets::Pending::Close => {
+                self.open = false;
+                // Reopening shows the model's values.
+                self.draft = self.selected.and_then(|id| state.model.sections.get(id)).cloned();
+            }
+        }
+    }
+
+    /// Applies the working copy (one undo step); false when it cannot be.
+    fn apply(&mut self, state: &mut State) -> bool {
+        let (Some(id), Some(d)) = (self.selected, &self.draft) else { return true };
+        if let Err(e) = d.shape.validate() {
+            state.status = e;
+            return false;
+        }
+        let sec = d.clone();
+        if state.model.sections.find(&sec.name).is_some_and(|o| o != id) {
+            state.status = format!("A section named '{}' already exists", sec.name);
+            return false;
+        }
+        if state.model.sections.get(id) != Some(&sec) {
+            state.edit("Edited section", |m| m.sections[id] = sec);
+        }
+        true
     }
 
     fn list_and_buttons(&mut self, ui: &mut Ui, state: &mut State) {
         ui.vertical(|ui| {
             ui.set_width(160.0);
+            let mut select = None;
             egui::ScrollArea::vertical().id_salt("sec_list").max_height(360.0).show(ui, |ui| {
                 for (id, s) in state.model.sections.iter() {
-                    if ui.selectable_label(self.selected == Some(id), &s.name).clicked() {
-                        self.selected = Some(id);
-                        self.draft = Some(s.clone());
-                        self.typeahead.open = false;
+                    if ui.selectable_label(self.selected == Some(id), &s.name).clicked() && self.selected != Some(id) {
+                        select = Some(id);
                     }
                 }
             });
+            if let Some(id) = select {
+                self.request(widgets::Pending::Select(Some(id)), state);
+            }
             ui.separator();
             if ui
                 .button("Add section")
@@ -491,11 +561,9 @@ impl SectionsDialog {
             {
                 if let Some(mat) = state.model.materials.first_id() {
                     let s = FrameSection::new(state.model.sections.unique_name("FSEC"), mat, default_shape("I / Wide Flange"));
-                    let draft = s.clone();
                     let mut new_id = None;
                     state.edit("Added section", |m| new_id = Some(m.sections.insert(s)));
-                    self.selected = new_id;
-                    self.draft = Some(draft);
+                    self.request(widgets::Pending::Select(new_id), state);
                 } else {
                     state.status = "Define a material first".into();
                 }
@@ -510,11 +578,9 @@ impl SectionsDialog {
                 if ui.button("Copy").clicked() {
                     let mut s = state.model.sections[id].clone();
                     s.name = state.model.sections.unique_name(&s.name);
-                    let draft = s.clone();
                     let mut new_id = None;
                     state.edit("Copied section", |m| new_id = Some(m.sections.insert(s)));
-                    self.selected = new_id;
-                    self.draft = Some(draft);
+                    self.request(widgets::Pending::Select(new_id), state);
                 }
                 if ui.button("Delete").clicked() {
                     if state.model.section_in_use(id) {
@@ -523,6 +589,7 @@ impl SectionsDialog {
                         state.edit("Deleted section", |m| m.delete_section(id));
                         self.selected = None;
                         self.draft = None;
+                        self.unsaved.clear();
                     }
                 }
             }

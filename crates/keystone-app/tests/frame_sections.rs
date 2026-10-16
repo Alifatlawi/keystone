@@ -89,7 +89,8 @@ fn type_ahead_get_tables_drawing_and_usage() {
     );
     assert!(h.query_by_label(&line).is_some(), "'{line}' not shown for {first}");
     assert!(h.query_by_label("Section properties").is_some());
-    assert!(h.query_by_label("I33 (Iy)").is_some() && h.query_by_label("Z33 (Wpl,y)").is_some());
+    // Property names in the project's naming (no standards: SAP2000 names, EN names on hover).
+    assert!(h.query_by_label("I33").is_some() && h.query_by_label("Z33").is_some());
 
     // A new section, named by a parametric family: the list offers the
     // shape; choosing it fills the shape, Apply commits it.

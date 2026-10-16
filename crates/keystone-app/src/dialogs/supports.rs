@@ -8,10 +8,12 @@
 //!   a button that gives them types (values unchanged).
 //! * The selected type: per degree of freedom free, fixed or a spring (in
 //!   the display units), and the support axes (the joint's own, or rotated by
-//!   A, B, C: an inclined support). Apply saves the type (its joints follow);
-//!   "Assign to selection" applies and assigns.
+//!   A, B, C: an inclined support). The type is edited as a working copy:
+//!   OK / Apply save it (its joints follow), Cancel discards it; "Assign to
+//!   selected joints" saves and assigns.
 //!
-//! Every change is one undo step through the session's support commands.
+//! Every change is one undo step through the session's support commands
+//! (saving and assigning together are one step too).
 
 use super::*;
 use eframe::egui::{Color32, Painter, Pos2, Rect, Sense, Stroke, Vec2};
@@ -21,6 +23,8 @@ pub struct SupportsDialog {
     pub open: bool,
     pub(crate) selected: Option<SupportTypeId>,
     pub(crate) draft: Option<SupportType>,
+    /// A switch or close waiting for an answer about unapplied edits.
+    unsaved: widgets::Unsaved<SupportTypeId>,
 }
 
 /// One of the quick-type buttons: a preset, or "No support".
@@ -33,13 +37,104 @@ enum Quick {
 impl SupportsDialog {
     /// Opens the window at the type of the first selected joint (or the first type).
     pub fn open(&mut self, state: &State) {
-        self.open = true;
+        let was_open = std::mem::replace(&mut self.open, true);
         let m = &state.model;
         let of_selection = state.selection.joints.iter().find_map(|&j| m.support_type_of(j));
-        self.select(state, of_selection.or_else(|| m.support_types.first_id()));
+        let id = of_selection.or_else(|| m.support_types.first_id());
+        if was_open {
+            // Unapplied edits are not dropped: ask first.
+            self.request(widgets::Pending::Select(id), state);
+        } else {
+            self.select(state, id);
+        }
+    }
+
+    /// The working copy differs from the type in the model.
+    fn dirty(&self, state: &State) -> bool {
+        match (self.selected.and_then(|id| state.model.support_types.get(id)), &self.draft) {
+            (Some(s), Some(d)) => s != d,
+            _ => false,
+        }
+    }
+
+    /// Switches to `target` now, or asks first when there are unapplied edits.
+    fn request(&mut self, target: widgets::Pending<SupportTypeId>, state: &State) {
+        if let Some(t) = self.unsaved.request(target, self.dirty(state)) {
+            self.perform(t, state);
+        }
+    }
+
+    fn perform(&mut self, target: widgets::Pending<SupportTypeId>, state: &State) {
+        match target {
+            widgets::Pending::Select(id) => self.select(state, id),
+            widgets::Pending::Close => {
+                self.open = false;
+                // Reopening shows the model's values.
+                self.select(state, self.selected);
+            }
+        }
+    }
+
+    /// "… has changes that are not applied": the answer, inside the window.
+    fn prompt(&mut self, ui: &mut Ui, state: &mut State, joints: &std::collections::BTreeSet<JointId>) {
+        let name = self.draft.as_ref().map(|d| d.name.clone()).unwrap_or_default();
+        match self.unsaved.prompt(ui, &name) {
+            Some((widgets::Answer::Apply, target)) => {
+                if self.apply(state, joints, false) {
+                    self.perform(target, state);
+                }
+            }
+            Some((widgets::Answer::Discard, target)) => self.perform(target, state),
+            _ => {}
+        }
+    }
+
+    /// OK, Apply, Cancel or the title-bar close.
+    fn finish(&mut self, footer: Option<widgets::Footer>, open: bool, state: &mut State, joints: &std::collections::BTreeSet<JointId>) {
+        match footer {
+            Some(widgets::Footer::Ok) => {
+                if self.apply(state, joints, false) {
+                    self.perform(widgets::Pending::Close, state);
+                }
+            }
+            Some(widgets::Footer::Apply) => {
+                self.apply(state, joints, false);
+            }
+            Some(widgets::Footer::Cancel) => self.perform(widgets::Pending::Close, state),
+            None if !open => self.request(widgets::Pending::Close, state),
+            None => {}
+        }
+    }
+
+    /// Saves the working copy (one undo step); with `assign`, also gives the
+    /// type to `joints` in the same step. False when it cannot be saved.
+    fn apply(&mut self, state: &mut State, joints: &std::collections::BTreeSet<JointId>, assign: bool) -> bool {
+        let (Some(id), Some(d)) = (self.selected, self.draft.clone()) else { return true };
+        let r = state.session.edit_support_type(id, d);
+        let (ok, edited) = (r.is_ok(), matches!(&r, Ok(Some(_))));
+        state.apply(r);
+        if !ok {
+            return false;
+        }
+        if assign {
+            if edited {
+                let name = state.model.support_types[id].name.clone();
+                let what = format!("Edited support type {name} and assigned it to {} joint(s)", joints.len());
+                let c = state.session.amend_last(&what, |m| m.assign_support_type(joints.iter().copied(), id));
+                if let Some(c) = c {
+                    state.after_change(c);
+                }
+            } else {
+                let r = state.session.assign_support_type(joints, id);
+                state.apply(r);
+            }
+        }
+        self.select(state, Some(id));
+        true
     }
 
     fn select(&mut self, state: &State, id: Option<SupportTypeId>) {
+        self.unsaved.clear();
         self.selected = id.filter(|&i| state.model.support_types.contains(i));
         self.draft = self.selected.map(|i| state.model.support_types[i].clone());
     }
@@ -55,60 +150,65 @@ impl SupportsDialog {
         let joints = state.selection.joints.clone();
         let mut open = true;
         let mut quick: Option<Quick> = None;
+        let mut footer = None;
         crate::util::dialog(ctx, "Supports").open(&mut open).default_width(680.0).show(ctx, |ui| {
-            ui.label(
-                RichText::new(
-                    "A support type holds each degree of freedom of a joint: fixed, free or by a spring, along the joint's \
-                     local axes (global unless rotated).",
-                )
-                .weak(),
-            );
-            ui.add_space(4.0);
-            // ---- quick types ----
-            ui.horizontal_wrapped(|ui| {
-                for p in SupportPreset::ALL {
-                    if symbol_button(ui, &p.support_type(), p.name(), p.description(), !joints.is_empty()).clicked() {
-                        quick = Some(Quick::Preset(p));
+            self.prompt(ui, state, &joints);
+            widgets::window_body(ui, |ui| {
+                ui.label(
+                    RichText::new(
+                        "A support type holds each degree of freedom of a joint: fixed, free or by a spring, along the joint's \
+                         local axes (global unless rotated).",
+                    )
+                    .weak(),
+                );
+                ui.add_space(4.0);
+                // ---- quick types ----
+                ui.horizontal_wrapped(|ui| {
+                    for p in SupportPreset::ALL {
+                        if symbol_button(ui, &p.support_type(), p.name(), p.description(), !joints.is_empty()).clicked() {
+                            quick = Some(Quick::Preset(p));
+                        }
                     }
-                }
-                let free = SupportType::from_values("", [false; 6], [0.0; 6], None);
-                if symbol_button(ui, &free, "No support", "Remove every restraint and spring of the selected joints", !joints.is_empty())
-                    .clicked()
-                {
-                    quick = Some(Quick::Remove);
-                }
-            });
-            ui.label(
-                RichText::new(if joints.is_empty() {
-                    "Select joints, then click a type to assign it.".to_string()
-                } else {
-                    format!("{} joint(s) selected: a click assigns the type to them.", joints.len())
-                })
-                .small()
-                .weak(),
-            );
-            ui.separator();
-            ui.horizontal_top(|ui| {
-                self.type_list(ui, state);
+                    let free = SupportType::from_values("", [false; 6], [0.0; 6], None);
+                    if symbol_button(ui, &free, "No support", "Remove every restraint and spring of the selected joints", !joints.is_empty())
+                        .clicked()
+                    {
+                        quick = Some(Quick::Remove);
+                    }
+                });
+                ui.label(
+                    RichText::new(if joints.is_empty() {
+                        "Select joints, then click a type to assign it.".to_string()
+                    } else {
+                        format!("{} joint(s) selected: a click assigns the type to them.", joints.len())
+                    })
+                    .small()
+                    .weak(),
+                );
                 ui.separator();
-                ui.vertical(|ui| self.editor(ui, state, &units, &joints));
+                ui.horizontal_top(|ui| {
+                    self.type_list(ui, state);
+                    ui.separator();
+                    ui.vertical(|ui| self.editor(ui, state, &units, &joints));
+                });
+                ui.separator();
+                ui.label(
+                    RichText::new(
+                        "Nonlinear supports (failure if the force is negative, lift-off) come with the nonlinear analysis. \
+                         Springs from a column that is not modelled (\"fictitious column\") are planned.",
+                    )
+                    .small()
+                    .weak(),
+                );
             });
-            ui.separator();
-            ui.label(
-                RichText::new(
-                    "Nonlinear supports (failure if the force is negative, lift-off) come with the nonlinear analysis. \
-                     Springs from a column that is not modelled (\"fictitious column\") are planned.",
-                )
-                .small()
-                .weak(),
-            );
+            footer = widgets::edit_footer(ui, self.dirty(state), self.problem(state).as_deref());
         });
         match quick {
             Some(Quick::Preset(p)) => {
                 let r = state.session.assign_support_preset(&joints, p);
                 state.apply(r);
                 let id = state.model.support_types.iter().find(|(_, t)| t.preset() == Some(p)).map(|(id, _)| id);
-                self.select(state, id);
+                self.request(widgets::Pending::Select(id), state);
             }
             Some(Quick::Remove) => {
                 let r = state.session.remove_supports(&joints);
@@ -116,7 +216,15 @@ impl SupportsDialog {
             }
             None => {}
         }
-        self.open = open;
+        self.finish(footer, open, state, &joints);
+    }
+
+    /// Why the working copy cannot be saved.
+    fn problem(&self, state: &State) -> Option<String> {
+        let d = self.draft.as_ref()?;
+        d.validate().err().or_else(|| {
+            state.model.support_types.find(&d.name).filter(|&o| Some(o) != self.selected).map(|_| format!("a type named '{}' already exists", d.name))
+        })
     }
 
     /// The model's support types with their joint counts, and the untyped joints.
@@ -141,8 +249,8 @@ impl SupportsDialog {
                     ui.label(RichText::new("No support types yet: click a quick type or New.").weak());
                 }
             });
-            if let Some(id) = pick {
-                self.select(state, Some(id));
+            if let Some(id) = pick.filter(|&id| self.selected != Some(id)) {
+                self.request(widgets::Pending::Select(Some(id)), state);
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -159,7 +267,7 @@ impl SupportsDialog {
                     let r = state.session.add_support_type(SupportType { name: name.clone(), ..base });
                     state.apply(r);
                     let id = state.model.support_types.find(&name);
-                    self.select(state, id);
+                    self.request(widgets::Pending::Select(id), state);
                 }
                 if let Some(id) = self.selected {
                     if ui.button("Copy").clicked() {
@@ -169,7 +277,7 @@ impl SupportsDialog {
                         let r = state.session.add_support_type(t);
                         state.apply(r);
                         let id = state.model.support_types.find(&name);
-                        self.select(state, id);
+                        self.request(widgets::Pending::Select(id), state);
                     }
                     if ui.button("Delete").on_hover_text("Its joints keep their supports as their own values").clicked() {
                         let r = state.session.delete_support_type(id);
@@ -210,7 +318,8 @@ impl SupportsDialog {
             paint_support_symbol(ui.painter(), rect, d, ui.visuals().text_color(), ui.visuals().weak_text_color());
         });
         let rotated = d.axes.is_some_and(|a| a.iter().any(|&v| v != 0.0));
-        let names = if rotated { LOCAL_DOF_LABELS } else { DOF_LABELS };
+        let naming = crate::terms::naming(&state.model);
+        let names = if rotated { naming.local_dofs() } else { naming.global_dofs() };
         egui::Grid::new("support_dofs").num_columns(3).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
             ui.strong("DOF");
             ui.strong("Condition");
@@ -264,37 +373,26 @@ impl SupportsDialog {
                 }
             });
             ui.label(
-                RichText::new("A turns about Z, then B about local −2 (tilts axis 1 towards +3: B = 30° makes a roller's U3 lean 30°), then C about local 1. The joints' loads in local axes follow these axes too.")
+                RichText::new(format!(
+                    "A turns about Z, then B about local −{y} (tilts axis {x} towards +{z}: B = 30° makes a roller's {uz} lean 30°), then C about local {x}. The joints' loads in local axes follow these axes too.",
+                    x = naming.local_axis(1),
+                    y = naming.local_axis(2),
+                    z = naming.local_axis(3),
+                    uz = naming.local_dofs()[2],
+                ))
                     .small()
                     .weak(),
             );
         }
         ui.label(RichText::new(d.summary()).weak());
-        let problem = d.validate().err().or_else(|| {
-            state.model.support_types.find(&d.name).filter(|&o| Some(o) != self.selected).map(|_| format!("a type named '{}' already exists", d.name))
-        });
         ui.add_space(4.0);
-        let (mut apply, mut assign) = (false, false);
-        ui.horizontal(|ui| {
-            if let Some(p) = &problem {
-                ui.colored_label(ui.visuals().error_fg_color, format!("Cannot apply: {p}"));
-                return;
-            }
-            apply = ui.button("Apply").on_hover_text("Save the type; the joints that have it follow").clicked();
-            assign = ui
-                .add_enabled(!joints.is_empty(), egui::Button::new(format!("Assign to selected joints ({})", joints.len())))
-                .on_hover_text("Save the type and give it to the selected joints")
-                .clicked();
-        });
-        if (apply || assign) && let Some(id) = self.selected {
-            let t = d.clone();
-            let r = state.session.edit_support_type(id, t);
-            let ok = r.is_ok();
-            state.apply(r);
-            if ok && assign {
-                let r = state.session.assign_support_type(joints, id);
-                state.apply(r);
-            }
+        let ok = self.problem(state).is_none();
+        if ui
+            .add_enabled(ok && !joints.is_empty(), egui::Button::new(format!("Assign to selected joints ({})", joints.len())))
+            .on_hover_text("Save the type and give it to the selected joints (one undo step)")
+            .clicked()
+        {
+            self.apply(state, joints, true);
         }
     }
 }

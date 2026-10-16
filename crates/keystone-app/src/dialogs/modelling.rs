@@ -90,14 +90,14 @@ fn three(ui: &mut Ui, label: &str, v: &mut [f64; 3], names: [&str; 3], suffix: &
     ui.end_row();
 }
 
+/// The OK / Cancel / Apply footer as (apply, close).
 fn buttons(ui: &mut Ui) -> (bool, bool) {
-    ui.separator();
-    let mut out = (false, false);
-    ui.horizontal(|ui| {
-        out.0 = ui.button("Apply").clicked();
-        out.1 = ui.button("Close").clicked();
-    });
-    out
+    match widgets::action_footer(ui, None) {
+        Some(widgets::Footer::Ok) => (true, true),
+        Some(widgets::Footer::Apply) => (true, false),
+        Some(widgets::Footer::Cancel) => (false, true),
+        None => (false, false),
+    }
 }
 
 impl ModellingDialogs {
@@ -261,23 +261,34 @@ impl ModellingDialogs {
                     });
                 });
             });
-            ui.separator();
-            ui.horizontal(|ui| {
-                apply = ui.button("Apply").clicked();
-                remove = ui.button("Remove modifiers").on_hover_text("The selected objects use their sections' modifiers only").clicked();
-                close = ui.button("Close").clicked();
-            });
+            remove = ui.button("Remove modifiers").on_hover_text("The selected objects use their sections' modifiers only").clicked();
+            (apply, close) = buttons(ui);
         });
         if apply || remove {
             let fm = (!remove).then(|| PropertyModifiers::from_array(form.frame));
             let am = (!remove).then(|| ShellModifiers::from_array(form.area));
+            let mut framed = false;
             if !frames.is_empty() {
                 let r = state.session.assign_frame_modifiers(&frames, fm);
+                framed = matches!(&r, Ok(Some(_)));
                 state.apply(r);
             }
             if !areas.is_empty() {
-                let r = state.session.assign_area_modifiers(&areas, am);
-                state.apply(r);
+                if framed && am.as_ref().is_none_or(|m| m.validate().is_ok()) {
+                    // Frames and areas in one undo step.
+                    let am = am.filter(|m| !m.is_one());
+                    let what = format!("Assigned modifiers to {} frame(s) and {} area(s)", frames.len(), areas.len());
+                    if let Some(c) = state.session.amend_last(&what, |m| {
+                        for a in &areas {
+                            m.areas[*a].modifiers = am;
+                        }
+                    }) {
+                        state.after_change(c);
+                    }
+                } else {
+                    let r = state.session.assign_area_modifiers(&areas, am);
+                    state.apply(r);
+                }
             }
         }
         if !open || close {
@@ -289,9 +300,12 @@ impl ModellingDialogs {
         let Some(form) = &mut self.frame_axes else { return };
         let frames = state.selection.frames.clone();
         let units = state.units();
+        let naming = crate::terms::naming(&state.model);
+        let a = |k| naming.member_axis(k);
+        let frame = crate::terms::object(&state.model, "frame");
         let (mut open, mut apply, mut close) = (true, false, false);
         crate::util::dialog(ctx, "Frame local axes").open(&mut open).default_width(400.0).show(ctx, |ui| {
-            ui.label(format!("{} selected frame(s). Local 1 runs from end i to end j.", frames.len()));
+            ui.label(format!("{} selected {frame}(s). Local {} runs from end i to end j.", frames.len(), a(1)));
             ui.horizontal(|ui| {
                 ui.radio_value(&mut form.mode, 0, "Default");
                 ui.radio_value(&mut form.mode, 1, "Reference vector");
@@ -301,8 +315,8 @@ impl ModellingDialogs {
                 if form.mode > 0 {
                     ui.label("Plane");
                     ui.horizontal(|ui| {
-                        ui.radio_value(&mut form.plane, AxesPlane::Plane12, "1-2 (local 2 towards it)");
-                        ui.radio_value(&mut form.plane, AxesPlane::Plane13, "1-3 (local 3 towards it)");
+                        ui.radio_value(&mut form.plane, AxesPlane::Plane12, format!("{0}-{1} (local {1} towards it)", a(1), a(2)));
+                        ui.radio_value(&mut form.plane, AxesPlane::Plane13, format!("{0}-{1} (local {1} towards it)", a(1), a(3)));
                     });
                     ui.end_row();
                     if form.mode == 1 {
@@ -311,14 +325,14 @@ impl ModellingDialogs {
                         xyz(ui, "Point", &mut form.v, AXES, &units);
                     }
                 }
-                ui.label(if form.mode > 0 { "Additional rotation" } else { "Rotation about 1" });
+                ui.label(if form.mode > 0 { "Additional rotation".to_string() } else { format!("Rotation about {}", a(1)) });
                 widgets::formula_value(ui, &mut form.angle, "deg", 1.0);
                 ui.end_row();
             });
             let hint = match form.mode {
-                0 => "Local 2 lies in the vertical plane through the member, pointing up (global +X for vertical members), turned by the angle.",
-                1 => "The chosen plane contains the member and the vector; a vector along the member keeps the default.",
-                _ => "The chosen plane contains the member and the point (seen from the member's midpoint).",
+                0 => format!("Local {} lies in the vertical plane through the member, pointing up (global +X for vertical members), turned by the angle.", a(2)),
+                1 => "The chosen plane contains the member and the vector; a vector along the member keeps the default.".into(),
+                _ => "The chosen plane contains the member and the point (seen from the member's midpoint).".into(),
             };
             ui.label(RichText::new(hint).small().weak());
             (apply, close) = buttons(ui);

@@ -186,7 +186,7 @@ fn ui_modelling_tools() {
         s.fit_requested = true;
     }
     shot(&mut h, "modelling_03_insertion_point");
-    h.get_by_label("Close").click();
+    h.get_by_label("Cancel").click();
     h.run_steps(2);
 
     // Property modifiers on the beams (cracked section), shown in the properties panel.
@@ -198,7 +198,7 @@ fn ui_modelling_tools() {
     }
     execute(&mut h, Cmd::PropertyModifiers);
     shot(&mut h, "modelling_04_property_modifiers");
-    h.get_by_label("Close").click();
+    h.get_by_label("Cancel").click();
     h.run_steps(2);
 
     // Joint local axes of a support.
@@ -210,7 +210,7 @@ fn ui_modelling_tools() {
     }
     execute(&mut h, Cmd::JointLocalAxes);
     shot(&mut h, "modelling_05_joint_axes");
-    h.get_by_label("Close").click();
+    h.get_by_label("Cancel").click();
     h.run_steps(2);
 
     // Change labels of the beams.

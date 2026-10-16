@@ -67,6 +67,33 @@ fn direction(d: LoadDirection, axis: impl Fn(usize) -> &'static str) -> String {
     }
 }
 
+/// A sentence with member force names ("M2 and M3 released at both ends")
+/// in the project's naming: whole words only, so "Pinned" or "M30" stay.
+pub fn force_text(naming: AxisNaming, text: &str) -> String {
+    if naming == AxisNaming::Sap {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        let w = std::mem::take(word);
+        match keystone_core::terms::TERMS.iter().find(|t| t.kind == TermKind::Force && t.sap == w) {
+            Some(t) => out.push_str(t.en),
+            None => out.push_str(&w),
+        }
+    };
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
 /// Which names the columns of a table use (`None`: none to translate).
 pub fn table_terms(t: TableId) -> Option<TermKind> {
     match t {
@@ -139,5 +166,13 @@ mod tests {
         assert_eq!(header(AxisNaming::Eurocode, r, "M2 (kN·m)"), "My (kN·m)");
         assert_eq!(header(AxisNaming::Eurocode, None, "M2 (kN·m)"), "M2 (kN·m)");
         assert_eq!(sap_title(s, "Iy"), Some("I33"));
+    }
+
+    #[test]
+    fn sentences_rename_whole_words() {
+        let en = AxisNaming::Eurocode;
+        assert_eq!(force_text(en, "M2 and M3 at both ends and torsion T at end i"), "Mz and My at both ends and torsion MT at end i");
+        assert_eq!(force_text(en, "Pinned (P, V2) M30"), "Pinned (N, Vz) M30");
+        assert_eq!(force_text(AxisNaming::Sap, "M3 released"), "M3 released");
     }
 }

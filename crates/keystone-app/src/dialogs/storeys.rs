@@ -79,6 +79,8 @@ pub struct StoreysDialog {
     error: Option<String>,
     /// Open the copy section on the next frame (Edit › Copy storey to storeys…).
     copy_requested: bool,
+    /// A close waiting for an answer about unapplied edits.
+    unsaved: widgets::Unsaved<()>,
 }
 
 impl Default for StoreysDialog {
@@ -100,6 +102,7 @@ impl Default for StoreysDialog {
             notes: Vec::new(),
             error: None,
             copy_requested: false,
+            unsaved: widgets::Unsaved::default(),
         }
     }
 }
@@ -171,8 +174,8 @@ impl StoreysDialog {
         }
     }
 
-    /// Applies the draft (one undo step).
-    pub fn apply(&mut self, state: &mut State) {
+    /// Applies the draft (one undo step); false when refused.
+    pub fn apply(&mut self, state: &mut State) -> bool {
         let r = state.session.apply_floor_table(self.draft.clone(), self.draft_base, self.inner, self.move_model);
         let ok = r.is_ok();
         state.apply(r);
@@ -180,6 +183,13 @@ impl StoreysDialog {
             self.loaded = false;
             self.error = None;
         }
+        ok
+    }
+
+    fn close(&mut self) {
+        self.open = false;
+        self.loaded = false;
+        self.unsaved.clear();
     }
 
     pub(crate) fn show(&mut self, ctx: &Context, state: &mut State) {
@@ -191,7 +201,11 @@ impl StoreysDialog {
             self.loaded = true;
         }
         let mut open = true;
+        let mut footer = None;
+        let mut answer = None;
         crate::util::dialog(ctx, "Storeys (floors)").open(&mut open).default_width(640.0).show(ctx, |ui| {
+            answer = self.unsaved.prompt(ui, "Storeys").map(|a| a.0);
+            widgets::window_body(ui, |ui| {
             ui.label(
                 RichText::new(
                     "The floors of the building, top first. A storey is named after the floor at its top. Changing a height moves every floor above it, \
@@ -218,8 +232,22 @@ impl StoreysDialog {
                     });
                 }
             });
+            });
+            footer = widgets::edit_footer(ui, self.dirty(&state.model), None);
         });
-        self.open = open;
+        match (answer, footer) {
+            (Some(widgets::Answer::Apply), _) | (_, Some(widgets::Footer::Ok)) => {
+                if !self.dirty(&state.model) || self.apply(state) {
+                    self.close();
+                }
+            }
+            (Some(widgets::Answer::Discard), _) | (_, Some(widgets::Footer::Cancel)) => self.close(),
+            (_, Some(widgets::Footer::Apply)) => {
+                self.apply(state);
+            }
+            _ if !open && self.unsaved.request(widgets::Pending::Close, self.dirty(&state.model)).is_some() => self.close(),
+            _ => {}
+        }
     }
 
     fn table_ui(&mut self, ui: &mut Ui, state: &mut State) {
@@ -342,9 +370,6 @@ impl StoreysDialog {
             });
         });
         ui.horizontal(|ui| {
-            if ui.button("Apply").clicked() {
-                self.apply(state);
-            }
             if ui.add_enabled(dirty, egui::Button::new("Reset")).on_hover_text("Back to the model's storeys").clicked() {
                 self.loaded = false;
                 self.error = None;
@@ -368,9 +393,6 @@ impl StoreysDialog {
                 let r = state.session.set_storeys(Vec::new());
                 state.apply(r);
                 self.loaded = false;
-            }
-            if dirty {
-                ui.label(RichText::new("Not applied yet").italics().weak());
             }
         });
         if let Some(e) = &self.error {

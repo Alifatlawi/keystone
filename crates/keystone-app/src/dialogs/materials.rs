@@ -3,19 +3,15 @@
 //! library material shows its standard and source and which of its values
 //! were changed from the library's. Strengths and moduli are entered in MPa
 //! (ksi and psi with US units), weights in kN/m³ (pcf) and masses in kg/m³
-//! (lb/ft³), whatever the model's force unit. Edits that are not applied are
-//! never dropped silently: switching material or closing asks first.
+//! (lb/ft³), whatever the model's force unit. Edits stay in a working copy
+//! until OK or Apply (one undo step); Cancel discards them; switching
+//! material or closing the window with unapplied edits asks first.
 
 use super::material_library::{self, MaterialLibraryWindow, us_units};
 use super::*;
 use keystone_library::materials::{self, GradeEntry, MaterialLibrary, PSI, StarterSet};
 
-/// What to do once unapplied edits are resolved.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Pending {
-    Select(Option<MaterialId>),
-    Close,
-}
+type Pending = widgets::Pending<MaterialId>;
 
 #[derive(Default)]
 pub struct MaterialsDialog {
@@ -25,7 +21,7 @@ pub struct MaterialsDialog {
     /// The "Add materials from library" window.
     pub library: MaterialLibraryWindow,
     /// A switch or close waiting for Apply / Discard of unapplied edits.
-    pending: Option<Pending>,
+    unsaved: widgets::Unsaved<MaterialId>,
 }
 
 /// A new user-defined material of the given type. Concrete, steel and rebar
@@ -102,16 +98,14 @@ impl MaterialsDialog {
     }
 
     /// Switches to `target` now, or asks first when there are unapplied edits.
-    fn request(&mut self, target: Pending, state: &State) {
-        if self.dirty(state) {
-            self.pending = Some(target);
-        } else {
-            self.perform(target, state);
+    pub(crate) fn request(&mut self, target: Pending, state: &State) {
+        if let Some(t) = self.unsaved.request(target, self.dirty(state)) {
+            self.perform(t, state);
         }
     }
 
     fn perform(&mut self, target: Pending, state: &State) {
-        self.pending = None;
+        self.unsaved.clear();
         match target {
             Pending::Select(id) => {
                 self.selected = id;
@@ -155,57 +149,53 @@ impl MaterialsDialog {
         if self.selected.is_none_or(|id| !state.model.materials.contains(id)) {
             self.selected = state.model.materials.first_id();
             self.draft = self.selected.map(|id| state.model.materials[id].clone());
-            self.pending = None;
+            self.unsaved.clear();
         }
         let u = state.units();
         let mut open = true;
+        let mut footer = None;
         crate::util::dialog(ctx, "Materials").open(&mut open).default_size([680.0, 460.0]).show(ctx, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(190.0);
-                    self.list(ui, state);
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    self.pending_prompt(ui, state);
-                    self.editor(ui, state, &u);
+            widgets::window_body(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(190.0);
+                        self.list(ui, state);
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        self.pending_prompt(ui, state);
+                        self.editor(ui, &u);
+                    });
                 });
             });
+            let error = self.draft.as_ref().and_then(|d| d.validate().err());
+            footer = widgets::edit_footer(ui, self.dirty(state), error.as_deref());
         });
-        if !open {
-            self.request(Pending::Close, state);
+        match footer {
+            Some(widgets::Footer::Ok) => {
+                if self.apply(state) {
+                    self.perform(Pending::Close, state);
+                }
+            }
+            Some(widgets::Footer::Apply) => {
+                self.apply(state);
+            }
+            Some(widgets::Footer::Cancel) => self.perform(Pending::Close, state),
+            None if !open => self.request(Pending::Close, state),
+            None => {}
         }
     }
 
     /// "Apply / Discard / Keep editing" when a switch or close waits.
     fn pending_prompt(&mut self, ui: &mut Ui, state: &mut State) {
-        let Some(target) = self.pending else { return };
         let name = self.draft.as_ref().map(|d| d.name.clone()).unwrap_or_default();
-        let mut choice = None;
-        egui::Frame::group(ui.style()).fill(ui.visuals().faint_bg_color).show(ui, |ui| {
-            ui.colored_label(ui.visuals().warn_fg_color, format!("'{name}' has changes that are not applied."));
-            ui.horizontal(|ui| {
-                if ui.button("Apply changes").clicked() {
-                    choice = Some(0);
-                }
-                if ui.button("Discard changes").clicked() {
-                    choice = Some(1);
-                }
-                if ui.button("Keep editing").clicked() {
-                    choice = Some(2);
-                }
-            });
-        });
-        match choice {
-            Some(0) => {
+        match self.unsaved.prompt(ui, &name) {
+            Some((widgets::Answer::Apply, target)) => {
                 if self.apply(state) {
                     self.perform(target, state);
-                } else {
-                    self.pending = None;
                 }
             }
-            Some(1) => self.perform(target, state),
-            Some(2) => self.pending = None,
+            Some((widgets::Answer::Discard, target)) => self.perform(target, state),
             _ => {}
         }
     }
@@ -261,14 +251,13 @@ impl MaterialsDialog {
                     });
                     self.selected = None;
                     self.draft = None;
-                    self.pending = None;
+                    self.unsaved.clear();
                 }
             }
         }
     }
 
-    fn editor(&mut self, ui: &mut Ui, state: &mut State, u: &UnitSystem) {
-        let dirty = self.dirty(state);
+    fn editor(&mut self, ui: &mut Ui, u: &UnitSystem) {
         let Some(d) = &mut self.draft else {
             ui.label("Select a material.");
             return;
@@ -322,22 +311,6 @@ impl MaterialsDialog {
             }
         });
         code_data(ui, d, u);
-        let invalid = d.validate().err();
-        if let Some(e) = &invalid {
-            ui.colored_label(ui.visuals().error_fg_color, e);
-        }
-        ui.horizontal(|ui| {
-            if ui.add_enabled(invalid.is_none() && dirty, egui::Button::new("Apply")).clicked() {
-                self.apply(state);
-            }
-            if ui.add_enabled(dirty, egui::Button::new("Revert")).on_hover_text("Back to the values in the model").clicked() {
-                self.draft = self.selected.and_then(|id| state.model.materials.get(id)).cloned();
-                self.pending = None;
-            }
-            if dirty {
-                ui.weak("Changes not applied yet");
-            }
-        });
     }
 }
 

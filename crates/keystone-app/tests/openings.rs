@@ -198,7 +198,7 @@ fn add_opening_to_selected_areas_and_validation_messages() {
     execute(&mut h, Cmd::ToolSelect);
     h.state_mut().state_mut().selection.areas.insert(a);
     execute(&mut h, Cmd::AddOpening);
-    h.get_by_label("Add").click();
+    h.get_by_label("Apply").click();
     h.run_steps(3);
     let m = h.state().state().model.clone();
     assert_eq!(m.openings.len(), 1);
@@ -243,9 +243,9 @@ fn ui_openings() {
     h.get_by_label("Circle").click();
     h.run_steps(2);
     shot(&mut h, "openings_04_add_opening_dialog");
-    h.get_by_label("Add").click();
+    h.get_by_label("Apply").click();
     h.run_steps(2);
-    h.get_by_label("Close").click();
+    h.get_by_label("Cancel").click();
     {
         let s = h.state_mut().state_mut();
         s.selection.clear();

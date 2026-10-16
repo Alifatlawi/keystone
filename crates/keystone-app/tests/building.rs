@@ -88,7 +88,9 @@ fn flow(h: &mut Harness<'_, KeystoneApp>, shots: bool) {
     h.state_mut().building_windows().0.source = SourcePick::GridZ;
     h.run_steps(2);
     h.get_by_label("Generate").click();
-    h.run_steps(2);
+    // The window grows with the new rows (and its sections animate open)
+    // before its footer settles.
+    h.run_steps(4);
     h.get_by_label("Apply").click();
     h.run_steps(3);
     let m = h.state().state().model.clone();
@@ -106,7 +108,7 @@ fn flow(h: &mut Harness<'_, KeystoneApp>, shots: bool) {
     h.state_mut().state_mut().session.analyze().unwrap();
     h.run_steps(2);
     execute(h, Cmd::SectionCuts);
-    h.get_by_label("Add cut").click();
+    h.get_by_label("Apply").click();
     h.run_steps(3);
     let s = h.state().state();
     assert_eq!(s.model.section_cuts.len(), 1);

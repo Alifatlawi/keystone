@@ -300,10 +300,12 @@ impl TableEditor {
                 let last_click = &mut self.last_click;
                 let sel = &state.selection;
                 let model = &state.model;
+                // On-screen names follow the project's naming; copies keep the headers as built.
+                let (naming, terms) = (crate::terms::naming(model), crate::terms::table_terms(t));
                 tb.header(HEADER_HEIGHT, |mut header| {
                     for (k, h) in c.headers.iter().enumerate() {
                         header.col(|ui| {
-                            let mut text = RichText::new(h).strong();
+                            let mut text = RichText::new(crate::terms::header(naming, terms, h)).strong();
                             if c.kinds[k] == ColKind::Fixed && !t.is_result() {
                                 text = text.color(weak);
                             }

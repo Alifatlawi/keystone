@@ -76,16 +76,19 @@ fn buttons(ui: &mut Ui, enabled: bool, status: &str) -> Buttons {
     if !status.is_empty() {
         ui.label(RichText::new(status).small().weak());
     }
+    // RFEM's load dialogs: OK, Cancel, Apply & Next (the shared footer's
+    // order, with Apply named for what it does here).
+    let min = egui::vec2(64.0, 0.0);
     ui.horizontal(|ui| {
-        if ui.add_enabled(enabled, egui::Button::new("Apply & Next")).on_hover_text("Apply to the selection and keep this dialog open for the next load").clicked() {
-            b.apply = true;
-        }
-        if ui.add_enabled(enabled, egui::Button::new("OK")).on_hover_text("Apply to the selection and close").clicked() {
+        if ui.add_enabled(enabled, egui::Button::new("OK").min_size(min)).on_hover_text("Apply to the selection and close").clicked() {
             b.apply = true;
             b.close = true;
         }
-        if ui.button("Close").clicked() {
+        if ui.add(egui::Button::new("Cancel").min_size(min)).on_hover_text("Close without applying").clicked() {
             b.close = true;
+        }
+        if ui.add_enabled(enabled, egui::Button::new("Apply & Next").min_size(min)).on_hover_text("Apply to the selection and keep this dialog open for the next load").clicked() {
+            b.apply = true;
         }
     });
     b
@@ -383,6 +386,7 @@ impl LoadDialogs {
         let Some(form) = &mut self.joint else { return };
         let joints = state.selection.joints.clone();
         let units = state.units();
+        let naming = crate::terms::naming(&state.model);
         let with_axes = joints.iter().filter(|&&j| state.model.joints.get(j).is_some_and(|j| j.rotation().is_some())).count();
         let mut open = true;
         let mut b = Buttons::default();
@@ -401,11 +405,12 @@ impl LoadDialogs {
                         ui.horizontal(|ui| {
                             ui.radio_value(&mut form.local, false, "Global X, Y, Z");
                             ui.add_enabled_ui(with_axes > 0 || form.local, |ui| {
-                                ui.radio_value(&mut form.local, true, "Joint local 1, 2, 3")
+                                let a = |k| naming.local_axis(k);
+                                ui.radio_value(&mut form.local, true, format!("{} local {}, {}, {}", crate::terms::object(&state.model, "Joint"), a(1), a(2), a(3)))
                                     .on_hover_text("Along the joint's local axes (Assign › Joint local axes…); joints without them use the global axes");
                             });
                         });
-                        let names = if form.local { ["F1", "F2", "F3", "M1", "M2", "M3"] } else { ["FX", "FY", "FZ", "MX", "MY", "MZ"] };
+                        let names = if form.local { naming.local_loads() } else { ["FX", "FY", "FZ", "MX", "MY", "MZ"] };
                         egui::Grid::new("joint_load_values").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                             for k in 0..6 {
                                 let q = if k < 3 { Quantity::Force } else { Quantity::Moment };
@@ -417,13 +422,14 @@ impl LoadDialogs {
                         }
                     }
                     JointType::Displacement => {
-                        let names = if with_axes > 0 { ["U1 / UX", "U2 / UY", "U3 / UZ", "R1 / RX", "R2 / RY", "R3 / RZ"] } else { ["UX", "UY", "UZ", "RX", "RY", "RZ"] };
+                        let (local, global) = (naming.local_dofs(), naming.global_dofs());
+                        let names: [String; 6] = std::array::from_fn(|k| if with_axes > 0 { format!("{} / {}", local[k], global[k]) } else { global[k].to_string() });
                         egui::Grid::new("joint_displacement_values").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                             for k in 0..6 {
                                 if k < 3 {
-                                    widgets::quantity_row(ui, names[k], &mut form.displacement[k], Quantity::Length, &units);
+                                    widgets::quantity_row(ui, &names[k], &mut form.displacement[k], Quantity::Length, &units);
                                 } else {
-                                    ui.label(names[k]);
+                                    ui.label(&names[k]);
                                     widgets::formula_value(ui, &mut form.displacement[k], "rad", 1e-4);
                                     ui.end_row();
                                 }
@@ -473,6 +479,7 @@ impl LoadDialogs {
         let Some(form) = &mut self.frame else { return };
         let frames = state.selection.frames.clone();
         let units = state.units();
+        let naming = crate::terms::naming(&state.model);
         let mut open = true;
         let mut b = Buttons::default();
         let loads = form.loads(&units);
@@ -490,18 +497,20 @@ impl LoadDialogs {
                 match form.kind {
                     FrameType::Uniform | FrameType::Trapezoidal | FrameType::Point => {
                         ui.label("Direction");
-                        egui::ComboBox::from_id_salt("frame_load_dir").selected_text(form.direction.label()).show_ui(ui, |ui| {
+                        let dir = |d| crate::terms::frame_direction(naming, d);
+                        egui::ComboBox::from_id_salt("frame_load_dir").selected_text(dir(form.direction)).show_ui(ui, |ui| {
                             for d in LoadDirection::ALL {
-                                ui.selectable_value(&mut form.direction, d, d.label());
+                                ui.selectable_value(&mut form.direction, d, dir(d));
                             }
                         });
                         ui.end_row();
                     }
                     FrameType::Moment => {
                         ui.label("About axis");
-                        egui::ComboBox::from_id_salt("frame_moment_axis").selected_text(form.moment_axis.label()).show_ui(ui, |ui| {
+                        let dir = |d| crate::terms::frame_direction(naming, d);
+                        egui::ComboBox::from_id_salt("frame_moment_axis").selected_text(dir(form.moment_axis)).show_ui(ui, |ui| {
                             for d in LoadDirection::MOMENT_AXES {
-                                ui.selectable_value(&mut form.moment_axis, d, d.label());
+                                ui.selectable_value(&mut form.moment_axis, d, dir(d));
                             }
                         });
                         ui.end_row();
@@ -509,8 +518,8 @@ impl LoadDialogs {
                     FrameType::Gradient => {
                         ui.label("Across");
                         ui.horizontal(|ui| {
-                            ui.radio_value(&mut form.gradient_axis, LoadDirection::Local2, "depth (local 2)");
-                            ui.radio_value(&mut form.gradient_axis, LoadDirection::Local3, "width (local 3)");
+                            ui.radio_value(&mut form.gradient_axis, LoadDirection::Local2, format!("depth (local {})", naming.member_axis(2)));
+                            ui.radio_value(&mut form.gradient_axis, LoadDirection::Local3, format!("width (local {})", naming.member_axis(3)));
                         });
                         ui.end_row();
                     }
@@ -574,8 +583,9 @@ impl LoadDialogs {
                         widgets::quantity_row(ui, "ΔT", &mut form.delta_t, Quantity::TemperatureChange, &units);
                     }
                     FrameType::Gradient => {
-                        let face = if form.gradient_axis == LoadDirection::Local3 { "ΔT = T(+3) − T(−3)" } else { "ΔT = T(+2) − T(−2)" };
-                        widgets::quantity_row(ui, face, &mut form.gradient, Quantity::TemperatureChange, &units);
+                        let a = naming.member_axis(if form.gradient_axis == LoadDirection::Local3 { 3 } else { 2 });
+                        let face = format!("ΔT = T(+{a}) − T(−{a})");
+                        widgets::quantity_row(ui, &face, &mut form.gradient, Quantity::TemperatureChange, &units);
                     }
                 }
             });
@@ -624,6 +634,7 @@ impl LoadDialogs {
         let Some(form) = &mut self.area else { return };
         let areas = state.selection.areas.clone();
         let units = state.units();
+        let naming = crate::terms::naming(&state.model);
         let mut open = true;
         let mut b = Buttons::default();
         let load = form.load();
@@ -640,9 +651,10 @@ impl LoadDialogs {
             egui::Grid::new("area_load_values").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                 if form.kind != AreaType::Temperature {
                     ui.label("Direction");
-                    egui::ComboBox::from_id_salt("area_load_dir").selected_text(form.direction.label()).show_ui(ui, |ui| {
+                    let dir = |d| crate::terms::area_direction(naming, d);
+                    egui::ComboBox::from_id_salt("area_load_dir").selected_text(dir(form.direction)).show_ui(ui, |ui| {
                         for d in LoadDirection::ALL {
-                            ui.selectable_value(&mut form.direction, d, d.label());
+                            ui.selectable_value(&mut form.direction, d, dir(d));
                         }
                     });
                     ui.end_row();
@@ -984,14 +996,15 @@ fn fmt_q(u: &UnitSystem, q: Quantity, v: f64) -> String {
 }
 
 /// (type and direction, value) of a frame load, for lists.
-pub(crate) fn frame_load_summary(l: &FrameLoad, u: &UnitSystem) -> (String, String) {
+pub(crate) fn frame_load_summary(l: &FrameLoad, u: &UnitSystem, naming: AxisNaming) -> (String, String) {
+    let dir = |d: LoadDirection| crate::terms::frame_direction(naming, d);
     let at = |x: f64| if l.absolute { fmt_q(u, Quantity::Length, x) } else { format!("{}·L", crate::util::fmt_num(x)) };
     let projected = if l.uses_projection() { ", projected" } else { "" };
     match l.kind {
         FrameLoadKind::Distributed { direction, start, end, value_start, value_end } => {
             let full = !l.absolute && start == 0.0 && end == 1.0;
             (
-                format!("{}, {}{projected}", if value_start == value_end && full { "Uniform" } else { "Trapezoidal" }, direction.label()),
+                format!("{}, {}{projected}", if value_start == value_end && full { "Uniform" } else { "Trapezoidal" }, dir(direction)),
                 if value_start == value_end && full {
                     fmt_q(u, Quantity::ForcePerLength, value_start)
                 } else {
@@ -999,26 +1012,27 @@ pub(crate) fn frame_load_summary(l: &FrameLoad, u: &UnitSystem) -> (String, Stri
                 },
             )
         }
-        FrameLoadKind::Point { direction, at: x, value } => (format!("Point, {}", direction.label()), format!("{} at {}", fmt_q(u, Quantity::Force, value), at(x))),
-        FrameLoadKind::PointMoment { direction, at: x, value } => (format!("Moment about {}", direction.label()), format!("{} at {}", fmt_q(u, Quantity::Moment, value), at(x))),
+        FrameLoadKind::Point { direction, at: x, value } => (format!("Point, {}", dir(direction)), format!("{} at {}", fmt_q(u, Quantity::Force, value), at(x))),
+        FrameLoadKind::PointMoment { direction, at: x, value } => (format!("Moment about {}", dir(direction)), format!("{} at {}", fmt_q(u, Quantity::Moment, value), at(x))),
         FrameLoadKind::Temperature { delta } => ("Temperature change".into(), fmt_q(u, Quantity::TemperatureChange, delta)),
         FrameLoadKind::TemperatureGradient { direction, delta } => {
-            (format!("Temperature gradient across {}", direction.label()), fmt_q(u, Quantity::TemperatureChange, delta))
+            (format!("Temperature gradient across {}", dir(direction)), fmt_q(u, Quantity::TemperatureChange, delta))
         }
     }
 }
 
 /// (type and direction, value) of an area load, for lists.
-pub(crate) fn area_load_summary(l: &AreaLoad, u: &UnitSystem) -> (String, String) {
+pub(crate) fn area_load_summary(l: &AreaLoad, u: &UnitSystem, naming: AxisNaming) -> (String, String) {
+    let dir = |d: LoadDirection| crate::terms::area_direction(naming, d);
     let projected = if l.projected && l.kind.direction().is_some_and(|d| d.is_global()) { ", projected" } else { "" };
     match &l.kind {
-        AreaLoadKind::Uniform { direction, value } => (format!("Uniform, {}{projected}", direction.label()), fmt_q(u, Quantity::Pressure, *value)),
+        AreaLoadKind::Uniform { direction, value } => (format!("Uniform, {}{projected}", dir(*direction)), fmt_q(u, Quantity::Pressure, *value)),
         AreaLoadKind::Temperature { delta } => ("Temperature change".into(), fmt_q(u, Quantity::TemperatureChange, *delta)),
         AreaLoadKind::Linear { direction, values, .. } => {
-            (format!("Linear, {}{projected}", direction.label()), values.map(|v| fmt_q(u, Quantity::Pressure, v)).join(" / "))
+            (format!("Linear, {}{projected}", dir(*direction)), values.map(|v| fmt_q(u, Quantity::Pressure, v)).join(" / "))
         }
         AreaLoadKind::Hydrostatic { direction, level, unit_weight } => (
-            format!("Hydrostatic, {}{projected}", direction.label()),
+            format!("Hydrostatic, {}{projected}", dir(*direction)),
             format!("γ = {} below Z = {}", fmt_q(u, Quantity::UnitWeight, *unit_weight), fmt_q(u, Quantity::Length, *level)),
         ),
     }

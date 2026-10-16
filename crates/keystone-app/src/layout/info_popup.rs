@@ -79,14 +79,15 @@ fn grid(ui: &mut Ui, id: &str, rows: &[(String, String)]) {
 
 fn title(m: &Model, p: Picked) -> Option<String> {
     Some(match p {
-        Picked::Joint(j) => format!("Joint {}", m.joints.get(j)?.name),
-        Picked::Frame(f) => format!("Frame {}", m.frames.get(f)?.name),
-        Picked::Area(a) => format!("Area {}", m.areas.get(a)?.name),
+        Picked::Joint(j) => format!("{} {}", crate::terms::object(m, "Joint"), m.joints.get(j)?.name),
+        Picked::Frame(f) => format!("{} {}", crate::terms::object(m, "Frame"), m.frames.get(f)?.name),
+        Picked::Area(a) => format!("{} {}", crate::terms::object(m, "Area"), m.areas.get(a)?.name),
     })
 }
 
-fn dofs(flags: &[bool; 6]) -> String {
-    let on: Vec<&str> = DOF_LABELS.iter().zip(flags).filter(|(_, f)| **f).map(|(n, _)| *n).collect();
+/// The names of the set flags (`names`: degrees of freedom or member forces).
+fn dofs(names: [&str; 6], flags: &[bool; 6]) -> String {
+    let on: Vec<&str> = names.iter().zip(flags).filter(|(_, f)| **f).map(|(n, _)| *n).collect();
     if on.is_empty() { "none".into() } else { on.join(" ") }
 }
 
@@ -131,7 +132,7 @@ fn assignments(s: &State, p: Picked) -> Vec<(String, String)> {
             let springs = jt.spring.iter().any(|&k| k > 0.0);
             let mass = jt.mass.iter().any(|&k| k > 0.0);
             vec![
-                ("Restraints".into(), dofs(&jt.restraint)),
+                ("Restraints".into(), dofs(crate::terms::global_dofs(m), &jt.restraint)),
                 ("Springs".into(), if springs { "assigned".into() } else { "none".into() }),
                 ("Additional mass".into(), if mass { format!("{} {}", u.format(Quantity::Mass, jt.mass[0]), Quantity::Mass.label(&u)) } else { "none".into() }),
                 ("Diaphragm".into(), jt.diaphragm.map(|d| m.diaphragms.name_of(d).to_string()).unwrap_or_else(|| "none".into())),
@@ -143,8 +144,8 @@ fn assignments(s: &State, p: Picked) -> Vec<(String, String)> {
             vec![
                 ("Section".into(), m.sections.name_of(fr.section).to_string()),
                 ("Material".into(), sec.map(|x| m.materials.name_of(x.material).to_string()).unwrap_or_default()),
-                ("Releases at i".into(), dofs(&fr.releases.i)),
-                ("Releases at j".into(), dofs(&fr.releases.j)),
+                ("Releases at i".into(), dofs(crate::terms::forces(m), &fr.releases.i)),
+                ("Releases at j".into(), dofs(crate::terms::forces(m), &fr.releases.j)),
                 ("Local axis angle".into(), format!("{} deg", fmt_num(fr.angle))),
                 ("End offsets".into(), format!("i {}  j {} {} (rigid {})", len(&u, fr.offsets.i), len(&u, fr.offsets.j), u.length.label(), fmt_num(fr.offsets.rigid_factor))),
             ]
@@ -179,12 +180,12 @@ fn loads(s: &State, p: Picked, pattern: PatternId) -> Vec<(String, String)> {
         }
         Picked::Frame(fr) => {
             for l in m.frame_loads.iter().filter(|l| l.pattern == pattern && l.frame == fr) {
-                out.push(crate::dialogs::loads::frame_load_summary(l, &u));
+                out.push(crate::dialogs::loads::frame_load_summary(l, &u, crate::terms::naming(&s.model)));
             }
         }
         Picked::Area(a) => {
             for l in m.area_loads.iter().filter(|l| l.pattern == pattern && l.area == a) {
-                out.push(crate::dialogs::loads::area_load_summary(l, &u));
+                out.push(crate::dialogs::loads::area_load_summary(l, &u, crate::terms::naming(&s.model)));
             }
         }
     }
@@ -223,7 +224,7 @@ fn results_table(ui: &mut Ui, s: &State, target: Picked, max: &keystone_solver::
                     let a = max.displacements.get(&j)?[k];
                     let q = if k < 3 { Quantity::Length } else { Quantity::Angle };
                     let v = |x: f64| if k < 3 { num(q, x) } else { format!("{x:.4e}") };
-                    let mut row = vec![format!("{} ({})", DOF_LABELS[k], unit(k)), v(a)];
+                    let mut row = vec![format!("{} ({})", crate::terms::global_dofs(&s.model)[k], unit(k)), v(a)];
                     if envelope {
                         row.push(v(min.displacements.get(&j).map_or(0.0, |d| d[k])));
                     }
@@ -263,7 +264,7 @@ fn results_table(ui: &mut Ui, s: &State, target: Picked, max: &keystone_solver::
                     let hi = a.forces.iter().map(|v| v[c]).fold(f64::NEG_INFINITY, f64::max);
                     let lo = b.forces.iter().map(|v| v[c]).fold(f64::INFINITY, f64::min);
                     let (i, j) = (a.forces.first().map_or(0.0, |v| v[c]), a.forces.last().map_or(0.0, |v| v[c]));
-                    vec![format!("{} ({})", keystone_solver::FORCE_LABELS[c], q.label(&u)), num(q, i), num(q, j), num(q, hi), num(q, lo)]
+                    vec![format!("{} ({})", crate::terms::forces(&s.model)[c], q.label(&u)), num(q, i), num(q, j), num(q, hi), num(q, lo)]
                 })
                 .collect();
             table(ui, "info_forces", &["Force", "End i", "End j", "Max", "Min"], &rows);

@@ -5,6 +5,9 @@ use keystone_core::{Arena, EntityId, Named, Quantity, UnitSystem};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+mod footer;
+pub use footer::*;
+
 fn parameters_id() -> egui::Id {
     egui::Id::unique("keystone_parameters")
 }

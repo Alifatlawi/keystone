@@ -17,6 +17,8 @@ pub struct SpectraDialog {
     draft: Option<SpectrumFunction>,
     points_text: String,
     points_error: Option<String>,
+    /// A switch or close waiting for an answer about unapplied edits.
+    unsaved: widgets::Unsaved<SpectrumId>,
 }
 
 pub(crate) fn points_to_text(points: &[[f64; 2]]) -> String {
@@ -280,7 +282,86 @@ fn values_table(ui: &mut Ui, kind: &SpectrumKind) {
 }
 
 impl SpectraDialog {
+    /// The working copy differs from the item in the model.
+    fn dirty(&self, state: &State) -> bool {
+        match (self.selected.and_then(|id| state.model.spectra.get(id)), &self.draft) {
+            (Some(s), Some(d)) => s != d,
+            _ => false,
+        }
+    }
+
+    /// Switches to `target` now, or asks first when there are unapplied edits.
+    pub(crate) fn request(&mut self, target: widgets::Pending<SpectrumId>, state: &State) {
+        if let Some(t) = self.unsaved.request(target, self.dirty(state)) {
+            self.perform(t, state);
+        }
+    }
+
+    fn perform(&mut self, target: widgets::Pending<SpectrumId>, state: &State) {
+        self.unsaved.clear();
+        match target {
+            widgets::Pending::Select(id) => self.select(state, id),
+            widgets::Pending::Close => {
+                self.open = false;
+                // Reopening shows the model's values.
+                self.select(state, self.selected);
+            }
+        }
+    }
+
+    /// Applies the working copy (one undo step); false when it cannot be.
+    fn apply(&mut self, state: &mut State) -> bool {
+        let (Some(id), Some(d)) = (self.selected, &self.draft) else { return true };
+        if let Some(e) = d.kind.validate().err().or_else(|| self.points_error.clone()) {
+            state.status = e;
+            return false;
+        }
+        let item = d.clone();
+        if state.model.spectra.find(&item.name).is_some_and(|o| o != id) {
+            state.status = format!("A spectrum function named '{}' already exists", item.name);
+            return false;
+        }
+        if state.model.spectra.get(id) != Some(&item) {
+            state.edit("Edited spectrum function", |m| m.spectra[id] = item);
+        }
+        true
+    }
+
+    /// "… has changes that are not applied": the answer, inside the window.
+    fn prompt(&mut self, ui: &mut Ui, state: &mut State) {
+        let name = self.draft.as_ref().map(|d| d.name.clone()).unwrap_or_default();
+        match self.unsaved.prompt(ui, &name) {
+            Some((widgets::Answer::Apply, target)) => {
+                if self.apply(state) {
+                    self.perform(target, state);
+                }
+            }
+            Some((widgets::Answer::Discard, target)) => self.perform(target, state),
+            _ => {}
+        }
+    }
+
+    /// OK, Apply, Cancel or the title-bar close.
+    fn finish(&mut self, footer: Option<widgets::Footer>, open: bool, state: &mut State) {
+        match footer {
+            Some(widgets::Footer::Ok) => {
+                if self.apply(state) {
+                    self.perform(widgets::Pending::Close, state);
+                }
+            }
+            Some(widgets::Footer::Apply) => {
+                self.apply(state);
+            }
+            Some(widgets::Footer::Cancel) => self.perform(widgets::Pending::Close, state),
+            None if !open => self.request(widgets::Pending::Close, state),
+            None => {}
+        }
+    }
+
+    /// Shows `id` (no prompt: see [`Self::request`]).
     pub(crate) fn select(&mut self, state: &State, id: Option<SpectrumId>) {
+        self.unsaved.clear();
+        let id = id.filter(|&i| state.model.spectra.contains(i));
         self.selected = id;
         self.draft = id.map(|i| state.model.spectra[i].clone());
         self.points_text = match &self.draft {
@@ -299,119 +380,107 @@ impl SpectraDialog {
             self.select(state, first);
         }
         let mut open = true;
+        let mut footer = None;
         crate::util::dialog(ctx, "Response spectrum functions").open(&mut open).default_size([760.0, 640.0]).show(ctx, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(160.0);
-                    let mut clicked = None;
-                    for (id, f) in state.model.spectra.iter() {
-                        if ui.selectable_label(self.selected == Some(id), format!("{} ({})", f.name, f.kind.label())).clicked() {
-                            clicked = Some(id);
-                        }
-                    }
-                    if let Some(id) = clicked {
-                        self.select(state, Some(id));
-                    }
-                    ui.separator();
-                    let mut add = None;
-                    if ui.button("Add ASCE 7").clicked() {
-                        add = Some(SpectrumFunction { name: state.model.spectra.unique_name("ASCE7"), kind: SpectrumKind::Asce7(Asce7Spectrum::new(1.0, 0.6, 8.0)) });
-                    }
-                    if ui.button("Add Eurocode 8").clicked() {
-                        add = Some(SpectrumFunction {
-                            name: state.model.spectra.unique_name("EC8"),
-                            kind: SpectrumKind::Eurocode8(Ec8Spectrum::new(0.25, SoilClass::B, 1, Some(3.9))),
-                        });
-                    }
-                    if ui.button("Add user defined").clicked() {
-                        add = Some(SpectrumFunction {
-                            name: state.model.spectra.unique_name("USER"),
-                            kind: SpectrumKind::UserDefined { points: vec![[0.0, 0.4], [0.2, 1.0], [0.6, 1.0], [2.0, 0.3], [4.0, 0.15]] },
-                        });
-                    }
-                    if let Some(f) = add {
-                        let mut new_id = None;
-                        state.edit("Added spectrum function", |m| new_id = Some(m.spectra.insert(f)));
-                        self.select(state, new_id);
-                    }
-                    if let Some(id) = self.selected {
-                        if ui.button("Delete").clicked() {
-                            if state.model.spectrum_in_use(id) {
-                                state.status = "Spectrum function is used by a load case and cannot be deleted".into();
-                            } else {
-                                state.edit("Deleted spectrum function", |m| {
-                                    m.spectra.remove(id);
-                                });
-                                self.select(state, None);
+            self.prompt(ui, state);
+            widgets::window_body(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(160.0);
+                        let mut clicked = None;
+                        for (id, f) in state.model.spectra.iter() {
+                            if ui.selectable_label(self.selected == Some(id), format!("{} ({})", f.name, f.kind.label())).clicked() {
+                                clicked = Some(id);
                             }
                         }
-                    }
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    let Some(d) = &mut self.draft else {
-                        ui.label("Add a spectrum function.");
-                        return;
-                    };
-                    ui.horizontal(|ui| {
-                        ui.label("Name");
-                        ui.text_edit_singleline(&mut d.name);
+                        if let Some(id) = clicked.filter(|&id| self.selected != Some(id)) {
+                            self.request(widgets::Pending::Select(Some(id)), state);
+                        }
+                        ui.separator();
+                        let mut add = None;
+                        if ui.button("Add ASCE 7").clicked() {
+                            add = Some(SpectrumFunction { name: state.model.spectra.unique_name("ASCE7"), kind: SpectrumKind::Asce7(Asce7Spectrum::new(1.0, 0.6, 8.0)) });
+                        }
+                        if ui.button("Add Eurocode 8").clicked() {
+                            add = Some(SpectrumFunction {
+                                name: state.model.spectra.unique_name("EC8"),
+                                kind: SpectrumKind::Eurocode8(Ec8Spectrum::new(0.25, SoilClass::B, 1, Some(3.9))),
+                            });
+                        }
+                        if ui.button("Add user defined").clicked() {
+                            add = Some(SpectrumFunction {
+                                name: state.model.spectra.unique_name("USER"),
+                                kind: SpectrumKind::UserDefined { points: vec![[0.0, 0.4], [0.2, 1.0], [0.6, 1.0], [2.0, 0.3], [4.0, 0.15]] },
+                            });
+                        }
+                        if let Some(f) = add {
+                            let mut new_id = None;
+                            state.edit("Added spectrum function", |m| new_id = Some(m.spectra.insert(f)));
+                            self.request(widgets::Pending::Select(new_id), state);
+                        }
+                        if let Some(id) = self.selected {
+                            if ui.button("Delete").clicked() {
+                                if state.model.spectrum_in_use(id) {
+                                    state.status = "Spectrum function is used by a load case and cannot be deleted".into();
+                                } else {
+                                    state.edit("Deleted spectrum function", |m| {
+                                        m.spectra.remove(id);
+                                    });
+                                    self.select(state, None);
+                                }
+                            }
+                        }
                     });
-                    let seismic = state.model.seismic.as_ref().map(|s| &s.code);
-                    match &mut d.kind {
-                        SpectrumKind::Asce7(a) => {
-                            let p = match seismic {
-                                Some(keystone_core::seismic::SeismicCode::Asce7_22(p)) => Some(p),
-                                _ => None,
-                            };
-                            asce7_editor(ui, a, p);
-                        }
-                        SpectrumKind::Eurocode8(e) => {
-                            let p = match seismic {
-                                Some(keystone_core::seismic::SeismicCode::En1998_1(p)) => Some(p),
-                                _ => None,
-                            };
-                            ec8_editor(ui, e, p);
-                        }
-                        SpectrumKind::UserDefined { points } => {
-                            ui.label("One 'period, Sa (g)' pair per line:");
-                            if ui.add(egui::TextEdit::multiline(&mut self.points_text).desired_rows(6).desired_width(220.0)).changed() {
-                                match text_to_points(&self.points_text) {
-                                    Ok(p) => {
-                                        *points = p;
-                                        self.points_error = None;
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        let Some(d) = &mut self.draft else {
+                            ui.label("Add a spectrum function.");
+                            return;
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label("Name");
+                            ui.text_edit_singleline(&mut d.name);
+                        });
+                        let seismic = state.model.seismic.as_ref().map(|s| &s.code);
+                        match &mut d.kind {
+                            SpectrumKind::Asce7(a) => {
+                                let p = match seismic {
+                                    Some(keystone_core::seismic::SeismicCode::Asce7_22(p)) => Some(p),
+                                    _ => None,
+                                };
+                                asce7_editor(ui, a, p);
+                            }
+                            SpectrumKind::Eurocode8(e) => {
+                                let p = match seismic {
+                                    Some(keystone_core::seismic::SeismicCode::En1998_1(p)) => Some(p),
+                                    _ => None,
+                                };
+                                ec8_editor(ui, e, p);
+                            }
+                            SpectrumKind::UserDefined { points } => {
+                                ui.label("One 'period, Sa (g)' pair per line:");
+                                if ui.add(egui::TextEdit::multiline(&mut self.points_text).desired_rows(6).desired_width(220.0)).changed() {
+                                    match text_to_points(&self.points_text) {
+                                        Ok(p) => {
+                                            *points = p;
+                                            self.points_error = None;
+                                        }
+                                        Err(e) => self.points_error = Some(e),
                                     }
-                                    Err(e) => self.points_error = Some(e),
                                 }
-                            }
-                            if let Some(e) = &self.points_error {
-                                ui.colored_label(ui.visuals().error_fg_color, e);
-                            }
-                        }
-                    }
-                    spectrum_plot(ui, &d.kind);
-                    values_table(ui, &d.kind);
-                    match d.kind.validate() {
-                        Err(e) => {
-                            ui.colored_label(ui.visuals().error_fg_color, e);
-                        }
-                        Ok(()) if self.points_error.is_none() => {
-                            if ui.button("Apply").clicked() {
-                                if let Some(id) = self.selected {
-                                    let f = d.clone();
-                                    if state.model.spectra.find(&f.name).is_some_and(|o| o != id) {
-                                        state.status = format!("A spectrum function named '{}' already exists", f.name);
-                                    } else {
-                                        state.edit("Edited spectrum function", |m| m.spectra[id] = f);
-                                    }
+                                if let Some(e) = &self.points_error {
+                                    ui.colored_label(ui.visuals().error_fg_color, e);
                                 }
                             }
                         }
-                        Ok(()) => {}
-                    }
+                        spectrum_plot(ui, &d.kind);
+                        values_table(ui, &d.kind);
+                    });
                 });
             });
+            let error = self.draft.as_ref().and_then(|d| d.kind.validate().err()).or_else(|| self.points_error.clone());
+            footer = widgets::edit_footer(ui, self.dirty(state), error.as_deref());
         });
-        self.open = open;
+        self.finish(footer, open, state);
     }
 }

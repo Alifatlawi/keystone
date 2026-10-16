@@ -405,18 +405,16 @@ pub enum DeformComponent {
 impl DeformComponent {
     pub const ALL: [DeformComponent; 4] = [Self::Total, Self::X, Self::Y, Self::Z];
 
-    /// Name in the axis naming of the project (EN: u, ux; SAP: U, U1…).
+    /// Name in the axis naming of the project (EN: |u|, uX; SAP: |U|, UX…),
+    /// from the name table (global degrees of freedom).
     pub fn label(self, naming: keystone_core::AxisNaming) -> &'static str {
-        let sap = naming == keystone_core::AxisNaming::Sap;
-        match (self, sap) {
-            (Self::Total, false) => "|u|",
-            (Self::X, false) => "ux",
-            (Self::Y, false) => "uy",
-            (Self::Z, false) => "uz",
-            (Self::Total, true) => "|U|",
-            (Self::X, true) => "UX",
-            (Self::Y, true) => "UY",
-            (Self::Z, true) => "UZ",
+        let dofs = naming.global_dofs();
+        match self {
+            Self::Total if naming == keystone_core::AxisNaming::Sap => "|U|",
+            Self::Total => "|u|",
+            Self::X => dofs[0],
+            Self::Y => dofs[1],
+            Self::Z => dofs[2],
         }
     }
 
@@ -433,7 +431,7 @@ impl DeformComponent {
 
 /// The project's axis and force naming (SAP names when no standards are set).
 pub fn axis_naming(model: &keystone_core::Model) -> keystone_core::AxisNaming {
-    model.standards.as_ref().map_or(keystone_core::AxisNaming::Sap, |s| s.axis_naming)
+    crate::terms::naming(model)
 }
 
 /// Name of frame force component `comp` (0..6: P, V2, V3, T, M2, M3) in the

@@ -73,7 +73,7 @@ fn ui_area_mesh() {
     h.get_by_label("Preview").click();
     h.run_steps(3);
     shot(&mut h, "mesh_01_dialog");
-    h.get_by_label("Close").click();
+    h.get_by_label("Cancel").click();
     h.run_steps(2);
 
     // Display › Analysis mesh, in plan and in 3D.

@@ -217,7 +217,7 @@ fn ui_load_dialogs() {
     click(&mut h, "Point moment");
     click(&mut h, "Apply & Next");
     shot(&mut h, "loads_03_frame_moment");
-    click(&mut h, "Close");
+    click(&mut h, "Cancel");
     {
         let s = h.state_mut().state_mut();
         s.selection.clear();
@@ -228,7 +228,7 @@ fn ui_load_dialogs() {
     shot(&mut h, "loads_04_joint");
     click(&mut h, "Imposed displacement");
     shot(&mut h, "loads_05_joint_settlement");
-    click(&mut h, "Close");
+    click(&mut h, "Cancel");
     {
         let s = h.state_mut().state_mut();
         s.selection.clear();
