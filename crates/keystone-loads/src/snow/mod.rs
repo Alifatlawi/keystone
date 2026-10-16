@@ -132,7 +132,9 @@ pub fn compute(model: &Model, def: &SnowLoads) -> Result<SnowOutcome, String> {
     if names.len() != def.roofs.len() {
         return Err("Every roof needs its own name.".into());
     }
-    let pairs: Vec<(&SnowRoof, &RoofGeometry)> = def.roofs.iter().zip(&geos).collect();
+    // Partial loads without support lines: the ends of the roof's frames along the members.
+    let resolved: Vec<SnowRoof> = def.roofs.iter().map(|r| with_supports(model, r)).collect();
+    let pairs: Vec<(&SnowRoof, &RoofGeometry)> = resolved.iter().zip(&geos).collect();
     let (parameters, traces, patterns) = match &def.code {
         SnowCode::En1991_1_3(p) => {
             if !(p.sk > 0.0 && p.ce > 0.0 && p.ct > 0.0) {
@@ -170,6 +172,29 @@ pub fn generate(model: &mut Model, def: &SnowLoads) -> Result<(SnowOutcome, Appl
     let outcome = compute(model, def)?;
     let applied = apply(model, def, &outcome);
     Ok((outcome, applied))
+}
+
+/// The roof with the support lines of its partial loads filled in from
+/// the ends of its frames that run along the continuous members (ASCE 7-22
+/// 7.5), when none are given.
+fn with_supports(model: &Model, roof: &SnowRoof) -> SnowRoof {
+    let mut r = roof.clone();
+    if let Some(pl) = &mut r.partial {
+        if pl.supports.is_empty() {
+            let k = if pl.along_x { 0 } else { 1 };
+            for &f in &roof.frames {
+                let Some(fr) = model.frames.get(f) else { continue };
+                let (a, b) = (model.joints[fr.joint_i].position, model.joints[fr.joint_j].position);
+                let along = (b[k] - a[k]).abs();
+                if along > 0.0 && (b[1 - k] - a[1 - k]).abs() <= 1e-6 * along {
+                    pl.supports.extend([a[k], b[k]]);
+                }
+            }
+            pl.supports.sort_by(f64::total_cmp);
+            pl.supports.dedup_by(|x, y| (*x - *y).abs() <= 1e-6);
+        }
+    }
+    r
 }
 
 fn fmt_m(v: f64) -> String {

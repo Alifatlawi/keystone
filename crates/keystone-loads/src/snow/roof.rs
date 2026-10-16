@@ -16,7 +16,8 @@
 //!   step itself is not part of the roof);
 //! * curved: three or more slopes, each flatter than the one before, whose
 //!   corners lie on one circle (a cylindrical roof drawn with facets);
-//! and refused otherwise (a kink without a ridge or valley, a flat part
+//!
+//! Other chains are refused (a kink without a ridge or valley, a flat part
 //! between slopes, two objects at different heights over the same strip),
 //! naming what does not fit.
 //!
@@ -603,7 +604,7 @@ fn fit(objects: &[Object], axis: Axis, tol: f64) -> Result<RoofGeometry, String>
             match c {
                 Some(c) if corners.iter().all(|p| ((p[0] - c.centre[0]).hypot(p[1] - c.centre[1]) - c.radius).abs() <= tol) && c.centre[1] < pieces.iter().map(|p| p.z[0].min(p.z[1])).fold(f64::INFINITY, f64::min) + c.radius => Some(c),
                 _ => {
-                    if joints.iter().any(|j| *j == Joint::Kink) {
+                    if joints.contains(&Joint::Kink) {
                         return Err(format!(
                             "the slopes turn at {} without a ridge or a valley and their corners are not on one circle: not a recognised roof shape (flat, monopitch, duopitch, multi-span, curved or hipped); make each part its own roof",
                             joints.iter().position(|j| *j == Joint::Kink).map(|k| format!("{} = {:.3} m", axis.u_name(), pieces[k].u[1])).unwrap_or_default()
