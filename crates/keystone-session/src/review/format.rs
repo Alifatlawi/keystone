@@ -59,6 +59,7 @@ pub fn si_unit(q: Quantity) -> &'static str {
         Quantity::RotationalStiffness => "N·m/rad",
         Quantity::TemperatureChange => "°C",
         Quantity::ThermalCoefficient => "1/°C",
+        Quantity::Curvature => "1/m",
         Quantity::Angle | Quantity::Rotation => "rad",
         Quantity::Time => "s",
         Quantity::Frequency => "Hz",

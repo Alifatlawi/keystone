@@ -380,7 +380,7 @@ fn load_resultants(m: &Model) -> (f64, f64, f64, f64, f64) {
                 r.3 += value * (a[0] + at * len);
             }
             FrameLoadKind::Temperature { delta } => r.4 += delta * len,
-            FrameLoadKind::PointMoment { .. } | FrameLoadKind::TemperatureGradient { .. } => {}
+            FrameLoadKind::PointMoment { .. } | FrameLoadKind::TemperatureGradient { .. } | FrameLoadKind::Strain { .. } => {}
         }
     }
     r

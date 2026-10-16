@@ -236,6 +236,16 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
                 let axis = if direction == LoadDirection::Local3 { "3" } else { "2" };
                 painter.text(p + vec2(0.0, 6.0), Align2::CENTER_TOP, format!("ΔT{axis}={}", u.format_with_unit(Quantity::TemperatureChange, delta)), font.clone(), pal.load);
             }
+            FrameLoadKind::Strain { strain, value } => {
+                let p = fg.sa + (fg.sb - fg.sa) * 0.5;
+                let (name, q) = match strain {
+                    FrameStrain::Axial => ("ε", Quantity::Dimensionless),
+                    FrameStrain::Elongation => ("Δ", Quantity::Displacement),
+                    FrameStrain::Curvature2 => ("κ2", Quantity::Curvature),
+                    FrameStrain::Curvature3 => ("κ3", Quantity::Curvature),
+                };
+                painter.text(p + vec2(0.0, 6.0), Align2::CENTER_TOP, format!("{name}={}", u.format_with_unit(q, value)), font.clone(), pal.load);
+            }
         }
     }
     let visible: HashMap<AreaId, &AreaGeom> = areas.iter().map(|a| (a.id, a)).collect();

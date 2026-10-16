@@ -68,6 +68,10 @@ pub struct Model {
     pub frame_loads: PVec<FrameLoad>,
     #[serde(default)]
     pub area_loads: PVec<AreaLoad>,
+    /// Free loads: loads drawn in a plane and projected onto the areas they
+    /// hit (see [`crate::loads::FreeLoad`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "PVec::is_empty")]
+    pub free_loads: PVec<FreeLoad>,
     pub cases: Arena<CaseId, LoadCase>,
     pub combos: Arena<ComboId, Combination>,
     #[serde(default)]
@@ -177,6 +181,7 @@ impl Model {
             joint_displacements: PVec::new(),
             frame_loads: PVec::new(),
             area_loads: PVec::new(),
+            free_loads: PVec::new(),
             cases: Arena::new(),
             combos: Arena::new(),
             options: AnalysisOptions::default(),
@@ -326,6 +331,7 @@ impl Model {
             self.areas.remove(*id);
         }
         self.area_loads.retain(|l| !ids.contains(&l.area));
+        self.forget_free_load_areas(ids);
         if let Some(s) = &mut self.snow {
             s.retain_objects(|a| !ids.contains(&a), |_| true, |_| true);
         }
@@ -389,6 +395,7 @@ impl Model {
         self.joint_displacements.retain(|l| l.pattern != id);
         self.frame_loads.retain(|l| l.pattern != id);
         self.area_loads.retain(|l| l.pattern != id);
+        self.free_loads.retain(|l| l.pattern != id);
         for (_, case) in self.cases.iter_mut() {
             match &mut case.kind {
                 LoadCaseKind::LinearStatic { loads, .. } => loads.retain(|pf| pf.pattern != id),
@@ -615,6 +622,38 @@ impl Model {
     }
 
     /// The meshing that applies to area `id`: its own setting, else the model default.
+    /// Takes deleted areas out of the free loads' area lists; a free load
+    /// whose listed areas are all gone is deleted (an empty list would load
+    /// every area).
+    fn forget_free_load_areas(&mut self, ids: &BTreeSet<AreaId>) {
+        if !self.free_loads.iter().any(|l| l.areas.iter().any(|a| ids.contains(a))) {
+            return;
+        }
+        let doomed: Vec<bool> = self.free_loads.iter().map(|l| !l.areas.is_empty() && l.areas.iter().all(|a| ids.contains(a))).collect();
+        for l in self.free_loads.iter_mut() {
+            l.areas.retain(|a| !ids.contains(a));
+        }
+        let mut k = 0;
+        self.free_loads.retain(|_| {
+            k += 1;
+            !doomed[k - 1]
+        });
+    }
+
+    /// Free loads listing area `from` list `pieces` too (an area divided
+    /// into pieces keeps its free loads).
+    pub fn free_loads_follow(&mut self, from: AreaId, pieces: &[AreaId]) {
+        for l in self.free_loads.iter_mut() {
+            if l.areas.contains(&from) {
+                for &p in pieces {
+                    if !l.areas.contains(&p) {
+                        l.areas.push(p);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn area_mesh(&self, id: AreaId) -> AreaMesh {
         self.areas[id].mesh.unwrap_or(self.options.area_mesh)
     }
@@ -764,6 +803,14 @@ impl Model {
         for l in &self.area_loads {
             if !self.areas.contains(l.area) || !self.patterns.contains(l.pattern) {
                 err("an area load references a missing area or pattern".into());
+            }
+        }
+        for (k, l) in self.free_loads.iter().enumerate() {
+            if !self.patterns.contains(l.pattern) || l.areas.iter().any(|&a| !self.areas.contains(a)) {
+                err(format!("free load {} references a missing area or pattern", k + 1));
+            }
+            if let Some(p) = l.problem() {
+                err(format!("free load {}: {p}", k + 1));
             }
         }
         for (_, a) in self.load_areas.iter() {

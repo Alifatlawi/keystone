@@ -232,7 +232,7 @@ pub fn set_cell(
                         FrameLoadKind::Distributed { direction, .. }
                         | FrameLoadKind::Point { direction, .. }
                         | FrameLoadKind::PointMoment { direction, .. } => direction,
-                        FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } => LoadDirection::Gravity,
+                        FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } | FrameLoadKind::Strain { .. } => LoadDirection::Gravity,
                     };
                     // New kinds start relative (fractions of the length).
                     l.absolute = false;
@@ -249,6 +249,9 @@ pub fn set_cell(
                             value: 0.0,
                         },
                         "Temperature gradient" => FrameLoadKind::TemperatureGradient { direction: LoadDirection::Local2, delta: 0.0 },
+                        "Axial strain" => FrameLoadKind::Strain { strain: FrameStrain::Axial, value: 0.0 },
+                        "Axial displacement" => FrameLoadKind::Strain { strain: FrameStrain::Elongation, value: 0.0 },
+                        "Curvature strain" => FrameLoadKind::Strain { strain: FrameStrain::Curvature3, value: 0.0 },
                         _ => FrameLoadKind::Temperature { delta: 0.0 },
                     };
                 }
@@ -270,6 +273,14 @@ pub fn set_cell(
                         *direction = to;
                     }
                     FrameLoadKind::Temperature { .. } => not_used(text, "a temperature load")?,
+                    FrameLoadKind::Strain { strain: strain @ (FrameStrain::Curvature2 | FrameStrain::Curvature3), .. } => {
+                        *strain = match to {
+                            LoadDirection::Local2 => FrameStrain::Curvature2,
+                            LoadDirection::Local3 => FrameStrain::Curvature3,
+                            _ => return Err("a curvature turns about local 2 or local 3".into()),
+                        };
+                    }
+                    FrameLoadKind::Strain { .. } => not_used(text, "an axial strain or displacement")?,
                 }
             }
             4..=7 => {
@@ -289,11 +300,13 @@ pub fn set_cell(
                     (FrameLoadKind::Point { at, .. } | FrameLoadKind::PointMoment { at, .. }, 4) => *at = rel(text, ctx, unit)?,
                     (FrameLoadKind::Point { value, .. } | FrameLoadKind::PointMoment { value, .. }, 6) => *value = number(q)?,
                     (FrameLoadKind::Temperature { delta } | FrameLoadKind::TemperatureGradient { delta, .. }, 6) => *delta = number(q)?,
+                    (FrameLoadKind::Strain { value, .. }, 6) => *value = number(q)?,
                     (k, _) => not_used(
                         text,
                         match k {
                             FrameLoadKind::Point { .. } => "a point load",
                             FrameLoadKind::PointMoment { .. } => "a point moment",
+                            FrameLoadKind::Strain { .. } => "a strain load",
                             _ => "a temperature load",
                         },
                     )?,

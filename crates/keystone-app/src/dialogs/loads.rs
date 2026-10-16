@@ -1005,6 +1005,7 @@ pub(crate) fn frame_load_summary(l: &FrameLoad, u: &UnitSystem) -> (String, Stri
         FrameLoadKind::TemperatureGradient { direction, delta } => {
             (format!("Temperature gradient across {}", direction.label()), fmt_q(u, Quantity::TemperatureChange, delta))
         }
+        FrameLoadKind::Strain { strain, value } => (strain.label().into(), fmt_q(u, crate::tables::schema::strain_quantity(strain), value)),
     }
 }
 

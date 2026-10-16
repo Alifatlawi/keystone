@@ -71,11 +71,14 @@ pub struct ShellLoads {
     /// corners (a triangle repeats its third), interpolated by the shape
     /// functions.
     pub nodal: [[f64; 3]; 4],
+    /// Consistent nodal forces already integrated (free loads): a global
+    /// force at each distinct node.
+    pub forces: [[f64; 3]; 4],
 }
 
 impl ShellLoads {
     pub fn is_empty(&self) -> bool {
-        self.pressure == [0.0; 3] && self.delta_t == 0.0 && self.nodal == [[0.0; 3]; 4]
+        self.pressure == [0.0; 3] && self.delta_t == 0.0 && self.nodal == [[0.0; 3]; 4] && self.forces == [[0.0; 3]; 4]
     }
 }
 
@@ -259,6 +262,14 @@ impl ShellElement {
                     for d in 0..3 {
                         f[6 * node + d] -= n[node] * q[d] * det;
                     }
+                }
+            }
+        }
+        if loads.forces != [[0.0; 3]; 4] {
+            for (node, &v) in loads.forces.iter().enumerate() {
+                let q = self.rot * Vector3::from(v);
+                for d in 0..3 {
+                    f[6 * node + d] -= q[d];
                 }
             }
         }

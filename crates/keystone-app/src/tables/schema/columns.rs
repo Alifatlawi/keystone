@@ -268,7 +268,8 @@ pub(crate) const SHAPES: [&str; 10] = [
     "Double angle",
     "General",
 ];
-pub(crate) const FRAME_LOAD_TYPES: [&str; 5] = ["Distributed", "Point", "Temperature", "Point moment", "Temperature gradient"];
+pub(crate) const FRAME_LOAD_TYPES: [&str; 8] =
+    ["Distributed", "Point", "Temperature", "Point moment", "Temperature gradient", "Axial strain", "Axial displacement", "Curvature strain"];
 pub(crate) const AREA_LOAD_TYPES: [&str; 4] = ["Uniform", "Temperature", "Linear", "Hydrostatic"];
 pub(crate) const CUT_TYPES: [&str; 2] = ["Group", "Plane"];
 

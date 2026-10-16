@@ -1,7 +1,7 @@
 //! Model-editing mesh operations: dividing areas and splitting frames at joints.
 
 use crate::ids::*;
-use crate::loads::{FrameLoad, FrameLoadKind};
+use crate::loads::{FrameLoad, FrameLoadKind, FrameStrain};
 use crate::model::{EndOffsets, Model, Releases, distance};
 use std::collections::BTreeSet;
 
@@ -52,6 +52,8 @@ pub fn divide_area_with(model: &mut Model, id: AreaId, nx: usize, ny: usize, spl
     }
     let loads: Vec<_> = model.area_loads.iter().filter(|l| l.area == id).cloned().collect();
     let groups = model.groups_of(crate::groups::group::ObjectRef::Area(id));
+    // Free loads listing the area list its pieces instead.
+    let free = model.free_loads.clone();
     model.delete_areas(&BTreeSet::from([id]));
     let mut out = Vec::with_capacity(nx * ny);
     for i in 0..nx {
@@ -68,6 +70,11 @@ pub fn divide_area_with(model: &mut Model, id: AreaId, nx: usize, ny: usize, spl
         }
     }
     model.groups_add_areas(&groups, &out);
+    model.free_loads = free;
+    model.free_loads_follow(id, &out);
+    for l in model.free_loads.iter_mut() {
+        l.areas.retain(|&a| a != id);
+    }
     if split_frames {
         for j in new_joints {
             split_frames_at_joint(model, j);
@@ -180,7 +187,13 @@ pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> Frame
                     *at /= t;
                 }
             }
-            FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } => {
+            // A change of length is shared by the pieces' lengths.
+            FrameLoadKind::Strain { strain: FrameStrain::Elongation, value } => {
+                let kind = FrameLoadKind::Strain { strain: FrameStrain::Elongation, value: *value * (1.0 - t) };
+                *value *= t;
+                moved.push((template, kind));
+            }
+            FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } | FrameLoadKind::Strain { .. } => {
                 let kind = template.kind.clone();
                 moved.push((template, kind));
             }

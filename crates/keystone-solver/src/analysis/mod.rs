@@ -15,6 +15,7 @@ mod diagnose;
 mod direct_analysis;
 mod driver;
 mod frame_mesh;
+mod free_loads;
 mod linear_static;
 mod loads;
 mod modal;

@@ -171,6 +171,24 @@ impl<'a> Prepared<'a> {
                             }
                         }
                     }
+                    FrameLoadKind::Strain { strain, value } => {
+                        // Imposed strain ε (or Δ over the flexible length):
+                        // the restrained force E·A·ε, like a temperature.
+                        // Curvatures in the sign of the moment causing
+                        // them: about 3 is d²u2/ds², about 2 is −d²u3/ds².
+                        let flexible: f64 = pieces.iter().map(|p| self.elements[p.element].flex_length()).sum();
+                        for p in pieces {
+                            let el = &self.elements[p.element];
+                            let loads = &mut out.elements[p.element];
+                            match strain {
+                                FrameStrain::Axial => loads.thermal_force += el.props.ea * value * f,
+                                FrameStrain::Elongation if flexible > 0.0 => loads.thermal_force += el.props.ea * value / flexible * f,
+                                FrameStrain::Elongation => {}
+                                FrameStrain::Curvature3 => loads.curvature[0] += value * f,
+                                FrameStrain::Curvature2 => loads.curvature[1] -= value * f,
+                            }
+                        }
+                    }
                     FrameLoadKind::TemperatureGradient { direction, delta } => {
                         // Free curvature −α·ΔT/h: the hotter + face lengthens,
                         // so the member bends away from it.
@@ -189,6 +207,9 @@ impl<'a> Prepared<'a> {
                         }
                     }
                 }
+            }
+            for (k, l) in self.model.free_loads.iter().enumerate().filter(|(_, l)| l.pattern == pf.pattern) {
+                self.add_free_load(k, l, f, &mut out, warnings, case);
             }
             for l in self.model.area_loads.iter().filter(|l| l.pattern == pf.pattern) {
                 // The load of an area object applies to each of its elements.

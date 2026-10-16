@@ -40,6 +40,10 @@ pub fn join_collinear_frames(model: &mut Model, frames: &BTreeSet<FrameId>) -> u
                 FrameLoadKind::Temperature { delta } => Some((0, delta)),
                 FrameLoadKind::TemperatureGradient { direction: LoadDirection::Local3, delta } => Some((2, delta)),
                 FrameLoadKind::TemperatureGradient { delta, .. } => Some((1, delta)),
+                // Imposed strains and curvatures likewise; changes of length add up.
+                FrameLoadKind::Strain { strain: FrameStrain::Axial, value } => Some((3, value)),
+                FrameLoadKind::Strain { strain: FrameStrain::Curvature2, value } => Some((4, value)),
+                FrameLoadKind::Strain { strain: FrameStrain::Curvature3, value } => Some((5, value)),
                 _ => None,
             };
             if let Some((k, delta)) = key {
@@ -117,8 +121,9 @@ pub fn join_collinear_frames(model: &mut Model, frames: &BTreeSet<FrameId>) -> u
                 FrameLoadKind::Point { direction, at, value } => FrameLoadKind::Point { direction, at: map(k, at), value },
                 FrameLoadKind::PointMoment { direction, at, value } => FrameLoadKind::PointMoment { direction, at: map(k, at), value },
                 // Equal on every piece (checked above): keep the first piece's.
-                FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } if k > 0 => continue,
-                kind @ (FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. }) => kind,
+                FrameLoadKind::Strain { strain: FrameStrain::Elongation, value } => FrameLoadKind::Strain { strain: FrameStrain::Elongation, value },
+                FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } | FrameLoadKind::Strain { .. } if k > 0 => continue,
+                kind @ (FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } | FrameLoadKind::Strain { .. }) => kind,
             };
             let mut joined = crate::loads::FrameLoad { frame: head, kind, absolute: false, ..l.clone() };
             if l.absolute {

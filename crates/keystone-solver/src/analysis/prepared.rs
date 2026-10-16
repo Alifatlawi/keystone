@@ -387,7 +387,7 @@ impl<'a> Prepared<'a> {
             let rel: Vec<f64> = match kind {
                 FrameLoadKind::Distributed { start, end, .. } => vec![start, end],
                 FrameLoadKind::Point { at, .. } | FrameLoadKind::PointMoment { at, .. } => vec![at],
-                FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } => vec![],
+                FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } | FrameLoadKind::Strain { .. } => vec![],
             };
             extra.entry(l.frame).or_default().extend(rel);
         }
