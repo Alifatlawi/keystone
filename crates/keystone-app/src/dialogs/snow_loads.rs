@@ -232,6 +232,9 @@ impl SnowDialog {
             ui.label("μ1(0°)").on_hover_text("Table 5.2 as amended by A1:2015 (monopitch and flat roofs): nationally determined, recommended 0.8, at least 0.8");
             ui.add(egui::DragValue::new(&mut p.mu1_0).speed(0.01).range(0.8..=3.0).max_decimals(3));
             ui.end_row();
+            ui.label("μ4,max").on_hover_text("Upper value of μ4 for cylindrical roofs (5.3.5(1) NOTE 1 as amended by A1:2015): nationally determined, recommended 2.0");
+            ui.add(egui::DragValue::new(&mut p.mu4_max).speed(0.01).range(0.2..=5.0).max_decimals(2));
+            ui.end_row();
             ui.label("Site altitude A").on_hover_text("For the snow combination factors of EN 1990 Table A1.1: above 1000 m the higher ψ apply");
             widgets::quantity(ui, &mut p.altitude, Quantity::Length, u);
             ui.end_row();
@@ -361,6 +364,7 @@ impl SnowDialog {
             }
         });
         let asce = self.code == Code::Asce;
+        let others: Vec<String> = self.common.roofs.iter().enumerate().filter(|(k, _)| *k != self.roof).map(|(_, r)| r.name.clone()).collect();
         let r = &mut self.common.roofs[self.roof];
         egui::Grid::new("snow_roof").num_columns(2).show(ui, |ui| {
             ui.label("Name");
@@ -426,10 +430,95 @@ impl SnowDialog {
                             ui.add(egui::DragValue::new(&mut st.mu_s).speed(0.01).range(0.0..=5.0).max_decimals(3));
                             ui.end_row();
                         }
+                        ui.label("Upper roof").on_hover_text(if asce {
+                            "Another roof of this definition above the step: snow sliding off it (7.9) as its own pattern"
+                        } else {
+                            "Another roof of this definition above the step: the trace shows 50 % of its adjacent slope's load for μs (5.3.6(1))"
+                        });
+                        egui::ComboBox::from_id_salt("snow_upper_roof").selected_text(st.upper_roof.clone().unwrap_or_else(|| "None".into())).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut st.upper_roof, None, "None");
+                            for n in &others {
+                                ui.selectable_value(&mut st.upper_roof, Some(n.clone()), n);
+                            }
+                        });
+                        ui.end_row();
                     });
                 }
             });
             ui.end_row();
+            ui.label("Parapets, projections").on_hover_text(if asce {
+                "Drifts at parapets and roof projections (7.8), flat roofs: windward drift method with 0.75·hd"
+            } else {
+                "Drifting at projections and obstructions (6.2), quasi-horizontal (flat) roofs: μ2 = γh/sk within 0.8…2.0 over ls = 2h within 5…15 m"
+            });
+            ui.vertical(|ui| {
+                let mut remove = None;
+                for (k, ob) in r.obstructions.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        match &mut ob.kind {
+                            ObstructionKind::Parapet(edge) => {
+                                ui.label("Parapet on");
+                                egui::ComboBox::from_id_salt(("snow_ob_edge", k)).selected_text(edge.label()).show_ui(ui, |ui| {
+                                    for e in RoofEdge::ALL {
+                                        ui.selectable_value(edge, e, e.label());
+                                    }
+                                });
+                            }
+                            ObstructionKind::Projection { from, to } => {
+                                ui.label("Projection X");
+                                widgets::quantity(ui, &mut from[0], Quantity::Length, u);
+                                widgets::quantity(ui, &mut to[0], Quantity::Length, u);
+                                ui.label("Y");
+                                widgets::quantity(ui, &mut from[1], Quantity::Length, u);
+                                widgets::quantity(ui, &mut to[1], Quantity::Length, u);
+                            }
+                        }
+                        ui.label("h");
+                        widgets::quantity(ui, &mut ob.h, Quantity::Length, u);
+                        if ui.small_button("Remove").clicked() {
+                            remove = Some(k);
+                        }
+                    });
+                }
+                if let Some(k) = remove {
+                    r.obstructions.remove(k);
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Add parapet").clicked() {
+                        r.obstructions.push(Obstruction::default());
+                    }
+                    if ui.button("Add projection").clicked() {
+                        r.obstructions.push(Obstruction { kind: ObstructionKind::Projection { from: [0.0, 0.0], to: [2.0, 2.0] }, h: 1.0 });
+                    }
+                });
+            });
+            ui.end_row();
+            if asce {
+                ui.label("Partial loads").on_hover_text("7.5: continuous members (purlins, beams, slabs over supports) with the balanced load on some spans and half on the others (Cases 1–3)");
+                ui.vertical(|ui| {
+                    let mut on = r.partial.is_some();
+                    if ui.checkbox(&mut on, "Continuous members (7.5)").changed() {
+                        r.partial = on.then(PartialLoading::default);
+                    }
+                    if let Some(pl) = &mut r.partial {
+                        ui.horizontal(|ui| {
+                            ui.label("Members along");
+                            ui.radio_value(&mut pl.along_x, true, "X");
+                            ui.radio_value(&mut pl.along_x, false, "Y");
+                        });
+                        let id = ui.make_persistent_id(("snow_supports", self.roof));
+                        let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| pl.supports.iter().map(|v| keystone_loads::trace::fmt_sig(u.to_display(Quantity::Length, *v))).collect::<Vec<_>>().join(", "));
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Support lines ({})", Quantity::Length.label(u))).on_hover_text("Coordinates along the members, comma separated; empty: the ends of the roof's frames that run along them");
+                            if ui.add(egui::TextEdit::singleline(&mut text).desired_width(160.0)).changed() {
+                                pl.supports = text.split(',').filter_map(|s| s.trim().parse::<f64>().ok()).map(|v| u.from_display(Quantity::Length, v)).collect();
+                            }
+                        });
+                        ui.data_mut(|d| d.insert_temp(id, text));
+                    }
+                });
+                ui.end_row();
+            }
         });
     }
 
@@ -483,6 +572,17 @@ impl SnowDialog {
                         ui.label(pair(piece.coef, &|v| sig(v))).on_hover_text(&piece.what);
                         ui.label(pair(piece.q, &press));
                         ui.label(&piece.clause);
+                        ui.end_row();
+                    }
+                    for patch in &profile.patches {
+                        ui.label(format!("{}{}", def.prefix, p.suffix)).on_hover_text(&p.title);
+                        ui.label(&r.name);
+                        let (lo, hi) = patch.poly.iter().fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(l, h), q| ([l[0].min(q[0]), l[1].min(q[1])], [h[0].max(q[0]), h[1].max(q[1])]));
+                        let g = &r.geometry;
+                        ui.label(format!("{} {}…{}, {} {}…{}", g.axis.u_name(), len(lo[0]), len(hi[0]), g.axis.v_name(), len(lo[1]), len(hi[1])));
+                        ui.label(pair(patch.coef, &|v| sig(v))).on_hover_text(&patch.what);
+                        ui.label(pair(patch.q, &press));
+                        ui.label(&patch.clause);
                         ui.end_row();
                     }
                 }
@@ -580,7 +680,8 @@ fn sketch(ui: &mut Ui, g: &keystone_loads::snow::RoofGeometry, profile: &keyston
     painter.add(EShape::line(pts, Stroke::new(2.0, roof_color)));
     let qmax = profile.max();
     if qmax <= 0.0 {
-        painter.text(rect.center_top() + vec2(0.0, 8.0), egui::Align2::CENTER_TOP, "no snow load", egui::FontId::proportional(12.0), roof_color);
+        let text = if profile.patches.is_empty() { "no snow load" } else { "loads on parts of the roof in plan: see the results table" };
+        painter.text(rect.center_top() + vec2(0.0, 8.0), egui::Align2::CENTER_TOP, text, egui::FontId::proportional(12.0), roof_color);
         return;
     }
     let top_room = (base - (rise * scale) - rect.top() as f64 - 22.0).max(30.0);
