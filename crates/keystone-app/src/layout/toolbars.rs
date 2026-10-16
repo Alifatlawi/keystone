@@ -22,7 +22,7 @@ pub const TOP: &[&[Cmd]] = &[
 
 /// Left tool strip groups.
 pub const STRIP: &[&[Cmd]] = &[
-    &[ToolSelect, ToolJoint, ToolFrame, ToolArea],
+    &[ToolSelect, ToolJoint, ToolFrame, ToolArea, ToolLoadArea],
     &[SelectAll, PreviousSelection, ClearSelection],
     &[SnapJoints, SnapGrid, SnapEndsMid, SnapIntersections, SnapPerpendicular, SnapOnLine, SnapAreaMid, SnapGuides],
     &[SupportFixed, SupportPinned, SupportRoller, SupportFree],
@@ -80,6 +80,27 @@ pub fn top(ui: &mut Ui, app: &mut KeystoneApp) {
                     ui.label("Shell section");
                     crate::widgets::pick(ui, "draw_shell_section", &mut s.active_shell_section, &s.session.model.shell_sections);
                 });
+            }
+        }
+        if app.state.tool == Tool::DrawLoadArea {
+            ui.separator();
+            let mut open_dialog = false;
+            ui.horizontal(|ui| {
+                let f = &mut app.state.floor;
+                ui.selectable_value(&mut f.cells, true, "Cells").on_hover_text("Click inside a closed cell of beams");
+                if ui.selectable_value(&mut f.cells, false, "Corners").on_hover_text("Pick the corner joints; right-click, Enter or the first corner finishes").clicked() {
+                    f.draft.clear();
+                }
+                let loads = match f.loads.len() {
+                    0 => "no loads".to_string(),
+                    1 => "1 load".to_string(),
+                    n => format!("{n} loads"),
+                };
+                ui.label(format!("{}, {loads}", f.distribution.label()));
+                open_dialog = ui.button("Loads…").on_hover_text("Distribution and loads of new floor load areas").clicked();
+            });
+            if open_dialog {
+                app.dialogs.floor_loads.open();
             }
         }
     });

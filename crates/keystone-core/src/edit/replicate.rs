@@ -196,9 +196,10 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
                 }
             }
             if opts.copy_loads && existing.is_none() {
-                let jl: Vec<JointLoad> = model.joint_loads.iter().filter(|l| l.joint == old).cloned().collect();
+                // Generated loads belong to their load area, which is not copied.
+                let jl: Vec<JointLoad> = model.joint_loads.iter().filter(|l| l.joint == old && l.generated.is_none()).cloned().collect();
                 for l in jl {
-                    model.joint_loads.push(JointLoad { pattern: l.pattern, joint: id, values: xf.joint_values(l.values) });
+                    model.joint_loads.push(JointLoad::new(l.pattern, id, xf.joint_values(l.values)));
                 }
                 let jd: Vec<JointDisplacement> =
                     model.joint_displacements.iter().filter(|l| l.joint == old).cloned().collect();
@@ -229,7 +230,7 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
             f.offsets = src.offsets;
             out.frames.insert(nf);
             if opts.copy_loads {
-                let fl: Vec<_> = model.frame_loads.iter().filter(|l| l.frame == fid).cloned().collect();
+                let fl: Vec<_> = model.frame_loads.iter().filter(|l| l.frame == fid && l.generated.is_none()).cloned().collect();
                 for l in fl {
                     for kind in xform_frame_kind(&l.kind, xf) {
                         model.add_frame_load(l.pattern, nf, kind);

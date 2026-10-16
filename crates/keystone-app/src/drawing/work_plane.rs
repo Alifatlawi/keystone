@@ -11,6 +11,7 @@ pub fn previous_point(state: &State) -> Option<[f64; 3]> {
     match state.tool {
         Tool::DrawFrame => state.draw_from,
         Tool::DrawArea => state.area_draft.last().copied(),
+        Tool::DrawLoadArea => state.floor.draft.last().and_then(|j| state.model.joints.get(*j)).map(|j| j.position),
         _ => None,
     }
 }

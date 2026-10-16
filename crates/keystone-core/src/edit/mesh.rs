@@ -1,7 +1,7 @@
 //! Model-editing mesh operations: dividing areas and splitting frames at joints.
 
 use crate::ids::*;
-use crate::loads::FrameLoadKind;
+use crate::loads::{FrameLoad, FrameLoadKind};
 use crate::model::{EndOffsets, Model, Releases, distance};
 use std::collections::BTreeSet;
 
@@ -124,7 +124,7 @@ pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> Frame
                 if e > t {
                     let a = s.max(t);
                     moved.push((
-                        l.pattern,
+                        (l.pattern, l.generated),
                         FrameLoadKind::Distributed {
                             direction: *direction,
                             start: (a - t) / (1.0 - t),
@@ -146,21 +146,22 @@ pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> Frame
             }
             FrameLoadKind::Point { direction, at, value } => {
                 if *at > t {
-                    moved.push((l.pattern, FrameLoadKind::Point { direction: *direction, at: (*at - t) / (1.0 - t), value: *value }));
+                    moved.push(((l.pattern, l.generated), FrameLoadKind::Point { direction: *direction, at: (*at - t) / (1.0 - t), value: *value }));
                     *at = -1.0;
                 } else {
                     *at /= t;
                 }
             }
-            FrameLoadKind::Temperature { delta } => moved.push((l.pattern, FrameLoadKind::Temperature { delta: *delta })),
+            FrameLoadKind::Temperature { delta } => moved.push(((l.pattern, l.generated), FrameLoadKind::Temperature { delta: *delta })),
         }
     }
     model.frame_loads.retain(|l| {
         !(l.frame == fid
             && matches!(l.kind, FrameLoadKind::Distributed { end, .. } | FrameLoadKind::Point { at: end, .. } if end < 0.0))
     });
-    for (pattern, kind) in moved {
-        model.add_frame_load(pattern, second, kind);
+    // Generated loads keep their mark on both pieces.
+    for ((pattern, generated), kind) in moved {
+        model.frame_loads.push(FrameLoad { pattern, frame: second, kind, generated });
     }
     second
 }

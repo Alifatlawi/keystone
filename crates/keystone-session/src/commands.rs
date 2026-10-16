@@ -24,14 +24,16 @@ impl Session {
         if self.selection.frames.is_empty() { self.model.frames.ids().collect() } else { self.selection.frames.clone() }
     }
 
-    /// Deletes the selected joints, frames and areas and clears the selection.
+    /// Deletes the selected joints, frames, areas and load areas and clears
+    /// the selection.
     pub fn delete_selection(&mut self) -> Option<Changed> {
         if self.selection.is_empty() {
             return None;
         }
         let sel = self.selection.clone();
-        let n = sel.joints.len() + sel.frames.len() + sel.areas.len();
+        let n = sel.joints.len() + sel.frames.len() + sel.areas.len() + sel.load_areas.len();
         let changed = self.edit(&format!("Deleted {n} object(s)"), |m| {
+            m.delete_load_areas(&sel.load_areas);
             m.delete_areas(&sel.areas);
             m.delete_frames(&sel.frames);
             m.delete_joints(&sel.joints);

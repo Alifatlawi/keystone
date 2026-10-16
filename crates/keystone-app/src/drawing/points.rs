@@ -36,6 +36,17 @@ pub fn place_point(state: &mut State, p: [f64; 3]) {
             let tol = m.merge_tolerance();
             m.joint_at_or_add(p, tol);
         }),
+        Tool::DrawLoadArea => {
+            if state.floor.cells {
+                return;
+            }
+            match state.model.joint_at(p, tol) {
+                Some(j) if state.floor.draft.len() >= 3 && state.floor.draft.first() == Some(&j) => state.finish_floor_polygon(),
+                Some(j) if !state.floor.draft.contains(&j) => state.floor.draft.push(j),
+                Some(_) => {}
+                None => state.status = "Floor load area corners are joints: snap to a joint".into(),
+            }
+        }
         Tool::DrawArea => {
             let draft = &state.area_draft;
             if draft.len() >= 3 && crate::util::same_point(draft[0], p, tol) {
