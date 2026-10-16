@@ -2,6 +2,9 @@
 
 use keystone_core::*;
 use keystone_solver::*;
+
+mod parity;
+use parity::analyze;
 use std::collections::BTreeSet;
 use std::f64::consts::PI;
 

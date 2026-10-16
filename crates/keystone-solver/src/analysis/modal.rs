@@ -99,7 +99,7 @@ impl<'a> Prepared<'a> {
         if mass.iter().all(|&m| m == 0.0) {
             warnings.push(format!("modal case '{case}': the model has no mass; no modes computed"));
         }
-        let sol = subspace_iteration(&state.matrix, &state.diag, &mass, modes)
+        let sol = subspace_iteration(&*state.matrix, &state.diag, &mass, modes)
             .map_err(|e| AnalysisError::Modal(format!("case '{case}': {e}")))?;
         if sol.eigenvalues.len() < modes {
             warnings.push(format!(
