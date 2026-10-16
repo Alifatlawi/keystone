@@ -170,8 +170,10 @@ fn ui_snow_loads() {
         s.selection.clear();
     }
     shot(&mut h, "snow_03_generated_loads");
-    click(&mut h, "ASCE 7-22");
-    shot(&mut h, "snow_04_asce7_surcharge_inside_area");
+    // The trace of the EN 1991-1-3 loads (the ASCE case below is refused:
+    // the surcharge edge falls inside an area, so it has no trace).
     click(&mut h, "Calculation trace");
     shot(&mut h, "snow_05_trace");
+    click(&mut h, "ASCE 7-22");
+    shot(&mut h, "snow_04_asce7_surcharge_inside_area");
 }
