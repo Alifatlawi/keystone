@@ -495,6 +495,57 @@ impl DesignSettings {
     }
 }
 
+impl DesignSettings {
+    /// The design settings of a new model of the project `standards`
+    /// ([`keystone_core::ProjectStandards`]): see [`Self::apply_standards`].
+    pub fn for_standards(standards: &keystone_core::ProjectStandards) -> (Self, Vec<String>) {
+        let mut s = Self::default();
+        let problems = s.apply_standards(standards);
+        (s, problems)
+    }
+
+    /// Selects the steel and concrete codes and editions the standards name,
+    /// with the NDP set of their National Annex for a Eurocode (its values
+    /// loaded into the settings). An edition that is not implemented, or an
+    /// annex whose values are not available, is not applied (the
+    /// recommended NDPs are used instead of an unavailable annex); each case
+    /// is returned as a message. Codes the standards leave open are kept.
+    pub fn apply_standards(&mut self, standards: &keystone_core::ProjectStandards) -> Vec<String> {
+        let mut problems = Vec::new();
+        for designation in [&standards.steel_design, &standards.concrete_design].into_iter().flatten() {
+            let edition: CodeEdition = match designation.parse() {
+                Ok(e) => e,
+                Err(e) => {
+                    problems.push(e);
+                    continue;
+                }
+            };
+            let family = edition.family;
+            let annex = family.has_ndps().then(|| {
+                let wanted = AnnexId(standards.annex.clone());
+                if ndp::find(edition, &wanted).is_some() {
+                    wanted
+                } else {
+                    problems.push(format!(
+                        "{edition}: the NDPs of the National Annex \"{wanted}\" are not available; the recommended values are used"
+                    ));
+                    AnnexId::recommended()
+                }
+            });
+            if let Err(e) = self.set_standard(DesignStandard { edition, ndp: annex.clone() }) {
+                problems.push(e);
+                continue;
+            }
+            if let Some(annex) = annex {
+                if let Err(e) = self.apply_ndp_set(family, &annex) {
+                    problems.push(format!("{edition}: {e}"));
+                }
+            }
+        }
+        problems
+    }
+}
+
 fn source_exists(model: &Model, s: ResultSource) -> bool {
     match s {
         ResultSource::Case(c) => model.cases.contains(c),
@@ -557,5 +608,41 @@ mod tests {
         assert_eq!(back, s);
         let partial: DesignSettings = serde_json::from_str(r#"{"concrete_code":"Aci318_19"}"#).unwrap();
         assert!(partial.is_default());
+    }
+
+    #[test]
+    fn settings_follow_the_project_standards() {
+        use keystone_core::{ProjectStandards, Region};
+        let (us, problems) = DesignSettings::for_standards(&ProjectStandards::for_region(Region::Us));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(us.is_default(), "US standards are the defaults (AISC 360-16 LRFD, ACI 318-19)");
+        let (en, problems) = DesignSettings::for_standards(&ProjectStandards::for_region(Region::Eurocode));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(en.steel.code, DesignCode::En1993_1_1);
+        assert_eq!(en.concrete_code, ConcreteCode::En1992_1_1);
+        assert_eq!(en.steel_standard().ndp, Some(AnnexId::recommended()));
+        assert_eq!(en.concrete_edition(), CodeEdition::EN_1992_1_1_2004);
+        // AISC 360-22 when chosen.
+        let mut s = ProjectStandards::for_region(Region::Us);
+        s.steel_design = Some("AISC 360-22".into());
+        let (us22, problems) = DesignSettings::for_standards(&s);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(us22.steel.edition(), CodeEdition::AISC_360_22);
+        // An unavailable annex falls back to the recommended values, with a message.
+        let mut gb = ProjectStandards::for_region(Region::Eurocode);
+        gb.annex = "gb".into();
+        let (gbs, problems) = DesignSettings::for_standards(&gb);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert_eq!(gbs.steel_standard().ndp, Some(AnnexId::recommended()));
+        // Egypt (framework only) names no codes: the defaults stay.
+        let (eg, problems) = DesignSettings::for_standards(&ProjectStandards::for_region(Region::Egypt));
+        assert!(problems.is_empty() && eg.is_default());
+        // Unknown or unimplemented editions are reported, not applied.
+        let mut bad = ProjectStandards::for_region(Region::Us);
+        bad.steel_design = Some("AISC 360-99".into());
+        bad.concrete_design = Some("ACI 318-25".into());
+        let (b, problems) = DesignSettings::for_standards(&bad);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(b.is_default());
     }
 }

@@ -1,7 +1,7 @@
 //! Tables of serviceability check results (member deflections, storey drifts)
 //! in display units, in the style of [`crate::tables::results`].
 
-use crate::tables::results::{Table, fmt_num};
+use crate::tables::results::{Table, TableFmt, fmt_num};
 use keystone_core::{Model, Quantity, UnitSystem};
 use keystone_design::{CheckStatus, EnvelopeSide};
 use keystone_design::common::member_rows::MemberRow;
@@ -79,8 +79,11 @@ pub fn member_design(
 }
 
 /// "Member deflections": one row per checked frame.
-pub fn member_deflections(checks: &[MemberDeflection], u: &UnitSystem) -> Table {
+pub fn member_deflections(checks: &[MemberDeflection], u: impl Into<TableFmt>) -> Table {
+    let t: TableFmt = u.into();
+    let u = &t.units;
     let l = u.label(Quantity::Length);
+    let dl = u.label(t.translation());
     let headers: Vec<String> = [
         "Frame".to_string(),
         format!("Length ({l})"),
@@ -89,16 +92,17 @@ pub fn member_deflections(checks: &[MemberDeflection], u: &UnitSystem) -> Table 
         "Step".into(),
         "Load kind".into(),
         format!("Station ({l})"),
-        format!("Delta2 ({l})"),
-        format!("Delta3 ({l})"),
-        format!("Delta ({l})"),
-        format!("Limit ({l})"),
+        format!("Delta2 ({dl})"),
+        format!("Delta3 ({dl})"),
+        format!("Delta ({dl})"),
+        format!("Limit ({dl})"),
         "Limit L/n".into(),
         "Ratio".into(),
         "Status".into(),
     ]
     .into();
-    let d = |v: f64| fmt_num(u.to_display(Quantity::Length, v));
+    let d = |v: f64| t.si(Quantity::Length, v);
+    let dd = |v: f64| t.si(t.translation(), v);
     let rows = checks
         .iter()
         .map(|c| {
@@ -117,12 +121,12 @@ pub fn member_deflections(checks: &[MemberDeflection], u: &UnitSystem) -> Table 
                 c.side.map(|s| step(s).to_string()).unwrap_or_default(),
                 c.kind.map(|k| k.label().to_string()).unwrap_or_default(),
                 blank(d(c.station)),
-                blank(d(c.delta_2)),
-                blank(d(c.delta_3)),
-                blank(d(c.deflection)),
-                blank(d(c.limit)),
-                blank(fmt_num(c.divisor)),
-                blank(fmt_num(c.ratio)),
+                blank(dd(c.delta_2)),
+                blank(dd(c.delta_3)),
+                blank(dd(c.deflection)),
+                blank(dd(c.limit)),
+                blank(t.plain(c.divisor)),
+                blank(t.num(Quantity::Dimensionless, c.ratio)),
                 match &c.status {
                     CheckStatus::NotSupported(why) => format!("Not supported: {why}"),
                     s => s.label().to_string(),
@@ -138,8 +142,11 @@ pub fn member_deflections(checks: &[MemberDeflection], u: &UnitSystem) -> Table 
 }
 
 /// "Storey drifts": one row per storey, output case, step and direction.
-pub fn storey_drifts(check: &DriftCheck, u: &UnitSystem) -> Table {
+pub fn storey_drifts(check: &DriftCheck, u: impl Into<TableFmt>) -> Table {
+    let t: TableFmt = u.into();
+    let u = &t.units;
     let l = u.label(Quantity::Length);
+    let dl = u.label(t.translation());
     let headers: Vec<String> = [
         "Storey".to_string(),
         format!("Elevation ({l})"),
@@ -147,8 +154,8 @@ pub fn storey_drifts(check: &DriftCheck, u: &UnitSystem) -> Table {
         "Output case".into(),
         "Step".into(),
         "Direction".into(),
-        format!("Max drift ({l})"),
-        format!("Avg drift ({l})"),
+        format!("Max drift ({dl})"),
+        format!("Avg drift ({dl})"),
         "Drift ratio".into(),
         "Allowable ratio".into(),
         "Utilisation".into(),
@@ -159,7 +166,8 @@ pub fn storey_drifts(check: &DriftCheck, u: &UnitSystem) -> Table {
         "Status".into(),
     ]
     .into();
-    let d = |v: f64| fmt_num(u.to_display(Quantity::Length, v));
+    let d = |v: f64| t.si(Quantity::Length, v);
+    let drift = |v: f64| t.si(t.translation(), v);
     let mut rows = Vec::new();
     for s in &check.storeys {
         let dirs: [(&str, &Option<DirectionDrift>); 2] = [("X", &s.x), ("Y", &s.y)];
@@ -172,12 +180,12 @@ pub fn storey_drifts(check: &DriftCheck, u: &UnitSystem) -> Table {
                 s.source_name.clone(),
                 step(s.side).into(),
                 name.into(),
-                d(dd.max_drift),
-                d(dd.avg_drift),
-                fmt_num(dd.drift_ratio),
-                fmt_num(check.limit_ratio),
-                fmt_num(dd.utilisation),
-                fmt_num(dd.torsion_ratio),
+                drift(dd.max_drift),
+                drift(dd.avg_drift),
+                t.plain(dd.drift_ratio),
+                t.plain(check.limit_ratio),
+                t.num(Quantity::Dimensionless, dd.utilisation),
+                t.num(Quantity::Dimensionless, dd.torsion_ratio),
                 dd.irregularity.label().into(),
                 dd.lower_name.clone(),
                 dd.upper_name.clone(),

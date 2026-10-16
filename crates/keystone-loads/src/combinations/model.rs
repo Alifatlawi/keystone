@@ -335,3 +335,38 @@ pub fn with_code_combinations(mut model: Model) -> Model {
     regenerate(&mut model);
     model
 }
+
+/// The settings a new model of a project standard starts with: for ASCE
+/// 7-22 those of [`us_template_settings`]; for EN 1990 the recommended
+/// factors, every design situation, expression 6.10, and separate X and Y
+/// seismic cases combined 100 % + 30 % (EN 1998-1 4.3.3.5.1(3)), as the US
+/// templates do by ASCE 7-22 12.5.1.2.
+pub fn standard_template_settings(model: &Model, code: CombinationCode) -> CombinationSettings {
+    match code {
+        CombinationCode::Asce7 => us_template_settings(model),
+        CombinationCode::En1990 => {
+            let mut s = CombinationSettings::new(CombinationCode::En1990);
+            s.en1990.seismic_directions = SeismicDirections::Percent30;
+            s
+        }
+    }
+}
+
+/// A new model with the code combinations of its project standards
+/// ([`keystone_core::Model::standards`]): the combination wizard settings
+/// of the standard's combination code ([`standard_template_settings`]),
+/// then the combinations. A model whose standards have no combination code
+/// (a framework-only region) gets none; a model without standards is
+/// passed to [`with_code_combinations`] (ASCE 7-22, as before).
+pub fn with_standard_combinations(mut model: Model) -> Model {
+    let code = match model.standards.as_ref() {
+        None => return with_code_combinations(model),
+        Some(s) => s.combination,
+    };
+    let Some(code) = code else { return model };
+    if model.combination_settings.is_none() {
+        model.combination_settings = Some(standard_template_settings(&model, code));
+    }
+    regenerate(&mut model);
+    model
+}

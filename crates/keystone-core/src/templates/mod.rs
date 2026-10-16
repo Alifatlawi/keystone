@@ -8,6 +8,11 @@
 //! combination wizard settings of the template's standard (ASCE 7-22 LRFD) and
 //! generates the combinations. Tests pinned to the old fixed combinations call
 //! [`legacy_test_combinations`].
+//!
+//! Templates per project standard: [`apply_standards`] gives a template
+//! model the standard's units, action categories, spectra and seismic mass
+//! (File › New model, "Standards" step); the template functions themselves
+//! are unchanged.
 
 use crate::ids::*;
 use crate::loads::*;
@@ -25,6 +30,7 @@ mod portal_frame_2d;
 mod pratt_truss_2d;
 mod slab_building;
 mod space_frame;
+mod standards;
 
 pub use blank::*;
 pub use continuous_beam::*;
@@ -33,6 +39,7 @@ pub use portal_frame_2d::*;
 pub use pratt_truss_2d::*;
 pub use slab_building::*;
 pub use space_frame::*;
+pub use standards::{EXAMPLE_EC8, apply_standards};
 
 struct Defaults {
     column: SectionId,

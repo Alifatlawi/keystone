@@ -48,6 +48,101 @@ pub fn fmt_num(v: f64) -> String {
     }
 }
 
+/// How the numbers of a table are written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Style {
+    /// CSV files and the command line: about six significant digits,
+    /// displacements in the base length unit and rotations in rad (the
+    /// output of earlier versions, unchanged).
+    #[default]
+    Export,
+    /// On screen: the display unit and decimal places of each quantity
+    /// ([`UnitSystem::format`]), displacements and rotations in their own
+    /// units, never in exponent notation.
+    Display,
+}
+
+/// Display units and [`Style`] of a table. A `&UnitSystem` converts to the
+/// export style, so the table functions take either.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TableFmt {
+    pub units: UnitSystem,
+    pub style: Style,
+}
+
+impl From<&UnitSystem> for TableFmt {
+    fn from(u: &UnitSystem) -> Self {
+        Self { units: *u, style: Style::Export }
+    }
+}
+
+impl TableFmt {
+    /// The on-screen style.
+    pub fn display(u: &UnitSystem) -> Self {
+        Self { units: *u, style: Style::Display }
+    }
+
+    /// Quantity of translations: displacements on screen, lengths in exports.
+    pub fn translation(&self) -> Quantity {
+        match self.style {
+            Style::Export => Quantity::Length,
+            Style::Display => Quantity::Displacement,
+        }
+    }
+
+    /// Quantity of rotations: their own unit on screen, rad in exports.
+    pub fn rotation(&self) -> Quantity {
+        match self.style {
+            Style::Export => Quantity::Dimensionless,
+            Style::Display => Quantity::Rotation,
+        }
+    }
+
+    /// Unit label of the rotation columns.
+    pub fn rotation_label(&self) -> String {
+        match self.style {
+            Style::Export => "rad".into(),
+            Style::Display => self.units.label(Quantity::Rotation),
+        }
+    }
+
+    /// The six quantities of a joint displacement row.
+    fn displacements(&self) -> [Quantity; 6] {
+        let (d, r) = (self.translation(), self.rotation());
+        [d, d, d, r, r, r]
+    }
+
+    /// A value already in display units.
+    pub fn num(&self, q: Quantity, v: f64) -> String {
+        match self.style {
+            Style::Export => fmt_num(v),
+            Style::Display => self.units.format_display(q, v),
+        }
+    }
+
+    /// An SI value in display units.
+    pub fn si(&self, q: Quantity, si: f64) -> String {
+        self.num(q, self.units.to_display(q, si))
+    }
+
+    /// A value without a unit category of its own (periods, frequencies,
+    /// accelerations, times): six significant digits.
+    pub fn plain(&self, v: f64) -> String {
+        match self.style {
+            Style::Export => fmt_num(v),
+            Style::Display => keystone_core::units::fmt_sig(v, 6),
+        }
+    }
+
+    /// A result in display units after [`denoise`] against the peak of its quantity.
+    pub fn result(&self, v: f64, peak: f64, q: Quantity) -> String {
+        match self.style {
+            Style::Export => fmt_result(v, peak, q),
+            Style::Display => fmt_display(&self.units, v, peak, q),
+        }
+    }
+}
+
 /// Every static case and combination, in model order, with display names.
 pub fn static_sources(model: &Model, results: &AnalysisResults) -> Vec<(ResultSource, String)> {
     let cases = model
@@ -100,18 +195,29 @@ pub fn fmt_result(v: f64, peak: f64, q: Quantity) -> String {
     fmt_num(denoise(v, peak, q))
 }
 
+/// A display value of `q` after [`denoise`], with the unit's decimal
+/// places and no exponent ([`UnitSystem::format_display`]): the on-screen
+/// form of [`fmt_result`] for viewport labels, panels and tables.
+pub fn fmt_display(u: &UnitSystem, v: f64, peak: f64, q: Quantity) -> String {
+    u.format_display(q, denoise(v, peak, q))
+}
+
 /// Rows of a result table, formatted once all values are known so that
 /// round-off can be judged against the largest value of each quantity.
 /// Leading text cells and (display value, quantity) cells of one row.
 type NumRow = (Vec<String>, Vec<(f64, Quantity)>);
 
-#[derive(Default)]
 struct NumRows {
+    fmt: TableFmt,
     rows: Vec<NumRow>,
     peaks: Vec<(Quantity, f64)>,
 }
 
 impl NumRows {
+    fn new(fmt: TableFmt) -> Self {
+        Self { fmt, rows: Vec::new(), peaks: Vec::new() }
+    }
+
     fn push(&mut self, u: &UnitSystem, prefix: Vec<String>, values: &[f64], quantities: &[Quantity]) {
         let vals: Vec<(f64, Quantity)> = values.iter().zip(quantities).map(|(&v, &q)| (u.to_display(q, v), q)).collect();
         for &(v, q) in &vals {
@@ -128,51 +234,48 @@ impl NumRows {
 
     fn finish(self) -> Vec<Vec<String>> {
         let peaks = self.peaks;
+        let fmt = self.fmt;
         let peak = |q: Quantity| peaks.iter().find(|p| p.0 == q).map_or(0.0, |p| p.1);
         self.rows
             .into_iter()
             .map(|(mut row, vals)| {
-                row.extend(vals.into_iter().map(|(v, q)| fmt_result(v, peak(q), q)));
+                row.extend(vals.into_iter().map(|(v, q)| fmt.result(v, peak(q), q)));
                 row
             })
             .collect()
     }
 }
 
-const DISP_Q: [Quantity; 6] = [
-    Quantity::Length,
-    Quantity::Length,
-    Quantity::Length,
-    Quantity::Dimensionless,
-    Quantity::Dimensionless,
-    Quantity::Dimensionless,
-];
 const FORCE_Q: [Quantity; 6] =
     [Quantity::Force, Quantity::Force, Quantity::Force, Quantity::Moment, Quantity::Moment, Quantity::Moment];
 
-pub fn joint_displacements(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: &UnitSystem) -> Table {
-    let l = u.label(Quantity::Length);
+pub fn joint_displacements(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: impl Into<TableFmt>) -> Table {
+    let t: TableFmt = u.into();
+    let u = &t.units;
+    let (l, r) = (u.label(t.translation()), t.rotation_label());
     let mut headers = vec!["Joint".to_string(), "Output case".into(), "Step".into()];
     headers.extend(["U1", "U2", "U3"].map(|h| format!("{h} ({l})")));
-    headers.extend(["R1", "R2", "R3"].map(|h| format!("{h} (rad)")));
-    let mut rows = NumRows::default();
+    headers.extend(["R1", "R2", "R3"].map(|h| format!("{h} ({r})")));
+    let mut rows = NumRows::new(t);
     for (src, name) in sources {
         for (step, r) in sides(results, *src) {
             for (jid, d) in &r.displacements {
-                rows.push(u, vec![model.joints.name_of(*jid).to_string(), name.clone(), step.to_string()], d, &DISP_Q);
+                rows.push(u, vec![model.joints.name_of(*jid).to_string(), name.clone(), step.to_string()], d, &t.displacements());
             }
         }
     }
     Table { name: "Joint displacements", headers, rows: rows.finish() }
 }
 
-pub fn joint_reactions(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: &UnitSystem) -> Table {
+pub fn joint_reactions(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: impl Into<TableFmt>) -> Table {
+    let t: TableFmt = u.into();
+    let u = &t.units;
     let f = u.label(Quantity::Force);
     let m = u.label(Quantity::Moment);
     let mut headers = vec!["Joint".to_string(), "Output case".into(), "Step".into()];
     headers.extend(["F1", "F2", "F3"].map(|h| format!("{h} ({f})")));
     headers.extend(["M1", "M2", "M3"].map(|h| format!("{h} ({m})")));
-    let mut rows = NumRows::default();
+    let mut rows = NumRows::new(t);
     for (src, name) in sources {
         for (step, r) in sides(results, *src) {
             for (jid, v) in &r.reactions {
@@ -184,13 +287,15 @@ pub fn joint_reactions(model: &Model, results: &AnalysisResults, sources: &[(Res
 }
 
 /// Forces the joint constraints exert on their joints (global axes).
-pub fn joint_constraint_forces(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: &UnitSystem) -> Table {
+pub fn joint_constraint_forces(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: impl Into<TableFmt>) -> Table {
+    let t: TableFmt = u.into();
+    let u = &t.units;
     let f = u.label(Quantity::Force);
     let m = u.label(Quantity::Moment);
     let mut headers = vec!["Joint".to_string(), "Output case".into(), "Step".into()];
     headers.extend(["F1", "F2", "F3"].map(|h| format!("{h} ({f})")));
     headers.extend(["M1", "M2", "M3"].map(|h| format!("{h} ({m})")));
-    let mut rows = NumRows::default();
+    let mut rows = NumRows::new(t);
     for (src, name) in sources {
         for (step, r) in sides(results, *src) {
             for (jid, v) in &r.constraint_forces {
@@ -201,13 +306,15 @@ pub fn joint_constraint_forces(model: &Model, results: &AnalysisResults, sources
     Table { name: "Joint constraint forces", headers, rows: rows.finish() }
 }
 
-pub fn base_reactions(results: &AnalysisResults, sources: &[(ResultSource, String)], u: &UnitSystem) -> Table {
+pub fn base_reactions(results: &AnalysisResults, sources: &[(ResultSource, String)], u: impl Into<TableFmt>) -> Table {
+    let t: TableFmt = u.into();
+    let u = &t.units;
     let f = u.label(Quantity::Force);
     let m = u.label(Quantity::Moment);
     let mut headers = vec!["Output case".to_string(), "Step".into()];
     headers.extend(["Global FX", "Global FY", "Global FZ"].map(|h| format!("{h} ({f})")));
     headers.extend(["Global MX", "Global MY", "Global MZ"].map(|h| format!("{h} ({m})")));
-    let mut rows = NumRows::default();
+    let mut rows = NumRows::new(t);
     for (src, name) in sources {
         for (step, r) in sides(results, *src) {
             rows.push(u, vec![name.clone(), step.to_string()], &r.base_reaction, &FORCE_Q);
@@ -216,21 +323,23 @@ pub fn base_reactions(results: &AnalysisResults, sources: &[(ResultSource, Strin
     Table { name: "Base reactions", headers, rows: rows.finish() }
 }
 
-pub fn frame_forces(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: &UnitSystem) -> Table {
+pub fn frame_forces(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: impl Into<TableFmt>) -> Table {
+    let t: TableFmt = u.into();
+    let u = &t.units;
     let f = u.label(Quantity::Force);
     let m = u.label(Quantity::Moment);
     let l = u.label(Quantity::Length);
     let mut headers = vec!["Frame".to_string(), format!("Station ({l})"), "Output case".into(), "Step".into()];
     headers.extend(["P", "V2", "V3"].map(|h| format!("{h} ({f})")));
     headers.extend(["T", "M2", "M3"].map(|h| format!("{h} ({m})")));
-    let mut rows = NumRows::default();
+    let mut rows = NumRows::new(t);
     for (src, name) in sources {
         for (step, r) in sides(results, *src) {
             for (fid, fr) in &r.frames {
                 for (x, forces) in fr.stations.iter().zip(&fr.forces) {
                     let prefix = vec![
                         model.frames.name_of(*fid).to_string(),
-                        fmt_num(u.to_display(Quantity::Length, *x)),
+                        t.si(Quantity::Length, *x),
                         name.clone(),
                         step.to_string(),
                     ];
@@ -242,7 +351,9 @@ pub fn frame_forces(model: &Model, results: &AnalysisResults, sources: &[(Result
     Table { name: "Frame forces", headers, rows: rows.finish() }
 }
 
-pub fn area_forces(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: &UnitSystem) -> Table {
+pub fn area_forces(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: impl Into<TableFmt>) -> Table {
+    let t: TableFmt = u.into();
+    let u = &t.units;
     let fl = u.label(Quantity::ForcePerLength);
     let ml = format!("{}-{}/{}", u.force.label(), u.length.label(), u.length.label());
     let mut headers = vec!["Area".to_string(), "Joint".into(), "Output case".into(), "Step".into()];
@@ -259,7 +370,7 @@ pub fn area_forces(model: &Model, results: &AnalysisResults, sources: &[(ResultS
         Quantity::ForcePerLength,
         Quantity::ForcePerLength,
     ];
-    let mut rows = NumRows::default();
+    let mut rows = NumRows::new(t);
     for (src, name) in sources {
         for (step, r) in sides(results, *src) {
             for (aid, ar) in &r.areas {
@@ -275,6 +386,12 @@ pub fn area_forces(model: &Model, results: &AnalysisResults, sources: &[(ResultS
 }
 
 pub fn modal_periods(model: &Model, results: &AnalysisResults) -> Table {
+    modal_periods_in(model, results, Style::Export)
+}
+
+/// [`modal_periods`] in a [`Style`].
+pub fn modal_periods_in(model: &Model, results: &AnalysisResults, style: Style) -> Table {
+    let t = TableFmt { units: UnitSystem::default(), style };
     let headers = ["Case", "Mode", "Period (s)", "Frequency (Hz)", "Circ. freq. (rad/s)", "Eigenvalue (rad²/s²)"]
         .map(String::from)
         .to_vec();
@@ -285,10 +402,10 @@ pub fn modal_periods(model: &Model, results: &AnalysisResults) -> Table {
                 rows.push(vec![
                     case.name.clone(),
                     (k + 1).to_string(),
-                    fmt_num(mode.period),
-                    fmt_num(mode.frequency),
-                    fmt_num(mode.circular_frequency),
-                    fmt_num(mode.eigenvalue),
+                    t.plain(mode.period),
+                    t.plain(mode.frequency),
+                    t.plain(mode.circular_frequency),
+                    t.plain(mode.eigenvalue),
                 ]);
             }
         }
@@ -297,13 +414,19 @@ pub fn modal_periods(model: &Model, results: &AnalysisResults) -> Table {
 }
 
 pub fn modal_participation(model: &Model, results: &AnalysisResults) -> Table {
+    modal_participation_in(model, results, Style::Export)
+}
+
+/// [`modal_participation`] in a [`Style`].
+pub fn modal_participation_in(model: &Model, results: &AnalysisResults, style: Style) -> Table {
+    let t = TableFmt { units: UnitSystem::default(), style };
     let mut headers: Vec<String> = ["Case", "Mode", "Period (s)"].map(String::from).to_vec();
     headers.extend(["UX", "UY", "UZ", "SumUX", "SumUY", "SumUZ", "RX", "RY", "RZ", "SumRX", "SumRY", "SumRZ"].map(String::from));
     let mut rows = Vec::new();
     for (id, case) in model.cases.iter() {
         if let Some(m) = results.modal(id) {
             for (k, mode) in m.modes.iter().enumerate() {
-                let mut row = vec![case.name.clone(), (k + 1).to_string(), fmt_num(mode.period)];
+                let mut row = vec![case.name.clone(), (k + 1).to_string(), t.plain(mode.period)];
                 let r = |v: f64| format!("{v:.4}");
                 row.extend(mode.mass_ratio[..3].iter().map(|&v| r(v)));
                 row.extend(mode.cumulative_ratio[..3].iter().map(|&v| r(v)));
@@ -317,13 +440,19 @@ pub fn modal_participation(model: &Model, results: &AnalysisResults) -> Table {
 }
 
 pub fn spectrum_modes(model: &Model, results: &AnalysisResults) -> Table {
+    spectrum_modes_in(model, results, Style::Export)
+}
+
+/// [`spectrum_modes`] in a [`Style`].
+pub fn spectrum_modes_in(model: &Model, results: &AnalysisResults, style: Style) -> Table {
+    let t = TableFmt { units: UnitSystem::default(), style };
     let headers = ["Case", "Mode", "Period (s)", "Sa X (g)", "Sa Y (g)", "Sa Z (g)"].map(String::from).to_vec();
     let mut rows = Vec::new();
     for (id, case) in model.cases.iter() {
         if let Some(s) = results.spectrum(id) {
             for (k, m) in s.modes.iter().enumerate() {
-                let mut row = vec![case.name.clone(), (k + 1).to_string(), fmt_num(m.period)];
-                row.extend(m.acceleration.iter().map(|&a| fmt_num(a)));
+                let mut row = vec![case.name.clone(), (k + 1).to_string(), t.plain(m.period)];
+                row.extend(m.acceleration.iter().map(|&a| t.plain(a)));
                 rows.push(row);
             }
         }
@@ -373,12 +502,14 @@ pub fn default_history_joints(model: &Model, results: &AnalysisResults, case: Ca
 
 /// Displacement histories of time history cases. `joints = None` uses
 /// [`default_history_joints`] for each case.
-pub fn joint_time_histories(model: &Model, results: &AnalysisResults, joints: Option<&[JointId]>, u: &UnitSystem) -> Table {
-    let l = u.label(Quantity::Length);
+pub fn joint_time_histories(model: &Model, results: &AnalysisResults, joints: Option<&[JointId]>, u: impl Into<TableFmt>) -> Table {
+    let t: TableFmt = u.into();
+    let u = &t.units;
+    let (l, r) = (u.label(t.translation()), t.rotation_label());
     let mut headers = vec!["Output case".to_string(), "Time (s)".into(), "Joint".into()];
     headers.extend(["U1", "U2", "U3"].map(|h| format!("{h} ({l})")));
-    headers.extend(["R1", "R2", "R3"].map(|h| format!("{h} (rad)")));
-    let mut rows = NumRows::default();
+    headers.extend(["R1", "R2", "R3"].map(|h| format!("{h} ({r})")));
+    let mut rows = NumRows::new(t);
     for (id, case) in model.cases.iter() {
         let Some(th) = results.time_history(id) else { continue };
         let chosen = match joints {
@@ -387,9 +518,9 @@ pub fn joint_time_histories(model: &Model, results: &AnalysisResults, joints: Op
         };
         let series: Vec<(&str, &Vec<[f64; 6]>)> =
             chosen.iter().filter_map(|j| th.joint_histories.get(j).map(|h| (model.joints.name_of(*j), h))).collect();
-        for (n, &t) in th.times.iter().enumerate() {
+        for (n, &time) in th.times.iter().enumerate() {
             for (name, h) in &series {
-                rows.push(u, vec![case.name.clone(), fmt_num(t), name.to_string()], &h[n], &DISP_Q);
+                rows.push(u, vec![case.name.clone(), t.plain(time), name.to_string()], &h[n], &t.displacements());
             }
         }
     }
@@ -398,13 +529,15 @@ pub fn joint_time_histories(model: &Model, results: &AnalysisResults, joints: Op
 
 /// Section cut forces: one row per cut, output case and step (Max/Min for
 /// envelopes), in each cut's axes about its reference point.
-pub fn section_cut_forces(model: &Model, cuts: &[post::CutResult], u: &UnitSystem) -> Table {
+pub fn section_cut_forces(model: &Model, cuts: &[post::CutResult], u: impl Into<TableFmt>) -> Table {
+    let t: TableFmt = u.into();
+    let u = &t.units;
     let f = u.label(Quantity::Force);
     let m = u.label(Quantity::Moment);
     let mut headers = vec!["Cut".to_string(), "Output case".into(), "Step".into()];
     headers.extend(["F1", "F2", "F3"].map(|h| format!("{h} ({f})")));
     headers.extend(["M1", "M2", "M3"].map(|h| format!("{h} ({m})")));
-    let mut rows = NumRows::default();
+    let mut rows = NumRows::new(t);
     for c in cuts {
         if let Err(e) = &c.geometry {
             rows.push(u, vec![c.name.clone(), String::new(), format!("not resolved: {e}")], &[], &[]);
@@ -427,11 +560,14 @@ pub fn section_cut_forces(model: &Model, cuts: &[post::CutResult], u: &UnitSyste
 
 /// Storey shears, overturning moments, drifts and stiffness per storey and
 /// output case (top storey first, as storey tables are read).
-pub fn storey_forces(model: &Model, sr: &post::StoreyResults, u: &UnitSystem) -> Table {
+pub fn storey_forces(model: &Model, sr: &post::StoreyResults, u: impl Into<TableFmt>) -> Table {
+    let t: TableFmt = u.into();
+    let u = &t.units;
     let (f, m, l, k) = (u.label(Quantity::Force), u.label(Quantity::Moment), u.label(Quantity::Length), u.label(Quantity::TranslationalStiffness));
     let mut headers = vec!["Storey".to_string(), format!("Elevation ({l})"), "Output case".into(), "Step".into()];
     headers.extend([format!("VX ({f})"), format!("VY ({f})"), format!("P ({f})"), format!("MX ({m})"), format!("MY ({m})"), format!("MZ ({m})")]);
-    headers.extend([format!("Drift X ({l})"), format!("Drift Y ({l})"), "Drift ratio X".into(), "Drift ratio Y".into(), "Max/avg X".into(), "Max/avg Y".into()]);
+    let dl = u.label(t.translation());
+    headers.extend([format!("Drift X ({dl})"), format!("Drift Y ({dl})"), "Drift ratio X".into(), "Drift ratio Y".into(), "Max/avg X".into(), "Max/avg Y".into()]);
     headers.extend([format!("KX ({k})"), format!("KY ({k})")]);
     let q = [
         Quantity::Force,
@@ -440,8 +576,8 @@ pub fn storey_forces(model: &Model, sr: &post::StoreyResults, u: &UnitSystem) ->
         Quantity::Moment,
         Quantity::Moment,
         Quantity::Moment,
-        Quantity::Length,
-        Quantity::Length,
+        t.translation(),
+        t.translation(),
         Quantity::Dimensionless,
         Quantity::Dimensionless,
         Quantity::Dimensionless,
@@ -449,7 +585,7 @@ pub fn storey_forces(model: &Model, sr: &post::StoreyResults, u: &UnitSystem) ->
         Quantity::TranslationalStiffness,
         Quantity::TranslationalStiffness,
     ];
-    let mut rows = NumRows::default();
+    let mut rows = NumRows::new(t);
     let n = |v: Option<f64>| v.unwrap_or(f64::NAN);
     let mut order: Vec<(ResultSource, &'static str)> = Vec::new();
     for r in &sr.rows {
@@ -477,7 +613,7 @@ pub fn storey_forces(model: &Model, sr: &post::StoreyResults, u: &UnitSystem) ->
                 n(row.stiffness[0]),
                 n(row.stiffness[1]),
             ];
-            let prefix = vec![st.name.clone(), fmt_num(u.to_display(Quantity::Length, st.elevation)), model.source_name(src).to_string(), step.to_string()];
+            let prefix = vec![st.name.clone(), t.si(Quantity::Length, st.elevation), model.source_name(src).to_string(), step.to_string()];
             rows.push(u, prefix, &values, &q);
         }
     }
@@ -487,7 +623,9 @@ pub fn storey_forces(model: &Model, sr: &post::StoreyResults, u: &UnitSystem) ->
 }
 
 /// Storey heights, masses, centres of mass and of rigidity (top storey first).
-pub fn storey_properties(model: &Model, sr: &post::StoreyResults, u: &UnitSystem) -> Table {
+pub fn storey_properties(model: &Model, sr: &post::StoreyResults, u: impl Into<TableFmt>) -> Table {
+    let t: TableFmt = u.into();
+    let u = &t.units;
     let (l, ms) = (u.label(Quantity::Length), u.label(Quantity::Mass));
     let headers = vec![
         "Storey".to_string(),
@@ -503,13 +641,13 @@ pub fn storey_properties(model: &Model, sr: &post::StoreyResults, u: &UnitSystem
         "Column lines".into(),
     ];
     let q = [Quantity::Length, Quantity::Mass, Quantity::Mass, Quantity::Length, Quantity::Length, Quantity::Length, Quantity::Length];
-    let mut rows = NumRows::default();
+    let mut rows = NumRows::new(t);
     for st in sr.storeys.iter().rev() {
         let d = st.diaphragm.map_or_else(String::new, |d| model.diaphragms.name_of(d).to_string());
         let cm = st.centre_of_mass.unwrap_or([f64::NAN; 2]);
         let cr = st.centre_of_rigidity.unwrap_or([f64::NAN; 2]);
         let values = [st.height, st.mass[0], st.mass[1], cm[0], cm[1], cr[0], cr[1]];
-        rows.push(u, vec![st.name.clone(), fmt_num(u.to_display(Quantity::Length, st.elevation))], &values, &q);
+        rows.push(u, vec![st.name.clone(), t.si(Quantity::Length, st.elevation)], &values, &q);
         let row = rows.rows.last_mut().expect("row just pushed");
         row.0.push(d);
         row.0.push(st.lines.to_string());
@@ -538,6 +676,13 @@ fn blank_missing(t: &mut Table) {
 }
 
 pub fn all_tables(model: &Model, results: &AnalysisResults, u: &UnitSystem) -> Vec<Table> {
+    all_tables_in(model, results, u.into())
+}
+
+/// [`all_tables`] in a [`TableFmt`] (the results tables window shows them
+/// in [`Style::Display`]; CSV export uses [`Style::Export`]).
+pub fn all_tables_in(model: &Model, results: &AnalysisResults, t: TableFmt) -> Vec<Table> {
+    let u = t;
     let sources = static_sources(model, results);
     let mut post_tables = Vec::new();
     if !model.section_cuts.is_empty() {
@@ -555,9 +700,9 @@ pub fn all_tables(model: &Model, results: &AnalysisResults, u: &UnitSystem) -> V
         base_reactions(results, &sources, u),
         frame_forces(model, results, &sources, u),
         area_forces(model, results, &sources, u),
-        modal_periods(model, results),
-        modal_participation(model, results),
-        spectrum_modes(model, results),
+        modal_periods_in(model, results, t.style),
+        modal_participation_in(model, results, t.style),
+        spectrum_modes_in(model, results, t.style),
         joint_time_histories(model, results, None, u),
     ];
     if !model.constraints.is_empty() {

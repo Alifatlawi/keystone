@@ -5,8 +5,7 @@ use keystone_core::check::ObjectRef;
 use keystone_core::{Model, Quantity, UnitSystem};
 use serde_json::{Value, json};
 
-/// A number with about four significant digits, without an exponent in the
-/// usual engineering range.
+/// A number with about four significant digits, never with an exponent.
 pub fn num(v: f64) -> String {
     if !v.is_finite() {
         return if v.is_nan() { "n/a".into() } else if v > 0.0 { "∞".into() } else { "-∞".into() };
@@ -16,7 +15,7 @@ pub fn num(v: f64) -> String {
         return "0".into();
     }
     if !(1.0e-3..1.0e7).contains(&a) {
-        return format!("{v:.3e}");
+        return keystone_core::units::fmt_sig(v, 4);
     }
     let decimals = (3 - a.log10().floor() as i32).clamp(0, 6) as usize;
     let s = format!("{v:.decimals$}");
@@ -44,14 +43,15 @@ pub fn percent(f: f64) -> String {
 /// SI unit of a quantity (for JSON output).
 pub fn si_unit(q: Quantity) -> &'static str {
     match q {
-        Quantity::Length => "m",
+        Quantity::Length | Quantity::SectionDimension | Quantity::Displacement => "m",
         Quantity::Force => "N",
         Quantity::Moment => "N·m",
         Quantity::Stress | Quantity::Pressure => "Pa",
         Quantity::ForcePerLength | Quantity::TranslationalStiffness => "N/m",
-        Quantity::Area => "m²",
+        Quantity::Area | Quantity::SectionArea => "m²",
         Quantity::SectionModulus => "m³",
         Quantity::Inertia => "m⁴",
+        Quantity::WarpingConstant => "m⁶",
         Quantity::UnitWeight => "N/m³",
         Quantity::MassDensity => "kg/m³",
         Quantity::Mass => "kg",
@@ -59,7 +59,7 @@ pub fn si_unit(q: Quantity) -> &'static str {
         Quantity::RotationalStiffness => "N·m/rad",
         Quantity::TemperatureChange => "°C",
         Quantity::ThermalCoefficient => "1/°C",
-        Quantity::Angle => "rad",
+        Quantity::Angle | Quantity::Rotation => "rad",
         Quantity::Time => "s",
         Quantity::Frequency => "Hz",
         Quantity::Dimensionless => "",

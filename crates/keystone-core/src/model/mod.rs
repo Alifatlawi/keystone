@@ -22,6 +22,7 @@ mod joint;
 mod options;
 mod openings;
 pub mod section_cuts;
+pub mod standards;
 pub mod storeys;
 
 pub use area::*;
@@ -34,6 +35,7 @@ pub use joint::*;
 pub use options::*;
 pub use openings::{NetArea, Opening};
 pub use section_cuts::{CutAxes, CutDefinition, CutOrigin, SectionCut};
+pub use standards::{AxisNaming, ProjectStandards, Region, SeismicMass, SpectrumStandard, UnitTemplate};
 pub use storeys::{Storey, StoreySource};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -119,6 +121,10 @@ pub struct Model {
     /// [`crate::loads::combination_settings`]). Left out of the file when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub combination_settings: Option<crate::loads::combination_settings::CombinationSettings>,
+    /// Project standards chosen in File › New model or Define › Project
+    /// standards… (see [`standards`]). Left out of the file when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standards: Option<ProjectStandards>,
 }
 
 impl Default for Model {
@@ -175,6 +181,7 @@ impl Model {
             openings: Arena::new(),
             constraints: Arena::new(),
             combination_settings: None,
+            standards: None,
         }
     }
 

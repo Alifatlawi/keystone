@@ -425,6 +425,21 @@ impl StarterSet {
         }
     }
 
+    /// The material set of a project standard: Eurocode grades for the
+    /// Eurocodes, US grades in US customary or metric form by the units, the
+    /// SBC set for Saudi Arabia; none for Egypt (ECP grades are not in the
+    /// library yet: the template keeps its generic materials).
+    pub fn for_standards(standards: &keystone_core::ProjectStandards, units: &keystone_core::UnitSystem) -> Option<StarterSet> {
+        use keystone_core::Region;
+        match standards.region {
+            Region::Eurocode => Some(Self::Eurocode),
+            Region::Us if units.is_metric() => Some(Self::UsMetric),
+            Region::Us => Some(Self::UsCustomary),
+            Region::Saudi => Some(Self::Saudi),
+            Region::Egypt => None,
+        }
+    }
+
     /// Library ids of the concrete, structural steel and rebar.
     pub fn ids(self) -> [&'static str; 3] {
         match self {
