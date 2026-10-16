@@ -6,7 +6,7 @@ mod dialogs;
 pub mod drawing;
 pub mod layout;
 pub mod panels;
-pub mod render;
+pub mod render_glue;
 pub mod state;
 pub mod tables;
 mod util;

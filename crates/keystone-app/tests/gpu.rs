@@ -8,7 +8,7 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use keystone_app::KeystoneApp;
-use keystone_app::render::mesh_builder::section_color;
+use keystone_render::mesh_builder::section_color;
 use keystone_app::state::{DisplayMode, ResultView, ViewPlane};
 use keystone_core::*;
 use std::path::PathBuf;

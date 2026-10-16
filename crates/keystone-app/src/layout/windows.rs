@@ -11,7 +11,7 @@
 
 use super::icons::{Icon, icon_button_sized};
 use crate::viewport::camera::Camera;
-use crate::render::Gfx;
+use crate::render_glue::Gfx;
 use crate::state::{DisplayMode, State, ViewPlane};
 use crate::views::{ClipState, Visibility};
 use crate::viewport::{self, Picked, Viewport};

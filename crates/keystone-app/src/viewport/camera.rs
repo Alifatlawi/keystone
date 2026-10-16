@@ -49,17 +49,7 @@ pub struct Basis {
 }
 
 /// World-space ray; `dir` is unit length.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Ray {
-    pub origin: DVec3,
-    pub dir: DVec3,
-}
-
-impl Ray {
-    pub fn at(&self, t: f64) -> DVec3 {
-        self.origin + self.dir * t
-    }
-}
+pub use keystone_render::Ray;
 
 /// Everything needed to draw one frame of one view.
 #[derive(Debug, Clone, Copy, PartialEq)]

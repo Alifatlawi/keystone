@@ -8,7 +8,8 @@ use crate::layout::info_popup::{self, InfoPopup};
 use crate::layout::windows::Windows;
 use crate::layout::{menus, status_bar, toolbars};
 use crate::panels::Inspector;
-use crate::render::{Gfx, GfxStats};
+use crate::render_glue::Gfx;
+use keystone_render::GfxStats;
 use crate::state::*;
 use crate::tables::TableEditor;
 use crate::tables::results_window::TablesView;
@@ -108,7 +109,7 @@ impl KeystoneApp {
 
     /// Statistics of the hardware view (scene builds, frames rendered/skipped).
     pub fn gfx_stats(&self) -> Option<GfxStats> {
-        self.gfx.as_ref().map(|g| g.stats)
+        self.gfx.as_ref().map(|g| g.stats())
     }
 
     /// Number of model windows holding GPU render targets.

@@ -5,12 +5,10 @@
 //! re-uploaded when their own keys change. Everything per frame (camera,
 //! hover, animation) lives in the per-window uniform buffer.
 
-use super::mesh_builder::{self, FRAME_SEGMENTS, Prototype, SceneMeshes, SceneStyle};
-use super::picking::ObjectRef;
-use crate::state::Selection;
-use crate::views::Visibility;
-use eframe::egui_wgpu::wgpu;
-use eframe::egui_wgpu::wgpu::util::DeviceExt;
+use crate::mesh_builder::{self, FRAME_SEGMENTS, Prototype, SceneMeshes, SceneStyle};
+use crate::picking::ObjectRef;
+use crate::{RenderSelection, VisibilityMask};
+use wgpu::util::DeviceExt;
 use glam::DVec3;
 use keystone_core::{AreaId, FrameId, JointId, Model};
 use keystone_solver::StaticResult;
@@ -95,7 +93,7 @@ fn storage(device: &wgpu::Device, label: &str, elements: usize, element_size: us
 }
 
 /// Hash of the frames and areas in a selection (joints are drawn by the painter).
-pub fn selection_key(sel: &Selection) -> u64 {
+pub fn selection_key(sel: &RenderSelection<'_>) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     sel.frames.hash(&mut h);
     sel.areas.hash(&mut h);
@@ -103,14 +101,14 @@ pub fn selection_key(sel: &Selection) -> u64 {
 }
 
 /// Key of the instance flags: the selection and the window's visibility mask.
-pub fn flags_key(sel: &Selection, vis: &Visibility) -> u64 {
+pub fn flags_key(sel: &RenderSelection<'_>, vis: &VisibilityMask<'_>) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (selection_key(sel), vis.rev()).hash(&mut h);
+    (selection_key(sel), vis.rev).hash(&mut h);
     h.finish()
 }
 
 /// Per-instance flags (bit 0 = selected, bit 1 = hidden): frames first, then areas.
-pub fn selection_flags(frames: &[FrameId], areas: &[AreaId], sel: &Selection, vis: &Visibility) -> Vec<u32> {
+pub fn selection_flags(frames: &[FrameId], areas: &[AreaId], sel: &RenderSelection<'_>, vis: &VisibilityMask<'_>) -> Vec<u32> {
     let mut out: Vec<u32> = frames.iter().map(|f| sel.frames.contains(f) as u32 | (!vis.frame_visible(*f) as u32) << 1).collect();
     out.extend(areas.iter().map(|a| sel.areas.contains(a) as u32 | (!vis.area_visible(*a) as u32) << 1));
     out
@@ -182,7 +180,7 @@ impl GpuScene {
     }
 
     /// Uploads the selection and visibility flags if their key changed. Returns true when it did.
-    pub fn update_flags(&self, queue: &wgpu::Queue, sel: &Selection, vis: &Visibility) -> bool {
+    pub fn update_flags(&self, queue: &wgpu::Queue, sel: &RenderSelection<'_>, vis: &VisibilityMask<'_>) -> bool {
         let key = flags_key(sel, vis);
         if self.flags_current(key) {
             return false;
@@ -255,46 +253,6 @@ pub fn scene_origin(model: &Model) -> DVec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
-
-    #[test]
-    fn flags_follow_instance_order_and_selection() {
-        let frames = [FrameId(3), FrameId(1), FrameId(2)];
-        let areas = [AreaId(5), AreaId(4)];
-        let sel = Selection {
-            joints: BTreeSet::new(),
-            frames: [FrameId(1)].into_iter().collect(),
-            areas: [AreaId(4)].into_iter().collect(),
-        };
-        let vis = Visibility::default();
-        assert_eq!(selection_flags(&frames, &areas, &sel, &vis), vec![0, 1, 0, 0, 1]);
-        let mut other = sel.clone();
-        assert_eq!(selection_key(&sel), selection_key(&other));
-        other.frames.insert(FrameId(2));
-        assert_ne!(selection_key(&sel), selection_key(&other));
-        // Joints do not affect the GPU flags.
-        let mut joints = sel.clone();
-        joints.joints.insert(JointId(9));
-        assert_eq!(selection_key(&sel), selection_key(&joints));
-        assert_eq!(flags_key(&sel, &vis), flags_key(&joints, &vis));
-    }
-
-    #[test]
-    fn hidden_objects_get_bit_one() {
-        let mut m = Model::new("v");
-        let mat = m.materials.insert(keystone_core::Material::steel("S", 355e6, 510e6));
-        let sec = m.sections.insert(keystone_core::FrameSection::new("R", mat, keystone_core::SectionShape::Rectangle { depth: 0.4, width: 0.2 }));
-        let f1 = m.add_frame_between([0.0; 3], [5.0, 0.0, 0.0], sec);
-        let f2 = m.add_frame_between([0.0; 3], [0.0, 5.0, 0.0], sec);
-        let sel = Selection { frames: [f1].into_iter().collect(), ..Default::default() };
-        let mut vis = Visibility::default();
-        let key = flags_key(&sel, &vis);
-        vis.hide_selection(&m, &sel);
-        assert_ne!(flags_key(&sel, &vis), key);
-        assert_eq!(selection_flags(&[f1, f2], &[], &sel, &vis), vec![3, 0]);
-        vis.show_only_selection(&m, &Selection { frames: [f2].into_iter().collect(), ..Default::default() });
-        assert_eq!(selection_flags(&[f1, f2], &[], &Selection::default(), &vis), vec![2, 0]);
-    }
 
     #[test]
     fn origin_is_rounded_bounds_centre() {

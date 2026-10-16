@@ -3,8 +3,8 @@
 //! and window/crossing box selection on projected points. Joints are picked
 //! elsewhere.
 
-use crate::viewport::camera::Ray;
-use eframe::egui::{Pos2, Rect};
+use crate::Ray;
+use crate::screen::{Pos2, Rect};
 use glam::DVec3;
 use keystone_core::{AreaId, FrameId, Model, SectionId};
 use std::collections::HashMap;
@@ -420,7 +420,7 @@ fn point_in_polygon(p: Pos2, poly: &[Pos2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::pos2;
+    use crate::screen::pos2;
 
     const BOUNDS: ([f64; 2], [f64; 2]) = ([-0.2, -0.1], [0.2, 0.1]);
 

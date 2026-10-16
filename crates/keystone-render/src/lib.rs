@@ -1,34 +1,35 @@
-//! Hardware 3D view.
+//! Hardware 3D view of a Keystone model, shared by the desktop app and the
+//! iPad app. Depends on wgpu, glam and the engine crates only: no UI toolkit.
 //!
-//! Each model window is rendered offscreen (MSAA colour + reverse-Z depth),
-//! resolved into a texture registered with egui and drawn with
-//! `Painter::image`; labels, joints, loads and diagrams stay painter overlays
-//! that use the same camera. All windows are encoded into one command encoder
-//! during `ui()` and submitted once by [`Gfx::end_frame`]. Without a usable
-//! wgpu device the app keeps the wireframe painter.
+//! Each view (model window) is rendered offscreen (MSAA colour + reverse-Z
+//! depth) into a texture the front end shows: the desktop registers it with
+//! egui and draws it with `Painter::image`, keeping labels, joints, loads and
+//! diagrams as painter overlays that use the same camera. All views are
+//! encoded into one command encoder and submitted once by
+//! [`ViewRenderer::end_frame`]. A front end describes each view with a plain
+//! [`SceneInput`] (model, results, selection, visibility, clip planes, camera
+//! matrices and colours).
 
 pub mod colormap;
+mod input;
 pub mod mesh_builder;
 pub mod picking;
 mod pipeline;
 mod scene;
+pub mod screen;
 mod targets;
 
-pub use scene::{SceneResults, scene_origin};
-pub use targets::pixel_aligned;
+pub use input::*;
+pub use pipeline::Globals;
+pub use scene::{SceneResults, flags_key, scene_origin, selection_flags, selection_key};
+pub use targets::pixel_size;
 
-use crate::viewport::camera::{Camera, CameraFrame};
-use crate::state::Selection;
-use crate::views::{ClipState, Visibility};
-use eframe::egui::{self, Color32};
-use eframe::egui_wgpu::{self, wgpu};
 use glam::DVec3;
 use keystone_core::Model;
 use picking::ObjectRef;
-use pipeline::{Globals, GridVertex, Pipelines};
+use pipeline::{GridVertex, Pipelines};
 use scene::GpuScene;
 use std::collections::HashMap;
-use std::sync::Arc;
 use targets::Targets;
 
 /// What the device can do, probed once.
@@ -58,49 +59,13 @@ impl GfxCaps {
     }
 }
 
-/// A straight grid line in world coordinates.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GridLine {
-    pub a: [f64; 3],
-    pub b: [f64; 3],
-    pub dashed: bool,
-}
-
-/// Colours of one view (egui sRGB colours).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ViewColors {
-    pub background: Color32,
-    pub grid: Color32,
-    pub selected: Color32,
-}
-
-/// Everything one model window needs for a frame.
-pub struct ViewParams<'a> {
-    pub model: &'a Model,
-    pub model_rev: u64,
-    pub selection: &'a Selection,
-    pub camera: &'a Camera,
-    /// Camera frame built with `scene_origin(model)` as origin.
-    pub frame: &'a CameraFrame,
-    pub ppp: f32,
-    /// View plane: (axis, coordinate, tolerance); `None` in the 3D view.
-    pub plane: Option<(usize, f64, f64)>,
-    pub hover: Option<ObjectRef>,
-    pub colors: ViewColors,
-    pub grid: &'a [GridLine],
-    pub results: Option<SceneResults<'a>>,
-    /// Multiplier on the result deflections (0 = undeformed).
-    pub deform_scale: f64,
-    /// Contour range when areas show contours.
-    pub contour_range: Option<(f64, f64)>,
-    /// Fade of frames / areas towards grey (0..1) while results are shown.
-    pub fade: [f32; 2],
-    /// Shown classes and colouring.
-    pub style: mesh_builder::SceneStyle,
-    /// Objects hidden in this window.
-    pub visibility: &'a Visibility,
-    /// Clip planes and section box of this window.
-    pub clip: ClipState,
+/// The texture of a rendered view.
+pub struct RenderedView<'a> {
+    /// Plain `Rgba8Unorm` view of the image (gamma-encoded bytes).
+    pub texture: &'a wgpu::TextureView,
+    /// True when the texture was (re)created this frame, so the front end has
+    /// to register it again (e.g. with egui).
+    pub new_texture: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -134,10 +99,10 @@ struct WindowGfx {
     last: Option<FrameKey>,
 }
 
-pub struct Gfx {
+/// The offscreen renderer of every view, on the front end's wgpu device.
+pub struct ViewRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    renderer: Arc<egui::mutex::RwLock<egui_wgpu::Renderer>>,
     pub caps: GfxCaps,
     pipelines: Pipelines,
     ramp: wgpu::TextureView,
@@ -146,11 +111,6 @@ pub struct Gfx {
     windows: HashMap<u32, WindowGfx>,
     encoder: Option<wgpu::CommandEncoder>,
     pub stats: GfxStats,
-}
-
-fn linear(c: Color32) -> [f32; 4] {
-    let l = egui::Rgba::from(c);
-    [l.r(), l.g(), l.b(), 1.0]
 }
 
 fn hash_of(v: &impl std::hash::Hash) -> u64 {
@@ -172,12 +132,12 @@ fn grid_vertices(lines: &[GridLine], origin: DVec3) -> Vec<GridVertex> {
     out
 }
 
-/// Per-window uniforms for a camera and view.
-fn globals(p: &ViewParams<'_>, caps: &GfxCaps, n_frames: u32) -> Globals {
-    let cam = p.camera;
-    let b = cam.basis();
-    let origin = p.frame.origin;
-    let eye = (p.frame.eye - origin).as_vec3();
+/// Per-view uniforms for a camera and view.
+pub fn globals(p: &SceneInput<'_>, caps: &GfxCaps, n_frames: u32) -> Globals {
+    let cam = &p.camera;
+    let b = cam;
+    let origin = cam.origin;
+    let eye = (cam.eye - origin).as_vec3();
     // Key light from above and over the viewer's left shoulder, fill from the right and below.
     let key = (0.7 * DVec3::Z + 0.3 * b.toward_eye - 0.55 * b.right).normalize().as_vec3();
     let fill = (-0.25 * DVec3::Z + 0.3 * b.toward_eye + 0.7 * b.right).normalize().as_vec3();
@@ -198,9 +158,9 @@ fn globals(p: &ViewParams<'_>, caps: &GfxCaps, n_frames: u32) -> Globals {
     };
     let contour = p.contour_range;
     let (lo, hi) = contour.unwrap_or((0.0, 0.0));
-    let (clip, box_lo, box_hi) = p.clip.gpu_uniforms(origin);
+    let ClipPlanes { planes: clip, box_lo, box_hi } = p.clip;
     Globals {
-        view_proj: p.frame.view_proj_rel.to_cols_array_2d(),
+        view_proj: cam.view_proj_rel.to_cols_array_2d(),
         eye: [eye.x, eye.y, eye.z, if cam.perspective { 1.0 } else { 0.0 }],
         toward_eye: [b.toward_eye.x as f32, b.toward_eye.y as f32, b.toward_eye.z as f32, cam.scale as f32],
         key_light: [key.x, key.y, key.z, 0.12],
@@ -210,9 +170,9 @@ fn globals(p: &ViewParams<'_>, caps: &GfxCaps, n_frames: u32) -> Globals {
         info: [kind, id, caps.srgb_view as u32, n_frames],
         results: [p.deform_scale as f32, lo as f32, hi as f32, if contour.is_some() { 1.0 } else { 0.0 }],
         fade: [p.fade[0], p.fade[1], 0.0, 0.0],
-        selected: linear(p.colors.selected),
+        selected: p.colors.selected,
         edge: [0.0, 0.0, 0.0, 0.32],
-        grid: linear(p.colors.grid),
+        grid: p.colors.grid,
         clip,
         box_lo,
         box_hi,
@@ -229,12 +189,10 @@ fn resolve_now<T>(fut: impl std::future::Future<Output = T>) -> Option<T> {
     }
 }
 
-impl Gfx {
-    /// Sets up the pipelines on egui's device; `None` when the device is unsuitable.
-    pub fn try_new(rs: &egui_wgpu::RenderState) -> Option<Self> {
-        let caps = GfxCaps::probe(&rs.adapter)?;
-        let device = rs.device.clone();
-        let queue = rs.queue.clone();
+impl ViewRenderer {
+    /// Sets up the pipelines on the front end's device; `None` when the device is unsuitable.
+    pub fn try_new(adapter: &wgpu::Adapter, device: wgpu::Device, queue: wgpu::Queue) -> Option<Self> {
+        let caps = GfxCaps::probe(adapter)?;
         // Catch validation errors instead of letting the default handler panic.
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let pipelines = Pipelines::new(&device, &caps);
@@ -268,7 +226,6 @@ impl Gfx {
         Some(Self {
             device,
             queue,
-            renderer: rs.renderer.clone(),
             caps,
             pipelines,
             ramp,
@@ -291,14 +248,14 @@ impl Gfx {
         self.scene = Some(scene);
     }
 
-    /// Renders model window `key` into its offscreen texture (or keeps the
-    /// previous image when nothing changed) and returns the egui texture.
-    pub fn render_window(&mut self, key: u32, p: &ViewParams<'_>) -> Option<egui::TextureId> {
-        let rect = p.frame.rect;
-        if !(rect.width() >= 1.0 && rect.height() >= 1.0) {
+    /// Renders view `key` into its offscreen texture (or keeps the previous
+    /// image when nothing changed) and returns that texture.
+    pub fn render_window(&mut self, key: u32, p: &SceneInput<'_>) -> Option<RenderedView<'_>> {
+        let [width, height] = p.camera.size;
+        if !(width >= 1.0 && height >= 1.0) {
             return None;
         }
-        self.ensure_scene(p.model, p.model_rev, p.frame.origin, &p.style);
+        self.ensure_scene(p.model, p.model_rev, p.camera.origin, p.style);
         // Buffer writes land before the next submit: windows already encoded this
         // frame must be submitted before another window's results overwrite theirs.
         let new_results = matches!((&p.results, &self.scene), (Some(r), Some(s)) if s.results_key() != Some(r.key));
@@ -309,9 +266,9 @@ impl Gfx {
         let results_changed = p.results.as_ref().is_some_and(|r| scene.update_results(&self.queue, r));
         let _ = results_changed;
         let scene = self.scene.as_ref()?;
-        let flags_key = scene::flags_key(p.selection, p.visibility);
+        let flags_key = scene::flags_key(&p.selection, &p.visibility);
 
-        let size = targets::pixel_size(rect, p.ppp);
+        let size = targets::pixel_size(p.camera.size, p.ppp);
         let device = &self.device;
         let win = self.windows.entry(key).or_insert_with(|| {
             let globals = device.create_buffer(&wgpu::BufferDescriptor {
@@ -327,11 +284,11 @@ impl Gfx {
             });
             WindowGfx { targets: None, globals, globals_bind, grid: None, grid_hash: None, last: None }
         });
+        let mut new_texture = false;
         if win.targets.as_ref().is_none_or(|t| t.size != size) {
-            let reuse = win.targets.as_ref().map(|t| t.texture_id);
-            let mut renderer = self.renderer.write();
-            win.targets = Some(Targets::new(device, &mut renderer, &self.caps, size, reuse));
+            win.targets = Some(Targets::new(device, &self.caps, size));
             win.last = None;
+            new_texture = true;
         }
         let targets = win.targets.as_ref()?;
 
@@ -351,12 +308,7 @@ impl Gfx {
         }
 
         let g = globals(p, &self.caps, scene.n_frames);
-        let bg = if self.caps.srgb_view {
-            linear(p.colors.background)
-        } else {
-            let c = p.colors.background;
-            [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0]
-        };
+        let bg = if self.caps.srgb_view { p.colors.background_linear } else { p.colors.background_gamma };
         let frame_key = FrameKey {
             globals: g,
             size,
@@ -369,7 +321,7 @@ impl Gfx {
         };
         if win.last == Some(frame_key) {
             self.stats.frames_skipped += 1;
-            return Some(targets.texture_id);
+            return Some(RenderedView { texture: targets.sample_view(), new_texture });
         }
         win.last = Some(frame_key);
         // The flags are shared by the windows but the visibility is not: views
@@ -378,7 +330,7 @@ impl Gfx {
             if let Some(enc) = self.encoder.take() {
                 self.queue.submit(std::iter::once(enc.finish()));
             }
-            scene.update_flags(&self.queue, p.selection, p.visibility);
+            scene.update_flags(&self.queue, &p.selection, &p.visibility);
         }
         self.queue.write_buffer(&win.globals, 0, bytemuck::bytes_of(&g));
 
@@ -432,16 +384,12 @@ impl Gfx {
             }
         }
         self.stats.frames_rendered += 1;
-        Some(targets.texture_id)
+        Some(RenderedView { texture: targets.sample_view(), new_texture })
     }
 
-    /// Releases the offscreen targets of a closed model window.
-    pub fn free_window(&mut self, key: u32) {
-        if let Some(win) = self.windows.remove(&key) {
-            if let Some(t) = win.targets {
-                self.renderer.write().free_texture(&t.texture_id);
-            }
-        }
+    /// Releases the offscreen targets of a closed view. Returns true when it had any.
+    pub fn free_window(&mut self, key: u32) -> bool {
+        self.windows.remove(&key).is_some_and(|win| win.targets.is_some())
     }
 
     /// Number of model windows holding GPU resources.
@@ -465,7 +413,6 @@ impl Gfx {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{pos2, vec2};
 
     #[test]
     fn dashed_grid_lines_carry_their_length() {
@@ -479,59 +426,5 @@ mod tests {
         assert_eq!((v[0].dist, v[1].dist), (0.0, 4.0));
         assert_eq!((v[2].dist, v[3].dist), (-1.0, -1.0));
         assert_eq!(v[2].pos, [-10.0, 0.0, 0.0]);
-    }
-
-    #[test]
-    fn globals_encode_view_plane_hover_and_bias() {
-        let model = Model::new("g");
-        let cam = Camera::default();
-        let rect = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
-        let origin = DVec3::new(2.0, 3.0, 4.0);
-        let frame = cam.frame(rect, origin);
-        let sel = Selection::default();
-        let vis = Visibility::default();
-        let colors = ViewColors { background: Color32::BLACK, grid: Color32::GRAY, selected: Color32::from_rgb(255, 160, 40) };
-        let p = ViewParams {
-            model: &model,
-            model_rev: 1,
-            selection: &sel,
-            camera: &cam,
-            frame: &frame,
-            ppp: 1.0,
-            plane: Some((2, 7.0, 1e-3)),
-            hover: Some(ObjectRef::Area(keystone_core::AreaId(9))),
-            colors,
-            grid: &[],
-            results: None,
-            deform_scale: 0.0,
-            contour_range: None,
-            fade: [0.0; 2],
-            style: Default::default(),
-            visibility: &vis,
-            clip: ClipState::default(),
-        };
-        let caps = GfxCaps { srgb_view: true, msaa: 4 };
-        let g = globals(&p, &caps, 12);
-        assert_eq!(g.plane[..3], [2.0, 3.0, 1e-3]);
-        assert_eq!(g.info, [2, 9, 1, 12]);
-        assert_eq!(g.eye[3], 0.0);
-        assert!(g.depth_bias[1] > 0.0 && g.depth_bias[0] == 1.0);
-        let persp = Camera { perspective: true, ..cam };
-        let frame = persp.frame(rect, origin);
-        let g = globals(&ViewParams { camera: &persp, frame: &frame, plane: None, style: p.style.clone(), ..p }, &caps, 0);
-        assert_eq!(g.plane[0], -1.0);
-        assert!(g.depth_bias[0] > 1.0 && g.depth_bias[1] == 0.0);
-        assert_eq!(g.eye[3], 1.0);
-        assert_eq!((g.box_lo[3], g.box_hi[3]), (0.0, 0.0));
-        // A clip plane at Z = 10 keeps what is below, relative to the origin (z = 4).
-        let mut clip = ClipState::default();
-        clip.planes[2] = crate::views::ClipPlane { enabled: true, axis: 2, value: 10.0, keep_above: false };
-        let g = globals(&ViewParams { clip, results: None, ..p }, &caps, 0);
-        assert_eq!(g.clip[2][..3], [0.0, 0.0, 1.0]);
-        assert!((g.clip[2][3] - 6.0).abs() < 1e-4);
-        assert_eq!(g.box_hi[3], 1.0);
-        // The headlight direction is a unit vector.
-        let t = glam::Vec3::new(g.toward_eye[0], g.toward_eye[1], g.toward_eye[2]);
-        assert!((t.length() - 1.0).abs() < 1e-5);
     }
 }

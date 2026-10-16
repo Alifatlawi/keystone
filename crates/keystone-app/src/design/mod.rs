@@ -207,7 +207,7 @@ pub struct DesignState {
     /// Changes whenever a run arrives or is cleared.
     pub rev: u64,
     /// Frame colours of the current display (shared with the 3D view).
-    pub(crate) colors: Option<Arc<crate::render::mesh_builder::ColorOverride>>,
+    pub(crate) colors: Option<Arc<keystone_render::mesh_builder::ColorOverride>>,
     colors_key: Option<(u64, u64, bool, bool, bool)>,
     /// Open preferences / design-combination windows.
     pub prefs: Option<DesignKind>,

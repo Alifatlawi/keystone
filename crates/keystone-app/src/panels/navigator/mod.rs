@@ -19,7 +19,7 @@
 use crate::app::KeystoneApp;
 use crate::dialogs::DefineItem;
 use crate::layout::icons::{Icon, IconStyle, paint_icon};
-use crate::render::mesh_builder::{self, ObjectType};
+use keystone_render::mesh_builder::{self, ObjectType};
 use crate::state::*;
 use crate::views::ObjectSet;
 use eframe::egui::{

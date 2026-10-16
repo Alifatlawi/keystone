@@ -76,6 +76,11 @@ impl Visibility {
         !self.frames.contains(&id)
     }
 
+    /// The hidden frames and areas, for the renderer.
+    pub fn mask(&self) -> keystone_render::VisibilityMask<'_> {
+        keystone_render::VisibilityMask { hidden_frames: &self.frames, hidden_areas: &self.areas, rev: self.rev }
+    }
+
     pub fn area_visible(&self, id: AreaId) -> bool {
         !self.areas.contains(&id)
     }

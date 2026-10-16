@@ -3,7 +3,7 @@
 //! or required-steel labels.
 
 use super::{DesignKind, MemberRow, RowKind, display_active, valid_run};
-use crate::render::mesh_builder::{ColorOverride, pack_rgba};
+use keystone_render::mesh_builder::{ColorOverride, pack_rgba};
 use crate::state::State;
 use eframe::egui::{self, Color32, FontId, Mesh, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
 use keystone_core::units::LengthUnit;

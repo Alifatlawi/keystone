@@ -1,7 +1,8 @@
 //! The model view: drawing, navigation, picking and the drawing tools.
 
-use crate::render::picking::{ObjectRef, PickMode, PickScene};
-use crate::render::{self, Gfx, GridLine, SceneResults, ViewColors, ViewParams};
+use keystone_render::picking::{ObjectRef, PickMode, PickScene};
+use crate::render_glue::{Gfx, ViewColors, ViewParams};
+use keystone_render::{self as render, GridLine, SceneResults};
 use crate::state::*;
 use crate::views::{ClipState, ViewFilter};
 use eframe::egui::{self, Align2, Color32, FontId, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
@@ -188,7 +189,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     let want_solid = state.display_mode == DisplayMode::Extruded && gfx.is_some();
     let flying = state.flying && active;
     // The offscreen image must sit on whole pixels so the overlays line up.
-    let rect = if want_solid { render::pixel_aligned(response.rect, ppp) } else { response.rect };
+    let rect = if want_solid { crate::render_glue::pixel_aligned(response.rect, ppp) } else { response.rect };
     let pal = Palette::new(state.background);
     // Filled in once we know whether the hardware view rendered.
     let background = painter.add(Shape::Noop);
@@ -661,7 +662,9 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                             state.selection.joints.insert(*id);
                         }
                     }
-                    let picked = vp.pick_scene(state).box_select(r, |p| cam.project_checked(rect, p.to_array()), crossing);
+                    let screen = |p: Pos2| render::screen::pos2(p.x, p.y);
+                    let r_px = render::screen::Rect::from_min_max(screen(r.min), screen(r.max));
+                    let picked = vp.pick_scene(state).box_select(r_px, |p| cam.project_checked(rect, p.to_array()).map(screen), crossing);
                     for o in picked {
                         match o {
                             ObjectRef::Frame(f) => state.selection.frames.insert(f),

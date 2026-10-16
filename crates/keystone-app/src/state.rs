@@ -213,16 +213,7 @@ pub struct DisplayOptions {
 }
 
 /// How frames and areas are coloured in the model windows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum ColorMode {
-    /// One colour per frame section and per shell section.
-    #[default]
-    Section,
-    /// One colour per material.
-    Material,
-    /// Columns, beams, braces, slabs and walls.
-    ObjectType,
-}
+pub use keystone_render::ColorMode;
 
 impl Default for DisplayOptions {
     fn default() -> Self {

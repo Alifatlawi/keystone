@@ -1,0 +1,18 @@
+[package]
+name = "keystone-render"
+description = "Keystone 3D view: wgpu scene, meshes, picking and colours (shared by desktop and iPad)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+keystone-core.workspace = true
+keystone-solver.workspace = true
+# The exact wgpu that eframe 0.37 (egui-wgpu) uses, so the desktop app can pass
+# its device, queue and textures straight through.
+wgpu = "=30.0.1"
+glam = "0.30"
+bytemuck = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true

@@ -4,7 +4,6 @@ use super::GfxCaps;
 use super::mesh_builder::{AreaInstance, FrameInstance, ProtoVertex};
 use super::targets::{DEPTH_FORMAT, color_format};
 use bytemuck::{Pod, Zeroable};
-use eframe::egui_wgpu::wgpu;
 use std::mem::size_of;
 
 pub const SHADER: &str = include_str!("shaders/scene.wgsl");
@@ -182,10 +181,10 @@ mod tests {
 
     #[test]
     fn shader_parses_and_validates() {
-        let module = eframe::wgpu::naga::front::wgsl::parse_str(SHADER).expect("WGSL parse error");
-        let mut v = eframe::wgpu::naga::valid::Validator::new(
-            eframe::wgpu::naga::valid::ValidationFlags::all(),
-            eframe::wgpu::naga::valid::Capabilities::all(),
+        let module = wgpu::naga::front::wgsl::parse_str(SHADER).expect("WGSL parse error");
+        let mut v = wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::all(),
         );
         v.validate(&module).expect("WGSL validation error");
         for entry in ["vs_frame", "vs_frame_edge", "vs_area", "vs_area_edge", "vs_grid", "fs_solid", "fs_flat", "fs_grid"] {
