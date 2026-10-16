@@ -187,8 +187,9 @@ fn click_item(app: &mut KeystoneApp, nav: &mut Navigator, index: usize, item: It
                 s.session.selection.load_areas.remove(&id);
             }
         }
-        Item::Storey(_) => {
-            // The storey's floor and the columns and walls below it.
+        Item::Storey(_) | Item::SupportType(_) | Item::ReleaseType(_) => {
+            // A storey: its floor and the columns and walls below it; a
+            // support or release type: its joints or frames.
             let sel = objects(&s.model, Entry::Item(item));
             if !modifiers.command && !modifiers.ctrl {
                 s.selection.clear();
@@ -318,6 +319,8 @@ fn new_object(app: &mut KeystoneApp, entry: Entry) {
             Some(Class::Materials) => d.materials.open = true,
             Some(Class::Sections) => d.sections.open = true,
             Some(Class::ShellSections) => d.shell_sections.open = true,
+            Some(Class::SupportTypes) => app.dialogs.supports.open(&app.state),
+            Some(Class::ReleaseTypes) => app.dialogs.releases.open(&app.state),
             Some(Class::Diaphragms) => d.diaphragms.open(),
             Some(Class::Patterns) => d.patterns.open(),
             Some(Class::Cases) => d.cases.open = true,

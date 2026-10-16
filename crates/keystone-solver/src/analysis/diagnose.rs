@@ -35,8 +35,8 @@ impl<'a> Prepared<'a> {
             // An analysis element at the frame's own end carries the frame's
             // releases there; joints inside a frame are continuous.
             let at_frame_end = (end == 0 && self.joint_index.get(&f.joint_i) == Some(&node)) || (end == 1 && self.joint_index.get(&f.joint_j) == Some(&node));
-            let r = if end == 0 { f.releases.i } else { f.releases.j };
-            if at_frame_end && r[3] && r[4] && r[5] {
+            // A partial-fixity spring holds the rotation: not pinned.
+            if at_frame_end && (3..6).all(|d| f.releases.is_free(end == 1, d)) {
                 pinned += 1;
             }
         }

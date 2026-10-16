@@ -169,7 +169,12 @@ pub static MENUS: &[(&str, &[Entry])] = &[
     (
         "Assign",
         &[
-            Sub("Joint supports", &[C(SupportFixed), C(SupportPinned), C(SupportRoller), C(SupportFree)]),
+            C(Supports),
+            Sub(
+                "Joint supports",
+                &[C(SupportFixed), C(SupportPinned), C(SupportRoller), C(SupportRollerX), C(SupportRollerY), Sep, C(SupportFree)],
+            ),
+            C(Releases),
             C(AssignSection),
             C(AssignShellSection),
             C(AreaMesh),
@@ -188,7 +193,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(AreaLoads),
             C(FloorAreasFromSelection),
             Sep,
-            Note("Releases, springs and masses: properties panel, Assign tools."),
+            Note("Single joint springs and masses: properties panel, Assign tools."),
         ],
     ),
     ("Analyze", &[C(AnalysisOptions), C(Run), Sep, C(CheckModel), C(ModelReview), C(Messages), Sep, C(Buckling)]),

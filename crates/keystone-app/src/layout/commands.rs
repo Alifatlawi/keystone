@@ -12,7 +12,7 @@ use eframe::egui::{Context, Key, KeyboardShortcut, Modifiers};
 use crate::dialogs::select_by::SelectBy;
 use keystone_core::groups::ObjectKind;
 use keystone_core::edit::FloorScope;
-use keystone_core::{ResultSource, restraint};
+use keystone_core::{ResultSource, SupportPreset};
 
 /// Identifies a command; the discriminant indexes [`COMMANDS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -154,6 +154,10 @@ pub enum Cmd {
     SupportPinned,
     SupportRoller,
     SupportFree,
+    SupportRollerX,
+    SupportRollerY,
+    Supports,
+    Releases,
     AssignSection,
     AssignShellSection,
     AreaMesh,
@@ -448,10 +452,11 @@ pub(crate) fn show_only_storey(app: &mut KeystoneApp, k: usize) {
     s.status = format!("Showing {}", crate::views::storey_label(&s.model, k));
 }
 
-fn restrain(app: &mut KeystoneApp, r: [bool; 6], what: &str) {
+/// Gives the selected joints the support type of `preset` (one undo step).
+fn support_preset(app: &mut KeystoneApp, preset: SupportPreset) {
     let joints = app.state.selection.joints.clone();
-    let change = app.state.session.assign_restraint(&joints, r, what);
-    app.state.apply(Ok(change));
+    let r = app.state.session.assign_support_preset(&joints, preset);
+    app.state.apply(r);
 }
 
 /// Joins chains of collinear frames (the selected frames, or every frame when
@@ -752,10 +757,19 @@ pub static COMMANDS: &[Command] = &[
     c(SelectAllAreas, "All areas", "Select every area").run(|a, _| select_all_of(a, ObjectKind::Area)),
     c(SelectAllLoadAreas, "All floor load areas", "Select every floor load area").run(|a, _| select_all_of(a, ObjectKind::LoadArea)),
     // ---- Assign ----
-    c(SupportFixed, "Fixed support", "Restrain all six degrees of freedom of the selected joints").short("Fixed support").icon(Icon::SupportFixed).when(has_joints_selected).run(|a, _| restrain(a, restraint::FIXED, "fixed supports")),
-    c(SupportPinned, "Pinned support", "Restrain the translations of the selected joints").short("Pinned support").icon(Icon::SupportPinned).when(has_joints_selected).run(|a, _| restrain(a, restraint::PINNED, "pinned supports")),
-    c(SupportRoller, "Roller support", "Restrain the vertical translation of the selected joints").short("Roller support").icon(Icon::SupportRoller).when(has_joints_selected).run(|a, _| restrain(a, restraint::ROLLER_Z, "roller supports")),
-    c(SupportFree, "Remove supports", "Release every restraint of the selected joints").short("Free joint").icon(Icon::SupportFree).when(has_joints_selected).run(|a, _| restrain(a, restraint::FREE, "no restraints")),
+    // Supports and releases (T-G): quick support types and the type windows.
+    c(SupportFixed, "Fixed", "Support type Fixed on the selected joints: all six degrees of freedom held").short("Fixed support").icon(Icon::SupportFixed).when(has_joints_selected).run(|a, _| support_preset(a, SupportPreset::Fixed)),
+    c(SupportPinned, "Pinned", "Support type Pinned on the selected joints: translations held, rotations free").short("Pinned support").icon(Icon::SupportPinned).when(has_joints_selected).run(|a, _| support_preset(a, SupportPreset::Pinned)),
+    c(SupportRoller, "Roller (UZ only)", "Support type Roller on the selected joints: only UZ held, free to slide in X and Y").short("Roller support").icon(Icon::SupportRoller).when(has_joints_selected).run(|a, _| support_preset(a, SupportPreset::Roller)),
+    c(SupportFree, "Remove supports", "Remove every restraint and spring of the selected joints").short("Free joint").icon(Icon::SupportFree).when(has_joints_selected).run(|a, _| {
+        let joints = a.state.selection.joints.clone();
+        let r = a.state.session.remove_supports(&joints);
+        a.state.apply(r);
+    }),
+    c(SupportRollerX, "Roller in X", "Support type Roller in X on the selected joints: UY and UZ held, free to slide along X").when(has_joints_selected).run(|a, _| support_preset(a, SupportPreset::RollerX)),
+    c(SupportRollerY, "Roller in Y", "Support type Roller in Y on the selected joints: UX and UZ held, free to slide along Y").when(has_joints_selected).run(|a, _| support_preset(a, SupportPreset::RollerY)),
+    c(Supports, "Supports…", "Support types (fixed, pinned, rollers, springs, inclined axes) and their assignment to the selected joints").run(|a, _| a.dialogs.supports.open(&a.state)),
+    c(Releases, "Releases…", "Release types (member hinges) with partial fixity springs, and their assignment to the selected frames").run(|a, _| a.dialogs.releases.open(&a.state)),
     c(AssignSection, "Drawing section to frames", "Give the selected frames the current drawing section").when(|s| has_frames_selected(s) && s.active_section.is_some()).run(|a, _| {
         let (frames, sec) = (a.state.selection.frames.clone(), a.state.active_section);
         if let Some(sec) = sec {

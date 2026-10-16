@@ -129,6 +129,14 @@ pub struct Model {
     /// standards… (see [`standards`]). Left out of the file when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standards: Option<ProjectStandards>,
+    /// Named nodal support types (see [`crate::properties::supports`]).
+    /// Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub support_types: Arena<SupportTypeId, crate::properties::SupportType>,
+    /// Named release (member hinge) types (see
+    /// [`crate::properties::hinges`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub release_types: Arena<ReleaseTypeId, crate::properties::ReleaseType>,
 }
 
 impl Default for Model {
@@ -187,6 +195,8 @@ impl Model {
             constraints: Arena::new(),
             combination_settings: None,
             standards: None,
+            support_types: Arena::new(),
+            release_types: Arena::new(),
         }
     }
 

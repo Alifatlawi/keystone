@@ -107,7 +107,10 @@ pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> Frame
     {
         let f = &mut model.frames[fid];
         f.joint_j = j;
-        f.releases = Releases { i: original.releases.i, j: [false; 6] };
+        f.releases = Releases::NONE;
+        f.releases.set_end_from(false, &original.releases);
+        // The pieces have one end of the type each: they are no longer that type.
+        f.release_type = None;
         f.offsets = EndOffsets { i: original.offsets.i, j: 0.0, rigid_factor: original.offsets.rigid_factor };
         // Joint offsets vary linearly along the member, so both pieces keep
         // the centroid line where it was.
@@ -119,7 +122,8 @@ pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> Frame
     {
         let f = &mut model.frames[second];
         f.angle = original.angle;
-        f.releases = Releases { i: [false; 6], j: original.releases.j };
+        f.releases = Releases::NONE;
+        f.releases.set_end_from(true, &original.releases);
         f.offsets = EndOffsets { i: 0.0, j: original.offsets.j, rigid_factor: original.offsets.rigid_factor };
         f.insertion = original.insertion;
         f.insertion.offset_i = lerp(original.insertion.offset_i, original.insertion.offset_j, t);

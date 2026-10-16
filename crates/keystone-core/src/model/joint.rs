@@ -39,6 +39,11 @@ pub struct Joint {
     /// [`super::constraints`]). Not written to files when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<ConstraintId>,
+    /// The named support type the restraints, springs and local axes came
+    /// from (see [`crate::properties::supports`]); `restraint`, `spring` and
+    /// `local_axes` are what the analysis uses. Not written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub support: Option<SupportTypeId>,
 }
 
 impl Named for Joint {
@@ -58,6 +63,7 @@ impl Joint {
             diaphragm: None,
             local_axes: None,
             constraints: Vec::new(),
+            support: None,
         }
     }
 

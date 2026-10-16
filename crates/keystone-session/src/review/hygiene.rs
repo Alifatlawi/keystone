@@ -196,18 +196,19 @@ fn releases(model: &Model, opts: &ReviewOptions, out: &mut Vec<ReviewItem>) {
     let mut at: HashMap<JointId, (usize, usize)> = HashMap::new();
     let mut pinned_frames = Vec::new();
     for (fid, f) in model.frames.iter() {
-        let bend = |r: &[bool; 6]| r[4] && r[5];
-        for (j, r) in [(f.joint_i, &f.releases.i), (f.joint_j, &f.releases.j)] {
+        // Released with no partial-fixity spring (a spring holds the moment).
+        let bend = |end_j: bool| f.releases.is_free(end_j, 4) && f.releases.is_free(end_j, 5);
+        for (j, end_j) in [(f.joint_i, false), (f.joint_j, true)] {
             let e = at.entry(j).or_default();
             e.0 += 1;
-            if bend(r) {
+            if bend(end_j) {
                 e.1 += 1;
             }
         }
-        if bend(&f.releases.i) && bend(&f.releases.j) {
+        if bend(false) && bend(true) {
             pinned_frames.push(fid);
         }
-        if f.releases.i[3] && f.releases.j[3] {
+        if f.releases.is_free(false, 3) && f.releases.is_free(true, 3) {
             out.push(
                 ReviewItem::new(cat, format!("hygiene.torsion_release.{}", f.name), Status::Warn, format!("Frame {}", f.name), "Torsion is released at both ends: the member cannot carry torque and can spin about its axis.")
                     .objects([ObjectRef::Frame(fid)]),

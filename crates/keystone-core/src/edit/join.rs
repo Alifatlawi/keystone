@@ -136,7 +136,7 @@ pub fn join_collinear_frames(model: &mut Model, frames: &BTreeSet<FrameId>) -> u
         model.delete_frames(&rest);
         let f = &mut model.frames[head];
         f.joint_j = last.joint_j;
-        f.releases.j = last.releases.j;
+        f.releases.set_end_from(true, &last.releases);
         f.offsets.j = last.offsets.j;
         f.insertion.offset_j = last.insertion.offset_j;
         model.frame_loads.extend(loads);

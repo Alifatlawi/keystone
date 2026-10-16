@@ -91,9 +91,9 @@ impl SetMember {
         };
         let end_i = |reversed: bool, f: &keystone_core::Frame| {
             if reversed {
-                (f.releases.j, f.offsets.j)
+                ((f.releases.j, f.releases.spring_j), f.offsets.j)
             } else {
-                (f.releases.i, f.offsets.i)
+                ((f.releases.i, f.releases.spring_i), f.offsets.i)
             }
         };
         let (rel_i, off_i) = end_i(p0.reversed, first);
@@ -105,7 +105,7 @@ impl SetMember {
             joint_j: layout.end_joint,
             section: first.section,
             angle,
-            releases: keystone_core::Releases { i: rel_i, j: rel_j },
+            releases: keystone_core::Releases { i: rel_i.0, j: rel_j.0, spring_i: rel_i.1, spring_j: rel_j.1 },
             offsets: keystone_core::EndOffsets {
                 i: off_i,
                 j: off_j,
@@ -116,6 +116,7 @@ impl SetMember {
             modifiers: first.modifiers,
             axes_reference: first.axes_reference,
             line_spring: first.line_spring,
+            release_type: None,
         });
         let axes = |m: &Model, f: FrameId| {
             let (a, b) = m.frame_endpoints(f);

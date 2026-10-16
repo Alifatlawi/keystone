@@ -159,6 +159,10 @@ pub struct FrameElement {
     pub rot: Matrix3<f64>,
     pub props: ElementProps,
     pub releases: [bool; 12],
+    /// Partial-fixity springs of released components (N/m, N·m/rad; zero:
+    /// fully released). A released component with a spring is joined to its
+    /// joint by the spring instead of being free.
+    pub release_springs: [f64; 12],
     /// Global vectors from joint i and joint j to the element's ends (rigid
     /// links), `None` when the element is on the joint line.
     pub eccentricity: Option<[[f64; 3]; 2]>,
@@ -244,7 +248,7 @@ impl FrameElement {
             }
             Some(fd) => foundation::condense_chain(&self.chain(fd, axial, loads), None),
         };
-        condense(&mut k, &mut f, &self.releases);
+        condense(&mut k, &mut f, &self.releases, &self.release_springs);
         if self.has_offsets() {
             let t = self.offset_transform();
             k = t.transpose() * k * t;
@@ -460,13 +464,37 @@ fn geometric_block(k: &mut Mat12, idx: [usize; 4], p: f64, l: f64, s: f64) {
 }
 
 /// Static condensation of released DOFs, applied to the stiffness and the
-/// fixed-end force vector together. Released rows/columns end up exactly zero.
-fn condense(k: &mut Mat12, f: &mut Vec12, released: &[bool; 12]) {
+/// fixed-end force vector together. Released rows/columns end up exactly
+/// zero, unless the component has a partial-fixity spring `ks > 0`.
+///
+/// Partial fixity: the element end DOF c becomes an internal DOF joined to
+/// the joint DOF by the spring. Condensing that internal DOF out of the
+/// element + spring system gives, with d = K_cc + ks,
+///   K'_ij = K_ij − K_ic·K_cj/d,   f'_i = f_i − K_ic·f_c/d   (i, j ≠ c)
+///   K'_ic = K_ic·ks/d,  K'_cc = K_cc·ks/d,  f'_c = f_c·ks/d,
+/// which is exactly the full release's update with d in place of K_cc
+/// (applied to every row and column, c included). ks → 0 gives the release,
+/// ks → ∞ the rigid connection. Several components are condensed one after
+/// another, as an elimination of the internal DOFs in turn.
+fn condense(k: &mut Mat12, f: &mut Vec12, released: &[bool; 12], springs: &[f64; 12]) {
     if !released.iter().any(|&r| r) {
         return;
     }
     let scale = (0..12).map(|i| k[(i, i)].abs()).fold(0.0, f64::max);
     for c in (0..12).filter(|&c| released[c]) {
+        let ks = springs[c];
+        if ks > 0.0 {
+            let d = k[(c, c)] + ks;
+            let col: Vec12 = k.column(c).into_owned();
+            let fc = f[c];
+            for i in 0..12 {
+                f[i] -= col[i] * fc / d;
+                for j in 0..12 {
+                    k[(i, j)] -= col[i] * col[j] / d;
+                }
+            }
+            continue;
+        }
         let kcc = k[(c, c)];
         if kcc.abs() > 1.0e-12 * scale {
             let col: Vec12 = k.column(c).into_owned();
@@ -504,6 +532,7 @@ mod tests {
             rot: Matrix3::identity(),
             props: ElementProps { ea: 1e9, gj: 1e6, ei33: 2e7, ei22: 1e7, ..Default::default() },
             releases: [false; 12],
+            release_springs: [0.0; 12],
             eccentricity: None,
             foundation: None,
         }

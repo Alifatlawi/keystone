@@ -344,13 +344,17 @@ impl FrameElement {
         let mut krr = nalgebra::DMatrix::zeros(r, r);
         let mut rhs = nalgebra::DVector::zeros(r);
         for (a, &ca) in released.iter().enumerate() {
-            rhs[a] = -fflex[ca];
+            // A partial-fixity spring ks joins the end to the joint value
+            // u[ca]: (K_RR + ks)·u_R = … + ks·u_joint.
+            let ks = self.release_springs[ca].max(0.0);
+            rhs[a] = -fflex[ca] + ks * u[ca];
             for c in (0..12).filter(|c| !self.releases[*c]) {
                 rhs[a] -= kflex[(ca, c)] * u[c];
             }
             for (b, &cb) in released.iter().enumerate() {
                 krr[(a, b)] = kflex[(ca, cb)];
             }
+            krr[(a, a)] += ks;
         }
         let scale = krr.abs().max().max(f64::MIN_POSITIVE);
         let sol = krr.clone().lu().solve(&rhs).filter(|x| x.iter().all(|v| v.is_finite())).unwrap_or_else(|| {
@@ -407,6 +411,7 @@ mod tests {
             rot: Matrix3::identity(),
             props: ElementProps { ea: 1e9, gj: 1e6, ei33: 2e7, ei22: 1e7, ..Default::default() },
             releases: [false; 12],
+            release_springs: [0.0; 12],
             eccentricity: None,
             foundation: None,
         }

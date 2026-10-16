@@ -63,6 +63,8 @@ pub fn objects(m: &Model, entry: Entry) -> Selection {
                 s.frames = m.frames.iter().filter(|(_, f)| m.sections.get(f.section).is_some_and(|x| x.material == mat)).map(|(id, _)| id).collect();
                 s.areas = m.areas.iter().filter(|(_, a)| m.shell_sections.get(a.section).is_some_and(|x| x.material == mat)).map(|(id, _)| id).collect();
             }
+            Item::SupportType(t) => s.joints = m.support_type_usage().remove(&t).unwrap_or_default().into_iter().collect(),
+            Item::ReleaseType(t) => s.frames = m.release_type_usage().remove(&t).unwrap_or_default().into_iter().collect(),
             Item::Diaphragm(d) => s.joints = m.joints.iter().filter(|(_, j)| j.diaphragm == Some(d)).map(|(id, _)| id).collect(),
             Item::Pattern(p) => {
                 s.joints = m.joint_loads.iter().filter(|l| l.pattern == p).map(|l| l.joint).collect();
@@ -308,6 +310,13 @@ fn remove(m: &mut Model, item: Item) {
             m.shell_sections.remove(id);
         }
         Item::Diaphragm(id) => m.delete_diaphragm(id),
+        // Their joints and frames keep their values.
+        Item::SupportType(id) => {
+            m.remove_support_type(id);
+        }
+        Item::ReleaseType(id) => {
+            m.remove_release_type(id);
+        }
         Item::MemberSet(id) => m.delete_member_set(id),
         Item::Group(id) => {
             m.groups.remove(id);

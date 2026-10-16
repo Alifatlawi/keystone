@@ -44,6 +44,8 @@ pub enum Topic {
     Storeys,
     SectionCuts,
     MemberSets,
+    Supports,
+    Releases,
 }
 
 impl Topic {
@@ -70,6 +72,8 @@ impl Topic {
             Self::Storeys => "Define › Storeys…",
             Self::SectionCuts => "Define › Section cuts…",
             Self::MemberSets => "Design › Member sets",
+            Self::Supports => "Assign › Supports…",
+            Self::Releases => "Assign › Releases…",
         }
     }
 }

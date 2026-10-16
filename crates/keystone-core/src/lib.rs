@@ -45,6 +45,7 @@ pub use properties::{
     FrameSection, GRAVITY, Material, MaterialGrade, MaterialKind, PropertyModifiers,
     SectionProfile, SectionProperties, SectionShape, SectionUsage, ShellKind, ShellModifiers, ShellSection,
     ThicknessRange,
+    DofSupport, ReleasePreset, ReleaseType, StiffnessPreset, SupportPreset, SupportType,
 };
 pub use pvec::PVec;
 pub use units::{Quantity, UnitSystem};

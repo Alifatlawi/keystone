@@ -42,6 +42,8 @@ define_ids!(
     TimeFunctionId, SectionListId, MemberSetId, LoadAreaId, GroupId, SelectionRuleId, StoreyId, SectionCutId,
     OpeningId,
     ConstraintId,
+    SupportTypeId,
+    ReleaseTypeId,
 );
 
 /// Entities with a user-visible, unique name.

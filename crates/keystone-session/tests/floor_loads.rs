@@ -22,7 +22,7 @@ fn bay() -> (Session, Vec<JointId>, Vec<FrameId>, PatternId, CaseId) {
     let mut f = Vec::new();
     for k in 0..4 {
         let id = m.add_frame(j[k], j[(k + 1) % 4], beam);
-        m.frames[id].releases = Releases { i: [false, false, false, false, true, true], j: [false, false, false, true, true, true] };
+        m.frames[id].releases = Releases::new([false, false, false, false, true, true], [false, false, false, true, true, true]);
         f.push(id);
     }
     let (p, c) = m.add_pattern_with_case("FLOOR", PatternType::Live, 0.0);

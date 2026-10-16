@@ -59,6 +59,7 @@ mod seismic;
 mod selection;
 mod snow;
 mod storeys;
+pub mod supports;
 mod wind;
 
 pub use analysis::AnalysisJob;
@@ -76,6 +77,7 @@ pub use seismic::SeismicGenerated;
 pub use selection::Selection;
 pub use snow::SnowGenerated;
 pub use storeys::ObjectMark;
+pub use supports::ReleaseCommand;
 pub use wind::WindGenerated;
 /// New models from templates get their code combinations here (see
 /// `keystone_core::templates`).

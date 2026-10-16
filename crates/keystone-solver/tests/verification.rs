@@ -128,7 +128,7 @@ fn simply_supported_by_releases_and_supports() {
     m.joints[js[0]].restraint = restraint::FIXED;
     m.joints[js[1]].restraint = restraint::FIXED;
     let f = m.frames.first_id().unwrap();
-    m.frames[f].releases = Releases { i: [false; 6], j: [false, false, false, false, true, true] };
+    m.frames[f].releases = Releases::new([false; 6], [false, false, false, false, true, true]);
     m.frames[f].releases.i[5] = true;
     m.frames[f].releases.i[4] = true;
     let (pat, case) = m.add_pattern_with_case("W", PatternType::Dead, 0.0);
