@@ -367,7 +367,7 @@ impl InfoPopup {
                             ui.label(RichText::new("Run the analysis to see results.").weak());
                         }
                     },
-                    InfoTab::Design => crate::design_ui::info_tab(ui, s, target),
+                    InfoTab::Design => crate::design::info_tab(ui, s, target),
                 }
             });
         if !open {

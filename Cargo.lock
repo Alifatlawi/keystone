@@ -2090,7 +2090,6 @@ dependencies = [
 name = "keystone-app"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "eframe",
  "egui_extras",
  "egui_kittest",
@@ -2100,6 +2099,7 @@ dependencies = [
  "keystone-design",
  "keystone-io",
  "keystone-loads",
+ "keystone-render",
  "keystone-solver",
  "rfd",
 ]
@@ -2172,6 +2172,17 @@ name = "keystone-loads"
 version = "0.1.0"
 dependencies = [
  "keystone-core",
+]
+
+[[package]]
+name = "keystone-render"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam 0.30.10",
+ "keystone-core",
+ "keystone-solver",
+ "wgpu",
 ]
 
 [[package]]

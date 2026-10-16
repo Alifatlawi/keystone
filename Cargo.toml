@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/keystone-core", "crates/keystone-library", "crates/keystone-loads", "crates/keystone-solver", "crates/keystone-io", "crates/keystone-cli", "crates/keystone-app", "crates/keystone-design", "crates/keystone-ffi"]
+members = ["crates/keystone-core", "crates/keystone-library", "crates/keystone-loads", "crates/keystone-solver", "crates/keystone-io", "crates/keystone-cli", "crates/keystone-app", "crates/keystone-design", "crates/keystone-ffi", "crates/keystone-render"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,6 +14,7 @@ keystone-io = { path = "crates/keystone-io" }
 keystone-design = { path = "crates/keystone-design" }
 keystone-library = { path = "crates/keystone-library" }
 keystone-loads = { path = "crates/keystone-loads" }
+keystone-render = { path = "crates/keystone-render" }
 nalgebra = "0.35"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

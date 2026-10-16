@@ -1,0 +1,329 @@
+//! Supports, loads, deformed shapes, force diagrams and reactions.
+
+use super::*;
+
+pub(crate) fn draw_support(painter: &egui::Painter, p: Pos2, joint: &Joint, pal: &Palette) {
+    let r = joint.restraint;
+    let stroke = Stroke::new(1.5, pal.support);
+    if r.iter().all(|&x| x) {
+        let rect = Rect::from_center_size(p + vec2(0.0, 7.0), vec2(16.0, 6.0));
+        painter.rect_filled(rect, 1.0, pal.support);
+    } else if r[0] && r[1] && r[2] {
+        let pts = vec![p, p + vec2(-7.0, 11.0), p + vec2(7.0, 11.0)];
+        painter.add(Shape::convex_polygon(pts, pal.support, Stroke::NONE));
+    } else if r[..3].iter().any(|&x| x) {
+        let pts = vec![p, p + vec2(-7.0, 10.0), p + vec2(7.0, 10.0)];
+        painter.add(Shape::convex_polygon(pts, Color32::TRANSPARENT, stroke));
+        painter.line_segment([p + vec2(-8.0, 13.0), p + vec2(8.0, 13.0)], stroke);
+    } else if r[3..].iter().any(|&x| x) {
+        painter.rect_stroke(Rect::from_center_size(p, vec2(9.0, 9.0)), 0.0, stroke, StrokeKind::Outside);
+    }
+    if joint.spring.iter().any(|&k| k > 0.0) {
+        let pts: Vec<Pos2> = (0..=6).map(|k| p + vec2(if k % 2 == 0 { -4.0 } else { 4.0 }, 4.0 + k as f32 * 2.5)).collect();
+        painter.add(Shape::line(pts, stroke));
+    }
+}
+
+/// Unit screen direction of a world-space direction at point `at`.
+fn screen_dir(cam: &crate::viewport::camera::Camera, rect: Rect, at: [f64; 3], dir: [f64; 3]) -> Vec2 {
+    let s = 1.0 / cam.scale;
+    let v = cam.project(rect, add(at, dir, s)) - cam.project(rect, at);
+    if v.length() < 1e-6 { Vec2::ZERO } else { v.normalized() }
+}
+
+fn global_direction(d: LoadDirection, rot: Option<&Mat3>) -> [f64; 3] {
+    let row = |k: usize| rot.map(|r| [r[(k, 0)], r[(k, 1)], r[(k, 2)]]).unwrap_or([0.0; 3]);
+    match d {
+        LoadDirection::GlobalX => [1.0, 0.0, 0.0],
+        LoadDirection::GlobalY => [0.0, 1.0, 0.0],
+        LoadDirection::GlobalZ => [0.0, 0.0, 1.0],
+        LoadDirection::Gravity => [0.0, 0.0, -1.0],
+        LoadDirection::Local1 => row(0),
+        LoadDirection::Local2 => row(1),
+        LoadDirection::Local3 => row(2),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: PatternId, frames: &[FrameGeom], areas: &[AreaGeom], rect: Rect, pal: &Palette) {
+    let m = &state.model;
+    let u = state.units();
+    let cam = &state.camera;
+    let tol = m.merge_tolerance();
+    let stroke = Stroke::new(1.5, pal.load);
+    let font = FontId::proportional(10.5);
+    for l in m.joint_loads.iter().filter(|l| l.pattern == pattern) {
+        let Some(j) = m.joints.get(l.joint) else { continue };
+        if !state.view.contains(&m.grid, j.position, tol) || cam.depth(rect, j.position) < cam.near_depth(rect) || !ViewFilter::of(state).joint(l.joint, j.position) {
+            continue;
+        }
+        let at = cam.project(rect, j.position);
+        let f = [l.values[0], l.values[1], l.values[2]];
+        let mag = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
+        if mag > 0.0 {
+            let d = screen_dir(cam, rect, j.position, [f[0] / mag, f[1] / mag, f[2] / mag]);
+            let tail = at - d * 34.0;
+            painter.arrow(tail, d * 30.0, stroke);
+            painter.text(tail - d * 4.0, Align2::CENTER_CENTER, fmt_num(u.to_display(Quantity::Force, mag)), font.clone(), pal.load);
+        }
+        let mmag = (l.values[3].powi(2) + l.values[4].powi(2) + l.values[5].powi(2)).sqrt();
+        if mmag > 0.0 {
+            painter.circle_stroke(at, 12.0, stroke);
+            painter.text(at + vec2(14.0, -12.0), Align2::LEFT_BOTTOM, format!("M {}", fmt_num(u.to_display(Quantity::Moment, mmag))), font.clone(), pal.load);
+        }
+    }
+    let visible: std::collections::HashMap<FrameId, &FrameGeom> = frames.iter().map(|f| (f.id, f)).collect();
+    for l in m.frame_loads.iter().filter(|l| l.pattern == pattern) {
+        let Some(fg) = visible.get(&l.frame) else { continue };
+        let frame = &m.frames[l.frame];
+        let Some(rot) = local_axes(fg.a, fg.b, frame.angle) else { continue };
+        let dir_of = |d: LoadDirection| global_direction(d, Some(&rot));
+        match l.kind {
+            FrameLoadKind::Distributed { direction, start, end, value_start, value_end } => {
+                let dir = dir_of(direction);
+                let peak = value_start.abs().max(value_end.abs()).max(f64::MIN_POSITIVE);
+                let mut tails = Vec::new();
+                for k in 0..=6 {
+                    let t = start + (end - start) * k as f64 / 6.0;
+                    let w = value_start + (value_end - value_start) * k as f64 / 6.0;
+                    let at3 = lerp(fg.a, fg.b, t);
+                    let d = screen_dir(cam, rect, at3, dir) * w.signum() as f32;
+                    let len = 26.0 * (w.abs() / peak) as f32;
+                    let at = cam.project(rect, at3);
+                    if len > 1.0 {
+                        painter.arrow(at - d * len, d * (len - 2.0), Stroke::new(1.0, pal.load));
+                    }
+                    tails.push(at - d * len);
+                }
+                painter.add(Shape::line(tails.clone(), Stroke::new(1.0, pal.load)));
+                let text = if (value_start - value_end).abs() < 1e-12 {
+                    fmt_num(u.to_display(Quantity::ForcePerLength, value_start))
+                } else {
+                    format!("{}…{}", fmt_num(u.to_display(Quantity::ForcePerLength, value_start)), fmt_num(u.to_display(Quantity::ForcePerLength, value_end)))
+                };
+                painter.text(tails[3] + vec2(0.0, -3.0), Align2::CENTER_BOTTOM, text, font.clone(), pal.load);
+            }
+            FrameLoadKind::Point { direction, at, value } => {
+                let at3 = lerp(fg.a, fg.b, at);
+                let d = screen_dir(cam, rect, at3, dir_of(direction)) * value.signum() as f32;
+                let p = cam.project(rect, at3);
+                painter.arrow(p - d * 32.0, d * 30.0, stroke);
+                painter.text(p - d * 36.0, Align2::CENTER_CENTER, fmt_num(u.to_display(Quantity::Force, value.abs())), font.clone(), pal.load);
+            }
+            FrameLoadKind::Temperature { delta } => {
+                let p = fg.sa + (fg.sb - fg.sa) * 0.5;
+                painter.text(p + vec2(0.0, 6.0), Align2::CENTER_TOP, format!("ΔT={}", fmt_num(u.to_display(Quantity::TemperatureChange, delta))), font.clone(), pal.load);
+            }
+        }
+    }
+    let visible: HashMap<AreaId, &AreaGeom> = areas.iter().map(|a| (a.id, a)).collect();
+    let mut per_area: HashMap<AreaId, usize> = HashMap::new();
+    let mut placed = Vec::new();
+    for l in m.area_loads.iter().filter(|l| l.pattern == pattern) {
+        let Some(a) = visible.get(&l.area) else { continue };
+        let index = per_area.entry(l.area).or_default();
+        let c3 = a.centroid3();
+        let c = cam.project(rect, c3);
+        let text_at = c + vec2(0.0, 8.0 + 12.0 * *index as f32);
+        *index += 1;
+        let text = match l.kind {
+            AreaLoadKind::Uniform { direction, value } => {
+                let rot = shell_axes(&a.pts);
+                let d = screen_dir(cam, rect, c3, global_direction(direction, rot.as_ref())) * value.signum() as f32;
+                if d.length() > 0.2 {
+                    painter.arrow(c - d * 28.0, d * 26.0, stroke);
+                } else {
+                    painter.circle_stroke(c, 5.0, stroke);
+                    painter.line_segment([c + vec2(-3.5, -3.5), c + vec2(3.5, 3.5)], stroke);
+                    painter.line_segment([c + vec2(-3.5, 3.5), c + vec2(3.5, -3.5)], stroke);
+                }
+                fmt_num(u.to_display(Quantity::Pressure, value.abs()))
+            }
+            AreaLoadKind::Temperature { delta } => format!("ΔT={}", fmt_num(u.to_display(Quantity::TemperatureChange, delta))),
+        };
+        text_no_overlap(painter, &mut placed, text_at, Align2::CENTER_TOP, text, font.clone(), pal.load);
+    }
+}
+
+pub(crate) fn deformation_scale(state: &State, a: &StaticResult, b: &StaticResult) -> f64 {
+    let (lo, hi) = state.model.bounds();
+    let size = keystone_core::distance(lo, hi).max(1e-6);
+    let mut max = a.max_translation().max(b.max_translation());
+    for r in [a, b] {
+        for f in r.frames.values() {
+            for d in &f.deflections {
+                max = max.max(d[0].abs()).max(d[1].abs()).max(d[2].abs());
+            }
+        }
+    }
+    if max <= 0.0 { 0.0 } else { 0.07 * size / max }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_deformed(painter: &egui::Painter, state: &State, frames: &[FrameGeom], areas: &[AreaGeom], r: &StaticResult, scale: f64, cam: &crate::viewport::camera::Camera, rect: Rect, stroke: Stroke) {
+    for a in areas {
+        let mut pts: Vec<Pos2> = state.model.areas[a.id]
+            .joints
+            .iter()
+            .zip(&a.pts)
+            .map(|(j, p)| {
+                let d = r.displacements.get(j).copied().unwrap_or([0.0; 6]);
+                cam.project(rect, add(*p, [d[0], d[1], d[2]], scale))
+            })
+            .collect();
+        pts.push(pts[0]);
+        painter.add(Shape::line(pts, Stroke::new(1.0, stroke.color)));
+    }
+    for f in frames {
+        let Some(fr) = r.frames.get(&f.id) else { continue };
+        let len = keystone_core::distance(f.a, f.b);
+        let pts: Vec<Pos2> = fr
+            .stations
+            .iter()
+            .zip(&fr.deflections)
+            .map(|(&x, d)| cam.project(rect, add(lerp(f.a, f.b, x / len), *d, scale)))
+            .collect();
+        painter.add(Shape::line(pts, stroke));
+    }
+    let tol = state.model.merge_tolerance();
+    for (id, d) in &r.displacements {
+        let j = &state.model.joints[*id];
+        if state.view.contains(&state.model.grid, j.position, tol) && state.display.show_joints && ViewFilter::of(state).joint(*id, j.position) {
+            if let Some(p) = cam.project_checked(rect, add(j.position, [d[0], d[1], d[2]], scale)) {
+                painter.circle_filled(p, 2.0, stroke.color);
+            }
+        }
+    }
+}
+
+/// Offset direction for a force component: local 2 for P/V2/T/M3, local 3 for V3/M2.
+/// Moments are drawn on the tension side.
+fn diagram_axis(rot: &Mat3, comp: usize) -> ([f64; 3], f64) {
+    let row = |k: usize| [rot[(k, 0)], rot[(k, 1)], rot[(k, 2)]];
+    match comp {
+        2 => (row(2), 1.0),
+        4 => (row(2), 1.0),
+        5 => (row(1), -1.0),
+        _ => (row(1), 1.0),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_diagrams(painter: &egui::Painter, state: &State, frames: &[FrameGeom], max: &StaticResult, min: &StaticResult, comp: usize, cam: &crate::viewport::camera::Camera, rect: Rect, pal: &Palette) {
+    let mut peak = 0.0f64;
+    for r in [max, min] {
+        for f in frames {
+            if let Some(fr) = r.frames.get(&f.id) {
+                for v in &fr.forces {
+                    peak = peak.max(v[comp].abs());
+                }
+            }
+        }
+    }
+    if peak <= 0.0 {
+        return;
+    }
+    let (lo, hi) = state.model.bounds();
+    let size = keystone_core::distance(lo, hi).max(1e-6);
+    let scale = 0.08 * size / peak * state.display.scale as f64;
+    let units = state.units();
+    let q = if comp < 3 { Quantity::Force } else { Quantity::Moment };
+    let label_values = state.display.show_values && frames.len() <= 400;
+    let sides: &[&StaticResult] = if max == min { &[max] } else { &[max, min] };
+    let mut placed = Vec::new();
+    for (side, r) in sides.iter().enumerate() {
+        for f in frames {
+            let Some(fr) = r.frames.get(&f.id) else { continue };
+            let frame = &state.model.frames[f.id];
+            let Some(rot) = local_axes(f.a, f.b, frame.angle) else { continue };
+            let (axis, sign) = diagram_axis(&rot, comp);
+            let len = keystone_core::distance(f.a, f.b);
+            let base: Vec<Pos2> = fr.stations.iter().map(|&x| cam.project(rect, lerp(f.a, f.b, x / len))).collect();
+            let vals: Vec<f64> = fr.forces.iter().map(|v| v[comp]).collect();
+            let tip: Vec<Pos2> = fr
+                .stations
+                .iter()
+                .zip(&vals)
+                .map(|(&x, &v)| cam.project(rect, add(lerp(f.a, f.b, x / len), axis, sign * v * scale)))
+                .collect();
+            if state.display.fill_diagrams {
+                let mut mesh = Mesh::default();
+                for k in 0..base.len().saturating_sub(1) {
+                    let (v0, v1) = (vals[k], vals[k + 1]);
+                    let color = |v: f64| if v >= 0.0 { pal.positive } else { pal.negative };
+                    if v0 * v1 < 0.0 {
+                        let t = (v0 / (v0 - v1)) as f32;
+                        let z = base[k] + (base[k + 1] - base[k]) * t;
+                        tri(&mut mesh, base[k], tip[k], z, color(v0));
+                        tri(&mut mesh, z, tip[k + 1], base[k + 1], color(v1));
+                    } else {
+                        let c = color(if v0 != 0.0 { v0 } else { v1 });
+                        tri(&mut mesh, base[k], tip[k], tip[k + 1], c);
+                        tri(&mut mesh, base[k], tip[k + 1], base[k + 1], c);
+                    }
+                }
+                painter.add(Shape::mesh(mesh));
+            }
+            let outline = if side == 0 { pal.text } else { pal.grid_text };
+            painter.add(Shape::line(tip.clone(), Stroke::new(1.0, outline)));
+            painter.line_segment([base[0], *base.last().unwrap()], Stroke::new(1.5, pal.faint));
+            if label_values {
+                if let Some((k, v)) = vals.iter().copied().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())) {
+                    if v.abs() > 1e-6 * peak {
+                        text_no_overlap(painter, &mut placed, tip[k], Align2::CENTER_BOTTOM, keystone_io::tables::fmt_result(units.to_display(q, v), units.to_display(q, peak), q), FontId::proportional(10.5), pal.text);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Draws text unless it would overlap text already placed this frame.
+pub(crate) fn text_no_overlap(painter: &egui::Painter, placed: &mut Vec<Rect>, pos: Pos2, anchor: Align2, text: String, font: FontId, color: Color32) {
+    let galley = painter.layout_no_wrap(text, font, color);
+    let rect = anchor.anchor_size(pos, galley.size());
+    if placed.iter().any(|r| r.intersects(rect)) {
+        return;
+    }
+    placed.push(rect.expand(2.0));
+    painter.galley(rect.min, galley, color);
+}
+
+pub(crate) fn tri(mesh: &mut Mesh, a: Pos2, b: Pos2, c: Pos2, color: Color32) {
+    let i = mesh.vertices.len() as u32;
+    mesh.colored_vertex(a, color);
+    mesh.colored_vertex(b, color);
+    mesh.colored_vertex(c, color);
+    mesh.add_triangle(i, i + 1, i + 2);
+}
+
+pub(crate) fn draw_reactions(painter: &egui::Painter, state: &State, r: &StaticResult, cam: &crate::viewport::camera::Camera, rect: Rect, pal: &Palette) {
+    let units = state.units();
+    let tol = state.model.merge_tolerance();
+    let mut placed = Vec::new();
+    for (id, v) in &r.reactions {
+        let j = &state.model.joints[*id];
+        if !state.view.contains(&state.model.grid, j.position, tol) || cam.depth(rect, j.position) < cam.near_depth(rect) || !ViewFilter::of(state).joint(*id, j.position) {
+            continue;
+        }
+        let at = cam.project(rect, j.position);
+        let mut lines = Vec::new();
+        for (k, name) in ["Fx", "Fy", "Fz"].iter().enumerate() {
+            if v[k].abs() > 1e-9 {
+                let mut dir = [0.0; 3];
+                dir[k] = v[k].signum();
+                let d = screen_dir(cam, rect, j.position, dir);
+                painter.arrow(at - d * 36.0, d * 30.0, Stroke::new(2.0, pal.support));
+                lines.push(format!("{name}={}", keystone_io::tables::fmt_result(units.to_display(Quantity::Force, v[k]), 0.0, Quantity::Force)));
+            }
+        }
+        for (k, name) in ["Mx", "My", "Mz"].iter().enumerate() {
+            if v[3 + k].abs() > 1e-9 {
+                lines.push(format!("{name}={}", keystone_io::tables::fmt_result(units.to_display(Quantity::Moment, v[3 + k]), 0.0, Quantity::Moment)));
+            }
+        }
+        if !lines.is_empty() {
+            text_no_overlap(painter, &mut placed, at + vec2(8.0, 16.0), Align2::LEFT_TOP, lines.join("\n"), FontId::monospace(10.5), pal.text);
+        }
+    }
+}

@@ -1,0 +1,170 @@
+//! Placing points: the drawing tools, point picking, typed lengths and coordinate entry.
+
+use super::*;
+
+/// Uses `p` as the next point of the active drawing tool (or of the point
+/// picking in progress).
+pub fn place_point(state: &mut State, p: [f64; 3]) {
+    state.aids.typed.clear();
+    if state.aids.picking.is_some() {
+        pick_point(state, p);
+        return;
+    }
+    let tol = state.model.merge_tolerance();
+    match state.tool {
+        Tool::Select => {}
+        Tool::DrawFrame => match state.draw_from {
+            None => state.draw_from = Some(p),
+            Some(from) if crate::util::same_point(from, p, tol) => {}
+            Some(from) => {
+                if let Some(section) = state.active_section {
+                    state.edit("Drew frame", |m| {
+                        let tol = m.merge_tolerance();
+                        let i = m.joint_at_or_add(from, tol);
+                        let j = m.joint_at_or_add(p, tol);
+                        if m.frame_between(i, j).is_none() {
+                            m.add_frame(i, j, section);
+                        }
+                    });
+                    state.draw_from = Some(p);
+                } else {
+                    state.status = "Define a frame section before drawing".into();
+                }
+            }
+        },
+        Tool::DrawJoint => state.edit("Added joint", |m| {
+            let tol = m.merge_tolerance();
+            m.joint_at_or_add(p, tol);
+        }),
+        Tool::DrawArea => {
+            let draft = &state.area_draft;
+            if draft.len() >= 3 && crate::util::same_point(draft[0], p, tol) {
+                state.finish_area();
+            } else if !draft.iter().any(|q| crate::util::same_point(*q, p, tol)) {
+                state.area_draft.push(p);
+                if state.area_draft.len() == 4 {
+                    state.finish_area();
+                }
+            }
+        }
+    }
+}
+
+fn pick_point(state: &mut State, p: [f64; 3]) {
+    let tol = state.model.merge_tolerance();
+    let Some(picking) = &mut state.aids.picking else { return };
+    let points = match picking {
+        Picking::Guide(v) | Picking::WorkPlane(v) => v,
+    };
+    if points.iter().any(|q| crate::util::same_point(*q, p, tol)) {
+        return;
+    }
+    points.push(p);
+    match picking.clone() {
+        Picking::Guide(v) if v.len() == 2 => {
+            state.aids.guides.push(Guide { a: v[0], b: v[1] });
+            state.aids.picking = None;
+            state.status = format!("Added guide line {}", state.aids.guides.len());
+        }
+        Picking::WorkPlane(v) if v.len() == 3 => {
+            let p = [v[0], v[1], v[2]];
+            state.aids.picking = None;
+            if Plane::through(p).is_some() {
+                state.aids.work_plane = WorkPlaneMode::Points(p);
+                state.status = "Work plane set through 3 points".into();
+            } else {
+                state.status = "The 3 points are on one line; the work plane was not changed".into();
+            }
+        }
+        Picking::Guide(_) => state.status = "Guide line: pick the second point".into(),
+        Picking::WorkPlane(v) => state.status = format!("Work plane: pick point {} of 3", v.len() + 1),
+    }
+}
+
+/// Keyboard input for the drawing aids, before the workbench shortcuts:
+/// Escape cancels point picking; while drawing a frame, digits and operators
+/// build a length, Backspace edits it, Enter draws the frame with that length
+/// along the current direction and Escape clears it.
+pub fn keys(ctx: &egui::Context, state: &mut State) {
+    if state.aids.picking.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        state.aids.picking = None;
+        state.status = "Point picking cancelled".into();
+        return;
+    }
+    if state.tool != Tool::DrawFrame || state.draw_from.is_none() || state.aids.picking.is_some() {
+        state.aids.typed.clear();
+        return;
+    }
+    let mut typed = std::mem::take(&mut state.aids.typed);
+    ctx.input_mut(|i| {
+        i.events.retain(|e| match e {
+            egui::Event::Text(t) if t.chars().all(|c| c.is_ascii_digit() || ".+-*/()^ ".contains(c)) && !(typed.is_empty() && t.trim().is_empty()) => {
+                typed.push_str(t);
+                false
+            }
+            _ => true,
+        })
+    });
+    if !typed.is_empty() {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace)) {
+            typed.pop();
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            typed.clear();
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+            apply_typed_length(state, &typed);
+            return;
+        }
+    }
+    state.aids.typed = typed;
+}
+
+/// Draws the frame from the previous point with the typed length along the current direction.
+pub fn apply_typed_length(state: &mut State, text: &str) {
+    let units = state.units();
+    let (Some(from), Some(dir)) = (state.draw_from, state.aids.direction) else {
+        state.status = "Point in the direction of the frame, then type its length".into();
+        return;
+    };
+    match crate::drawing::expr::eval(text, &state.model.parameters) {
+        Ok(v) if v > 0.0 => {
+            let len = units.from_display(Quantity::Length, v);
+            let p = v3(from) + v3(dir) * len;
+            place_point(state, p.to_array());
+        }
+        Ok(_) => state.status = "The length must be positive".into(),
+        Err(e) => state.status = format!("Length '{}': {e}", text.trim()),
+    }
+}
+
+/// Parses a coordinate entry: `x, y, z` (or `a, b` in the plane of a plan or
+/// elevation) or `@dx, dy, dz` relative to the previous point. Values are in
+/// display units and may be formulas.
+pub fn parse_point(state: &State, text: &str) -> Result<[f64; 3], String> {
+    let text = text.trim();
+    let (relative, body) = match text.strip_prefix('@') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let units = state.units();
+    let vals: Vec<f64> = crate::drawing::expr::eval_list(body, &state.model.parameters)?
+        .into_iter()
+        .map(|v| units.from_display(Quantity::Length, v))
+        .collect();
+    let plane = state.view.coordinate(&state.model.grid);
+    let p = match (vals.len(), plane) {
+        (3, _) => DVec3::new(vals[0], vals[1], vals[2]),
+        (2, Some((axis, value))) => {
+            let pl = Plane::axis_aligned(axis, value);
+            if relative { pl.u * vals[0] + pl.v * vals[1] } else { pl.point(vals[0], vals[1]) }
+        }
+        _ => return Err("Enter x, y, z or @dx, dy, dz".into()),
+    };
+    if relative {
+        let base = previous_point(state).ok_or("No previous point for a relative entry (@)")?;
+        Ok((v3(base) + p).to_array())
+    } else {
+        Ok(p.to_array())
+    }
+}

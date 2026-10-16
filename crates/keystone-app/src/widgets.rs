@@ -38,9 +38,9 @@ enum Typed {
 pub fn formula_value(ui: &mut Ui, value: &mut f64, suffix: &str, speed: f64) -> Response {
     let params = parameters(ui.ctx());
     let typed: std::cell::RefCell<Option<Typed>> = Default::default();
-    let mut dv = DragValue::new(value).speed(speed).max_decimals(6).custom_parser(|text| match crate::expr::eval(text, &params) {
+    let mut dv = DragValue::new(value).speed(speed).max_decimals(6).custom_parser(|text| match crate::drawing::expr::eval(text, &params) {
         Ok(v) => {
-            if !crate::expr::is_plain_number(text) {
+            if !crate::drawing::expr::is_plain_number(text) {
                 *typed.borrow_mut() = Some(Typed::Formula(text.trim().to_string(), v));
             }
             Some(v)

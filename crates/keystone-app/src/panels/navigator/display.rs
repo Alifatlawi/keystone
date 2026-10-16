@@ -1,0 +1,89 @@
+//! The Display tab: what the model windows draw and how objects are coloured.
+
+use super::*;
+
+pub(crate) fn heading(ui: &mut Ui, text: &str) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(text).strong());
+}
+
+fn swatch(ui: &mut Ui, color: Color32, text: &str) {
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+        ui.painter().rect_filled(r, CornerRadius::same(2), color);
+        ui.label(RichText::new(text).size(11.5));
+    });
+}
+
+fn unpack(c: u32) -> Color32 {
+    let [r, g, b, _] = c.to_le_bytes();
+    Color32::from_rgb(r, g, b)
+}
+
+pub(crate) fn display_tab(ui: &mut Ui, s: &mut State) {
+    let d = &mut s.display;
+    heading(ui, "Objects");
+    ui.checkbox(&mut d.show_joints, "Joints");
+    ui.checkbox(&mut d.show_frames, "Frames");
+    ui.checkbox(&mut d.show_areas, "Areas");
+    ui.checkbox(&mut d.show_supports, "Supports");
+    ui.checkbox(&mut d.local_axes, "Frame local axes");
+
+    heading(ui, "Labels");
+    ui.checkbox(&mut d.joint_labels, "Joint labels");
+    ui.checkbox(&mut d.frame_labels, "Frame and area labels");
+    ui.checkbox(&mut d.section_labels, "Section names");
+
+    heading(ui, "Load display");
+    let current = d.loads.and_then(|p| s.model.patterns.get(p)).map_or("None".to_string(), |p| p.name.clone());
+    egui::ComboBox::from_id_salt("nav_loads").selected_text(current).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
+        ui.selectable_value(&mut d.loads, None, "None");
+        for (id, p) in s.model.patterns.iter() {
+            ui.selectable_value(&mut d.loads, Some(id), &p.name);
+        }
+    });
+
+    heading(ui, "Colours");
+    ui.radio_value(&mut d.color_mode, ColorMode::Section, "By section");
+    ui.radio_value(&mut d.color_mode, ColorMode::Material, "By material");
+    ui.radio_value(&mut d.color_mode, ColorMode::ObjectType, "By object type");
+    ui.add_space(2.0);
+    let m = &s.model;
+    match d.color_mode {
+        ColorMode::Section => {
+            let solid = s.gpu && s.display_mode == DisplayMode::Extruded;
+            for (id, x) in m.sections.iter() {
+                let c = if solid { unpack(mesh_builder::section_color(id)) } else { crate::viewport::section_color(id) };
+                swatch(ui, c, &x.name);
+            }
+            for (id, x) in m.shell_sections.iter() {
+                let c = if solid { unpack(mesh_builder::shell_color(id)) } else { crate::viewport::shell_color(id) };
+                swatch(ui, c, &x.name);
+            }
+        }
+        ColorMode::Material => {
+            for (id, x) in m.materials.iter() {
+                swatch(ui, unpack(mesh_builder::material_color(id)), &x.name);
+            }
+        }
+        ColorMode::ObjectType => {
+            for t in ObjectType::ALL {
+                swatch(ui, unpack(t.color()), t.label());
+            }
+        }
+    }
+
+    heading(ui, "Hidden objects");
+    if s.visibility.is_empty() {
+        ui.label(RichText::new("Nothing hidden in the active window. Right-click a tree entry to hide objects or show only some.").weak());
+    } else {
+        let (j, f, a) = s.visibility.hidden_counts();
+        ui.label(format!("{j} joint(s), {f} frame(s), {a} area(s) hidden in the active window"));
+        if ui.button("Show all objects").clicked() {
+            show_all(s);
+        }
+    }
+
+    heading(ui, "Projection");
+    ui.checkbox(&mut s.camera.perspective, "Perspective (active window)");
+}
