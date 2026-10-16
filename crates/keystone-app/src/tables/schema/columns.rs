@@ -150,6 +150,7 @@ const SECTION_COLS: &[Col] = &[
     num("Width", Q::Length),
     num("Flange thk.", Q::Length),
     num("Web thk.", Q::Length),
+    num("Corner radius", Q::Length),
     fixed("Area", Some(Q::Area)),
     fixed("I33", Some(Q::Inertia)),
     fixed("I22", Some(Q::Inertia)),

@@ -172,6 +172,15 @@ mod tests {
             .contains("has no")
         );
         assert!(set_cell(&ctx, TableId::FrameSections, None, &mut obj, 5, "", None).is_ok());
+        // Corner radius column: tubes only.
+        assert!(set_cell(&ctx, TableId::FrameSections, None, &mut obj, 7, "10 mm", None).is_err());
+        set_cell(&ctx, TableId::FrameSections, None, &mut obj, 2, "tube", None).unwrap();
+        set_cell(&ctx, TableId::FrameSections, None, &mut obj, 7, "16 mm", None).unwrap();
+        let Obj::Section(s) = &obj else { panic!() };
+        assert!(
+            matches!(s.shape, SectionShape::Tube { corner_radius, .. } if (corner_radius - 0.016).abs() < 1e-12)
+        );
+        assert!(validate(&ctx, &obj).is_ok());
         set_cell(&ctx, TableId::FrameSections, None, &mut obj, 3, "-1", None).unwrap();
         assert!(validate(&ctx, &obj).is_err());
     }

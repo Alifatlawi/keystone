@@ -310,6 +310,7 @@ fn rectangular_hss_compact_with_ltb() {
         width: 0.15,
         flange_thickness: 0.01,
         web_thickness: 0.01,
+        corner_radius: 0.0,
     });
     let c = s.classify();
     assert_eq!(c.flexure_33_class(), ElementClass::Compact);
@@ -331,6 +332,48 @@ fn rectangular_hss_compact_with_ltb() {
 }
 
 #[test]
+fn rectangular_hss_corner_radius() {
+    // 250 × 150 × 10 mm tube as above with an outside corner radius of 2t.
+    let tube = |r: f64| {
+        section(SectionShape::Tube {
+            depth: 0.25,
+            width: 0.15,
+            flange_thickness: 0.01,
+            web_thickness: 0.01,
+            corner_radius: r,
+        })
+    };
+    let (sq, rd) = (tube(0.0), tube(0.02));
+    // B4.1(b): the flat widths stay B − 3t, independent of the radius, so the
+    // classification is the same.
+    let (cs, cr) = (sq.classify(), rd.classify());
+    for (a, b) in cs.flexure_33.iter().zip(&cr.flexure_33) {
+        assert_eq!((a.ratio, a.class), (b.ratio, b.class));
+    }
+    // The radius enters through the section properties: ro = 20, ri = 10 mm,
+    // Z33 = Zo − Zi of the two rounded rectangles (core closed form) and
+    // Mp = Fy·Z33 (F7-1), below the square-cornered 215 452.5 N·m.
+    assert_eq!(rd.props, SectionShape::Tube {
+        depth: 0.25,
+        width: 0.15,
+        flange_thickness: 0.01,
+        web_thickness: 0.01,
+        corner_radius: 0.02,
+    }
+    .properties());
+    let f = flexure(&rd, &cr, BendingAxis::Axis33, 3.0, 1.0, LRFD).unwrap();
+    assert_close(f.nominal, 345.0e6 * rd.props.z33, 1e-12, "Mp");
+    // By hand: each outer corner removes 0.02·(0.125² − 0.105²)/2 − (0.105·π·0.02²/4
+    // + 0.02³/3) = 1.0347e-5 m³ of Z/4, each inner corner (ri = 0.01, yc = 0.105)
+    // 2.4200e-6: Z33 = 6.245e-4 − 4·1.0347e-5 + 4·2.4200e-6 = 5.9279e-4 m³,
+    // Mp = 345e6·5.9279e-4 = 204 514 N·m (5.1 % below the square corners).
+    assert_close(f.nominal, 204_514.0, 1e-4, "Mp rounded");
+    // Square corners: unchanged.
+    let f = flexure(&sq, &cs, BendingAxis::Axis33, 3.0, 1.0, LRFD).unwrap();
+    assert_close(f.nominal, 215_452.5, 1e-6, "Mp square");
+}
+
+#[test]
 fn rectangular_hss_noncompact_flange() {
     // 200 × 200 × 6 mm: b/t = (200 − 18)/6 = 30.333, between 26.97 and 1.40·24.077 = 33.71.
     let s = section(SectionShape::Tube {
@@ -338,6 +381,7 @@ fn rectangular_hss_noncompact_flange() {
         width: 0.2,
         flange_thickness: 0.006,
         web_thickness: 0.006,
+        corner_radius: 0.0,
     });
     let c = s.classify();
     assert_eq!(c.flexure_33[0].class, ElementClass::Noncompact);
@@ -356,6 +400,7 @@ fn rectangular_hss_slender_flange() {
         width: 0.2,
         flange_thickness: 0.005,
         web_thickness: 0.005,
+        corner_radius: 0.0,
     });
     let c = s.classify();
     assert_eq!(c.flexure_33[0].class, ElementClass::Slender);

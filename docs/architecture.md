@@ -74,6 +74,8 @@ src/
 ```
 Paths: `keystone_core::check::check`, `keystone_core::edit::{divide_frame, mesh::divide_area, …}`, `keystone_core::groups::member_set::create_member_set`, `keystone_core::properties::shell::ShellSection` (the common types are also re-exported at the crate root). The combination generators and notional loads live in `keystone-loads` (they apply codes, not model structure).
 
+**Section properties** (`properties/section.rs`): `SectionShape::properties` computes A, J, I33, I22, shear areas, S and Z from the dimensions: plate shapes as sets of rectangles (plastic neutral axis by bisection), round shapes and rounded tubes in closed form. A rectangular `Tube` has an optional outside `corner_radius` (serde default 0 and not written when 0, so files and results of square tubes are unchanged bit for bit); with a radius the section is the rounded outer rectangle less the rounded inner one (inside radius ro − (tf + tw)/2), A, I, Z exact, S = I/(half depth), J by Bredt on the rounded mid-line, shear areas scaled by the area ratio; this reproduces the AISC HSS tables (ro = 2·tdes) within 1 %. `profile` draws the same outline (arcs split into a quarter of `PROFILE_SEGMENTS`). Design codes take the gross properties from here; plate slenderness uses the code's flat-width rules (B − 3t), not the radius.
+
 ### 2.2 keystone-loads
 
 ```
@@ -110,7 +112,7 @@ src/
 tests/          library.rs (format round trip, every family, search, user folder, AISC converter),
                 aisc_accuracy.rs (ignored: runs on the user's own AISC export, KEYSTONE_AISC_CSV)
 ```
-Tables live in `data/sections/<family>/<source>.csv` with a `#` header naming source, edition, licence and units; only tables whose licence clearly allows redistribution are built in (today Keystone's own solid bars; findings in `data/SOURCES.md`). Users import producer tables they are licensed to use into their section library folder (`KEYSTONE_SECTION_LIBRARY`, else the per-user application-data folder), which `Library::with_dir` loads beside the built-in ones. An entry becomes a `SectionShape` with nominal dimensions (Keystone computes the properties, fillets not modelled) or, on request, a General section with the tabulated values. The desktop's Define > Frame sections > Add from library… (`keystone-app/src/dialogs/section_library.rs`) uses it.
+Tables live in `data/sections/<family>/<source>.csv` with a `#` header naming source, edition, licence and units; only tables whose licence clearly allows redistribution are built in (today Keystone's own solid bars; findings in `data/SOURCES.md`). Users import producer tables they are licensed to use into their section library folder (`KEYSTONE_SECTION_LIBRARY`, else the per-user application-data folder), which `Library::with_dir` loads beside the built-in ones. An entry becomes a `SectionShape` with nominal dimensions (Keystone computes the properties, fillets not modelled; rectangular hollow sections keep their corner radius, AISC HSS with tdes and ro = 2·tdes) or, on request, a General section with the tabulated values. The desktop's Define > Frame sections > Add from library… (`keystone-app/src/dialogs/section_library.rs`) uses it.
 
 ### 2.3 keystone-solver
 

@@ -7,7 +7,7 @@ use keystone_library::sections::compare::{Prop, SIGNIFICANT, compare};
 use keystone_library::sections::library::{BUILT_IN, built_in_tables, file_stem_for, save_table};
 use keystone_library::sections::{aisc, format};
 use keystone_library::{
-    Library, MassUnit, Origin, PropertySource, Query, SectionTable, ShapeKind, TableMeta,
+    Library, MassUnit, Origin, PropertySource, Query, SectionEntry, SectionTable, ShapeKind, TableMeta,
 };
 use std::path::PathBuf;
 
@@ -171,7 +171,8 @@ fn each_family_converts_to_its_shape() {
             depth: 200.0 * mm,
             width: 100.0 * mm,
             flange_thickness: 8.0 * mm,
-            web_thickness: 8.0 * mm
+            web_thickness: 8.0 * mm,
+            corner_radius: 0.0
         }
     );
     assert_eq!(
@@ -268,6 +269,35 @@ fn computed_against_tabulated() {
         c[0].difference()
     );
     assert!(c[0].as_expected() && c[0].difference().abs() < SIGNIFICANT);
+}
+
+#[test]
+fn hollow_section_corner_radius_column() {
+    // `r` on an RHS row is the outside corner radius (part of the shape, not
+    // an informative root radius); blank means square corners.
+    let text = "# source: test\n# edition: 1\n# licence: test\n# length_unit: mm\n\
+                series,name,shape,d,bf,t,r,A\n\
+                T,SQ,RHS,200,100,8,,4544\n\
+                T,RD,RHS,200,100,8,16,4379.17\n";
+    let t = format::parse(text, "rhs", None).unwrap().table;
+    let radius = |e: &SectionEntry| match e.shape {
+        SectionShape::Tube { corner_radius, .. } => corner_radius,
+        _ => panic!("expected a tube"),
+    };
+    assert_eq!(radius(&t.entries[0]), 0.0);
+    assert!(close(radius(&t.entries[1]), 0.016, 1e-12));
+    assert!(t.entries.iter().all(|e| e.root_radius.is_none()));
+    // Square: 2·(0.2 + 0.1)·0.008 − 4·0.008² = 0.004544 m²; rounded
+    // (ro = 16, ri = 8 mm): 0.0043792 m², both as tabulated.
+    for e in &t.entries {
+        let c = compare(e);
+        assert!(c[0].difference().abs() < 1e-5, "{}: {}", e.name, c[0].difference());
+    }
+    // Written back with the radius in `r`, read back the same.
+    let written = format::write(&t);
+    assert!(written.contains("RHS,200,100,,,8,,,16,"), "{written}");
+    let back = format::parse(&written, "rhs", None).unwrap().table;
+    assert_eq!(back.entries, t.entries);
 }
 
 #[test]
@@ -538,7 +568,8 @@ XX,TEST-XX,F,1,1,1,1,1,1,,,,,,,1,1,1,1,1,1,1,1,1
             depth: 6.0 * inch,
             width: 4.0 * inch,
             flange_thickness: 0.233 * inch,
-            web_thickness: 0.233 * inch
+            web_thickness: 0.233 * inch,
+            corner_radius: 2.0 * (0.233 * inch)
         }
     );
     assert_eq!(hss.series, "HSS");

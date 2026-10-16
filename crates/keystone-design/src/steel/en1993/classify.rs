@@ -262,7 +262,7 @@ pub fn classify(sec: &SteelSection, n_ed: f64, my_ed: f64, mz_ed: f64) -> Ec3Cla
                 },
             });
         }
-        SteelShape::Tube { d, b, tf, tw } => {
+        SteelShape::Tube { d, b, tf, tw, .. } => {
             let (c_f, c_w) = sec.tube_flats();
             for v in [d / 2.0, -d / 2.0] {
                 parts.push(Part {

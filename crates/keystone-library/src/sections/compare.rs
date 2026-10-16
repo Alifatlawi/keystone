@@ -1,14 +1,16 @@
 //! Computed against tabulated properties.
 //!
 //! Keystone computes properties from the nominal plates of a shape: root
-//! fillets, toe radii, sloped flanges and the corner radii of hollow sections
-//! are not modelled. [`expected`] is the largest difference measured per
+//! fillets, toe radii and sloped flanges are not modelled; the corner radius
+//! of a rectangular hollow section is, when the table gives it (AISC HSS:
+//! 2·tdes). [`expected`] is the largest difference measured per
 //! family on the AISC Shapes Database v16.0 (all 2,299 shapes, see
 //! `data/sections/README.md`); the library window marks every property that
 //! differs by more than [`SIGNIFICANT`], and for those the tabulated value can
 //! be used instead (a General section, [`super::PropertySource::Tabulated`]).
 
 use super::{SectionEntry, ShapeKind};
+use keystone_core::SectionShape;
 
 /// A difference above this (5 %) is shown as significant.
 pub const SIGNIFICANT: f64 = 0.05;
@@ -52,6 +54,12 @@ impl Prop {
     }
 }
 
+/// Largest difference expected for any property of a rectangular hollow
+/// section modelled with its corner radius: the AISC v16.0 HSS (outside
+/// radius 2·tdes) are within 0.93 % (I of HSS1-1/2X1-1/2X1/4), the rest being
+/// the rounding of the tabulated values.
+pub const ROUNDED_TUBE: f64 = 0.015;
+
 /// Largest relative difference |computed / tabulated − 1| expected for a
 /// property of a family (measured on AISC v16.0, rounded up). Families not in
 /// that database (parallel-flange channels) use the nearest measured family.
@@ -70,8 +78,10 @@ pub fn expected(kind: ShapeKind, sloped_flanges: bool, prop: Prop) -> f64 {
         }
         // Pipes: AISC lists A, I, S, Z for the design wall but a few rounded.
         (K::Pipe, _) => 0.04,
-        // Rectangular HSS: outer corner radius 2t not modelled; worst on
-        // small, thick tubes (HSS1-1/2X1-1/2X1/4: A +14 %, I +26 %).
+        // Rectangular HSS with square corners (a table without the corner
+        // radius): worst on small, thick tubes (HSS1-1/2X1-1/2X1/4 with
+        // square corners: A +14 %, I +26 %). With the corner radius (AISC:
+        // 2·tdes) see [`ROUNDED_TUBE`].
         (K::Tube, _) => match prop {
             Area => 0.15,
             J => 0.04,
@@ -159,6 +169,14 @@ pub fn compare(entry: &SectionEntry) -> Vec<Check> {
     let c = entry.properties();
     let t = &entry.tabulated;
     let (kind, sloped) = (entry.kind(), entry.sloped_flanges);
+    let rounded_tube = matches!(entry.shape, SectionShape::Tube { corner_radius, .. } if corner_radius > 0.0);
+    let expected = |prop| {
+        if rounded_tube {
+            ROUNDED_TUBE
+        } else {
+            expected(kind, sloped, prop)
+        }
+    };
     [
         (Prop::Area, c.area, t.area),
         (Prop::I33, c.i33, t.i33),
@@ -175,7 +193,7 @@ pub fn compare(entry: &SectionEntry) -> Vec<Check> {
             prop,
             computed,
             tabulated,
-            expected: expected(kind, sloped, prop),
+            expected: expected(prop),
         })
     })
     .collect()

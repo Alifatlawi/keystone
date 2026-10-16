@@ -4,10 +4,13 @@
 //! Element widths follow the AISC 360-16 B4.1 definitions with the
 //! simplifications that the Keystone shapes imply: rolled I and channel
 //! shapes have no fillets, so the web height `h` is the clear distance
-//! `d − 2·tf`; rectangular HSS have no modelled corner radius, so each flat
-//! width is the outside dimension less three times that wall's thickness
-//! (the B4.1(b) rule for an unknown corner radius). Thicknesses are taken as
-//! given (no 0.93 design-thickness factor). Angles, tees and double angles
+//! `d − 2·tf`; each flat width of a rectangular HSS is the outside dimension
+//! less three times that wall's thickness (the B4.1(b) rule for an unknown
+//! corner radius, which is also how the AISC Manual tabulates b/t and h/t,
+//! and the c = b − 3t of EN 1993-1-1 Table 5.2), whatever the corner radius
+//! of the shape: the radius only enters through the section properties (A,
+//! I, S, Z, J), which the checks take from the shape. Thicknesses are taken
+//! as given (no 0.93 design-thickness factor: give the design wall thickness). Angles, tees and double angles
 //! have no root fillets or toe radii; leg and stem widths are the full
 //! nominal dimensions, as Table B4.1 defines them.
 
@@ -21,8 +24,10 @@ pub enum SteelShape {
     /// Rolled channel (web along local 2, flanges towards +3).
     Channel { d: f64, bf: f64, tf: f64, tw: f64 },
     /// Rectangular HSS: `d` along local 2, `b` along local 3; `tf` is the
-    /// thickness of the walls parallel to local 3, `tw` of the walls parallel to 2.
-    Tube { d: f64, b: f64, tf: f64, tw: f64 },
+    /// thickness of the walls parallel to local 3, `tw` of the walls parallel
+    /// to 2; `r` the outside corner radius (0 = square corners), shown in
+    /// the calculations but not used in the flat widths.
+    Tube { d: f64, b: f64, tf: f64, tw: f64, r: f64 },
     /// Round HSS.
     Pipe { od: f64, t: f64 },
     /// Solid rectangular bar (`d` along local 2).
@@ -71,11 +76,13 @@ impl SteelShape {
                 width,
                 flange_thickness,
                 web_thickness,
+                corner_radius,
             } => Self::Tube {
                 d: depth,
                 b: width,
                 tf: flange_thickness,
                 tw: web_thickness,
+                r: corner_radius,
             },
             SectionShape::Pipe {
                 diameter,
@@ -222,7 +229,7 @@ impl SteelSection {
     /// walls parallel to 2 of thickness tw).
     pub(crate) fn tube_flats(&self) -> (f64, f64) {
         match self.shape {
-            SteelShape::Tube { d, b, tf, tw } => {
+            SteelShape::Tube { d, b, tf, tw, .. } => {
                 ((b - 3.0 * tf).max(1e-9), (d - 3.0 * tw).max(1e-9))
             }
             _ => (0.0, 0.0),
