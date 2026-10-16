@@ -179,6 +179,8 @@ pub struct SectionsDialog {
     taper_view: super::taper_editor::TaperView,
     /// A switch or close waiting for an answer about unapplied edits.
     unsaved: widgets::Unsaved<SectionId>,
+    /// Open the Section Designer on this section (`Some(None)`: a new one).
+    pub(crate) open_designer: Option<Option<SectionId>>,
 }
 
 /// State of the "Import from CSV" window.
@@ -289,6 +291,8 @@ pub(super) fn shape_fields(ui: &mut Ui, shape: &mut SectionShape, u: &UnitSystem
             dim_row(ui, "Separation", separation, u);
             root_radius_row(ui, root_radius, u);
         }
+        // Edited in the Section Designer (the window shows its summary).
+        SectionShape::Designed(_) => {}
         SectionShape::General(p) => {
             let n = |sap| naming.term(TermKind::Section, sap);
             widgets::quantity_row(ui, "Area", &mut p.area, Quantity::SectionArea, u);
@@ -433,6 +437,23 @@ impl SectionsDialog {
                                 }
                             });
                             ui.end_row();
+                            if let SectionShape::Designed(ds) = &d.shape {
+                                ui.label("Shape");
+                                ui.label(format!(
+                                    "Section Designer: {} part{}, {} bar{}",
+                                    ds.parts.len(),
+                                    if ds.parts.len() == 1 { "" } else { "s" },
+                                    ds.rebars.len(),
+                                    if ds.rebars.len() == 1 { "" } else { "s" }
+                                ));
+                                ui.end_row();
+                                ui.label("");
+                                if ui.button("Edit in Section Designer…").clicked() {
+                                    self.open_designer = Some(self.selected);
+                                }
+                                ui.end_row();
+                                return;
+                            }
                             ui.label(if d.taper.is_some() { "Start shape (joint i)" } else { "Shape" });
                             let current = d.shape.kind_label();
                             egui::ComboBox::from_id_salt("sec_shape").selected_text(current).show_ui(ui, |ui| {
@@ -657,6 +678,13 @@ impl SectionsDialog {
                 } else {
                     state.status = "Define a material first".into();
                 }
+            }
+            if ui
+                .button("Section Designer…")
+                .on_hover_text("A new section drawn from polygons and standard shapes (built-up, composite, odd shapes)")
+                .clicked()
+            {
+                self.open_designer = Some(None);
             }
             if ui.button("Add from library…").clicked() {
                 self.library.open(state);

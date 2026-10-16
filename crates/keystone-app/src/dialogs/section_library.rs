@@ -728,7 +728,7 @@ fn dimensions(e: &SectionEntry) -> Vec<(&'static str, f64)> {
         SectionShape::Pipe { diameter, thickness } => vec![("Outside diameter", diameter), ("Wall thickness", thickness)],
         SectionShape::Rectangle { depth, width } => vec![("Depth", depth), ("Width", width)],
         SectionShape::Circle { diameter } => vec![("Diameter", diameter)],
-        SectionShape::General(_) => Vec::new(),
+        SectionShape::General(_) | SectionShape::Designed(_) => Vec::new(),
     }
 }
 

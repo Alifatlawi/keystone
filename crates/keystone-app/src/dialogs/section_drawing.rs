@@ -158,9 +158,23 @@ fn callouts(shape: &SectionShape, u: &UnitSystem) -> Vec<Callout> {
             }
         }
         SectionShape::Pipe { diameter: dd, thickness: t } => out.push(c([dd / 2.0, dd - t / 2.0], "t", t)),
-        SectionShape::Rectangle { .. } | SectionShape::Circle { .. } | SectionShape::General(_) => {}
+        SectionShape::Rectangle { .. } | SectionShape::Circle { .. } | SectionShape::General(_) | SectionShape::Designed(_) => {}
     }
     out
+}
+
+/// The loops of a profile grouped into regions: each counter-clockwise
+/// loop with the clockwise loops (holes) that follow it.
+pub(crate) fn loop_groups(loops: &[Vec<[f64; 2]>]) -> Vec<Vec<Vec<[f64; 2]>>> {
+    let mut groups: Vec<Vec<Vec<[f64; 2]>>> = Vec::new();
+    for l in loops {
+        if keystone_core::SectionProfile::loop_area(l) > 0.0 || groups.is_empty() {
+            groups.push(vec![l.clone()]);
+        } else if let Some(g) = groups.last_mut() {
+            g.push(l.clone());
+        }
+    }
+    groups
 }
 
 /// Draws `shape` in true proportions in a `size` area: the filled outline,
@@ -199,11 +213,10 @@ pub(crate) fn section_drawing(ui: &mut Ui, shape: &SectionShape, size: Vec2, u: 
     // Profile coordinates (centred on the centroid) to screen.
     let to_screen = |p: [f64; 2]| bb([p[0] - lo[0], p[1] - lo[1]]);
 
-    // Fill: triangulate each outer loop (with the holes when there is one outer loop).
+    // Fill: triangulate each counter-clockwise loop with the clockwise loops
+    // that follow it (its holes), as the 3D view does.
     let fill = visuals.selection.bg_fill.gamma_multiply(0.45);
-    let outers = prof.loops.iter().filter(|l| keystone_core::SectionProfile::loop_area(l) > 0.0).count();
-    let groups: Vec<Vec<Vec<[f64; 2]>>> =
-        if outers > 1 { prof.loops.iter().map(|l| vec![l.clone()]).collect() } else { vec![prof.loops.clone()] };
+    let groups = loop_groups(&prof.loops);
     for g in &groups {
         let tris = keystone_render::mesh_builder::triangulate(g);
         let pts: Vec<[f64; 2]> = g.iter().flatten().copied().collect();

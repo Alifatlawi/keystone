@@ -116,7 +116,7 @@ pub(crate) fn dims(s: &SectionShape) -> [Option<f64>; 5] {
             Some(web_thickness),
             None,
         ],
-        SectionShape::General(_) => [None; 5],
+        SectionShape::General(_) | SectionShape::Designed(_) => [None; 5],
     }
 }
 

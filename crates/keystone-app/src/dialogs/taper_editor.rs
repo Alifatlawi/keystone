@@ -67,6 +67,8 @@ pub(crate) fn with_depth(shape: &SectionShape, f: f64) -> SectionShape {
             p.i33 *= f * f;
             p.area *= f;
         }
+        // Not tapered (validation says so).
+        SectionShape::Designed(_) => {}
     }
     s
 }
