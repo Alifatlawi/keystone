@@ -39,15 +39,11 @@ fn verification_models_pass_with_known_notes() {
         }
         assert_eq!(item(&r, "stability.conditioning").status, Status::Pass);
         assert_eq!(item(&r, "hygiene.model_check").status, Status::Pass);
-        // Known findings of these models (true ones, kept so the baseline stays): the
-        // mass source takes the element self mass and the DEAD pattern, whose self
-        // weight multiplier is 1, so the self weight is counted twice; the
-        // building's 12 modes reach 83 % of the mass in X.
-        let mut expected = vec!["modal.mass_source"];
-        match name {
-            "building" => expected.push("modal.participation.MODAL.UX"),
-            "slab" => expected.push("modal.mass"),
-            _ => {}
+        // Known findings of these models: none for the mass source (mass from loads,
+        // self weight counted once since the 2026-10-17 template fix).
+        let mut expected: Vec<&str> = vec![];
+        if name == "building" {
+            expected.push("modal.participation.MODAL.UX");
         }
         expected.sort();
         let mut warnings = ids_with(&r, Status::Warn);
@@ -360,5 +356,5 @@ fn design_basis_records_criteria_and_assumptions() {
     let md = b.to_markdown();
     assert!(md.starts_with("# Design criteria and assumptions: ") && md.contains("## 3. Materials") && md.contains("| Material |"), "{md}");
     let text = b.to_text();
-    assert!(text.contains("Mass source") && text.contains("Element self mass: included"), "{text}");
+    assert!(text.contains("Mass source") && text.contains("Element self mass: not included"), "{text}");
 }

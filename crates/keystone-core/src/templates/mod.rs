@@ -54,6 +54,10 @@ fn add_defaults(m: &mut Model) -> Defaults {
     let (dead, dead_case) = m.add_pattern_with_case("DEAD", PatternType::Dead, 1.0);
     let (live, live_case) = m.add_pattern_with_case("LIVE", PatternType::Live, 0.0);
     m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 12, use_pdelta: false } });
+    // Mass from loads: the DEAD pattern (self weight plus applied dead loads) is the
+    // whole seismic mass, so element self mass is off; with both, self weight would
+    // be counted twice.
+    m.options.mass_source.element_self_mass = false;
     m.options.mass_source.patterns = vec![PatternFactor { pattern: dead, factor: 1.0 }];
     Defaults { column, beam, brace, dead, live, dead_case, live_case }
 }
