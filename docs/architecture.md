@@ -39,7 +39,8 @@ Keystone/
     keystone-bench/          benchmark suite (generated models, timings in bench/history.jsonl)
   apps/
     ipad/                    Xcode project, SwiftUI app
-  data/                      section tables, material tables, code tables (with SOURCES.md)
+  data/                      section tables, material tables, code tables (with sources and licences)
+    codes/                   NDP sets per code edition: <code>/<edition>/<annex>.toml (README.md: how to add an annex)
   verification/              benchmark models + expected results + runner
   docs/
     architecture.md          this file
@@ -107,6 +108,9 @@ Public: `elements`, `linalg`, `results` (also glob re-exported at the root) and 
 src/
   lib.rs
   common/       mod.rs, status.rs (CheckStatus, EnvelopeSide), trace.rs, settings.rs (DesignSettings),
+                edition.rs (CodeFamily, CodeEdition, AnnexId, DesignStandard, ClauseRef),
+                registry.rs (implemented editions and their engines, superseded editions),
+                ndp.rs (NDP sets from data/codes), profile.rs (CodeProfile),
                 member_rows.rs, member_sets.rs, dispatch.rs, optimize.rs,
                 serviceability/ (mod.rs, deflection.rs, drift.rs, settings.rs)
   steel/
@@ -125,7 +129,13 @@ src/
     aci318/     mod.rs, params.rs, beam.rs, column.rs, check.rs, trace.rs (+ trace/tests.rs)
     en1992/     mod.rs, params.rs, beam.rs, column.rs, section.rs, check.rs, trace.rs
 ```
-Paths: the crate root re-exports the commonly used items (`check_steel_model`, `design_concrete_model`, `ConcreteResults`, `CheckStatus`, `EnvelopeSide`, `DesignSettings`, …); modules are reached by their full path (`keystone_design::common::trace`, `keystone_design::steel::en1993`, `keystone_design::concrete::aci318::BeamMode`). Tests are named by material and code: `tests/steel_aisc360_*.rs`, `tests/concrete_en1992_*.rs`, `tests/common_*.rs`.
+Paths: the crate root re-exports the commonly used items (`check_steel_model`, `design_concrete_model`, `ConcreteResults`, `CheckStatus`, `EnvelopeSide`, `DesignSettings`, `CodeEdition`, `DesignStandard`, …); modules are reached by their full path (`keystone_design::common::trace`, `keystone_design::steel::en1993`, `keystone_design::concrete::aci318::BeamMode`). Tests are named by material and code: `tests/steel_aisc360_*.rs`, `tests/concrete_en1992_*.rs`, `tests/common_*.rs`.
+
+**Code editions (decision 0004).** A design code is a `CodeFamily` (AISC 360, ACI 318, EN 1993-1-1, EN 1992-1-1); a `CodeEdition` is one edition of it ("AISC 360-16", "EN 1993-1-1:2005"), stored in files by that designation. Each code module declares the edition it implements (`EDITION`) and a `REGISTRATION` with its engine (function pointers for checking a model, one frame and tracing a station), listed in `common::registry::REGISTRY`; `common::dispatch` finds the engine of the edition selected in the settings there. A new edition is a new module registered beside the old one, never a change in place.
+- Settings: `SteelDesignSettings::standard` and `DesignSettings::concrete_standard` hold a `DesignStandard` (edition + NDP set). Absent means the family's *legacy* edition (`CodeFamily::legacy_edition`: AISC 360-16, ACI 318-19, EN 1993-1-1:2005, EN 1992-1-1:2004) with recommended NDPs, now and in later versions, so old files keep their results; the legacy standard is not written. Editions the program does not implement are refused when reading, never designed to another edition.
+- Traces carry their edition (`CheckTrace::edition`); `clause_refs()` qualifies the short clause tags ("AISC 360-16 F2-1"). `DesignSettings::steel_label()/concrete_label()` give the stamped standard ("EN 1993-1-1:2005 + NDPs: recommended (modified)"), shown in check-sheet headers and the design results table (`DesignRun::standard`).
+- `DesignSettings::code_profile()` (also `DesignSession::code_profile()`) lists the selected codes for reports; `CodeProfile::warnings()` and `registry::edition_warnings()` name editions superseded by newer ones (data table `registry::SUPERSEDED`).
+- NDPs are data: `data/codes/<family>/<edition>/<annex>.toml` with source, licence and revision, embedded by `common::ndp` and read into the code's NDP type (`Ec3Ndp`, `Ec2Ndp`; every field required, no unknown keys). Choosing a set copies its values into the settings (`apply_ndp_set`); the project may change single values and `ndp_changes()` lists them.
 
 ### 2.5 keystone-io
 
@@ -222,7 +232,7 @@ Each crate may depend only on the crates listed for it.
 | keystone-library | core | no |
 | keystone-solver | core | no |
 | keystone-loads | core, library, solver (e.g. periods for seismic loads) | no |
-| keystone-design | core, library, solver, loads | no |
+| keystone-design | core, library, solver, loads (+ toml for the embedded code data) | no |
 | keystone-io | core, library, solver, loads, design | no |
 | keystone-report | core, solver, design, io | no |
 | keystone-session | core, library, solver, loads, design, io, report (today: core, solver, design, io) | no |
@@ -266,13 +276,13 @@ Steps 1–4 run sequentially in one worktree, because each updates imports in th
 ## 5. Templates for adding a code
 
 **Design code** (`keystone-design/src/<material>/<code>/`):
-- `params.rs`: nationally determined parameters / φ factors with defaults, all overridable, serialisable.
+- `params.rs`: nationally determined parameters / φ factors with defaults, all overridable, serialisable; for codes with NDPs an NDP type whose recommended values are a data file `data/codes/<code>/<edition>/recommended.toml` (equal to the defaults, tested).
 - `classify.rs` or `section.rs`: section classification / properties used by the code.
 - one file per check family (`tension.rs`, `compression.rs`, `flexure.rs`, `shear.rs`, `interaction.rs`, …).
 - `check.rs`: member check driver (stations, combinations, governing point).
 - `trace.rs`: calculation trace with clause references.
 - `tests/<material>_<code>_*.rs`: hand calculations with the working in comments; one end-to-end test on a `verification/` model.
-- registration in `common/dispatch.rs` and `common/settings.rs`; nothing else changes.
+- `mod.rs`: `EDITION` and `REGISTRATION` (edition, title, engine), listed in `common/registry.rs`; settings in `common/settings.rs` and, when the results have a new type, a variant in `common/dispatch.rs`; the superseded-editions table in `common/registry.rs` gets the old edition's successor. Nothing else changes.
 
 **Load code** (`keystone-loads/src/<kind>/<code>/`):
 - `params.rs` (site and building parameters), `tables.rs` (coefficients with sources), `generate.rs` (patterns and loads), `trace.rs` (how each value was obtained), tests against worked examples.
@@ -284,3 +294,4 @@ Steps 1–4 run sequentially in one worktree, because each updates imports in th
 - **One repository** for engine, desktop, CLI and iPad: atomic changes, one CI, no version drift (2026-10-16).
 - **Rust engine shared with the iPad app**, SwiftUI for the iPad UI, UniFFI bindings: results identical across platforms (proved by the iPad test, 2026-10-16).
 - **The `.ksm` format stays JSON** with an explicit version and migrations; a table-based text format comes in Phase 9 alongside it.
+- **Design codes are selectable by edition** (decision 0004): editions side by side behind the registry, the edition stored with the model and stamped on check sheets, NDPs as versioned data per edition and annex (2026-10-16, E1/E2).
