@@ -4,6 +4,7 @@ use crate::state::State;
 use crate::widgets;
 use eframe::egui::{self, Context, RichText, Ui};
 use keystone_core::*;
+use keystone_loads::notional;
 use keystone_io::section_import;
 use keystone_io::tables::fmt_num;
 

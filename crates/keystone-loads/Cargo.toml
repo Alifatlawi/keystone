@@ -1,0 +1,12 @@
+[package]
+name = "keystone-loads"
+description = "Keystone load generators by code: load combinations, notional loads (later seismic, wind, snow)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+keystone-core.workspace = true
+
+[lints]
+workspace = true

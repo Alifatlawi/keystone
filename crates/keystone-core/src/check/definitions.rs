@@ -1,0 +1,99 @@
+//! Definitions: model validation, member sets and load definitions.
+
+use super::*;
+
+pub(super) fn wrap_validate(model: &Model, out: &mut Vec<ModelIssue>) {
+    for i in model.validate() {
+        // Reported with more detail below.
+        if i.message == "no joint is restrained or supported by a spring" {
+            continue;
+        }
+        let severity = match i.severity {
+            crate::model::Severity::Error => Severity::Error,
+            crate::model::Severity::Warning => Severity::Warning,
+        };
+        push(out, severity, IssueKind::Definition, i.message, Vec::new(), None);
+    }
+}
+
+/// Member sets whose frames are not one continuous, straight member, sets
+/// with frames of different sections (designed frame by frame) and frames
+/// listed in more than one set.
+pub(super) fn member_sets(model: &Model, out: &mut Vec<ModelIssue>) {
+    let mut owner: HashMap<FrameId, MemberSetId> = HashMap::new();
+    for (id, set) in model.member_sets.iter() {
+        let objects: Vec<ObjectRef> = set.frames.iter().copied().filter(|&f| model.frames.contains(f)).map(ObjectRef::Frame).collect();
+        let fix = Some(QuickFix::DissolveMemberSet(id));
+        if let Err(e) = crate::groups::member_set::layout(model, &set.frames) {
+            let msg = format!("Member set {} is not one continuous member: {e}; its frames are designed one by one", set.name);
+            push(out, Severity::Warning, IssueKind::MemberSet, msg, objects, fix);
+            continue;
+        }
+        let sections: BTreeSet<SectionId> = set.frames.iter().map(|&f| model.frames[f].section).collect();
+        if sections.len() > 1 {
+            let msg = format!("The frames of member set {} have different sections; they are designed one by one", set.name);
+            push(out, Severity::Warning, IssueKind::MemberSet, msg, objects.clone(), fix.clone());
+        }
+        for &f in &set.frames {
+            if let Some(first) = owner.insert(f, id).filter(|&o| o != id) {
+                let msg = format!(
+                    "Frame {} is in member sets {} and {}; only {} is used",
+                    fname(model, f),
+                    model.member_sets.name_of(first),
+                    set.name,
+                    model.member_sets.name_of(first)
+                );
+                push(out, Severity::Warning, IssueKind::MemberSet, msg, vec![ObjectRef::Frame(f)], fix.clone());
+                owner.insert(f, first);
+            }
+        }
+    }
+}
+
+pub(super) fn load_definitions(model: &Model, out: &mut Vec<ModelIssue>) {
+    // Patterns that carry any load, with the loaded objects.
+    let mut loaded: HashMap<PatternId, Vec<ObjectRef>> = HashMap::new();
+    for l in &model.joint_loads {
+        loaded.entry(l.pattern).or_default().push(ObjectRef::Joint(l.joint));
+    }
+    for l in &model.joint_displacements {
+        loaded.entry(l.pattern).or_default().push(ObjectRef::Joint(l.joint));
+    }
+    for l in &model.frame_loads {
+        loaded.entry(l.pattern).or_default().push(ObjectRef::Frame(l.frame));
+    }
+    for l in &model.area_loads {
+        loaded.entry(l.pattern).or_default().push(ObjectRef::Area(l.area));
+    }
+    for (id, p) in model.patterns.iter() {
+        if p.self_weight != 0.0 {
+            loaded.entry(id).or_default();
+        }
+    }
+    let mut used: BTreeSet<PatternId> = BTreeSet::new();
+    for c in model.cases.values() {
+        match &c.kind {
+            LoadCaseKind::LinearStatic { loads, .. } => used.extend(loads.iter().filter(|pf| pf.factor != 0.0).map(|pf| pf.pattern)),
+            LoadCaseKind::LinearTimeHistory { loads, .. } => {
+                used.extend(loads.iter().filter_map(|l| if let TimeHistorySource::Pattern(p) = l.source { Some(p) } else { None }));
+            }
+            _ => {}
+        }
+    }
+    let mut unused: Vec<PatternId> = loaded.keys().copied().filter(|p| !used.contains(p) && model.patterns.contains(*p)).collect();
+    unused.sort();
+    for p in unused {
+        let mut seen = HashSet::new();
+        let objs: Vec<ObjectRef> = loaded[&p].iter().copied().filter(|o| seen.insert(*o)).collect();
+        let msg = format!("Load pattern {} has loads but no load case uses it, so they are ignored", model.patterns.name_of(p));
+        push(out, Severity::Info, IssueKind::UnusedPattern, msg, objs, None);
+    }
+    for (_, c) in model.cases.iter() {
+        if let LoadCaseKind::LinearStatic { loads, .. } = &c.kind {
+            let any = loads.iter().any(|pf| pf.factor != 0.0 && loaded.contains_key(&pf.pattern));
+            if !any {
+                push(out, Severity::Info, IssueKind::EmptyCase, format!("Load case {} contains no loads", c.name), Vec::new(), None);
+            }
+        }
+    }
+}

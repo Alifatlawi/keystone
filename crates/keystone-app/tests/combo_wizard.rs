@@ -6,7 +6,7 @@
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use keystone_app::KeystoneApp;
-use keystone_core::combo_gen::is_generated_name;
+use keystone_loads::combo_gen::is_generated_name;
 use keystone_core::*;
 use std::path::PathBuf;
 
