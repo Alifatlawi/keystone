@@ -105,12 +105,19 @@ impl KeystoneApp {
         match path {
             Some(p) => app.open_path(p),
             None => {
+                // Started without a file: an empty model and the New model window,
+                // so the engineer starts from their own grid, not an example.
+                app.state.replace_model(Model::new("Untitled"), None);
+                app.windows = Windows::new(&mut app.state);
                 let dir = app.state.session.autosave.dir.clone().or_else(recovery::default_recovery_dir);
+                let mut offered = false;
                 for found in dir.map(|d| recovery::unsaved_recoveries(&d)).unwrap_or_default() {
                     if app.offer_recovery(found) {
+                        offered = true;
                         break;
                     }
                 }
+                app.dialogs.new_model.open = !offered;
             }
         }
         app

@@ -28,7 +28,7 @@ impl Default for NewModelDialog {
     fn default() -> Self {
         Self {
             open: false,
-            kind: TemplateKind::Portal,
+            kind: TemplateKind::Blank,
             units: UnitSystem::KN_M_C,
             spans: "6, 8, 6".into(),
             bays: 3,

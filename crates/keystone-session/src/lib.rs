@@ -178,13 +178,10 @@ impl Session {
 
     /// [`Session::replace_model`] without touching recovery files.
     fn reset(&mut self, model: Model, path: Option<PathBuf>) {
-        let units = self.model.display_units;
         let limit = self.history_limit;
+        // The new model keeps its own display units (the New model window sets them).
         *self = Self::new(model);
         self.history_limit = limit;
-        if path.is_none() {
-            self.model.display_units = units;
-        }
         self.history[0].description = match path.as_ref().and_then(|p| p.file_name()) {
             Some(name) => format!("Opened {}", name.to_string_lossy()),
             None => "New model".into(),
