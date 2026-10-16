@@ -5,7 +5,7 @@
 
 use keystone_core::{FrameLoadKind, LoadDirection, Model, ResultSource, SectionShape, templates};
 use keystone_design::CheckStatus;
-use keystone_design::concrete::*;
+use keystone_design::concrete::aci318::*;
 
 fn close(actual: f64, expected: f64, rel: f64, what: &str) {
     assert!((actual - expected).abs() <= rel * expected.abs().max(1e-12), "{what}: got {actual}, expected {expected} (rel. tol {rel})");

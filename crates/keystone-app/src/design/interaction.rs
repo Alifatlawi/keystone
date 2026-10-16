@@ -9,7 +9,7 @@ use crate::state::State;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
 use keystone_core::{FrameId, Quantity};
 use keystone_design::concrete::{ColumnInteraction, project};
-use keystone_io::tables::fmt_num;
+use keystone_io::tables::results::fmt_num;
 
 /// Rays per side of the P–M curve and directions of the moment contour.
 const CURVE_RAYS: usize = 90;

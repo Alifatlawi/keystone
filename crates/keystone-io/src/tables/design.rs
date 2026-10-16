@@ -3,9 +3,9 @@
 
 use crate::tables::results::{Table, fmt_num};
 use keystone_core::{Model, Quantity, UnitSystem};
-use keystone_design::check::{CheckStatus, EnvelopeSide};
-use keystone_design::member_rows::MemberRow;
-use keystone_design::serviceability::{
+use keystone_design::{CheckStatus, EnvelopeSide};
+use keystone_design::common::member_rows::MemberRow;
+use keystone_design::common::serviceability::{
     CantileverEnd, DirectionDrift, DriftCheck, MemberDeflection,
 };
 
@@ -200,7 +200,7 @@ pub fn storey_drifts(check: &DriftCheck, u: &UnitSystem) -> Table {
 mod tests {
     use super::*;
     use keystone_core::*;
-    use keystone_design::serviceability::*;
+    use keystone_design::common::serviceability::*;
     use keystone_solver::analyze;
 
     fn model() -> (Model, CaseId) {

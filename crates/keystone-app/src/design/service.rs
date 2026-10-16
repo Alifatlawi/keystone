@@ -10,9 +10,9 @@ use crate::state::{ResultView, State};
 use eframe::egui::{self, Context, DragValue, RichText, Ui};
 use keystone_core::*;
 use keystone_design::CheckStatus;
-use keystone_design::service_settings::{DeflectionInputs, DriftInputs, run_deflection_check, run_drift_check};
-use keystone_design::serviceability::{DeflectionKind, DeflectionParams, DriftCheck, MemberDeflection};
-use keystone_io::tables::Table;
+use keystone_design::common::serviceability::settings::{DeflectionInputs, DriftInputs, run_deflection_check, run_drift_check};
+use keystone_design::common::serviceability::{DeflectionKind, DeflectionParams, DriftCheck, MemberDeflection};
+use keystone_io::tables::results::Table;
 
 /// Deflection check inputs and results.
 #[derive(Default)]
@@ -237,7 +237,7 @@ fn deflection_window(ctx: &Context, state: &mut State) {
     let mut open = true;
     let mut run = false;
     let valid = deflections(state).is_some();
-    let table = deflections(state).map(|d| keystone_io::design_tables::member_deflections(d, &units));
+    let table = deflections(state).map(|d| keystone_io::tables::design::member_deflections(d, &units));
     let model = state.model.clone();
     let w = &mut state.design.service.deflection;
     crate::util::dialog(ctx, "Deflection check").id(egui::Id::unique("design_deflection")).open(&mut open).default_width(640.0).show(ctx, |ui| {
@@ -301,7 +301,7 @@ fn drift_window(ctx: &Context, state: &mut State) {
     let mut open = true;
     let mut run = false;
     let table = match (&state.results, &state.design.service.drift.results) {
-        (Some(_), Some((rev, c))) if *rev == state.results_rev => Some(keystone_io::design_tables::storey_drifts(c, &units)),
+        (Some(_), Some((rev, c))) if *rev == state.results_rev => Some(keystone_io::tables::design::storey_drifts(c, &units)),
         _ => None,
     };
     let model = state.model.clone();

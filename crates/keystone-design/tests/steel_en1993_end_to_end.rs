@@ -4,7 +4,7 @@ use keystone_core::{
     FrameLoadKind, FrameSection, LoadDirection, Material, Model, PatternType, ResultSource,
     SectionShape, restraint, templates,
 };
-use keystone_design::ec3::{self, Ec3Params, LtbMethod, SectionClass};
+use keystone_design::steel::en1993::{self, Ec3Params, LtbMethod, SectionClass};
 use keystone_design::*;
 
 fn assert_close(actual: f64, expected: f64, rel: f64, what: &str) {
@@ -55,7 +55,7 @@ fn simply_supported_beam_governed_by_ltb() {
     let (m, source) = simple_beam();
     let results = keystone_solver::analyze(&m).unwrap();
     let frame = m.frames.first_id().unwrap();
-    let c = ec3::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
+    let c = en1993::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
     assert_eq!(c.status, CheckStatus::Pass, "{c:#?}");
     // MEd = wL²/8 = 25e3·64/8 = 200 000 N·m at midspan; VEd = 100 kN at the supports.
     let g = c.governing.as_ref().unwrap();
@@ -91,7 +91,7 @@ fn simply_supported_beam_governed_by_ltb() {
         ltb_method: LtbMethod::RolledSections,
         ..Default::default()
     };
-    let c = ec3::check_frame(&m, frame, &results, &[source], &rolled);
+    let c = en1993::check_frame(&m, frame, &results, &[source], &rolled);
     assert_close(c.member.as_ref().unwrap().ltb.f, 1.0, 1e-12, "f");
     assert_close(c.ratio, 0.822_543, 1e-5, "rolled-method ratio");
 }
@@ -122,7 +122,7 @@ fn pinned_column_governed_by_minor_axis_buckling() {
     m.add_joint_load(pattern, top, [0.0, 0.0, -500.0e3, 0.0, 0.0, 0.0]);
     let results = keystone_solver::analyze(&m).unwrap();
     let source = ResultSource::Case(case);
-    let c = ec3::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
+    let c = en1993::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
     assert_eq!(c.status, CheckStatus::Pass, "{c:#?}");
     let g = c.governing.as_ref().unwrap();
     assert_close(g.forces[0], -500.0e3, 1e-6, "P (compression negative)");
@@ -143,7 +143,7 @@ fn pinned_column_governed_by_minor_axis_buckling() {
     m.joint_loads.clear();
     m.add_joint_load(pattern, top, [0.0, 0.0, -550.0e3, 0.0, 0.0, 0.0]);
     let results = keystone_solver::analyze(&m).unwrap();
-    let c = ec3::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
+    let c = en1993::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
     assert_eq!(c.status, CheckStatus::Overstressed);
     assert_close(c.ratio, 1.029_966, 1e-5, "overstressed ratio");
 }
@@ -178,7 +178,7 @@ fn unsupported_cases_are_reported_not_passed() {
     let a = m.add_frame(j0, j1, angle);
     let t = m.add_frame(j0, j1, tube);
     let results = keystone_solver::analyze(&simple_beam().0).unwrap();
-    let checks = ec3::check_model(&m, &results, &[source], &ec3::Ec3DesignSettings::default());
+    let checks = en1993::check_model(&m, &results, &[source], &en1993::Ec3DesignSettings::default());
     let by = |id| checks.iter().find(|c| c.frame == id).unwrap();
     match &by(a).status {
         CheckStatus::NotSupported(r) => assert!(r.contains("EN 1993-1-1"), "{r}"),
@@ -210,7 +210,7 @@ fn unsupported_cases_are_reported_not_passed() {
     let (pat, case) = m.add_pattern_with_case("N", PatternType::Dead, 0.0);
     m.add_joint_load(pat, top, [0.0, 0.0, -100.0e3, 0.0, 0.0, 0.0]);
     let results = keystone_solver::analyze(&m).unwrap();
-    let c = ec3::check_frame(
+    let c = en1993::check_frame(
         &m,
         f,
         &results,
@@ -231,7 +231,7 @@ fn design_code_selector_and_backward_compatible_settings() {
     let s: SteelDesignSettings = serde_json::from_str(old).unwrap();
     assert_eq!(s.code, DesignCode::Aisc360_16);
     assert_eq!(s.defaults.k33, 2.0);
-    assert_eq!(s.ec3, ec3::Ec3DesignSettings::default());
+    assert_eq!(s.ec3, en1993::Ec3DesignSettings::default());
 
     // Round trip with EN 1993-1-1 selected and an NDP changed.
     let mut s = SteelDesignSettings {
@@ -290,7 +290,7 @@ fn beam_column_uses_annex_b_through_the_driver() {
     m.options.output_stations = 17;
     let source = ResultSource::Case(m.cases.find("DEAD").unwrap());
     let results = keystone_solver::analyze(&m).unwrap();
-    let c = ec3::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
+    let c = en1993::check_frame(&m, frame, &results, &[source], &Ec3Params::default());
     assert_eq!(c.status, CheckStatus::Pass, "{c:#?}");
     let member = c.member.as_ref().unwrap();
     // NEd = 300 kN, My,Ed = 10e3·16/8 = 20 kN·m at midspan, Mz,Ed = 0.

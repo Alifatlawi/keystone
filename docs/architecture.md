@@ -2,7 +2,7 @@
 
 Keystone will grow from about 70k lines today to several hundred thousand: more analysis types, many design codes, loads by code, reports, an iPad app and a Python API. This document fixes the structure that growth goes into, the rules that keep it healthy, and the steps that move today's code there.
 
-Status (2026-10-16): plan agreed; restructure under way after Phase 7. Done: step 1 (keystone-design by material and code), step 2 (keystone-solver), step 3 (keystone-core by concept; keystone-loads with combinations and notional loads; keystone-library skeleton) and step 4 (keystone-io). Old module paths are kept as compat re-exports marked `restructure compat` until the app imports are updated.
+Status (2026-10-16): restructure under way after Phase 7. Done: step 1 (keystone-design by material and code), step 2 (keystone-solver), step 3 (keystone-core by concept; keystone-loads with combinations and notional loads; keystone-library skeleton), step 4 (keystone-io), step 5 (keystone-app split into dialogs, tables, panels, viewport, drawing and design folders) and step 6 (keystone-render). The temporary compat re-exports of the old module paths are removed: every crate imports from the new paths. The trees below show the code as it is; "later" marks what is planned but not there yet.
 
 ## 1. Rules
 
@@ -56,74 +56,87 @@ src/
   lib.rs
   ids.rs, pvec.rs, units.rs
   model/        mod.rs (Model), joint.rs, frame.rs, area.rs, grid.rs, options.rs
-  properties/   material.rs, section/ (shapes, properties, outline), shell.rs
-  loads/        patterns.rs, joint.rs, frame.rs, area.rs, cases.rs, combos.rs,
+  properties/   mod.rs, material.rs, section.rs (shapes, properties, outline), shell.rs
+  loads/        mod.rs, patterns.rs, joint.rs, frame.rs, area.rs, cases.rs, combos.rs,
                 spectrum.rs, time_function.rs
-  groups/       member_set.rs (later groups.rs, selections.rs)
-  edit/         move.rs, replicate.rs, divide.rs, merge.rs, extrude.rs, join.rs, delete.rs, mesh.rs
+  groups/       mod.rs, member_set.rs              later groups.rs, selections.rs
+  edit/         mod.rs, move_objects.rs, replicate.rs, divide.rs, merge.rs, extrude.rs,
+                join.rs, delete.rs, mesh.rs, tests.rs
   check/        mod.rs (Issue, Severity, QuickFix), geometry.rs, connectivity.rs,
-                mesh_quality.rs, definitions.rs
-  templates/    one file per template
+                mesh_quality.rs, definitions.rs, tests.rs
+  templates/    mod.rs, one file per template (blank, continuous_beam, portal_frame_2d,
+                pratt_truss_2d, slab_building, space_frame)
 ```
-`combo_gen.rs` and `notional.rs` move to `keystone-loads` (they apply codes, not model structure).
+Paths: `keystone_core::check::check`, `keystone_core::edit::{divide_frame, mesh::divide_area, …}`, `keystone_core::groups::member_set::create_member_set`, `keystone_core::properties::shell::ShellSection` (the common types are also re-exported at the crate root). The combination generators and notional loads live in `keystone-loads` (they apply codes, not model structure).
 
-### 2.2 keystone-loads (new)
+### 2.2 keystone-loads
 
 ```
 src/
   lib.rs
-  combinations/ en1990.rs, asce7.rs, (later sbc301.rs, ecp201.rs), common.rs
+  combinations/ mod.rs, common.rs, en1990.rs, asce7.rs, tests.rs   (later sbc301.rs, ecp201.rs)
   notional.rs
+  later:
   seismic/      common.rs (storeys, mass, periods, accidental torsion)
-                asce7/, en1998/, (later sbc301/, ecp201/)
+                asce7/, en1998/, (sbc301/, ecp201/)
   wind/         common.rs, asce7/, en1991_1_4/, …
   snow/         asce7/, en1991_1_3/, …
   area_to_frame.rs   one-way, two-way, tributary distribution
 ```
+`keystone-library` is a skeleton (`lib.rs` only); the section and material tables move into it in Phase 8.
 
 ### 2.3 keystone-solver
 
 ```
 src/
   lib.rs, error.rs
-  elements/     frame.rs, shell/ (membrane.rs, plate.rs, mod.rs)   later link.rs, solid.rs, cable.rs
-  assembly/     dofmap.rs (incl. diaphragms, later constraints), assemble.rs
-  linalg/       skyline.rs, ordering.rs        later sparse.rs (supernodal), eigen.rs
-  analysis/     linear_static.rs, pdelta.rs, direct_analysis.rs, modal.rs, spectrum.rs,
-                time_history/ (modal.rs, direct.rs), frame_mesh.rs, combos.rs
+  elements/     mod.rs, frame.rs, shell/ (mod.rs, membrane.rs, plate.rs)   later link.rs, solid.rs, cable.rs
+  assembly/     mod.rs, dofmap.rs (incl. diaphragms, later constraints), assemble.rs
+  linalg/       mod.rs, skyline.rs, ordering.rs, eigen.rs    later sparse.rs (supernodal)
+  analysis/     mod.rs, driver.rs (analyze), prepared.rs, loads.rs, linear_static.rs, pdelta.rs,
+                direct_analysis.rs, modal.rs, spectrum.rs, time_history.rs, frame_mesh.rs, combos.rs
                 later buckling.rs, nonlinear/, staged.rs, moving_load.rs
-  results/      static.rs, modal.rs, envelopes.rs, recovery.rs
+  results/      mod.rs, static_result.rs, modal.rs, envelopes.rs
 ```
+Public: `elements`, `linalg`, `results` (also glob re-exported at the root) and `analyze`, `gravity_joint_loads`, `pattern_joint_forces`, `AnalysisError`. `analysis` and `assembly` are private. Frame local axes are `keystone_solver::elements::frame::local_axes`; shell axes and resultant labels are in `keystone_solver::elements::shell`.
 
 ### 2.4 keystone-design
 
 ```
 src/
   lib.rs
-  common/       trace.rs, settings.rs (DesignSettings), member_rows.rs, member_sets.rs,
-                dispatch.rs, optimize.rs, serviceability/ (deflection.rs, drift.rs, settings.rs)
+  common/       mod.rs, status.rs (CheckStatus, EnvelopeSide), trace.rs, settings.rs (DesignSettings),
+                member_rows.rs, member_sets.rs, dispatch.rs, optimize.rs,
+                serviceability/ (mod.rs, deflection.rs, drift.rs, settings.rs)
   steel/
+    mod.rs
     section.rs  shared section geometry for steel checks
-    aisc360/    params.rs, classify.rs, tension.rs, compression.rs, flexure.rs, shear.rs,
-                interaction.rs, angles.rs (single/double angles, tees), check.rs, trace.rs
-    en1993/     params.rs, classify.rs, effective.rs, resistance.rs, buckling.rs, check.rs, sheet.rs
+    aisc360/    mod.rs, params.rs, classify.rs, tension.rs, compression.rs,
+                flexure/ (mod.rs, i_shapes.rs, tubes.rs, bars.rs), shear.rs, interaction.rs,
+                angles.rs (single/double angles, tees), check.rs, trace.rs
+    en1993/     mod.rs, params.rs, classify.rs, effective.rs, resistance.rs, buckling.rs, check.rs,
+                sheet/ (mod.rs, classification.rs, cross_section.rs, flexural.rs,
+                lateral_torsional.rs, interaction.rs)
   concrete/
+    mod.rs
     section.rs  shared strain-compatibility column section (SectionLaw)
-    aci318/     params.rs, beam.rs, column.rs, interaction.rs, check.rs, trace.rs
-    en1992/     params.rs, beam.rs, column.rs, section.rs, check.rs, trace.rs
+    diagram.rs  column interaction-diagram data (ColumnInteraction)
+    aci318/     mod.rs, params.rs, beam.rs, column.rs, check.rs, trace.rs (+ trace/tests.rs)
+    en1992/     mod.rs, params.rs, beam.rs, column.rs, section.rs, check.rs, trace.rs
 ```
-`strength.rs` (3,280 lines) splits into tension / compression / flexure / shear. `ec3/sheet.rs` (3,072 lines) splits per check family. Tests move to `tests/steel_aisc360_*.rs`, `tests/concrete_en1992_*.rs` and so on.
+Paths: the crate root re-exports the commonly used items (`check_steel_model`, `design_concrete_model`, `ConcreteResults`, `CheckStatus`, `EnvelopeSide`, `DesignSettings`, …); modules are reached by their full path (`keystone_design::common::trace`, `keystone_design::steel::en1993`, `keystone_design::concrete::aci318::BeamMode`). Tests are named by material and code: `tests/steel_aisc360_*.rs`, `tests/concrete_en1992_*.rs`, `tests/common_*.rs`.
 
 ### 2.5 keystone-io
 
 ```
 src/
   lib.rs
-  format/       ksm.rs (read/write), version.rs, migrations/ (v1_legacy.rs, …)
-  tables/       results.rs, design.rs, input.rs
-  import/       sections_csv.rs   later dxf.rs, ifc.rs, s2k.rs
-  export/       csv.rs, json.rs   later xlsx.rs
+  format/       mod.rs, ksm.rs (read/write), version.rs, migrations/ (mod.rs, v1_legacy.rs)
+  tables/       mod.rs, results.rs, design.rs        later input.rs
+  import/       mod.rs, sections_csv.rs              later dxf.rs, ifc.rs, s2k.rs
+  export/       mod.rs (placeholder)                 later csv.rs, json.rs, xlsx.rs
 ```
+`load_model`, `save_model`, `load_document`, … are re-exported at the crate root; tables are `keystone_io::tables::results::…` and `keystone_io::tables::design::…`.
 
 ### 2.6 keystone-session (new)
 
@@ -137,26 +150,46 @@ What the desktop app's `State` holds today that is not UI, so the desktop, iPad,
 
 The desktop keeps camera, tools, windows, views, snaps and display options (pure UI state).
 
-### 2.7 keystone-render (new)
+### 2.7 keystone-render
 
-Today `crates/keystone-app/src/render/` uses `eframe::egui_wgpu` types plus app types (`Selection`, `ColorMode`, `Visibility`, `Camera`). Target: depends on `wgpu`, `glam` and keystone-core/solver/design only. It takes a plain `SceneInput` (model, results, colours per object, visibility mask, clip planes, camera matrices) and draws into any wgpu texture. Desktop wraps it in an egui paint callback; the iPad draws it into a `CAMetalLayer`.
+```
+src/
+  lib.rs          ViewRenderer (try_new, render_window, free_window, end_frame), GfxCaps,
+                  RenderedView, GfxStats, globals
+  input.rs        SceneInput and its parts: ColorMode, RenderSelection, VisibilityMask,
+                  ClipPlanes, CameraMatrices, ViewColors, GridLine, Ray
+  scene.rs        GPU scene (SceneResults, selection flags and keys)
+  mesh_builder.rs CPU-side frame/shell geometry (no GPU calls)
+  pipeline.rs, targets.rs   wgpu pipelines, offscreen MSAA colour + reverse-Z depth targets
+  picking.rs      CPU ray and box picking (BVH over frames and areas)
+  screen.rs       toolkit-free screen point and rectangle for box selection
+  colormap.rs     result colour maps
+```
+Depends on `wgpu` (the exact version eframe uses), `glam`, `bytemuck` and keystone-core/solver only; no egui. A front end describes each view with a plain `SceneInput` (model, results, selection, visibility mask, clip planes, camera matrices, colours) and gets a texture back. The desktop registers it with egui and draws labels, joints, loads and diagrams as painter overlays (`keystone-app/src/render_glue.rs` builds the `SceneInput`); the iPad can draw it into a `CAMetalLayer`.
 
 ### 2.8 keystone-app (desktop UI only)
 
 ```
 src/
-  app.rs, lib.rs, main.rs
-  layout/       commands.rs, menus.rs, toolbars.rs, icons.rs, status_bar.rs, windows.rs, info_popup.rs
-  viewport/     mod.rs, camera.rs, input.rs, overlays.rs, labels.rs
-  panels/       navigator/ (data.rs, display.rs, views.rs, results.rs), properties.rs, inspector.rs
-  dialogs/      one file per dialog: grid.rs, materials.rs, frame_sections.rs, shell_sections.rs,
-                load_patterns.rs, load_cases.rs, combinations.rs, spectra.rs, time_functions.rs,
-                analysis_options.rs, …
-  tables/       editor.rs, parse.rs, paste.rs, schema/ (one file per table family)
-  drawing/      snaps.rs, work_plane.rs, guides.rs, expr.rs, ui.rs
-  design/       (today design_ui/) display.rs, props.rs, sheet.rs, windows.rs, service.rs, interaction.rs
-  views/        saved views, clipping, partial views
-  widgets.rs, util.rs
+  app.rs, lib.rs, main.rs, state.rs, render_glue.rs, widgets.rs, util.rs
+  layout/       mod.rs, commands.rs, menus.rs, toolbars.rs, icons.rs, status_bar.rs, windows.rs,
+                info_popup.rs
+  viewport/     mod.rs, camera.rs, input.rs, overlays.rs, labels.rs, colors.rs, diagrams.rs,
+                grid.rs, results.rs
+  panels/       mod.rs, navigator/ (mod.rs, tree.rs, data.rs, display.rs, objects.rs, views.rs,
+                results.rs, commands.rs), properties.rs, inspector.rs
+  dialogs/      mod.rs, one file per dialog: about.rs, grid.rs, materials.rs, frame_sections.rs,
+                section_lists.rs, shell_sections.rs, diaphragms.rs, load_patterns.rs,
+                load_cases.rs, combinations.rs, combo_wizard.rs, notional_loads.rs, spectra.rs,
+                time_functions.rs, time_history_plot.rs, plots.rs, analysis_options.rs,
+                edit_dialogs.rs, model_check.rs, new_model.rs, history.rs, messages.rs
+  tables/       mod.rs, editor.rs, editor_ui.rs, parse.rs, paste.rs, results.rs, results_window.rs,
+                schema/ (mod.rs, table_id.rs, columns.rs, rows.rs, cells.rs, objects.rs, edit.rs)
+  drawing/      mod.rs, snaps.rs, work_plane.rs, guides.rs, expr.rs, ui.rs, geometry.rs,
+                points.rs, paint.rs
+  design/       mod.rs, display.rs, props.rs, sheet.rs, summary.rs, table.rs, windows.rs,
+                service.rs, interaction.rs
+  views/        mod.rs, ui.rs (saved views, clipping, partial views)
 ```
 
 ## 3. Dependencies

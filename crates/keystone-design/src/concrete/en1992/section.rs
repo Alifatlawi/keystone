@@ -204,7 +204,8 @@ pub fn point(sec: &ColumnSection, m: &Ec2Material, theta: f64, c: f64) -> Intera
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::concrete::{ConcreteMaterial, Confinement, SectionLaw};
+    use crate::concrete::SectionLaw;
+    use crate::concrete::aci318::{ConcreteMaterial, Confinement};
     use crate::concrete::en1992::Ec2Ndp;
 
     fn section(shape: ColumnShape) -> ColumnSection {

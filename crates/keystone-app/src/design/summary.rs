@@ -3,10 +3,10 @@
 //! trace types, so the check sheet renders both alike.
 
 use keystone_core::Model;
-use keystone_design::concrete::{ConcreteDesign, ConcreteMemberKind};
-use keystone_design::ec2::Ec2Design;
-use keystone_design::ec3::Ec3MemberCheck;
-use keystone_design::trace::{CheckTrace, Comparison, TraceUnit};
+use keystone_design::concrete::aci318::{ConcreteDesign, ConcreteMemberKind};
+use keystone_design::concrete::en1992::Ec2Design;
+use keystone_design::steel::en1993::Ec3MemberCheck;
+use keystone_design::common::trace::{CheckTrace, Comparison, TraceUnit};
 use keystone_design::{DesignMethod, EnvelopeSide, MemberCheck};
 
 use TraceUnit::*;
@@ -51,7 +51,7 @@ pub fn aisc(model: &Model, c: &MemberCheck) -> Option<CheckTrace> {
         s.value("", "Required shear strength along 2", "Vr2", "|{V2}|", &[("V2", f[1], Force)], f[1].abs(), Force);
         s.value("", "Required shear strength along 3", "Vr3", "|{V3}|", &[("V3", f[2], Force)], f[2].abs(), Force);
     }
-    let factor = |s: &mut keystone_design::trace::TraceSection, clause: &str, title: &str, sym: &str, nominal: f64, phi: f64, omega: f64, avail: f64, unit: TraceUnit| {
+    let factor = |s: &mut keystone_design::common::trace::TraceSection, clause: &str, title: &str, sym: &str, nominal: f64, phi: f64, omega: f64, avail: f64, unit: TraceUnit| {
         if lrfd {
             s.value(clause, title, sym, "{φ}·{Rn}", &[("φ", phi, Dimensionless), ("Rn", nominal, unit)], avail, unit);
         } else {

@@ -7,7 +7,7 @@ use keystone_core::{Quantity, UnitSystem};
 
 /// Formats an SI value in display units.
 pub fn fmt_quantity(si: f64, q: Quantity, units: &UnitSystem) -> String {
-    keystone_io::tables::fmt_num(units.to_display(q, si))
+    keystone_io::tables::results::fmt_num(units.to_display(q, si))
 }
 
 /// Lower-cases a unit label and drops the characters people write in many

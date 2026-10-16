@@ -5,9 +5,9 @@ use super::DesignKind;
 use crate::state::State;
 use eframe::egui::{self, Context, DragValue, RichText, Ui};
 use keystone_core::*;
-use keystone_design::concrete::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType, Confinement};
-use keystone_design::ec2::Ec2Ndp;
-use keystone_design::ec3::{Ec3Params, HollowSectionProcess, LtbMethod};
+use keystone_design::concrete::aci318::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType, Confinement};
+use keystone_design::concrete::en1992::Ec2Ndp;
+use keystone_design::steel::en1993::{Ec3Params, HollowSectionProcess, LtbMethod};
 use keystone_design::{AngleCompression, AngleLeg, ConcreteCode, DesignCode, DesignSettings, SteelCodeChoice, SteelDesignParams};
 
 pub fn show(ctx: &Context, state: &mut State) {

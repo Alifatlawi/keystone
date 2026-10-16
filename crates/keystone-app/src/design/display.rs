@@ -9,7 +9,7 @@ use eframe::egui::{self, Color32, FontId, Mesh, Pos2, Rect, Shape, Stroke, Strok
 use keystone_core::units::LengthUnit;
 use keystone_core::{FrameId, UnitSystem};
 use keystone_design::CheckStatus;
-use keystone_design::serviceability::{DriftCheck, MemberDeflection};
+use keystone_design::common::serviceability::{DriftCheck, MemberDeflection};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -370,7 +370,7 @@ fn swatch(painter: &egui::Painter, r: Rect, s: &Swatch) {
 }
 
 fn drift_criterion_text(check: &DriftCheck) -> String {
-    use keystone_design::serviceability::DriftCriterion;
+    use keystone_design::common::serviceability::DriftCriterion;
     match check.criterion {
         DriftCriterion::Wind { limit_divisor } => format!("Wind: drift / H <= 1/{limit_divisor}"),
         DriftCriterion::Seismic { allowable_ratio, .. } => format!("Seismic: Cd drift / Ie / H <= {allowable_ratio}"),

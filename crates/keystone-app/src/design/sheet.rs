@@ -6,9 +6,10 @@ use super::{DesignKind, DesignRun, MemberRow, RowKind, RunOutput, row_of, steel_
 use crate::state::State;
 use eframe::egui::{self, Color32, Context, RichText, Ui};
 use keystone_core::*;
-use keystone_design::trace::{CheckTrace, TraceStep, TraceUnit, TraceValue, substitute, symbolic};
-use keystone_design::concrete::ConcreteResults;
-use keystone_design::{CheckStatus, DesignCode, EnvelopeSide, SteelCheckResults, member_sets};
+use keystone_design::common::trace::{CheckTrace, TraceStep, TraceUnit, TraceValue, substitute, symbolic};
+use keystone_design::ConcreteResults;
+use keystone_design::{CheckStatus, DesignCode, EnvelopeSide, SteelCheckResults};
+use keystone_design::common::member_sets;
 use keystone_solver::AnalysisResults;
 
 /// Summary lines above the calculation record.
@@ -58,7 +59,7 @@ pub fn fmt_quantity(v: f64, unit: TraceUnit, units: &UnitSystem) -> String {
     let d = v / f;
     // Forces, moments and stresses at round-off level read as 0.
     let force_like = matches!(unit, TraceUnit::Force | TraceUnit::Moment | TraceUnit::Stress | TraceUnit::ForcePerLength);
-    let d = if force_like && d.abs() < keystone_io::tables::FORCE_NOISE_ABS { 0.0 } else { d };
+    let d = if force_like && d.abs() < keystone_io::tables::results::FORCE_NOISE_ABS { 0.0 } else { d };
     let n = fmt_value(d);
     if label.is_empty() { n } else { format!("{n} {label}") }
 }
@@ -173,7 +174,7 @@ pub(crate) fn run_member(kind: DesignKind, model: &Model, results: &AnalysisResu
                 SteelCheckResults::En1993_1_1(vec![member_sets::check_frame_ec3(model, frame, results, &sources, &settings.steel.ec3)])
             }
         }),
-        DesignKind::Concrete => RunOutput::Concrete(keystone_design::concrete::design_concrete_frame(model, frame, results, &sources, settings.concrete_code, &settings.concrete)),
+        DesignKind::Concrete => RunOutput::Concrete(keystone_design::design_concrete_frame(model, frame, results, &sources, settings.concrete_code, &settings.concrete)),
     };
     let rows = match &output {
         RunOutput::Steel(c) => super::steel_rows(c),
@@ -502,7 +503,7 @@ fn station_trace(state: &State, kind: DesignKind, frame: FrameId, src: ResultSou
     match kind {
         DesignKind::Steel => member_sets::trace_steel_at(m, frame, res, src, side, k, &run.settings.steel),
         DesignKind::Concrete => {
-            keystone_design::concrete::trace_concrete_frame_at(m, frame, res, src, side, k, run.settings.concrete_code, &run.settings.concrete)
+            keystone_design::trace_concrete_frame_at(m, frame, res, src, side, k, run.settings.concrete_code, &run.settings.concrete)
         }
     }
 }
@@ -567,7 +568,7 @@ fn draw_sheet(ui: &mut Ui, state: &State, frame: FrameId, rows: &[(String, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use keystone_design::trace::Comparison;
+    use keystone_design::common::trace::Comparison;
 
     #[test]
     fn values_are_formatted_in_display_units() {

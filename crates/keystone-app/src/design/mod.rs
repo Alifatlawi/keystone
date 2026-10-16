@@ -22,8 +22,8 @@ pub mod windows;
 use crate::state::{ResultView, State, next_revision};
 use eframe::egui;
 use keystone_core::*;
-use keystone_design::concrete::ConcreteResults;
-use keystone_design::trace::CheckTrace;
+use keystone_design::ConcreteResults;
+use keystone_design::common::trace::CheckTrace;
 use keystone_design::{CheckStatus, DesignSettings, SteelCheckResults};
 use keystone_solver::AnalysisResults;
 use std::collections::HashMap;
@@ -63,7 +63,7 @@ impl DesignKind {
     }
 }
 
-pub use keystone_design::member_rows::{MemberRow, RowKind, concrete_rows, steel_code_label, steel_rows};
+pub use keystone_design::common::member_rows::{MemberRow, RowKind, concrete_rows, steel_code_label, steel_rows};
 
 /// The member checks of one run.
 #[derive(Debug, Clone)]
@@ -138,7 +138,7 @@ pub fn run_design(kind: DesignKind, model: &Model, results: &AnalysisResults, re
         }
         DesignKind::Concrete => {
             let sources = settings.concrete_sources(model);
-            let designs = keystone_design::concrete::design_concrete_model(model, results, &sources, settings.concrete_code, &settings.concrete);
+            let designs = keystone_design::design_concrete_model(model, results, &sources, settings.concrete_code, &settings.concrete);
             let rows = concrete_rows(&designs, settings);
             (sources, settings.concrete_code.label().to_string(), RunOutput::Concrete(designs), rows)
         }

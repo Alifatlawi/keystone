@@ -6,7 +6,7 @@
 use keystone_core::{
     FrameLoadKind, LoadDirection, Material, Model, ResultSource, SectionShape, templates,
 };
-use keystone_design::trace::{
+use keystone_design::common::trace::{
     CheckTrace, Comparison, TraceSection, TraceStep, TraceUnit, TraceValue, substitute, symbolic,
 };
 use keystone_design::*;

@@ -117,7 +117,7 @@ fn split_everything(m: &Model) -> Model {
     let mut s = m.clone();
     let joints: Vec<JointId> = s.joints.ids().collect();
     for j in joints {
-        mesh::split_frames_at_joint(&mut s, j);
+        edit::mesh::split_frames_at_joint(&mut s, j);
     }
     s
 }
@@ -346,7 +346,7 @@ fn slab_bay(split_frames: bool) -> (Model, CaseId, CaseId, FrameId) {
             value_end: 6e3,
         },
     );
-    mesh::divide_area_with(&mut m, a, 4, 4, split_frames);
+    edit::mesh::divide_area_with(&mut m, a, 4, 4, split_frames);
     (m, dead_case, live_case, beams[0])
 }
 

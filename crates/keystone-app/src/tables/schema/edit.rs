@@ -337,10 +337,10 @@ fn parse_set_frames(ctx: &Ctx, text: &str) -> Result<Vec<FrameId>, String> {
         frames.push(ctx.frame(name).ok_or_else(|| format!("there is no frame '{}'", name.trim()))?);
     }
     let m = ctx.model;
-    if keystone_core::member_set::layout(m, &frames).is_err() {
+    if keystone_core::groups::member_set::layout(m, &frames).is_err() {
         let set: BTreeSet<FrameId> = frames.iter().copied().collect();
         if set.len() == frames.len() {
-            if let Ok(chain) = keystone_core::member_set::order_chain(m, &set) {
+            if let Ok(chain) = keystone_core::groups::member_set::order_chain(m, &set) {
                 return Ok(chain);
             }
         }
@@ -353,7 +353,7 @@ pub fn validate(ctx: &Ctx, obj: &Obj) -> Result<(), String> {
     let m = ctx.model;
     match obj {
         Obj::MemberSet(set) => {
-            keystone_core::member_set::layout(m, &set.frames)?;
+            keystone_core::groups::member_set::layout(m, &set.frames)?;
         }
         Obj::Frame(f) => {
             if f.joint_i == f.joint_j {

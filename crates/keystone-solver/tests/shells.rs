@@ -299,7 +299,7 @@ fn divided_slab_on_edge_beams_stays_connected() {
     let a = m.add_area(top.clone(), slab);
     let (pat, case) = m.add_pattern_with_case("LIVE", PatternType::Live, 0.0);
     m.add_area_load(pat, a, AreaLoadKind::Uniform { direction: LoadDirection::Gravity, value: 5.0e3 });
-    mesh::divide_area(&mut m, a, 6, 6);
+    edit::mesh::divide_area(&mut m, a, 6, 6);
     assert_eq!(m.areas.len(), 36);
     assert_eq!(m.frames.len(), 4 + 4);
     let r = analyze(&m).unwrap();

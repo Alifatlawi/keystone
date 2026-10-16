@@ -318,7 +318,7 @@ pub(crate) fn first_source(s: &State) -> Option<ResultSource> {
     let res = s.results.as_ref()?;
     match s.result_view {
         ResultView::Deformed(src) | ResultView::Forces(src, _) | ResultView::Reactions(src) | ResultView::AreaForces(src, _) => Some(src),
-        _ => keystone_io::tables::static_sources(&s.model, res).first().map(|x| x.0),
+        _ => keystone_io::tables::results::static_sources(&s.model, res).first().map(|x| x.0),
     }
 }
 
@@ -386,13 +386,13 @@ fn join_frames(app: &mut KeystoneApp, _: &Context) {
     } else {
         app.state.selection.frames.clone()
     };
-    let removed = keystone_core::edit_ops::join_collinear_frames(&mut app.state.model.clone(), &frames);
+    let removed = keystone_core::edit::join_collinear_frames(&mut app.state.model.clone(), &frames);
     if removed == 0 {
         app.state.status = "Join frames: no consecutive collinear frames to join".into();
         return;
     }
     app.state.edit(&format!("Joined frames ({removed} frame(s) merged into their neighbours)"), |m| {
-        keystone_core::edit_ops::join_collinear_frames(m, &frames);
+        keystone_core::edit::join_collinear_frames(m, &frames);
     });
 }
 
@@ -401,12 +401,12 @@ fn join_frames(app: &mut KeystoneApp, _: &Context) {
 fn member_set_from_selection(app: &mut KeystoneApp, _: &Context) {
     let frames = app.state.selection.frames.clone();
     let mut probe = app.state.model.clone();
-    match keystone_core::member_set::create_member_set(&mut probe, &frames, None) {
+    match keystone_core::groups::member_set::create_member_set(&mut probe, &frames, None) {
         Err(e) => app.state.status = format!("Member set: {e}"),
         Ok(id) => {
             let name = probe.member_sets[id].name.clone();
             app.state.edit(&format!("Created member set {name} from {} frame(s)", frames.len()), |m| {
-                let _ = keystone_core::member_set::create_member_set(m, &frames, Some(&name));
+                let _ = keystone_core::groups::member_set::create_member_set(m, &frames, Some(&name));
             });
         }
     }
@@ -415,13 +415,13 @@ fn member_set_from_selection(app: &mut KeystoneApp, _: &Context) {
 /// Design > Member sets > Dissolve: removes the sets of the selected frames.
 fn dissolve_member_sets(app: &mut KeystoneApp, _: &Context) {
     let frames = app.state.selection.frames.clone();
-    let n = keystone_core::member_set::dissolve_member_sets(&mut app.state.model.clone(), &frames);
+    let n = keystone_core::groups::member_set::dissolve_member_sets(&mut app.state.model.clone(), &frames);
     if n == 0 {
         app.state.status = "None of the selected frames is in a member set".into();
         return;
     }
     app.state.edit(&format!("Dissolved {n} member set(s)"), |m| {
-        keystone_core::member_set::dissolve_member_sets(m, &frames);
+        keystone_core::groups::member_set::dissolve_member_sets(m, &frames);
     });
 }
 
@@ -433,13 +433,13 @@ fn generate_member_sets(app: &mut KeystoneApp, _: &Context) {
     } else {
         app.state.selection.frames.clone()
     };
-    let n = keystone_core::member_set::generate_member_sets(&mut app.state.model.clone(), &frames).len();
+    let n = keystone_core::groups::member_set::generate_member_sets(&mut app.state.model.clone(), &frames).len();
     if n == 0 {
         app.state.status = "Generate member sets: no chains of collinear frames outside existing sets".into();
         return;
     }
     app.state.edit(&format!("Generated {n} member set(s) from collinear frames"), |m| {
-        keystone_core::member_set::generate_member_sets(m, &frames);
+        keystone_core::groups::member_set::generate_member_sets(m, &frames);
     });
 }
 

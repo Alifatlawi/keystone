@@ -9,8 +9,8 @@ use keystone_core::{
     AnalysisOptions, FrameLoadKind, FrameSection, LoadDirection, Model, PatternType, ResultSource,
     SectionShape, restraint, templates,
 };
-use keystone_design::concrete::*;
-use keystone_design::trace::{
+use keystone_design::concrete::aci318::*;
+use keystone_design::common::trace::{
     CheckTrace, Comparison, TraceSection, TraceStep, TraceUnit, TraceValue, substitute, symbolic,
 };
 use keystone_design::{CheckStatus, EnvelopeSide};

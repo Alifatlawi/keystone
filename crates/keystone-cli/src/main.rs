@@ -1,10 +1,10 @@
 use clap::{Parser, Subcommand, ValueEnum};
-use keystone_core::model_check::{self, CheckOptions, Severity};
+use keystone_core::check::{self, CheckOptions, Severity};
 use keystone_core::{Model, UnitSystem, templates};
-use keystone_design::member_rows::{MemberRow, concrete_rows, steel_code_label, steel_rows};
-use keystone_design::service_settings::{run_deflection_check, run_drift_check};
+use keystone_design::common::member_rows::{MemberRow, concrete_rows, steel_code_label, steel_rows};
+use keystone_design::common::serviceability::settings::{run_deflection_check, run_drift_check};
 use keystone_design::{CheckStatus, DesignSettings};
-use keystone_io::tables;
+use keystone_io::tables::results as tables;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -93,7 +93,7 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Check { model } => {
             let m = load(&model)?;
-            let issues = model_check::check(&m, &CheckOptions::default());
+            let issues = check::check(&m, &CheckOptions::default());
             for sev in Severity::ALL {
                 let group: Vec<_> = issues.iter().filter(|i| i.severity == sev).collect();
                 if group.is_empty() {
@@ -104,7 +104,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     println!("  [{}] {}", i.kind.label(), i.message);
                 }
             }
-            let (errors, warnings, infos) = model_check::summary(&issues);
+            let (errors, warnings, infos) = check::summary(&issues);
             println!(
                 "{}: {} joints, {} frames: {errors} error(s), {warnings} warning(s), {infos} note(s)",
                 model.display(),
@@ -322,7 +322,7 @@ fn design(
                 keystone_design::check_steel_model(&m, &results, &sources, &settings.steel);
             let rows = steel_rows(&checks);
             let code = steel_code_label(&settings);
-            let t = keystone_io::design_tables::member_design("Steel design", &rows, &code, &m, &u);
+            let t = keystone_io::tables::design::member_design("Steel design", &rows, &code, &m, &u);
             report("Steel", &code, &rows, t);
         }
     }
@@ -331,7 +331,7 @@ fn design(
         if sources.is_empty() {
             println!("\nConcrete design skipped: no design combinations or static cases");
         } else {
-            let designs = keystone_design::concrete::design_concrete_model(
+            let designs = keystone_design::design_concrete_model(
                 &m,
                 &results,
                 &sources,
@@ -341,7 +341,7 @@ fn design(
             let rows = concrete_rows(&designs, &settings);
             let code = settings.concrete_code.label();
             let t =
-                keystone_io::design_tables::member_design("Concrete design", &rows, code, &m, &u);
+                keystone_io::tables::design::member_design("Concrete design", &rows, code, &m, &u);
             report("Concrete", code, &rows, t);
         }
     }
@@ -378,7 +378,7 @@ fn service_checks(
     tables: &mut Vec<tables::Table>,
     summaries: &mut serde_json::Map<String, serde_json::Value>,
 ) {
-    use keystone_io::design_tables::{member_deflections, storey_drifts};
+    use keystone_io::tables::design::{member_deflections, storey_drifts};
     let saved = |b: bool| if b { "saved inputs" } else { "default inputs" };
     let inputs = settings.service.deflection_or_default(m);
     if let Ok(checks) = run_deflection_check(m, results, &inputs) {

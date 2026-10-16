@@ -8,7 +8,7 @@ use crate::screen::{Pos2, Rect};
 use glam::DVec3;
 use keystone_core::{AreaId, FrameId, Model, SectionId};
 use std::collections::HashMap;
-use keystone_solver::element::local_axes;
+use keystone_solver::elements::frame::local_axes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ObjectRef {

@@ -5,9 +5,9 @@ use crate::state::*;
 use crate::widgets;
 use eframe::egui::{self, RichText, Ui};
 use keystone_core::*;
-use keystone_io::tables::fmt_num;
+use keystone_io::tables::results::fmt_num;
 use keystone_solver::FORCE_LABELS;
-use keystone_solver::shell::RESULTANT_LABELS;
+use keystone_solver::elements::shell::RESULTANT_LABELS;
 use std::collections::BTreeSet;
 
 // ---------------------------------------------------------------------------------------------
@@ -698,7 +698,7 @@ fn area_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSys
             let mut created = BTreeSet::new();
             state.edit("Divided areas", |m| {
                 for &id in &areas {
-                    created.extend(keystone_core::mesh::divide_area(m, id, nx, ny));
+                    created.extend(keystone_core::edit::mesh::divide_area(m, id, nx, ny));
                 }
             });
             state.selection.areas = created.into_iter().filter(|id| state.model.areas.contains(*id)).collect();
@@ -714,7 +714,7 @@ fn results_controls(ui: &mut Ui, state: &mut State) {
     let Some(res) = state.results.clone() else { return };
     ui.heading("Results");
     let model = &state.model;
-    let sources = keystone_io::tables::static_sources(model, &res);
+    let sources = keystone_io::tables::results::static_sources(model, &res);
     let modal_cases: Vec<(CaseId, String)> =
         model.cases.iter().filter(|(id, _)| res.modal(*id).is_some()).map(|(id, c)| (id, c.name.clone())).collect();
     let default_src = sources.first().map(|s| s.0);

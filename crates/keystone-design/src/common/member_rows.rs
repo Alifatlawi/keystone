@@ -1,7 +1,8 @@
 //! Flat per-member design rows: one row per designed frame for tables, the
 //! command line, labels and colours, built from the steel or concrete results.
 
-use crate::concrete::{ConcreteDesign, ConcreteGoverning, ConcreteMemberKind, ConcreteResults};
+use crate::concrete::aci318::{ConcreteDesign, ConcreteGoverning, ConcreteMemberKind};
+use crate::common::dispatch::ConcreteResults;
 use crate::{CheckStatus, DesignCode, DesignSettings, SteelCheckResults};
 use keystone_core::{FrameId, ResultSource};
 

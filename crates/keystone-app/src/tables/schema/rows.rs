@@ -199,7 +199,7 @@ pub fn rows_to_add(
             vec![a]
         }
         TableId::MemberSets => {
-            let chain = keystone_core::member_set::order_chain(m, &sel.frames)
+            let chain = keystone_core::groups::member_set::order_chain(m, &sel.frames)
                 .map_err(|e| format!("select the frames of one continuous member: {e}"))?;
             let mut set = new_default(ctx, t, None)?;
             if let Obj::MemberSet(s) = &mut set {

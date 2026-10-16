@@ -68,7 +68,7 @@ impl SetMember {
             .member_sets
             .get(set)
             .ok_or("the member set does not exist")?;
-        let layout = keystone_core::member_set::layout(model, &s.frames)?;
+        let layout = keystone_core::groups::member_set::layout(model, &s.frames)?;
         let first = &model.frames[s.frames[0]];
         if s.frames
             .iter()
@@ -112,7 +112,7 @@ impl SetMember {
         });
         let axes = |m: &Model, f: FrameId| {
             let (a, b) = m.frame_endpoints(f);
-            keystone_solver::element::local_axes(a, b, m.frames[f].angle)
+            keystone_solver::elements::frame::local_axes(a, b, m.frames[f].angle)
         };
         let set_axes = axes(&virt, frame).ok_or("the set has zero length")?;
         let mut signs = Vec::with_capacity(layout.pieces.len());

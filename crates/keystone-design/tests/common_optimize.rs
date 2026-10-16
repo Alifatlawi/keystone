@@ -1,7 +1,7 @@
 //! Auto-select section lists and iterative steel optimisation.
 
 use keystone_core::*;
-use keystone_design::optimize::check_ratio;
+use keystone_design::common::optimize::check_ratio;
 use keystone_design::*;
 
 /// (name, depth, flange width, flange thickness, web thickness), light to heavy.

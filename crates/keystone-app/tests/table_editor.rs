@@ -296,7 +296,7 @@ fn ui_table_editor_selection_and_editing() {
     assert_eq!(h.state().state().model.joints[j2].position, before);
     assert_eq!(
         h.state().table_editor().cells(keys[2]).unwrap()[1],
-        keystone_io::tables::fmt_num(before[0])
+        keystone_io::tables::results::fmt_num(before[0])
     );
 
     // Copy the selected rows as tab-separated text.

@@ -8,8 +8,8 @@ use crate::panels::properties::{Shared, num_field, tri_check, varies_text};
 use crate::state::State;
 use eframe::egui::{self, Id, RichText, TextEdit, Ui};
 use keystone_core::*;
-use keystone_design::concrete::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType};
-use keystone_design::ec3::Ec3Params;
+use keystone_design::concrete::aci318::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType};
+use keystone_design::steel::en1993::Ec3Params;
 use keystone_design::{AngleCompression, AngleLeg, CheckStatus, ConcreteCode, DesignCode, SteelDesignParams};
 use std::collections::BTreeSet;
 
@@ -41,7 +41,7 @@ fn member_set_notes(model: &Model, s: &keystone_design::DesignSettings, steel: &
         .take(3)
         .map(|id| {
             let name = model.member_sets.name_of(id);
-            match keystone_design::member_sets::SetMember::new(model, id) {
+            match keystone_design::common::member_sets::SetMember::new(model, id) {
                 Ok(m) => {
                     let over = match s.steel.code {
                         DesignCode::Aisc360_16 => m.overwrite_frame(&s.steel.overrides),
@@ -63,7 +63,7 @@ fn member_set_notes(model: &Model, s: &keystone_design::DesignSettings, steel: &
 fn opt_field(ui: &mut Ui, salt: &str, label: Id, v: Shared<Option<f64>>, auto: &str) -> Option<Option<f64>> {
     let id = ui.make_persistent_id(salt);
     let shown = match v {
-        Shared::One(Some(x)) => keystone_io::tables::fmt_num(x),
+        Shared::One(Some(x)) => keystone_io::tables::results::fmt_num(x),
         _ => String::new(),
     };
     let draft: Option<String> = ui.data(|d| d.get_temp(id));

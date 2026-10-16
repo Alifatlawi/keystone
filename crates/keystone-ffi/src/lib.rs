@@ -10,7 +10,7 @@
 //! as a static library for the iOS device and simulator.
 
 use keystone_core::{MaterialKind, Model, ResultSource, templates};
-use keystone_design::member_rows::{MemberRow, concrete_rows, steel_code_label, steel_rows};
+use keystone_design::common::member_rows::{MemberRow, concrete_rows, steel_code_label, steel_rows};
 use keystone_design::{CheckStatus, DesignSettings};
 use keystone_solver::AnalysisResults;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -239,7 +239,7 @@ fn analysis_summary(m: &Model, r: &AnalysisResults) -> AnalysisSummary {
     let mut joint = String::new();
     let mut source = String::new();
     let mut base_reactions = Vec::new();
-    for (src, name) in keystone_io::tables::static_sources(m, r) {
+    for (src, name) in keystone_io::tables::results::static_sources(m, r) {
         let Some((max, min)) = r.envelope(src) else {
             continue;
         };
@@ -339,7 +339,7 @@ fn design_summary(m: &Model, settings: &DesignSettings, r: &AnalysisResults) -> 
         concrete_code = Some(settings.concrete_code.label().to_string());
         let sources = settings.concrete_sources(m);
         if !sources.is_empty() {
-            let designs = keystone_design::concrete::design_concrete_model(
+            let designs = keystone_design::design_concrete_model(
                 m,
                 r,
                 &sources,

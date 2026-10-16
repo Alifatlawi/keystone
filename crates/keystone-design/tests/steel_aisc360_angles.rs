@@ -304,7 +304,7 @@ fn angle_brace_and_tee_beam_end_to_end() {
     let g = tb.governing.as_ref().unwrap();
     let trace = trace_frame_at(&m, beam, &r, g.source, g.side, g.station_index, settings.params_for(beam)).unwrap();
     assert_eq!(Some(&trace), tb.trace.as_ref());
-    assert!(trace.steps().any(|s| matches!(s, keystone_design::trace::TraceStep::Value { clause, .. } if clause == "F9-6")));
+    assert!(trace.steps().any(|s| matches!(s, keystone_design::common::trace::TraceStep::Value { clause, .. } if clause == "F9-6")));
     // Trace at the support (no moment): it still renders.
     assert!(trace_frame_at(&m, beam, &r, g.source, g.side, 0, settings.params_for(beam)).is_some());
 }
@@ -344,7 +344,7 @@ fn direct_analysis_uses_k_equal_one() {
     assert_close(comp.lc22, 4.0, 1e-12, "Lc22 with K = 1");
     assert!(c.notes.iter().any(|n| n.contains("K = 1")));
     let trace = c.trace.as_ref().unwrap();
-    assert!(trace.steps().any(|s| matches!(s, keystone_design::trace::TraceStep::Note(n) if n.contains("Direct analysis"))));
+    assert!(trace.steps().any(|s| matches!(s, keystone_design::common::trace::TraceStep::Note(n) if n.contains("Direct analysis"))));
     // Without the method the K factors apply.
     m.options.p_delta.as_mut().unwrap().direct_analysis = None;
     let r = keystone_solver::analyze(&m).unwrap();

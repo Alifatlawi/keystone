@@ -14,7 +14,7 @@ use keystone_app::state::{DisplayMode, ResultView, State};
 use keystone_app::tables::schema::{ResultTable, TableId};
 use keystone_core::*;
 use keystone_loads::notional;
-use keystone_design::concrete::{BeamBars, BeamMode};
+use keystone_design::concrete::aci318::{BeamBars, BeamMode};
 use keystone_design::{CheckStatus, ConcreteCode, SteelCodeChoice};
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -238,7 +238,7 @@ fn pattern_factors(m: &Model, loads: &[PatternFactor]) -> String {
         .map(|pf| {
             format!(
                 "{} {}",
-                keystone_io::tables::fmt_num(pf.factor),
+                keystone_io::tables::results::fmt_num(pf.factor),
                 m.patterns.name_of(pf.pattern)
             )
         })
@@ -250,7 +250,7 @@ const AXES: [&str; 3] = ["X", "Y", "Z"];
 
 /// One-line description of a load case.
 pub fn case_details(m: &Model, c: &LoadCase) -> String {
-    let n = keystone_io::tables::fmt_num;
+    let n = keystone_io::tables::results::fmt_num;
     match &c.kind {
         LoadCaseKind::LinearStatic { loads, use_pdelta } => {
             let mut s = pattern_factors(m, loads);
@@ -318,7 +318,7 @@ fn combo_items(m: &Model, c: &Combination) -> String {
         .map(|it| {
             format!(
                 "{}*{}",
-                keystone_io::tables::fmt_num(it.factor),
+                keystone_io::tables::results::fmt_num(it.factor),
                 m.source_name(it.source)
             )
         })
@@ -331,7 +331,7 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
     let m = ctx.model;
     let u = &ctx.units;
     let f = |si: f64, q: Quantity| fmt_quantity(si, q, u);
-    let n = keystone_io::tables::fmt_num;
+    let n = keystone_io::tables::results::fmt_num;
     match obj {
         Obj::Joint(j) => {
             let mut c = vec![
@@ -388,7 +388,7 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
         }
         Obj::MemberSet(set) => {
             let frames = set.frames.iter().map(|&f| m.frames.name_of(f)).collect::<Vec<_>>().join(", ");
-            let (length, continuity) = match keystone_core::member_set::layout(m, &set.frames) {
+            let (length, continuity) = match keystone_core::groups::member_set::layout(m, &set.frames) {
                 Ok(l) => (f(l.length, Q::Length), "OK".to_string()),
                 Err(e) => (String::new(), e),
             };

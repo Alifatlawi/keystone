@@ -244,7 +244,7 @@ impl AidWindows {
                 }
             });
             if let WorkPlaneMode::Points(p) = s.aids.work_plane {
-                let f = |v: f64| keystone_io::tables::fmt_num(units.to_display(Quantity::Length, v));
+                let f = |v: f64| keystone_io::tables::results::fmt_num(units.to_display(Quantity::Length, v));
                 for q in p {
                     ui.label(RichText::new(format!("    ({}, {}, {})", f(q[0]), f(q[1]), f(q[2]))).monospace().size(11.0));
                 }
@@ -341,7 +341,7 @@ impl AidWindows {
 
 /// "Grid line B (X = 6 m)" / "Level 2 (Z = 3.5 m)".
 fn grid_line_name(axis: usize, k: usize, value: f64, units: &keystone_core::UnitSystem) -> String {
-    let v = keystone_io::tables::fmt_num(units.to_display(Quantity::Length, value));
+    let v = keystone_io::tables::results::fmt_num(units.to_display(Quantity::Length, value));
     let len = units.length.label();
     match axis {
         0 => format!("Grid line {} (X = {v} {len})", GridSystem::x_label(k)),

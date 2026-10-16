@@ -25,7 +25,3 @@ pub mod tables;
 
 pub use format::ksm::*;
 pub use format::version::{EXTENSION, FORMAT, VERSION};
-
-// restructure compat: old module paths.
-pub use crate::import::sections_csv as section_import;
-pub use crate::tables::design as design_tables;

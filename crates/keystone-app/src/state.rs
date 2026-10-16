@@ -128,7 +128,7 @@ impl ViewPlane {
 
     /// Window title, e.g. "Plan  Z = 3.5 m" or "Elevation XZ  Y = 0 m".
     pub fn title(&self, grid: &GridSystem, units: &UnitSystem) -> String {
-        let fmt = |v: f64| keystone_io::tables::fmt_num(units.to_display(Quantity::Length, v));
+        let fmt = |v: f64| keystone_io::tables::results::fmt_num(units.to_display(Quantity::Length, v));
         let len = units.length.label();
         match (self, self.coordinate(grid)) {
             (Self::Plan(_), Some((_, v))) => format!("Plan  Z = {} {len}", fmt(v)),
@@ -139,7 +139,7 @@ impl ViewPlane {
     }
 
     pub fn label(&self, grid: &GridSystem, units: &UnitSystem) -> String {
-        let fmt = |v: f64| keystone_io::tables::fmt_num(units.to_display(Quantity::Length, v));
+        let fmt = |v: f64| keystone_io::tables::results::fmt_num(units.to_display(Quantity::Length, v));
         match self.coordinate(grid) {
             None => "3D view".into(),
             Some((axis, v)) => {
@@ -371,8 +371,8 @@ impl State {
     }
 
     /// The selection as the core editing operations take it.
-    pub fn edit_selection(&self) -> keystone_core::edit_ops::Selection {
-        keystone_core::edit_ops::Selection {
+    pub fn edit_selection(&self) -> keystone_core::edit::Selection {
+        keystone_core::edit::Selection {
             joints: self.selection.joints.clone(),
             frames: self.selection.frames.clone(),
             areas: self.selection.areas.clone(),

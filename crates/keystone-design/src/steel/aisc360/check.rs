@@ -10,9 +10,7 @@ use crate::steel::aisc360::params::{DesignMethod, SteelDesignParams};
 use crate::steel::aisc360::classify::Classification;
 use crate::steel::section::{SteelSection, SteelShape};
 use crate::steel::segments_at;
-// restructure compat: keeps `check::CheckStatus` / `check::EnvelopeSide` paths working;
-// becomes a plain `use` once the other crates import them from the crate root.
-pub use crate::common::status::{CheckStatus, EnvelopeSide};
+use crate::common::status::{CheckStatus, EnvelopeSide};
 use crate::steel::aisc360::{
     BendingAxis, CompressionStrength, FlexureStrength, MomentSense, ShearStrength,
     TensionStrength, Tr, compression_with, flexure, flexure_for, flexure_with, shear, shear_with,
