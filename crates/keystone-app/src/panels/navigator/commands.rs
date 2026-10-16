@@ -170,8 +170,8 @@ fn click_item(app: &mut KeystoneApp, nav: &mut Navigator, index: usize, item: It
             if !modifiers.command && !modifiers.ctrl {
                 s.selection.clear();
             }
-            if let Some(set) = s.model.member_sets.get(id) {
-                s.selection.frames.extend(set.frames.iter().copied());
+            if let Some(set) = s.session.model.member_sets.get(id) {
+                s.session.selection.frames.extend(set.frames.iter().copied());
             }
             if nav.follow {
                 let sel = s.selection.clone();

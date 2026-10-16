@@ -1,0 +1,16 @@
+[package]
+name = "keystone-session"
+description = "Keystone editing session: model, undo history, analysis and design state and the commands that change them (shared by the desktop app, CLI and iPad bridge)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+keystone-core.workspace = true
+keystone-solver.workspace = true
+keystone-design.workspace = true
+keystone-io.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

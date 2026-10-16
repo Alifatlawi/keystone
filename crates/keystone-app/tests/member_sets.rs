@@ -76,7 +76,7 @@ fn steel_run(state: &mut State) {
     let res = state.results.clone().unwrap();
     let run = design_ui::run_design(DesignKind::Steel, &state.model, &res, state.results_rev, &state.design.settings);
     state.design.steel = Some(run);
-    state.design.set_shown(DesignKind::Steel, true);
+    state.design_ui.set_shown(DesignKind::Steel, true);
 }
 
 // ---------------------------------------------------------------------------------------------

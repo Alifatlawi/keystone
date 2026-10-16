@@ -184,8 +184,7 @@ pub(crate) fn run_member(kind: DesignKind, model: &Model, results: &AnalysisResu
         DesignKind::Steel => steel_code_label(settings),
         DesignKind::Concrete => settings.concrete_code.label().to_string(),
     };
-    let index = rows.iter().enumerate().map(|(k, r)| (r.frame, k)).collect();
-    DesignRun { kind, results_rev: rev, settings: settings.clone(), sources, code, output, rows, index, elapsed_ms: 0.0 }
+    DesignRun::new(kind, rev, settings.clone(), sources, code, output, rows, 0.0)
 }
 
 /// The detailed trace of a member, or a summary built from its check results.
@@ -270,10 +269,10 @@ pub(crate) fn designed_set(model: &Model, kind: DesignKind, frame: FrameId) -> O
 
 /// Opens the check sheet of a frame.
 pub fn open(state: &mut State, frame: FrameId) {
-    state.design.sheet.frame = Some(frame);
-    state.design.sheet.source = None;
-    state.design.sheet.station = None;
-    state.design.sheet.cache = None;
+    state.design_ui.sheet.frame = Some(frame);
+    state.design_ui.sheet.source = None;
+    state.design_ui.sheet.station = None;
+    state.design_ui.sheet.cache = None;
 }
 
 fn status_color(ui: &Ui, s: &CheckStatus) -> Color32 {
@@ -334,9 +333,9 @@ pub fn render(ui: &mut Ui, body: &[Line]) {
 
 /// The check sheet window.
 pub fn show(ctx: &Context, state: &mut State) {
-    let Some(frame) = state.design.sheet.frame else { return };
+    let Some(frame) = state.design_ui.sheet.frame else { return };
     if !state.model.frames.contains(frame) {
-        state.design.sheet.frame = None;
+        state.design_ui.sheet.frame = None;
         return;
     }
     let mut name = state.model.frames[frame].name.clone();
@@ -352,7 +351,7 @@ pub fn show(ctx: &Context, state: &mut State) {
         .resizable(true)
         .show(ctx, |ui| sheet_ui(ui, state, frame));
     if !open {
-        state.design.sheet.frame = None;
+        state.design_ui.sheet.frame = None;
     }
 }
 
@@ -364,7 +363,7 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
     let Some(sources) = valid_run(state, kind).map(|r| r.sources.clone()) else { return };
     let units = state.units();
     // Combination picker: the governing one, or any design combination re-traced on demand.
-    let mut source = state.design.sheet.source;
+    let mut source = state.design_ui.sheet.source;
     ui.horizontal(|ui| {
         ui.label("Combination");
         let governing = base_row.source.map(|s| format!("Governing ({})", state.model.source_name(s))).unwrap_or_else(|| "Governing".into());
@@ -376,9 +375,9 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
             }
         });
     });
-    if source != state.design.sheet.source {
-        state.design.sheet.source = source;
-        state.design.sheet.station = None;
+    if source != state.design_ui.sheet.source {
+        state.design_ui.sheet.source = source;
+        state.design_ui.sheet.station = None;
     }
     // Station picker: any output station (and envelope side) of the combination,
     // traced on demand where the code's engine provides it.
@@ -388,7 +387,7 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
         (Some(res), Some(src)) if at_station => station_choices(&state.model, kind, res, src, frame),
         _ => Vec::new(),
     };
-    let mut station = state.design.sheet.station.filter(|s| stations.iter().any(|c| c.0 == *s));
+    let mut station = state.design_ui.sheet.station.filter(|s| stations.iter().any(|c| c.0 == *s));
     ui.horizontal(|ui| {
         ui.label("Station");
         let fmt_x = |x: f64| format!("x = {} {}", fmt_value(units.to_display(Quantity::Length, x)), units.length.label());
@@ -416,7 +415,7 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
         .response
         .on_hover_text("Trace the check at any output station of the combination");
     });
-    state.design.sheet.station = station;
+    state.design_ui.sheet.station = station;
     if let (Some(st), Some(src)) = (station, picked_source) {
         let x = stations.iter().find(|c| c.0 == st).map_or(0.0, |c| c.1);
         let trace = station_trace(state, kind, frame, src, st);
@@ -445,15 +444,15 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
         Some(src) => {
             // Re-run the member for the chosen combination (cached until something changes).
             let key = (frame, src, state.results_rev, state.design.rev);
-            if state.design.sheet.cache.as_ref().is_none_or(|c| c.0 != key) {
+            if state.design_ui.sheet.cache.as_ref().is_none_or(|c| c.0 != key) {
                 let Some(results) = state.results.clone() else { return };
                 let Some(settings) = valid_run(state, kind).map(|r| r.settings.clone()) else { return };
                 let r = run_member(kind, &state.model, &results, state.results_rev, &settings, frame, src);
                 let hdr = r.row(frame).map(|row| header(state, &r, row)).unwrap_or_default();
                 let trace = trace_of(&state.model, &r, frame);
-                state.design.sheet.cache = Some((key, trace, hdr));
+                state.design_ui.sheet.cache = Some((key, trace, hdr));
             }
-            let (_, trace, hdr) = state.design.sheet.cache.clone().expect("cached sheet");
+            let (_, trace, hdr) = state.design_ui.sheet.cache.clone().expect("cached sheet");
             (hdr.rows, hdr.status, trace)
         }
     };

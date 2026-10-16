@@ -1,10 +1,11 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use keystone_core::check::{self, CheckOptions, Severity};
 use keystone_core::{Model, UnitSystem, templates};
-use keystone_design::common::member_rows::{MemberRow, concrete_rows, steel_code_label, steel_rows};
-use keystone_design::common::serviceability::settings::{run_deflection_check, run_drift_check};
-use keystone_design::{CheckStatus, DesignSettings};
+use keystone_design::CheckStatus;
+use keystone_design::common::member_rows::MemberRow;
 use keystone_io::tables::results as tables;
+use keystone_session::Session;
+use keystone_session::design::{DesignError, DesignKind, RowSummary};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -92,7 +93,7 @@ fn run(cli: Cli) -> Result<(), String> {
             Ok(())
         }
         Command::Check { model } => {
-            let m = load(&model)?;
+            let m = open(&model)?.model;
             let issues = check::check(&m, &CheckOptions::default());
             for sev in Severity::ALL {
                 let group: Vec<_> = issues.iter().filter(|i| i.severity == sev).collect();
@@ -128,14 +129,15 @@ fn run(cli: Cli) -> Result<(), String> {
             units,
             json,
         } => {
-            let m = load(&model)?;
+            let mut session = open(&model)?;
             let u = match units {
                 Some(s) => {
                     UnitSystem::parse(&s).ok_or_else(|| format!("unrecognised units '{s}'"))?
                 }
-                None => m.display_units,
+                None => session.model.display_units,
             };
-            let results = keystone_solver::analyze(&m).map_err(|e| e.to_string())?;
+            let results = session.analyze().map_err(|e| e.to_string())?;
+            let m = &session.model;
             for w in &results.warnings {
                 println!("warning: {w}");
             }
@@ -150,7 +152,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     .map(|n| format!(" (P-Delta: {n} iterations)"))
                     .unwrap_or_default()
             );
-            print_summary(&m, &results, &u);
+            print_summary(m, &results, &u);
             let dir = out.unwrap_or_else(|| {
                 let stem = model
                     .file_stem()
@@ -158,10 +160,10 @@ fn run(cli: Cli) -> Result<(), String> {
                     .unwrap_or("model");
                 model.with_file_name(format!("{stem}_results"))
             });
-            let files = tables::export_csv(&dir, &m, &results, &u).map_err(|e| e.to_string())?;
+            let files = tables::export_csv(&dir, m, &results, &u).map_err(|e| e.to_string())?;
             if json {
                 let path = dir.join("results.json");
-                let text = serde_json::to_string_pretty(&results).map_err(|e| e.to_string())?;
+                let text = serde_json::to_string_pretty(&*results).map_err(|e| e.to_string())?;
                 std::fs::write(&path, text).map_err(|e| e.to_string())?;
                 println!("wrote {}", path.display());
             }
@@ -171,8 +173,9 @@ fn run(cli: Cli) -> Result<(), String> {
     }
 }
 
-fn load(path: &PathBuf) -> Result<Model, String> {
-    keystone_io::load_model(path).map_err(|e| format!("{}: {e}", path.display()))
+/// A session on a model file (with its saved design settings).
+fn open(path: &PathBuf) -> Result<Session, String> {
+    Session::open(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn print_summary(m: &Model, r: &keystone_solver::AnalysisResults, u: &UnitSystem) {
@@ -222,29 +225,21 @@ struct Summary {
 }
 
 fn summarise(rows: &[MemberRow], model: &Model) -> Summary {
-    let mut max: Option<(f64, String, String)> = None;
-    for r in rows {
-        if let Some(v) = r.color_ratio {
-            if max.as_ref().is_none_or(|m| v > m.0) {
-                max = Some((
-                    v,
-                    r.frame_name.clone(),
-                    r.source
-                        .map(|s| model.source_name(s).to_string())
-                        .unwrap_or_default(),
-                ));
-            }
-        }
-    }
-    let checked = rows.iter().filter(|r| r.is_checked()).count();
-    let failing = rows
-        .iter()
-        .filter(|r| r.status == CheckStatus::Overstressed)
-        .count();
+    let s = RowSummary::of(rows);
+    let max = s.max.map(|(v, k)| {
+        let r = &rows[k];
+        (
+            v,
+            r.frame_name.clone(),
+            r.source
+                .map(|s| model.source_name(s).to_string())
+                .unwrap_or_default(),
+        )
+    });
     Summary {
-        checked,
-        failing,
-        unsupported: rows.len() - checked,
+        checked: s.checked,
+        failing: s.failing,
+        unsupported: s.not_checked,
         max,
     }
 }
@@ -255,13 +250,12 @@ fn design(
     units: Option<String>,
     json: bool,
 ) -> Result<(), String> {
-    let doc = keystone_io::load_document(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let (m, settings) = (doc.model, doc.design);
+    let mut session = open(path)?;
     let u = match units {
         Some(s) => UnitSystem::parse(&s).ok_or_else(|| format!("unrecognised units '{s}'"))?,
-        None => m.display_units,
+        None => session.model.display_units,
     };
-    let results = keystone_solver::analyze(&m).map_err(|e| e.to_string())?;
+    let results = session.analyze().map_err(|e| e.to_string())?;
     for w in &results.warnings {
         println!("warning: {w}");
     }
@@ -270,10 +264,13 @@ fn design(
         path.with_file_name(format!("{stem}_design"))
     });
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // Steel, then concrete, with the settings saved in the model file.
+    let outcomes = DesignKind::ALL.map(|k| (k, session.run_design(k).map(|_| ())));
+    let m = &session.model;
     let mut tables: Vec<tables::Table> = Vec::new();
     let mut summaries = serde_json::Map::new();
     let mut report = |label: &str, code: &str, rows: &[MemberRow], table: tables::Table| {
-        let s = summarise(rows, &m);
+        let s = summarise(rows, m);
         println!(
             "\n{label} design ({code}): {} member(s) checked, {} failing, {} not supported or without results",
             s.checked, s.failing, s.unsupported
@@ -302,50 +299,30 @@ fn design(
         );
         tables.push(table);
     };
-    let designed = |kind: keystone_core::MaterialKind| {
-        m.frames
-            .values()
-            .filter(|f| {
-                m.sections
-                    .get(f.section)
-                    .and_then(|s| m.materials.get(s.material))
-                    .is_some_and(|mat| mat.kind == kind)
-            })
-            .count()
-    };
-    if designed(keystone_core::MaterialKind::Steel) > 0 {
-        let sources = settings.steel_sources(&m);
-        if sources.is_empty() {
-            println!("\nSteel design skipped: no design combinations or static cases");
-        } else {
-            let checks =
-                keystone_design::check_steel_model(&m, &results, &sources, &settings.steel);
-            let rows = steel_rows(&checks);
-            let code = steel_code_label(&settings);
-            let t = keystone_io::tables::design::member_design("Steel design", &rows, &code, &m, &u);
-            report("Steel", &code, &rows, t);
+    for (kind, outcome) in outcomes {
+        let (label, title) = match kind {
+            DesignKind::Steel => ("Steel", "Steel design"),
+            DesignKind::Concrete => ("Concrete", "Concrete design"),
+        };
+        match outcome {
+            Ok(()) => {
+                let run = session.design.run_of(kind).expect("the design just run");
+                let t = keystone_io::tables::design::member_design(
+                    title,
+                    &run.rows,
+                    &run.code,
+                    m,
+                    &u,
+                );
+                report(label, &run.code, &run.rows, t);
+            }
+            Err(DesignError::NoSources) => {
+                println!("\n{label} design skipped: no design combinations or static cases")
+            }
+            Err(_) => {}
         }
     }
-    if designed(keystone_core::MaterialKind::Concrete) > 0 {
-        let sources = settings.concrete_sources(&m);
-        if sources.is_empty() {
-            println!("\nConcrete design skipped: no design combinations or static cases");
-        } else {
-            let designs = keystone_design::design_concrete_model(
-                &m,
-                &results,
-                &sources,
-                settings.concrete_code,
-                &settings.concrete,
-            );
-            let rows = concrete_rows(&designs, &settings);
-            let code = settings.concrete_code.label();
-            let t =
-                keystone_io::tables::design::member_design("Concrete design", &rows, code, &m, &u);
-            report("Concrete", code, &rows, t);
-        }
-    }
-    service_checks(&m, &results, &settings, &u, &mut tables, &mut summaries);
+    service_checks(&mut session, &u, &mut tables, &mut summaries);
     let mut written = 0;
     for t in tables.iter().filter(|t| !t.rows.is_empty()) {
         let file = dir.join(format!("{}.csv", t.name.to_lowercase().replace(' ', "_")));
@@ -371,17 +348,17 @@ fn design(
 }
 
 fn service_checks(
-    m: &Model,
-    results: &keystone_solver::AnalysisResults,
-    settings: &DesignSettings,
+    session: &mut Session,
     u: &UnitSystem,
     tables: &mut Vec<tables::Table>,
     summaries: &mut serde_json::Map<String, serde_json::Value>,
 ) {
     use keystone_io::tables::design::{member_deflections, storey_drifts};
     let saved = |b: bool| if b { "saved inputs" } else { "default inputs" };
-    let inputs = settings.service.deflection_or_default(m);
-    if let Ok(checks) = run_deflection_check(m, results, &inputs) {
+    let service = &session.design.settings.service;
+    let (deflection_saved, drift_saved) = (service.deflection.is_some(), service.drift.is_some());
+    let inputs = service.deflection_or_default(&session.model);
+    if let Ok(checks) = session.check_deflections(&inputs) {
         let over = checks
             .iter()
             .filter(|c| c.status == CheckStatus::Overstressed)
@@ -393,18 +370,22 @@ fn service_checks(
             .fold(0.0, f64::max);
         println!(
             "\nDeflections ({}): {} member(s), {over} over the limit, largest ratio {worst:.3}",
-            saved(settings.service.deflection.is_some()),
+            saved(deflection_saved),
             checks.len()
         );
         summaries.insert(
             "deflection".into(),
             serde_json::json!({"members": checks.len(), "failing": over, "max_ratio": worst}),
         );
-        tables.push(member_deflections(&checks, u));
+        tables.push(member_deflections(checks, u));
     }
-    let inputs = settings.service.drift_or_default(m);
-    if let Ok(check) = run_drift_check(m, results, &inputs) {
-        let t = storey_drifts(&check, u);
+    let inputs = session
+        .design
+        .settings
+        .service
+        .drift_or_default(&session.model);
+    if let Ok(check) = session.check_drift(&inputs) {
+        let t = storey_drifts(check, u);
         if !t.rows.is_empty() {
             let worst = check
                 .governing
@@ -413,7 +394,7 @@ fn service_checks(
             let over = check.storeys.iter().filter(|s| s.ratio > 1.0).count();
             println!(
                 "\nStorey drift ({}): {} storey result(s), {over} over the limit, largest utilisation {worst:.3}",
-                saved(settings.service.drift.is_some()),
+                saved(drift_saved),
                 check.storeys.len()
             );
             summaries.insert("drift".into(), serde_json::json!({"results": check.storeys.len(), "failing": over, "max_utilisation": worst}));

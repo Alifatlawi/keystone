@@ -119,12 +119,12 @@ pub(crate) fn count(s: &Selection) -> usize {
 /// Shows only `keep` in the active window (and the joints of its frames and areas).
 pub fn show_only(state: &mut State, keep: &Selection) {
     let set = ObjectSet { joints: keep.joints.clone(), frames: keep.frames.clone(), areas: keep.areas.clone() };
-    state.visibility.show_only(&state.model, &set);
+    state.visibility.show_only(&state.session.model, &set);
 }
 
 /// Hides `objects` in the active window (and joints left without a visible frame or area).
 pub fn hide(state: &mut State, objects: &Selection) {
-    state.visibility.hide_selection(&state.model, objects);
+    state.visibility.hide_selection(&state.session.model, objects);
 }
 
 /// Shows every object of the active window again.

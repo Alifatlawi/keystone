@@ -352,7 +352,7 @@ fn show_only_plane(app: &mut KeystoneApp) {
     let s = &mut app.state;
     let title = s.view.title(&s.model.grid, &s.units());
     let set = crate::views::plane_objects(&s.model, s.view);
-    s.visibility.show_only(&s.model, &set);
+    s.visibility.show_only(&s.session.model, &set);
     s.view = ViewPlane::ThreeD;
     let default = crate::viewport::camera::Camera::default();
     s.camera.yaw = default.yaw;
@@ -365,82 +365,45 @@ fn show_only_plane(app: &mut KeystoneApp) {
 pub(crate) fn show_only_storey(app: &mut KeystoneApp, k: usize) {
     let s = &mut app.state;
     let set = crate::views::storey_objects(&s.model, k);
-    s.visibility.show_only(&s.model, &set);
+    s.visibility.show_only(&s.session.model, &set);
     s.status = format!("Showing {}", crate::views::storey_label(&s.model, k));
 }
 
 fn restrain(app: &mut KeystoneApp, r: [bool; 6], what: &str) {
     let joints = app.state.selection.joints.clone();
-    app.state.edit(&format!("Assigned {what} to {} joint(s)", joints.len()), |m| {
-        for j in &joints {
-            m.joints[*j].restraint = r;
-        }
-    });
+    let change = app.state.session.assign_restraint(&joints, r, what);
+    app.state.apply(Ok(change));
 }
 
 /// Joins chains of collinear frames (the selected frames, or every frame when
 /// none is selected) back into single members, as one undoable edit.
 fn join_frames(app: &mut KeystoneApp, _: &Context) {
-    let frames = if app.state.selection.frames.is_empty() {
-        app.state.model.frames.ids().collect()
-    } else {
-        app.state.selection.frames.clone()
-    };
-    let removed = keystone_core::edit::join_collinear_frames(&mut app.state.model.clone(), &frames);
-    if removed == 0 {
-        app.state.status = "Join frames: no consecutive collinear frames to join".into();
-        return;
-    }
-    app.state.edit(&format!("Joined frames ({removed} frame(s) merged into their neighbours)"), |m| {
-        keystone_core::edit::join_collinear_frames(m, &frames);
-    });
+    let frames = app.state.selected_frames_or_all();
+    let r = app.state.session.join_frames(&frames);
+    app.state.apply(r);
 }
 
 /// Design > Member sets > Member set from selection: the selected frames
 /// become one set (one undoable edit).
 fn member_set_from_selection(app: &mut KeystoneApp, _: &Context) {
     let frames = app.state.selection.frames.clone();
-    let mut probe = app.state.model.clone();
-    match keystone_core::groups::member_set::create_member_set(&mut probe, &frames, None) {
-        Err(e) => app.state.status = format!("Member set: {e}"),
-        Ok(id) => {
-            let name = probe.member_sets[id].name.clone();
-            app.state.edit(&format!("Created member set {name} from {} frame(s)", frames.len()), |m| {
-                let _ = keystone_core::groups::member_set::create_member_set(m, &frames, Some(&name));
-            });
-        }
-    }
+    let r = app.state.session.create_member_set(&frames);
+    app.state.apply(r);
 }
 
 /// Design > Member sets > Dissolve: removes the sets of the selected frames.
 fn dissolve_member_sets(app: &mut KeystoneApp, _: &Context) {
     let frames = app.state.selection.frames.clone();
-    let n = keystone_core::groups::member_set::dissolve_member_sets(&mut app.state.model.clone(), &frames);
-    if n == 0 {
-        app.state.status = "None of the selected frames is in a member set".into();
-        return;
-    }
-    app.state.edit(&format!("Dissolved {n} member set(s)"), |m| {
-        keystone_core::groups::member_set::dissolve_member_sets(m, &frames);
-    });
+    let r = app.state.session.dissolve_member_sets(&frames);
+    app.state.apply(r);
 }
 
 /// Design > Member sets > Generate: a set for every chain of collinear frames
 /// (the selected frames, or all frames) that are not in a set yet.
 fn generate_member_sets(app: &mut KeystoneApp, _: &Context) {
-    let frames = if app.state.selection.frames.is_empty() {
-        app.state.model.frames.ids().collect()
-    } else {
-        app.state.selection.frames.clone()
-    };
-    let n = keystone_core::groups::member_set::generate_member_sets(&mut app.state.model.clone(), &frames).len();
-    if n == 0 {
-        app.state.status = "Generate member sets: no chains of collinear frames outside existing sets".into();
-        return;
-    }
-    app.state.edit(&format!("Generated {n} member set(s) from collinear frames"), |m| {
-        keystone_core::groups::member_set::generate_member_sets(m, &frames);
-    });
+    let frames = app.state.selected_frames_or_all();
+    let r = app.state.session.generate_member_sets(&frames);
+    app.state.apply(r);
 }
 
 fn open_table(app: &mut KeystoneApp, table: crate::tables::schema::TableId) {
@@ -476,8 +439,8 @@ pub static COMMANDS: &[Command] = &[
     planned(ExportPicture, "Export picture…"),
     c(Quit, "Quit", "Close Keystone").run(|a, _| a.request(Pending::Quit)),
     // ---- Edit ----
-    c(Undo, "Undo", "Undo the last change").short("Undo").key(Modifiers::COMMAND, Key::Z).icon(Icon::Undo).when(State::can_undo).run(|a, _| a.state.undo()),
-    c(Redo, "Redo", "Redo the change undone last").short("Redo").key(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z).icon(Icon::Redo).when(State::can_redo).run(|a, _| a.state.redo()),
+    c(Undo, "Undo", "Undo the last change").short("Undo").key(Modifiers::COMMAND, Key::Z).icon(Icon::Undo).when(|s| s.can_undo()).run(|a, _| a.state.undo()),
+    c(Redo, "Redo", "Redo the change undone last").short("Redo").key(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z).icon(Icon::Redo).when(|s| s.can_redo()).run(|a, _| a.state.redo()),
     c(Delete, "Delete selection", "Delete the selected objects").key(Modifiers::NONE, Key::Delete).when(has_selection).run(|a, _| a.state.delete_selection()),
     c(Move, "Move…", "Move the selected objects by an offset").short("Move objects").icon(Icon::Move).when(has_selection).run(|a, _| a.edit.open_move()),
     c(Replicate, "Replicate…", "Copy the selection along a line, around an axis or through a mirror plane").short("Replicate objects").icon(Icon::Replicate).when(has_selection).run(|a, _| a.edit.open_replicate(0)),
@@ -486,7 +449,10 @@ pub static COMMANDS: &[Command] = &[
     c(JoinFrames, "Join frames", "Join consecutive collinear frames with the same section back into one member (the selected frames, or all frames when nothing is selected)").run(join_frames),
     c(MergeJoints, "Merge joints…", "Merge joints that are closer than a tolerance").run(|a, _| a.edit.open_merge(&a.state)),
     c(Extrude, "Extrude…", "Sweep selected joints into frames or selected frames into areas").short("Extrude objects").icon(Icon::Extrude).when(has_selection).run(|a, _| a.edit.open_extrude()),
-    c(RemoveUnusedJoints, "Remove unused joints", "Delete joints that no frame or area uses and that carry nothing").run(|a, _| a.state.edit("Removed unused joints", |m| m.delete_orphan_joints())),
+    c(RemoveUnusedJoints, "Remove unused joints", "Delete joints that no frame or area uses and that carry nothing").run(|a, _| {
+        let change = a.state.session.remove_unused_joints();
+        a.state.apply(Ok(change));
+    }),
     // ---- View ----
     c(View3D, "3D view", "Three-dimensional view").short("3D").icon(Icon::View3D).check(|a| a.state.view == ViewPlane::ThreeD).run(|a, _| a.set_view(ViewPlane::ThreeD)),
     c(ViewPlan, "Plan (XY)", "Plan view at a grid level").short("XY").icon(Icon::ViewXY).check(|a| matches!(a.state.view, ViewPlane::Plan(_))).run(|a, _| {
@@ -531,12 +497,12 @@ pub static COMMANDS: &[Command] = &[
     c(Clipping, "Clipping…", "Clip planes and section box of the active window").check(|a| a.state.clip.is_active()).run(|a, _| a.view_tools.clipping_open = true),
     c(ShowOnlySelection, "Show only selection", "Hide everything but the selected objects in the active window").when(has_selection).run(|a, _| {
         let s = &mut a.state;
-        s.visibility.show_only_selection(&s.model, &s.selection);
+        s.visibility.show_only_selection(&s.session.model, &s.session.selection);
         s.status = "Showing only the selection".into();
     }),
     c(HideSelection, "Hide selection", "Hide the selected objects in the active window").when(has_selection).run(|a, _| {
         let s = &mut a.state;
-        s.visibility.hide_selection(&s.model, &s.selection);
+        s.visibility.hide_selection(&s.session.model, &s.session.selection);
         s.selection.clear();
         s.status = "Hid the selection".into();
     }),
@@ -592,10 +558,10 @@ pub static COMMANDS: &[Command] = &[
     }),
     c(InvertSelection, "Invert selection", "Select what is not selected (all objects)").run(|a, _| {
         let s = &mut a.state;
-        let m = &s.model;
-        s.selection.joints = m.joints.ids().filter(|j| !s.selection.joints.contains(j)).collect();
-        s.selection.frames = m.frames.ids().filter(|f| !s.selection.frames.contains(f)).collect();
-        s.selection.areas = m.areas.ids().filter(|x| !s.selection.areas.contains(x)).collect();
+        let m = &s.session.model;
+        s.session.selection.joints = m.joints.ids().filter(|j| !s.session.selection.joints.contains(j)).collect();
+        s.session.selection.frames = m.frames.ids().filter(|f| !s.session.selection.frames.contains(f)).collect();
+        s.session.selection.areas = m.areas.ids().filter(|x| !s.session.selection.areas.contains(x)).collect();
     }),
     c(SelectBySection, "Frames with the drawing section", "Select every frame that uses the current drawing section").when(|s| s.active_section.is_some()).run(|a, _| {
         let s = &mut a.state;
@@ -623,13 +589,15 @@ pub static COMMANDS: &[Command] = &[
     c(AssignSection, "Drawing section to frames", "Give the selected frames the current drawing section").when(|s| has_frames_selected(s) && s.active_section.is_some()).run(|a, _| {
         let (frames, sec) = (a.state.selection.frames.clone(), a.state.active_section);
         if let Some(sec) = sec {
-            a.state.edit("Assigned section", |m| frames.iter().for_each(|f| m.frames[*f].section = sec));
+            let change = a.state.session.assign_frame_section(&frames, sec);
+            a.state.apply(Ok(change));
         }
     }),
     c(AssignShellSection, "Drawing shell section to areas", "Give the selected areas the current shell section").when(|s| has_areas_selected(s) && s.active_shell_section.is_some()).run(|a, _| {
         let (areas, sec) = (a.state.selection.areas.clone(), a.state.active_shell_section);
         if let Some(sec) = sec {
-            a.state.edit("Assigned shell section", |m| areas.iter().for_each(|x| m.areas[*x].section = sec));
+            let change = a.state.session.assign_shell_section(&areas, sec);
+            a.state.apply(Ok(change));
         }
     }),
     c(AutoSelectList, "Auto-select list…", "Give the selected frames an auto-select section list for steel optimisation").when(has_frames_selected).run(|a, _| a.section_lists.open_assign(&a.state)),
@@ -668,18 +636,18 @@ pub static COMMANDS: &[Command] = &[
     c(SteelPreferences, "Steel design preferences…", "Steel design code (AISC 360-16 LRFD/ASD, EN 1993-1-1 with NDPs) and default member parameters").run(|a, _| design::windows::open_preferences(&mut a.state, DesignKind::Steel)),
     c(SteelCombos, "Select steel design combinations…", "Load combinations the steel design checks").run(|a, _| design::windows::open_combinations(&mut a.state, DesignKind::Steel)),
     c(SteelStart, "Start steel design/check", "Check every steel frame (runs the analysis first when needed)").when(design_idle).run(|a, ctx| design::start(&mut a.state, DesignKind::Steel, ctx)),
-    c(SteelDisplay, "Display steel design ratios", "Colour steel frames by demand/capacity ratio").when(|s| has_design(s, DesignKind::Steel)).check(|a| design::display_active(&a.state) && a.state.design.display.steel).run(|a, _| design::show_ratios(&mut a.state, DesignKind::Steel)),
+    c(SteelDisplay, "Display steel design ratios", "Colour steel frames by demand/capacity ratio").when(|s| has_design(s, DesignKind::Steel)).check(|a| design::display_active(&a.state) && a.state.design_ui.display.steel).run(|a, _| design::show_ratios(&mut a.state, DesignKind::Steel)),
     c(SteelClear, "Clear steel design results", "Remove the steel design results").when(|s| s.design.steel.is_some()).run(|a, _| design::clear(&mut a.state, DesignKind::Steel)),
     c(ConcretePreferences, "Concrete design preferences…", "Concrete design code (ACI 318-19 or EN 1992-1-1 with its NDPs), covers, bar strengths, beam check bars, column layout and default member parameters").run(|a, _| design::windows::open_preferences(&mut a.state, DesignKind::Concrete)),
     c(ConcreteCombos, "Select concrete design combinations…", "Load combinations the concrete design uses").run(|a, _| design::windows::open_combinations(&mut a.state, DesignKind::Concrete)),
     c(ConcreteStart, "Start concrete design", "Design every concrete frame: required steel of beams, capacity of columns (runs the analysis first when needed)").when(design_idle).run(|a, ctx| design::start(&mut a.state, DesignKind::Concrete, ctx)),
-    c(ConcreteDisplay, "Display concrete design results", "Colour concrete frames by ratio; label beams with the required steel").when(|s| has_design(s, DesignKind::Concrete)).check(|a| design::display_active(&a.state) && a.state.design.display.concrete).run(|a, _| design::show_ratios(&mut a.state, DesignKind::Concrete)),
+    c(ConcreteDisplay, "Display concrete design results", "Colour concrete frames by ratio; label beams with the required steel").when(|s| has_design(s, DesignKind::Concrete)).check(|a| design::display_active(&a.state) && a.state.design_ui.display.concrete).run(|a, _| design::show_ratios(&mut a.state, DesignKind::Concrete)),
     c(ConcreteClear, "Clear concrete design results", "Remove the concrete design results").when(|s| s.design.concrete.is_some()).run(|a, _| design::clear(&mut a.state, DesignKind::Concrete)),
     c(DesignTable, "Design results table", "Ratios, governing combinations and required steel of the designed members in the table editor").when(design::table::available).run(|a, _| {
         a.table_editor.open = true;
         a.table_editor.set_table(crate::tables::schema::TableId::Result(crate::tables::schema::ResultTable::Design));
     }),
-    c(DesignLabels, "Design labels", "Show ratios and required steel on the members while design results are displayed").check(|a| a.state.design.display.labels).run(|a, _| a.state.design.display.labels = !a.state.design.display.labels),
+    c(DesignLabels, "Design labels", "Show ratios and required steel on the members while design results are displayed").check(|a| a.state.design_ui.display.labels).run(|a, _| a.state.design_ui.display.labels = !a.state.design_ui.display.labels),
     c(CheckSheet, "Check sheet…", "Calculation record of the selected member's design check").when(one_designed_frame).run(|a, _| {
         if let Some(&f) = a.state.selection.frames.iter().next() {
             design::sheet::open(&mut a.state, f);

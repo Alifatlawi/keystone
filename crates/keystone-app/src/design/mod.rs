@@ -1,7 +1,10 @@
 //! Steel and concrete frame design in the workbench.
 //!
-//! * [`DesignState`] (in `State::design`) holds the design settings saved with
-//!   the model, the last design run of each kind and the open design windows.
+//! * The design settings saved with the model, the last design run of each
+//!   kind, the design job and the serviceability results are in the session
+//!   (`state.design`, [`keystone_session::DesignSession`]); [`DesignUi`] (in
+//!   `State::design_ui`) holds what the model windows show and the open
+//!   design windows.
 //! * Runs start after the analysis and execute on a background thread like
 //!   the analysis; a run is valid while the analysis results it used are.
 //! * [`display`] colours frames by demand/capacity ratio (solid and wireframe
@@ -19,149 +22,15 @@ mod summary;
 pub mod table;
 pub mod windows;
 
-use crate::state::{ResultView, State, next_revision};
+use crate::state::{ResultView, State};
 use eframe::egui;
 use keystone_core::*;
-use keystone_design::ConcreteResults;
 use keystone_design::common::trace::CheckTrace;
-use keystone_design::{CheckStatus, DesignSettings, SteelCheckResults};
-use keystone_solver::AnalysisResults;
-use std::collections::HashMap;
+use keystone_session::design::{DesignError, DesignPoll, DesignStart};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
-use std::time::Instant;
-
-/// Steel or concrete frame design.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DesignKind {
-    Steel,
-    Concrete,
-}
-
-impl DesignKind {
-    pub const ALL: [DesignKind; 2] = [Self::Steel, Self::Concrete];
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Steel => "Steel frame design",
-            Self::Concrete => "Concrete frame design",
-        }
-    }
-
-    pub fn noun(self) -> &'static str {
-        match self {
-            Self::Steel => "steel",
-            Self::Concrete => "concrete",
-        }
-    }
-
-    fn material(self) -> MaterialKind {
-        match self {
-            Self::Steel => MaterialKind::Steel,
-            Self::Concrete => MaterialKind::Concrete,
-        }
-    }
-}
 
 pub use keystone_design::common::member_rows::{MemberRow, RowKind, concrete_rows, steel_code_label, steel_rows};
-
-/// The member checks of one run.
-#[derive(Debug, Clone)]
-pub enum RunOutput {
-    Steel(SteelCheckResults),
-    Concrete(ConcreteResults),
-}
-
-/// A finished design run.
-#[derive(Debug, Clone)]
-pub struct DesignRun {
-    pub kind: DesignKind,
-    /// `State::results_rev` of the analysis results the run used.
-    pub results_rev: u64,
-    /// Settings the run used (the check sheet re-traces with them).
-    pub settings: DesignSettings,
-    pub sources: Vec<ResultSource>,
-    /// Code and basis, e.g. "AISC 360-16 LRFD".
-    pub code: String,
-    pub output: RunOutput,
-    pub rows: Vec<MemberRow>,
-    index: HashMap<FrameId, usize>,
-    pub elapsed_ms: f64,
-}
-
-impl DesignRun {
-    pub fn row(&self, frame: FrameId) -> Option<&MemberRow> {
-        self.index.get(&frame).map(|&k| &self.rows[k])
-    }
-
-    /// The calculation record of a member, as the engine returned it.
-    pub fn trace(&self, frame: FrameId) -> Option<&CheckTrace> {
-        let k = *self.index.get(&frame)?;
-        match &self.output {
-            RunOutput::Steel(SteelCheckResults::Aisc360_16(v)) => v.get(k)?.trace.as_ref(),
-            RunOutput::Steel(SteelCheckResults::En1993_1_1(v)) => v.get(k)?.trace.as_ref(),
-            RunOutput::Concrete(v) => v.trace(k),
-        }
-    }
-
-    /// Section and design actions of a concrete column (interaction diagram).
-    pub fn column_interaction(&self, frame: FrameId) -> Option<&keystone_design::concrete::ColumnInteraction> {
-        let k = *self.index.get(&frame)?;
-        match &self.output {
-            RunOutput::Concrete(v) => v.column_interaction(k),
-            RunOutput::Steel(_) => None,
-        }
-    }
-
-    /// Counts of (passed, overstressed, not supported or without results).
-    pub fn counts(&self) -> (usize, usize, usize) {
-        let pass = self.rows.iter().filter(|r| r.status == CheckStatus::Pass).count();
-        let over = self.rows.iter().filter(|r| r.status == CheckStatus::Overstressed).count();
-        (pass, over, self.rows.len() - pass - over)
-    }
-
-    /// Largest governing ratio of the checked members.
-    pub fn max_ratio(&self) -> Option<(f64, FrameId)> {
-        self.rows.iter().filter_map(|r| Some((r.color_ratio?, r.frame))).max_by(|a, b| a.0.total_cmp(&b.0))
-    }
-}
-
-/// Runs a design (on the calling thread; the app calls it from a worker).
-pub fn run_design(kind: DesignKind, model: &Model, results: &AnalysisResults, results_rev: u64, settings: &DesignSettings) -> DesignRun {
-    let t0 = Instant::now();
-    let (sources, code, output, rows) = match kind {
-        DesignKind::Steel => {
-            let sources = settings.steel_sources(model);
-            let checks = keystone_design::check_steel_model(model, results, &sources, &settings.steel);
-            let rows = steel_rows(&checks);
-            (sources, steel_code_label(settings), RunOutput::Steel(checks), rows)
-        }
-        DesignKind::Concrete => {
-            let sources = settings.concrete_sources(model);
-            let designs = keystone_design::design_concrete_model(model, results, &sources, settings.concrete_code, &settings.concrete);
-            let rows = concrete_rows(&designs, settings);
-            (sources, settings.concrete_code.label().to_string(), RunOutput::Concrete(designs), rows)
-        }
-    };
-    let index = rows.iter().enumerate().map(|(k, r)| (r.frame, k)).collect();
-    DesignRun {
-        kind,
-        results_rev,
-        settings: settings.clone(),
-        sources,
-        code,
-        output,
-        rows,
-        index,
-        elapsed_ms: t0.elapsed().as_secs_f64() * 1e3,
-    }
-}
-
-struct DesignJob {
-    kind: DesignKind,
-    rx: Receiver<DesignRun>,
-    started: Instant,
-}
+pub use keystone_session::design::{DesignKind, DesignRun, RunOutput, member_count, run_design};
 
 /// What the model windows show of the design.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -194,18 +63,10 @@ pub struct SheetWindow {
     pub(crate) cache: Option<SheetCache>,
 }
 
-/// Design settings, runs and windows.
+/// Design display and windows (the settings, runs and job are in the session).
 #[derive(Default)]
-pub struct DesignState {
-    pub settings: DesignSettings,
-    pub steel: Option<DesignRun>,
-    pub concrete: Option<DesignRun>,
-    job: Option<DesignJob>,
-    /// Design to start once the analysis started for it has finished.
-    queued: Option<DesignKind>,
+pub struct DesignUi {
     pub display: DesignDisplay,
-    /// Changes whenever a run arrives or is cleared.
-    pub rev: u64,
     /// Frame colours of the current display (shared with the 3D view).
     pub(crate) colors: Option<Arc<keystone_render::mesh_builder::ColorOverride>>,
     colors_key: Option<(u64, u64, bool, bool, bool)>,
@@ -216,34 +77,11 @@ pub struct DesignState {
     pub sheet: SheetWindow,
     /// Interaction diagram of a concrete column.
     pub interaction: interaction::InteractionWindow,
-    /// Deflection and storey drift checks.
+    /// Deflection and storey drift windows.
     pub service: service::ServiceState,
 }
 
-impl DesignState {
-    pub fn is_running(&self) -> bool {
-        self.job.is_some()
-    }
-
-    /// The design waiting for the analysis or running now.
-    pub fn busy_with(&self) -> Option<DesignKind> {
-        self.job.as_ref().map(|j| j.kind).or(self.queued)
-    }
-
-    pub fn run_of(&self, kind: DesignKind) -> Option<&DesignRun> {
-        match kind {
-            DesignKind::Steel => self.steel.as_ref(),
-            DesignKind::Concrete => self.concrete.as_ref(),
-        }
-    }
-
-    fn slot(&mut self, kind: DesignKind) -> &mut Option<DesignRun> {
-        match kind {
-            DesignKind::Steel => &mut self.steel,
-            DesignKind::Concrete => &mut self.concrete,
-        }
-    }
-
+impl DesignUi {
     pub fn shown(&self, kind: DesignKind) -> bool {
         match kind {
             DesignKind::Steel => self.display.steel,
@@ -261,83 +99,46 @@ impl DesignState {
 
 /// The run of `kind` if it belongs to the current analysis results.
 pub fn valid_run(state: &State, kind: DesignKind) -> Option<&DesignRun> {
-    state.results.as_ref()?;
-    state.design.run_of(kind).filter(|r| r.results_rev == state.results_rev)
+    state.session.valid_run(kind)
 }
 
 /// Valid runs, steel first.
 pub fn valid_runs(state: &State) -> impl Iterator<Item = &DesignRun> {
-    DesignKind::ALL.into_iter().filter_map(|k| valid_run(state, k))
+    state.session.valid_runs()
 }
 
 /// The design row of a frame (steel first, then concrete).
 pub fn row_of(state: &State, frame: FrameId) -> Option<(&DesignRun, &MemberRow)> {
-    valid_runs(state).find_map(|r| r.row(frame).map(|row| (r, row)))
+    state.session.row_of(frame)
 }
 
 /// True when the model windows colour frames by design ratio.
 pub fn display_active(state: &State) -> bool {
     state.result_view == ResultView::None
-        && (service::deflection_shown(state) || service::drift_shown(state) || DesignKind::ALL.into_iter().any(|k| state.design.shown(k) && valid_run(state, k).is_some()))
-}
-
-/// Number of frames whose material is designed by `kind`.
-pub fn member_count(model: &Model, kind: DesignKind) -> usize {
-    model
-        .frames
-        .values()
-        .filter(|f| model.sections.get(f.section).and_then(|s| model.materials.get(s.material)).is_some_and(|m| m.kind == kind.material()))
-        .count()
+        && (service::deflection_shown(state) || service::drift_shown(state) || DesignKind::ALL.into_iter().any(|k| state.design_ui.shown(k) && valid_run(state, k).is_some()))
 }
 
 /// Starts a design: runs the analysis first when there are no results.
 pub fn start(state: &mut State, kind: DesignKind, ctx: &egui::Context) {
-    if state.design.job.is_some() {
-        state.status = "A design is already running".into();
-        return;
-    }
-    let n = member_count(&state.model, kind);
-    if n == 0 {
-        state.status = format!("{}: the model has no {} frames", kind.title(), kind.noun());
-        return;
-    }
-    if state.results.is_none() {
-        if state.job.is_none() {
-            state.run_analysis(ctx);
-        }
-        state.design.queued = Some(kind);
-        state.status = format!("Analysing before the {} design…", kind.noun());
-        return;
-    }
-    let sources = match kind {
-        DesignKind::Steel => state.design.settings.steel_sources(&state.model),
-        DesignKind::Concrete => state.design.settings.concrete_sources(&state.model),
+    let notify = {
+        let ctx = ctx.clone();
+        move || ctx.request_repaint()
     };
-    if sources.is_empty() {
-        state.status = format!("{}: no design combinations selected (Design > {} > Select … combinations)", kind.title(), kind.title());
-        return;
-    }
-    let Some(results) = state.results.clone() else { return };
-    let model = state.model.clone();
-    let settings = state.design.settings.clone();
-    let rev = state.results_rev;
-    let (tx, rx) = channel();
-    let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        let run = run_design(kind, &model, &results, rev, &settings);
-        let _ = tx.send(run);
-        ctx.request_repaint();
-    });
-    state.design.queued = None;
-    state.design.job = Some(DesignJob { kind, rx, started: Instant::now() });
-    state.status = format!("{}: checking {n} member(s)…", kind.title());
+    state.status = match state.session.start_design(kind, notify) {
+        DesignStart::Started { members } => format!("{}: checking {members} member(s)…", kind.title()),
+        DesignStart::WaitingForAnalysis => format!("Analysing before the {} design…", kind.noun()),
+        DesignStart::Refused(DesignError::Busy) => "A design is already running".into(),
+        DesignStart::Refused(DesignError::NoMembers) => format!("{}: the model has no {} frames", kind.title(), kind.noun()),
+        DesignStart::Refused(DesignError::NoSources | DesignError::NotAnalysed) => {
+            format!("{}: no design combinations selected (Design > {} > Select … combinations)", kind.title(), kind.title())
+        }
+    };
 }
 
 /// Removes a design run and its display.
 pub fn clear(state: &mut State, kind: DesignKind) {
-    *state.design.slot(kind) = None;
-    state.design.set_shown(kind, false);
-    state.design.rev = next_revision();
+    state.session.clear_design(kind);
+    state.design_ui.set_shown(kind, false);
     state.status = format!("{} results cleared", kind.title());
 }
 
@@ -347,52 +148,34 @@ pub fn show_ratios(state: &mut State, kind: DesignKind) {
         state.status = format!("{}: run the design first", kind.title());
         return;
     }
-    state.design.set_shown(kind, true);
-    state.design.service.deflection.show = false;
-        state.design.service.drift.show = false;
+    state.design_ui.set_shown(kind, true);
+    state.design_ui.service.deflection.show = false;
+    state.design_ui.service.drift.show = false;
     state.result_view = ResultView::None;
 }
 
 /// Per frame: picks up finished runs, starts queued ones and keeps the colours current.
 pub fn update(state: &mut State, ctx: &egui::Context) {
-    if let Some(kind) = state.design.queued {
-        if state.results.is_some() && state.job.is_none() {
-            start(state, kind, ctx);
-        } else if state.results.is_none() && state.job.is_none() {
-            // The analysis failed: nothing to design.
-            state.design.queued = None;
-        }
+    if let Some(kind) = state.session.design_to_start() {
+        start(state, kind, ctx);
     }
-    if let Some(job) = &state.design.job {
-        match job.rx.try_recv() {
-            Ok(run) => {
-                let kind = job.kind;
-                let started = job.started;
-                state.design.job = None;
-                let (pass, over, other) = run.counts();
-                let mut msg = format!(
-                    "{} ({}): {pass} OK, {over} overstressed, {other} not designed, {:.0} ms",
-                    kind.title(),
-                    run.code,
-                    started.elapsed().as_secs_f64() * 1e3
-                );
-                if let Some((r, f)) = run.max_ratio() {
-                    msg.push_str(&format!(", largest ratio {r:.2} ({})", state.model.frames.get(f).map_or("?", |x| x.name.as_str())));
-                }
-                state.status = msg;
-                *state.design.slot(kind) = Some(run);
-                state.design.set_shown(kind, true);
-                state.design.service.deflection.show = false;
-        state.design.service.drift.show = false;
-                state.design.rev = next_revision();
-                state.result_view = ResultView::None;
+    match state.session.poll_design() {
+        DesignPoll::Finished { kind, elapsed } => {
+            let run = state.session.design.run_of(kind).expect("the finished run");
+            let (pass, over, other) = run.counts();
+            let mut msg = format!("{} ({}): {pass} OK, {over} overstressed, {other} not designed, {:.0} ms", kind.title(), run.code, elapsed.as_secs_f64() * 1e3);
+            if let Some((r, f)) = run.max_ratio() {
+                msg.push_str(&format!(", largest ratio {r:.2} ({})", state.session.model.frames.get(f).map_or("?", |x| x.name.as_str())));
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                state.design.job = None;
-                state.status = "The design stopped unexpectedly".into();
-            }
+            state.status = msg;
+            state.design_ui.set_shown(kind, true);
+            state.design_ui.service.deflection.show = false;
+            state.design_ui.service.drift.show = false;
+            state.result_view = ResultView::None;
         }
+        DesignPoll::Running => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+        DesignPoll::Stopped => state.status = "The design stopped unexpectedly".into(),
+        DesignPoll::Idle => {}
     }
     display::update_colors(state);
 }
@@ -448,12 +231,12 @@ pub fn info_tab(ui: &mut egui::Ui, state: &mut State, picked: crate::viewport::P
 pub fn set_display(state: &mut State, on: bool) {
     for kind in DesignKind::ALL {
         let valid = valid_run(state, kind).is_some();
-        state.design.set_shown(kind, on && valid);
+        state.design_ui.set_shown(kind, on && valid);
     }
     if on {
         state.result_view = ResultView::None;
-        state.design.service.deflection.show = false;
-        state.design.service.drift.show = false;
+        state.design_ui.service.deflection.show = false;
+        state.design_ui.service.drift.show = false;
     }
 }
 
@@ -471,13 +254,13 @@ pub fn navigator_section(ui: &mut egui::Ui, state: &mut State) -> bool {
             DesignKind::Concrete => "Concrete",
         }, run.code);
         let detail = format!("{pass} OK, {over} overstressed{}", if other > 0 { format!(", {other} not designed") } else { String::new() });
-        let mut on = state.design.shown(kind);
+        let mut on = state.design_ui.shown(kind);
         if ui.checkbox(&mut on, label).on_hover_text(detail.clone()).changed() {
-            state.design.set_shown(kind, on);
+            state.design_ui.set_shown(kind, on);
         }
         ui.label(RichText::new(detail).weak().size(11.0));
     }
-    ui.checkbox(&mut state.design.display.labels, "Ratio and steel labels");
+    ui.checkbox(&mut state.design_ui.display.labels, "Ratio and steel labels");
     let mut open_table = false;
     ui.horizontal(|ui| {
         open_table = ui.button("Design table").on_hover_text("The design results in the table editor").clicked();

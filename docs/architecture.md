@@ -2,7 +2,7 @@
 
 Keystone will grow from about 70k lines today to several hundred thousand: more analysis types, many design codes, loads by code, reports, an iPad app and a Python API. This document fixes the structure that growth goes into, the rules that keep it healthy, and the steps that move today's code there.
 
-Status (2026-10-16): restructure under way after Phase 7. Done: step 1 (keystone-design by material and code), step 2 (keystone-solver), step 3 (keystone-core by concept; keystone-loads with combinations and notional loads; keystone-library skeleton), step 4 (keystone-io), step 5 (keystone-app split into dialogs, tables, panels, viewport, drawing and design folders) and step 6 (keystone-render). The temporary compat re-exports of the old module paths are removed: every crate imports from the new paths. The trees below show the code as it is; "later" marks what is planned but not there yet.
+Status (2026-10-16): restructure under way after Phase 7. Done: step 1 (keystone-design by material and code), step 2 (keystone-solver), step 3 (keystone-core by concept; keystone-loads with combinations and notional loads; keystone-library skeleton), step 4 (keystone-io), step 5 (keystone-app split into dialogs, tables, panels, viewport, drawing and design folders) step 6 (keystone-render) and step 7 (keystone-session, used by the desktop app, the CLI and the iPad bridge). The temporary compat re-exports of the old module paths are removed: every crate imports from the new paths. The trees below show the code as it is; "later" marks what is planned but not there yet.
 
 ## 1. Rules
 
@@ -138,17 +138,35 @@ src/
 ```
 `load_model`, `save_model`, `load_document`, … are re-exported at the crate root; tables are `keystone_io::tables::results::…` and `keystone_io::tables::design::…`.
 
-### 2.6 keystone-session (new)
+### 2.6 keystone-session
 
-What the desktop app's `State` holds today that is not UI, so the desktop, iPad, CLI and Python all share it:
+```
+src/
+  lib.rs        Session (model, path, dirty, history limit, selection, results, analysis job,
+                revisions, design), new / open / from_document_str / with_design,
+                replace_model, save_as, set_units, display_name, next_revision
+  history.rs    edit, undo, redo, jump_to, history (HistoryInfo), Changed
+  selection.rs  Selection (object ids), prune, to_edit
+  analysis.rs   analyze (synchronous), start_analysis / poll_analysis (background job), set_results
+  design.rs     DesignKind, DesignRun, RunOutput, run_design, member_count, RowSummary,
+                DesignSession (settings, steel/concrete runs, job, deflection and drift results),
+                run_design / start_design / design_to_start / poll_design / clear_design,
+                valid_run(s), row_of, check_deflections, check_drift
+  commands.rs   named commands: delete_selection, assign_restraint, assign_frame_section,
+                assign_shell_section, remove_unused_joints, add_area, join_frames,
+                create_member_set, dissolve_member_sets, generate_member_sets
+```
+What the desktop app's `State` held that is not UI, so the desktop, iPad, CLI and Python all share it:
 - the model and its path / dirty flag;
 - undo history (structurally shared snapshots, descriptions, limit);
 - analysis results and the background analysis job;
-- design state: saved settings live in the model; the session holds the runs, results and serviceability results;
+- design state: the settings saved with the model, the steel and concrete runs, the design job and the serviceability results;
 - selection (as object ids, since every front end selects);
-- **commands:** every model-changing action as a function `fn(&mut Session, args) -> Result<Description>`, recorded in history. The desktop menu, iPad buttons, CLI and Python call these.
+- **commands:** every model-changing action goes through `Session::edit(description, closure)` (one undoable step) or a named command built on it, returning `Changed { description, results_cleared }` (or `None` when nothing changed, or a `CommandError` with the reason). The desktop menu, iPad buttons, CLI and Python call these.
 
-The desktop keeps camera, tools, windows, views, snaps and display options (pure UI state).
+Background jobs take a plain `notify` callback (the desktop passes "request a repaint"), so the crate has no UI dependency and builds for iOS (`cargo check -p keystone-session --target aarch64-apple-ios`).
+
+The desktop keeps camera, tools, windows, views, snaps, display options, the status line and the design windows (pure UI state). Its `State` holds `session: Session` plus those fields and dereferences to the session, so `state.model` and `state.selection` read the session; the `State` wrappers (`edit`, `undo`, `apply`, `run_analysis`, …) call the session and then update the status line and result view. The CLI (`run`, `design`, `check`) and the iPad bridge (`KeystoneModel` wraps a `Mutex<Session>`) use the same session for loading, analysis and design.
 
 ### 2.7 keystone-render
 
@@ -171,7 +189,8 @@ Depends on `wgpu` (the exact version eframe uses), `glam`, `bytemuck` and keysto
 
 ```
 src/
-  app.rs, lib.rs, main.rs, state.rs, render_glue.rs, widgets.rs, util.rs
+  app.rs, lib.rs, main.rs, render_glue.rs, widgets.rs, util.rs
+  state.rs      State = Session + UI state (tool, camera, view, display, status, aids, design windows)
   layout/       mod.rs, commands.rs, menus.rs, toolbars.rs, icons.rs, status_bar.rs, windows.rs,
                 info_popup.rs
   viewport/     mod.rs, camera.rs, input.rs, overlays.rs, labels.rs, colors.rs, diagrams.rs,
@@ -205,7 +224,7 @@ Each crate may depend only on the crates listed for it.
 | keystone-design | core, library, solver, loads | no |
 | keystone-io | core, library, solver, loads, design | no |
 | keystone-report | core, solver, design, io | no |
-| keystone-session | core, library, solver, loads, design, io, report | no |
+| keystone-session | core, library, solver, loads, design, io, report (today: core, solver, design, io) | no |
 | keystone-render | core, solver, design (+ wgpu, glam) | wgpu only, no egui or SwiftUI |
 | keystone-app | session, render and everything below (+ eframe/egui) | yes |
 | keystone-cli | session and everything below | no |

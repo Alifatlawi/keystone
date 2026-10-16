@@ -68,8 +68,8 @@ fn select(state: &mut State, objects: &[ObjectRef]) {
     for o in objects {
         match *o {
             ObjectRef::Joint(j) => {
-                if let Some(joint) = state.model.joints.get(j) {
-                    state.selection.joints.insert(j);
+                if let Some(joint) = state.session.model.joints.get(j) {
+                    state.session.selection.joints.insert(j);
                     points.push(joint.position);
                 }
             }

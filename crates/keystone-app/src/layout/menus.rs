@@ -200,12 +200,12 @@ fn drawing_sections(ui: &mut Ui, app: &mut KeystoneApp) {
     let s = &mut app.state;
     ui.horizontal(|ui| {
         ui.label("Frame section");
-        crate::widgets::pick(ui, "menu_draw_section", &mut s.active_section, &s.model.sections);
+        crate::widgets::pick(ui, "menu_draw_section", &mut s.active_section, &s.session.model.sections);
     });
     if !s.model.shell_sections.is_empty() {
         ui.horizontal(|ui| {
             ui.label("Shell section");
-            crate::widgets::pick(ui, "menu_draw_shell", &mut s.active_shell_section, &s.model.shell_sections);
+            crate::widgets::pick(ui, "menu_draw_shell", &mut s.active_shell_section, &s.session.model.shell_sections);
         });
     }
 }
@@ -249,7 +249,7 @@ fn load_patterns(ui: &mut Ui, app: &mut KeystoneApp) {
         s.display.loads = None;
         ui.close();
     }
-    for (id, p) in s.model.patterns.iter() {
+    for (id, p) in s.session.model.patterns.iter() {
         if ui.add(egui::Button::selectable(s.display.loads == Some(id), &p.name)).clicked() {
             s.display.loads = Some(id);
             ui.close();

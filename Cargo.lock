@@ -2100,6 +2100,7 @@ dependencies = [
  "keystone-io",
  "keystone-loads",
  "keystone-render",
+ "keystone-session",
  "keystone-solver",
  "rfd",
 ]
@@ -2112,6 +2113,7 @@ dependencies = [
  "keystone-core",
  "keystone-design",
  "keystone-io",
+ "keystone-session",
  "keystone-solver",
  "serde_json",
 ]
@@ -2142,6 +2144,7 @@ dependencies = [
  "keystone-core",
  "keystone-design",
  "keystone-io",
+ "keystone-session",
  "keystone-solver",
  "serde_json",
  "thiserror 2.0.21",
@@ -2183,6 +2186,17 @@ dependencies = [
  "keystone-core",
  "keystone-solver",
  "wgpu",
+]
+
+[[package]]
+name = "keystone-session"
+version = "0.1.0"
+dependencies = [
+ "keystone-core",
+ "keystone-design",
+ "keystone-io",
+ "keystone-solver",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

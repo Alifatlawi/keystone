@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 pub fn explorer(ui: &mut Ui, state: &mut State) {
     egui::ScrollArea::vertical().id_salt("explorer").show(ui, |ui| {
         ui.heading(&state.model.title);
-        let m = &state.model;
+        let m = &state.session.model;
         ui.label(format!("{} joints · {} frames · {} areas", m.joints.len(), m.frames.len(), m.areas.len()));
         ui.separator();
 
@@ -38,12 +38,12 @@ pub fn explorer(ui: &mut Ui, state: &mut State) {
                 });
             }
             if let Some(id) = select {
-                state.selection.clear();
-                state.selection.frames = state.model.frames.iter().filter(|(_, f)| f.section == id).map(|(i, _)| i).collect();
+                state.session.selection.clear();
+                state.session.selection.frames = state.session.model.frames.iter().filter(|(_, f)| f.section == id).map(|(i, _)| i).collect();
             }
         });
 
-        let m = &state.model;
+        let m = &state.session.model;
         egui::CollapsingHeader::new(format!("Shell sections ({})", m.shell_sections.len())).default_open(true).show(ui, |ui| {
             if m.shell_sections.is_empty() {
                 ui.label(RichText::new("None. Define > Shell sections...").weak());
@@ -62,12 +62,12 @@ pub fn explorer(ui: &mut Ui, state: &mut State) {
                 });
             }
             if let Some(id) = select {
-                state.selection.clear();
-                state.selection.areas = state.model.areas.iter().filter(|(_, a)| a.section == id).map(|(i, _)| i).collect();
+                state.session.selection.clear();
+                state.session.selection.areas = state.session.model.areas.iter().filter(|(_, a)| a.section == id).map(|(i, _)| i).collect();
             }
         });
 
-        let m = &state.model;
+        let m = &state.session.model;
         egui::CollapsingHeader::new(format!("Diaphragms ({})", m.diaphragms.len())).default_open(false).show(ui, |ui| {
             let mut select: Option<DiaphragmId> = None;
             for (id, d) in m.diaphragms.iter() {
@@ -80,12 +80,12 @@ pub fn explorer(ui: &mut Ui, state: &mut State) {
                 });
             }
             if let Some(id) = select {
-                state.selection.clear();
-                state.selection.joints = state.model.joints.iter().filter(|(_, j)| j.diaphragm == Some(id)).map(|(i, _)| i).collect();
+                state.session.selection.clear();
+                state.session.selection.joints = state.session.model.joints.iter().filter(|(_, j)| j.diaphragm == Some(id)).map(|(i, _)| i).collect();
             }
         });
 
-        let m = &state.model;
+        let m = &state.session.model;
         egui::CollapsingHeader::new(format!("Load patterns ({})", m.patterns.len())).default_open(true).show(ui, |ui| {
             let mut show = state.display.loads;
             for (id, p) in m.patterns.iter() {

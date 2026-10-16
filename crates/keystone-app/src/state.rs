@@ -1,25 +1,21 @@
-//! Application state: the model, undo history, selection, view and results.
+//! Application state: the editing [`Session`] (model, undo history,
+//! selection, results, design runs; shared with the CLI and the iPad bridge)
+//! plus what only the desktop UI needs (tool, camera, view, display options,
+//! status line, drawing aids, design windows).
+//!
+//! `State` dereferences to its [`Session`], so `state.model`,
+//! `state.selection` or `state.results` read the session's fields. Model
+//! changes go through the session's commands; the `State` wrappers
+//! ([`State::edit`], [`State::undo`], …) add the UI follow-up (status line,
+//! result view, active sections).
 
 use crate::viewport::camera::Camera;
 use eframe::egui;
 use keystone_core::*;
-use keystone_solver::{AnalysisError, AnalysisResults};
-use std::collections::{BTreeSet, VecDeque};
+use keystone_session::{Changed, CommandResult, Session};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, channel};
-use std::time::Instant;
 
-/// Default number of undo steps kept (see [`State::history_limit`]).
-pub const DEFAULT_HISTORY_LIMIT: usize = 1000;
-
-static REVISION: AtomicU64 = AtomicU64::new(1);
-
-/// A process-wide unique revision number (for change tracking by the 3D view).
-pub fn next_revision() -> u64 {
-    REVISION.fetch_add(1, Ordering::Relaxed)
-}
+pub use keystone_session::{DEFAULT_HISTORY_LIMIT, HistoryInfo, Selection, next_revision};
 
 /// How frames and areas are drawn in the model view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -29,32 +25,6 @@ pub enum DisplayMode {
     Wireframe,
     /// Solid members and slabs rendered on the GPU.
     Extruded,
-}
-
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct Selection {
-    pub joints: BTreeSet<JointId>,
-    pub frames: BTreeSet<FrameId>,
-    pub areas: BTreeSet<AreaId>,
-}
-
-impl Selection {
-    pub fn is_empty(&self) -> bool {
-        self.joints.is_empty() && self.frames.is_empty() && self.areas.is_empty()
-    }
-
-    pub fn clear(&mut self) {
-        self.joints.clear();
-        self.frames.clear();
-        self.areas.clear();
-    }
-
-    /// Drops ids that no longer exist in the model.
-    pub fn prune(&mut self, model: &Model) {
-        self.joints.retain(|&j| model.joints.contains(j));
-        self.frames.retain(|&f| model.frames.contains(f));
-        self.areas.retain(|&a| model.areas.contains(a));
-    }
 }
 
 /// Which points the drawing tools snap to.
@@ -236,49 +206,14 @@ impl Default for DisplayOptions {
     }
 }
 
-/// One state of the model in the undo history.
-struct Snapshot {
-    /// The change that led to this state.
-    description: String,
-    /// The model after the change. Arenas and load lists are persistent, so
-    /// snapshots share all unchanged parts with each other and the live model.
-    model: Model,
-}
-
-/// The undo history as the History window shows it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct HistoryInfo<'a> {
-    /// Every reachable state, oldest first; `descriptions[0]` is the oldest
-    /// state still kept (the opened or new model until the limit drops it).
-    pub descriptions: Vec<&'a str>,
-    /// Index of the state the model is in now.
-    pub current: usize,
-}
-
-pub struct AnalysisJob {
-    rx: Receiver<Result<AnalysisResults, AnalysisError>>,
-    pub started: Instant,
-}
-
 pub struct State {
-    pub model: Model,
-    pub path: Option<PathBuf>,
-    pub dirty: bool,
-    /// Undo history: states before `position` can be undone to, states after
-    /// it redone. Never empty.
-    history: VecDeque<Snapshot>,
-    position: usize,
-    /// Maximum number of undo steps kept; older ones are dropped
-    /// (`usize::MAX` keeps everything).
-    pub history_limit: usize,
-    pub selection: Selection,
+    /// Model, history, selection, results and design runs (see the module docs).
+    pub session: Session,
     pub tool: Tool,
     pub camera: Camera,
     pub view: ViewPlane,
     pub display: DisplayOptions,
-    pub results: Option<Arc<AnalysisResults>>,
     pub result_view: ResultView,
-    pub job: Option<AnalysisJob>,
     pub status: String,
     pub messages: Vec<String>,
     pub show_messages: bool,
@@ -291,12 +226,6 @@ pub struct State {
     /// Screen rectangle of the model view in the last frame.
     pub viewport_rect: egui::Rect,
     pub display_mode: DisplayMode,
-    /// Changes whenever the model is replaced or edited.
-    pub model_rev: u64,
-    /// Changes whenever new analysis results arrive.
-    pub results_rev: u64,
-    /// Changes whenever the whole model is replaced (new / open).
-    pub generation: u64,
     /// True when the hardware 3D view is available (set by the application).
     pub gpu: bool,
     pub snap: SnapOptions,
@@ -319,29 +248,40 @@ pub struct State {
     pub saved_views: Vec<crate::views::SavedView>,
     /// Work plane, guide lines and drawing input (not saved in the model file).
     pub aids: crate::drawing::DrawingAids,
-    /// Design settings (saved with the model), design runs and design windows.
-    pub design: crate::design::DesignState,
+    /// Design display and windows (the settings and runs are in the session).
+    pub design_ui: crate::design::DesignUi,
+}
+
+impl std::ops::Deref for State {
+    type Target = Session;
+
+    fn deref(&self) -> &Session {
+        &self.session
+    }
+}
+
+impl std::ops::DerefMut for State {
+    fn deref_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
 }
 
 impl State {
     pub fn new(model: Model) -> Self {
-        let active_section = model.sections.first_id();
-        let active_shell_section = model.shell_sections.first_id();
+        Self::with_session(Session::new(model))
+    }
+
+    /// The desktop state around an existing session (fresh UI state).
+    pub fn with_session(session: Session) -> Self {
+        let active_section = session.model.sections.first_id();
+        let active_shell_section = session.model.shell_sections.first_id();
         Self {
-            model: model.clone(),
-            path: None,
-            dirty: false,
-            history: VecDeque::from([Snapshot { description: "Initial model".into(), model }]),
-            position: 0,
-            history_limit: DEFAULT_HISTORY_LIMIT,
-            selection: Selection::default(),
+            session,
             tool: Tool::Select,
             camera: Camera::default(),
             view: ViewPlane::ThreeD,
             display: DisplayOptions::default(),
-            results: None,
             result_view: ResultView::None,
-            job: None,
             status: "Ready".into(),
             messages: Vec::new(),
             show_messages: false,
@@ -352,9 +292,6 @@ impl State {
             fit_requested: true,
             viewport_rect: egui::Rect::NOTHING,
             display_mode: DisplayMode::Extruded,
-            model_rev: next_revision(),
-            results_rev: next_revision(),
-            generation: next_revision(),
             gpu: false,
             snap: SnapOptions::default(),
             background: DEFAULT_BACKGROUND,
@@ -366,181 +303,102 @@ impl State {
             clip: Default::default(),
             saved_views: Vec::new(),
             aids: Default::default(),
-            design: Default::default(),
+            design_ui: Default::default(),
         }
     }
 
-    /// The selection as the core editing operations take it.
-    pub fn edit_selection(&self) -> keystone_core::edit::Selection {
-        keystone_core::edit::Selection {
-            joints: self.selection.joints.clone(),
-            frames: self.selection.frames.clone(),
-            areas: self.selection.areas.clone(),
-        }
-    }
-
-    pub fn units(&self) -> UnitSystem {
-        self.model.display_units
-    }
-
-    /// Replaces the whole model (new / open), resetting history and results.
+    /// Replaces the whole model (new / open), resetting history, results and
+    /// the view; display mode, snaps, background and history limit are kept.
     pub fn replace_model(&mut self, model: Model, path: Option<PathBuf>) {
-        let units = self.model.display_units;
-        let keep = (self.display_mode, self.gpu, self.snap, self.background, self.history_limit);
-        *self = Self::new(model);
-        (self.display_mode, self.gpu, self.snap, self.background, self.history_limit) = keep;
-        if self.path.is_none() && path.is_none() {
-            self.model.display_units = units;
-        }
-        self.history[0].description = match path.as_ref().and_then(|p| p.file_name()) {
-            Some(name) => format!("Opened {}", name.to_string_lossy()),
-            None => "New model".into(),
-        };
-        self.path = path;
+        let keep = (self.display_mode, self.gpu, self.snap, self.background);
+        let mut session = std::mem::replace(&mut self.session, Session::new(Model::default()));
+        session.replace_model(model, path);
+        *self = Self::with_session(session);
+        (self.display_mode, self.gpu, self.snap, self.background) = keep;
     }
 
-    /// Applies an undoable edit. Any edit invalidates analysis results.
-    ///
-    /// Snapshots are cheap: the model's arenas and load lists are persistent,
-    /// so cloning shares them and an edit copies only what it touches. An edit
-    /// that changes nothing adds no undo step; the comparison skips every part
-    /// still shared with the snapshot, so it costs about as much as the edit.
+    /// Applies an undoable edit (see [`Session::edit`]) and reports it in
+    /// the status line. Any edit invalidates analysis results.
     pub fn edit(&mut self, description: &str, f: impl FnOnce(&mut Model)) {
-        let before = self.model.clone();
-        f(&mut self.model);
-        if self.model == before {
-            return;
+        if let Some(c) = self.session.edit(description, f) {
+            self.after_change(c);
         }
-        // `before` also holds changes made outside `edit` (display units), so
-        // undoing returns to exactly what was on screen.
-        self.history[self.position].model = before;
-        self.history.truncate(self.position + 1);
-        self.history.push_back(Snapshot { description: description.to_string(), model: self.model.clone() });
-        self.position += 1;
-        while self.history.len() - 1 > self.history_limit.max(1) {
-            self.history.pop_front();
-            self.position -= 1;
-        }
-        self.after_change(description);
     }
 
-    fn after_change(&mut self, description: &str) {
-        self.dirty = true;
-        self.model_rev = next_revision();
-        self.selection.prune(&self.model);
-        if self.active_section.is_none_or(|s| !self.model.sections.contains(s)) {
-            self.active_section = self.model.sections.first_id();
+    /// Shows the outcome of a session command: the change in the status line,
+    /// or why it was refused.
+    pub fn apply(&mut self, result: CommandResult) {
+        match result {
+            Ok(Some(c)) => self.after_change(c),
+            Ok(None) => {}
+            Err(e) => self.status = e.to_string(),
         }
-        if self.active_shell_section.is_none_or(|s| !self.model.shell_sections.contains(s)) {
-            self.active_shell_section = self.model.shell_sections.first_id();
+    }
+
+    /// UI follow-up of a model change: drawing sections that still exist,
+    /// result display and status line.
+    fn after_change(&mut self, c: Changed) {
+        if self.active_section.is_none_or(|s| !self.session.model.sections.contains(s)) {
+            self.active_section = self.session.model.sections.first_id();
         }
-        if self.results.take().is_some() {
+        if self.active_shell_section.is_none_or(|s| !self.session.model.shell_sections.contains(s)) {
+            self.active_shell_section = self.session.model.shell_sections.first_id();
+        }
+        if c.results_cleared {
             self.result_view = ResultView::None;
-            self.status = format!("{description} — analysis results cleared");
+            self.status = format!("{} — analysis results cleared", c.description);
         } else {
-            self.status = description.to_string();
+            self.status = c.description;
         }
-    }
-
-    pub fn can_undo(&self) -> bool {
-        self.position > 0
-    }
-
-    pub fn can_redo(&self) -> bool {
-        self.position + 1 < self.history.len()
     }
 
     pub fn undo(&mut self) {
-        if self.can_undo() {
-            self.jump_to(self.position - 1);
+        if let Some(c) = self.session.undo() {
+            self.after_change(c);
         }
     }
 
     pub fn redo(&mut self) {
-        if self.can_redo() {
-            self.jump_to(self.position + 1);
-        }
-    }
-
-    /// The undo history: one description per state and the current position.
-    pub fn history(&self) -> HistoryInfo<'_> {
-        HistoryInfo {
-            descriptions: self.history.iter().map(|s| s.description.as_str()).collect(),
-            current: self.position,
+        if let Some(c) = self.session.redo() {
+            self.after_change(c);
         }
     }
 
     /// Undoes or redoes as many steps as needed to reach history state `index`
-    /// (an index into [`HistoryInfo::descriptions`]). Display units stay as
-    /// they are, as with a single undo.
+    /// (see [`Session::jump_to`]).
     pub fn jump_to(&mut self, index: usize) {
-        if index == self.position || index >= self.history.len() {
-            return;
-        }
-        let units = self.model.display_units;
-        let target = self.history[index].model.clone();
-        self.history[self.position].model = std::mem::replace(&mut self.model, target);
-        self.model.display_units = units;
-        let from = std::mem::replace(&mut self.position, index);
-        let status = if index < from {
-            let what = &self.history[from].description;
-            match from - index {
-                1 => format!("Undo: {what}"),
-                n => format!("Undid {n} steps"),
-            }
-        } else {
-            let what = &self.history[index].description;
-            match index - from {
-                1 => format!("Redo: {what}"),
-                n => format!("Redid {n} steps"),
-            }
-        };
-        self.after_change(&status);
-    }
-
-    /// Changes display units without touching undo history or results.
-    pub fn set_units(&mut self, units: UnitSystem) {
-        if self.model.display_units != units {
-            self.model.display_units = units;
-            self.dirty = true;
+        if let Some(c) = self.session.jump_to(index) {
+            self.after_change(c);
         }
     }
 
     pub fn delete_selection(&mut self) {
-        if self.selection.is_empty() {
-            return;
+        if let Some(c) = self.session.delete_selection() {
+            self.after_change(c);
         }
-        let sel = self.selection.clone();
-        let n = sel.joints.len() + sel.frames.len() + sel.areas.len();
-        self.edit(&format!("Deleted {n} object(s)"), |m| {
-            m.delete_areas(&sel.areas);
-            m.delete_frames(&sel.frames);
-            m.delete_joints(&sel.joints);
-        });
-        self.selection.clear();
     }
 
     pub fn select_all(&mut self) {
-        let tol = self.model.merge_tolerance();
-        let grid = &self.model.grid;
         let view = self.view;
-        self.selection.joints =
-            self.model.joints.iter().filter(|(_, j)| view.contains(grid, j.position, tol)).map(|(id, _)| id).collect();
-        self.selection.frames = self
+        let s = &mut self.session;
+        let tol = s.model.merge_tolerance();
+        let grid = &s.model.grid;
+        s.selection.joints = s.model.joints.iter().filter(|(_, j)| view.contains(grid, j.position, tol)).map(|(id, _)| id).collect();
+        s.selection.frames = s
             .model
             .frames
             .iter()
             .filter(|(id, _)| {
-                let (a, b) = self.model.frame_endpoints(*id);
+                let (a, b) = s.model.frame_endpoints(*id);
                 view.contains(grid, a, tol) && view.contains(grid, b, tol)
             })
             .map(|(id, _)| id)
             .collect();
-        self.selection.areas = self
+        s.selection.areas = s
             .model
             .areas
             .iter()
-            .filter(|(_, a)| a.joints.iter().all(|&j| view.contains(grid, self.model.joints[j].position, tol)))
+            .filter(|(_, a)| a.joints.iter().all(|&j| view.contains(grid, s.model.joints[j].position, tol)))
             .map(|(id, _)| id)
             .collect();
     }
@@ -555,37 +413,19 @@ impl State {
             self.status = "Define a shell section before drawing areas".into();
             return;
         };
-        let tol = self.model.merge_tolerance();
-        if polygon_area(&points) <= tol * tol {
-            self.status = "The picked points do not enclose an area".into();
-            return;
-        }
-        self.edit("Drew area", |m| {
-            let joints = points.iter().map(|&p| m.joint_at_or_add(p, tol)).collect();
-            m.add_area(joints, section);
-        });
+        let r = self.session.add_area(&points, section);
+        self.apply(r);
     }
 
     pub fn run_analysis(&mut self, ctx: &egui::Context) {
-        if self.job.is_some() {
-            return;
-        }
-        let model = self.model.clone();
-        let (tx, rx) = channel();
         let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let result = keystone_solver::analyze(&model);
-            let _ = tx.send(result);
-            ctx.request_repaint();
-        });
-        self.job = Some(AnalysisJob { rx, started: Instant::now() });
-        self.status = "Analysing…".into();
+        if self.session.start_analysis(move || ctx.request_repaint()) {
+            self.status = "Analysing…".into();
+        }
     }
 
     pub fn poll_analysis(&mut self) {
-        let Some(job) = &self.job else { return };
-        let Ok(result) = job.rx.try_recv() else { return };
-        self.job = None;
+        let Some(result) = self.session.poll_analysis() else { return };
         self.messages.clear();
         match result {
             Ok(results) => {
@@ -601,16 +441,14 @@ impl State {
                 self.messages.extend(results.warnings.iter().map(|w| format!("Warning: {w}")));
                 self.status = self.messages[0].clone();
                 self.show_messages = !results.warnings.is_empty();
-                self.result_view = self
-                    .model
+                let model = &self.session.model;
+                self.result_view = model
                     .cases
                     .iter()
                     .find(|(_, c)| c.is_static())
                     .map(|(id, _)| ResultView::Deformed(ResultSource::Case(id)))
-                    .or_else(|| self.model.cases.first_id().map(|id| ResultView::Mode(id, 0)))
+                    .or_else(|| model.cases.first_id().map(|id| ResultView::Mode(id, 0)))
                     .unwrap_or(ResultView::None);
-                self.results = Some(Arc::new(results));
-                self.results_rev = next_revision();
             }
             Err(e) => {
                 self.messages.push(format!("Analysis failed: {e}"));
@@ -621,13 +459,7 @@ impl State {
     }
 
     pub fn title(&self) -> String {
-        let name = self
-            .path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| self.model.title.clone());
-        format!("Keystone — {name}{}", if self.dirty { " •" } else { "" })
+        format!("Keystone — {}{}", self.session.display_name(), if self.session.dirty { " •" } else { "" })
     }
 }
 
