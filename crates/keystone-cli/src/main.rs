@@ -50,6 +50,10 @@ enum Command {
         /// Also write the summary and tables as design.json.
         #[arg(long)]
         json: bool,
+        /// Design from the envelope of the design combinations per station (faster with many
+        /// combinations, slightly conservative) instead of checking each combination.
+        #[arg(long)]
+        envelope: bool,
     },
     /// Review a model as a checking engineer would (analysing it first): equilibrium per load
     /// case, load sanity, mass and modes, stability, hand-check estimates, model hygiene, drift and
@@ -68,6 +72,11 @@ enum Command {
         #[arg(value_enum)]
         template: Template,
         output: PathBuf,
+        /// Mixed building only: also generate the seismic and wind loads and the LRFD
+        /// combinations, optimise the steel sections, design the members and run the drift
+        /// and deflection checks (the finished demo model; takes a few seconds).
+        #[arg(long)]
+        complete: bool,
     },
 }
 
@@ -78,6 +87,8 @@ enum Template {
     Truss,
     Building,
     Slab,
+    /// Concrete podium under a braced steel frame (the demo building).
+    Mixed,
 }
 
 fn main() -> ExitCode {
@@ -92,13 +103,27 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), String> {
     match cli.command {
-        Command::New { template, output } => {
+        Command::New { template, output, complete } => {
+            if complete {
+                if !matches!(template, Template::Mixed) {
+                    return Err("--complete is available for the mixed template only".into());
+                }
+                let opts = keystone_session::demo::MixedBuildOptions::default();
+                let (mut session, report) = keystone_session::demo::build_mixed_building(&opts).map_err(|e| e.to_string())?;
+                for line in report.lines() {
+                    println!("{line}");
+                }
+                session.save_as(&output).map_err(|e| e.to_string())?;
+                println!("wrote {}", output.display());
+                return Ok(());
+            }
             let model = match template {
                 Template::Beam => templates::continuous_beam(&[6.0, 8.0, 6.0]),
                 Template::Portal => templates::portal_frame_2d(3, 6.0, 4, 3.5),
                 Template::Truss => templates::pratt_truss_2d(8, 3.0, 3.0),
                 Template::Slab => templates::slab_building(3, 6.0, 2, 5.0, 3, 3.5, 4),
                 Template::Building => templates::space_frame(3, 6.0, 3, 6.0, 5, 3.5),
+                Template::Mixed => templates::mixed_building(&templates::MixedBuilding::default()),
             };
             keystone_io::save_model(&output, &model).map_err(|e| e.to_string())?;
             println!("wrote {}", output.display());
@@ -115,6 +140,13 @@ fn run(cli: Cli) -> Result<(), String> {
                 println!("{} ({}):", sev.label(), group.len());
                 for i in group {
                     println!("  [{}] {}", i.kind.label(), i.message);
+                    let m = i.to_message();
+                    if let Some(c) = &m.cause {
+                        println!("      likely cause: {c}");
+                    }
+                    if let Some(h) = &m.help {
+                        println!("      what to do: {h}");
+                    }
                 }
             }
             let (errors, warnings, infos) = check::summary(&issues);
@@ -134,7 +166,8 @@ fn run(cli: Cli) -> Result<(), String> {
             out,
             units,
             json,
-        } => design(&model, out, units, json),
+            envelope,
+        } => design(&model, out, units, json, envelope),
         Command::Review {
             model,
             json,
@@ -153,13 +186,15 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
                 None => session.model.display_units,
             };
-            let results = session.analyze().map_err(|e| e.to_string())?;
+            let results = session.analyze().map_err(|e| analysis_failed(&session.model, &e))?;
             let m = &session.model;
             if !results.mesh.is_empty() {
                 println!("{}", results.mesh.summary.message());
             }
             for w in &results.warnings {
-                println!("warning: {w}");
+                for line in w.lines() {
+                    println!("{line}");
+                }
             }
             let s = &results.stats;
             println!(
@@ -221,6 +256,15 @@ fn review(path: &PathBuf, json: bool, markdown: Option<PathBuf>) -> Result<(), S
     Ok(())
 }
 
+/// An analysis error as text for `error: …`: what is wrong, then indented
+/// lines with the likely cause and what to do.
+fn analysis_failed(model: &Model, e: &keystone_solver::AnalysisError) -> String {
+    let m = e.message(model);
+    let mut lines = m.lines();
+    lines[0] = m.text.clone();
+    lines.join("\n")
+}
+
 /// A session on a model file (with its saved design settings).
 fn open(path: &PathBuf) -> Result<Session, String> {
     Session::open(path).map_err(|e| format!("{}: {e}", path.display()))
@@ -273,6 +317,7 @@ struct Summary {
 }
 
 fn summarise(rows: &[MemberRow], model: &Model) -> Summary {
+    // (`model` is the run's basis: an envelope run names its envelope combinations.)
     let s = RowSummary::of(rows);
     let max = s.max.map(|(v, k)| {
         let r = &rows[k];
@@ -297,15 +342,21 @@ fn design(
     out: Option<PathBuf>,
     units: Option<String>,
     json: bool,
+    envelope: bool,
 ) -> Result<(), String> {
     let mut session = open(path)?;
+    if envelope {
+        session.design.settings.mode = keystone_design::DesignMode::Envelope;
+    }
     let u = match units {
         Some(s) => UnitSystem::parse(&s).ok_or_else(|| format!("unrecognised units '{s}'"))?,
         None => session.model.display_units,
     };
-    let results = session.analyze().map_err(|e| e.to_string())?;
+    let results = session.analyze().map_err(|e| analysis_failed(&session.model, &e))?;
     for w in &results.warnings {
-        println!("warning: {w}");
+        for line in w.lines() {
+            println!("{line}");
+        }
     }
     let dir = out.unwrap_or_else(|| {
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
@@ -317,8 +368,8 @@ fn design(
     let m = &session.model;
     let mut tables: Vec<tables::Table> = Vec::new();
     let mut summaries = serde_json::Map::new();
-    let mut report = |label: &str, code: &str, rows: &[MemberRow], table: tables::Table| {
-        let s = summarise(rows, m);
+    let mut report = |label: &str, code: &str, rows: &[MemberRow], table: tables::Table, names: &Model| {
+        let s = summarise(rows, names);
         println!(
             "\n{label} design ({code}): {} member(s) checked, {} failing, {} not supported or without results",
             s.checked, s.failing, s.unsupported
@@ -355,14 +406,19 @@ fn design(
         match outcome {
             Ok(()) => {
                 let run = session.design.run_of(kind).expect("the design just run");
+                let names = run.basis(m, &results).0;
                 let t = keystone_io::tables::design::member_design(
                     title,
                     &run.rows,
                     &run.code,
-                    m,
+                    names,
                     &u,
                 );
-                report(label, &run.code, &run.rows, t);
+                let code = match &run.envelope {
+                    Some(e) => format!("{}, envelope of {} combinations", run.code, e.combined.len()),
+                    None => run.code.clone(),
+                };
+                report(label, &code, &run.rows, t, names);
             }
             Err(DesignError::NoSources) => {
                 println!("\n{label} design skipped: no design combinations or static cases")

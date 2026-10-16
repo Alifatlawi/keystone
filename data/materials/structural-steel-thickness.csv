@@ -1,0 +1,56 @@
+# keystone-material-table: 1
+# kind: thickness
+# title: Structural steel strengths by element thickness
+# licence: Nominal strengths by thickness are facts stated in the cited standards; entered by the Keystone project with the table of each value. No text of a standard is reproduced.
+# units: per row (units column). MPa rows: t_max in mm, fy and fu in MPa.
+# columns: id = grade id in structural-steel.csv; basis = design (EN 1993-1-1 Table 3.1, used by default) or product (the product standard, chosen by the National Annex per EN 1993-1-1 3.2.1(1)); t_max = upper limit of the range (above the previous row); fu of product ranges = lower limit of Rm for t >= 3 mm (thinner plates have a higher Rm).
+id,basis,standard,edition,source,units,t_max,fy,fu
+en10025-2-s235,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,40,235,360
+en10025-2-s235,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,80,215,360
+en10025-2-s275,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,40,275,430
+en10025-2-s275,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,80,255,410
+en10025-2-s355,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,40,355,490
+en10025-2-s355,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,80,335,470
+en10025-2-s450,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,40,440,550
+en10025-2-s450,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,80,410,550
+en10025-3-s420n,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,40,420,520
+en10025-3-s420n,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,80,390,520
+en10025-3-s460n,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,40,460,540
+en10025-3-s460n,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,80,430,540
+en10025-4-s420m,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,40,420,520
+en10025-4-s420m,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,80,390,500
+en10025-4-s460m,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,40,460,540
+en10025-4-s460m,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,80,430,530
+en10210-1-s235h,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,40,235,360
+en10210-1-s235h,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,80,215,340
+en10210-1-s275h,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,40,275,430
+en10210-1-s275h,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,80,255,410
+en10210-1-s355h,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,40,355,510
+en10210-1-s355h,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,80,335,490
+en10210-1-s420nh,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,40,420,540
+en10210-1-s420nh,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,80,390,520
+en10210-1-s460nh,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,40,460,560
+en10210-1-s460nh,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,80,430,550
+en10219-1-s235h,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,40,235,360
+en10219-1-s275h,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,40,275,430
+en10219-1-s355h,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,40,355,510
+en10219-1-s420mh,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,40,420,500
+en10219-1-s460mh,design,EN 1993-1-1,2005+AC:2009,Table 3.1,MPa,40,460,530
+en10025-2-s235,product,EN 10025-2,2004,"ReH min. by thickness, Rm min. for t ≥ 3 mm (from published summaries)",MPa,16,235,360
+en10025-2-s235,product,EN 10025-2,2004,"ReH min. by thickness, Rm min. for t ≥ 3 mm (from published summaries)",MPa,40,225,360
+en10025-2-s235,product,EN 10025-2,2004,"ReH min. by thickness, Rm min. for t ≥ 3 mm (from published summaries)",MPa,63,215,360
+en10025-2-s235,product,EN 10025-2,2004,"ReH min. by thickness, Rm min. for t ≥ 3 mm (from published summaries)",MPa,80,215,360
+en10025-2-s235,product,EN 10025-2,2004,"ReH min. by thickness, Rm min. for t ≥ 3 mm (from published summaries)",MPa,100,215,360
+en10025-2-s235,product,EN 10025-2,2004,"ReH min. by thickness, Rm min. for t ≥ 3 mm (from published summaries)",MPa,150,195,350
+en10025-2-s275,product,EN 10025-2,2004,"ReH min. by thickness, Rm min. for t ≥ 3 mm (from published summaries)",MPa,16,275,410
+en10025-2-s275,product,EN 10025-2,2004,"ReH min. by thickness, Rm min. for t ≥ 3 mm (from published summaries)",MPa,40,265,410
+en10025-2-s275,product,EN 10025-2,2004,"ReH min. by thickness, Rm min. for t ≥ 3 mm (from published summaries)",MPa,63,255,410
+en10025-2-s275,product,EN 10025-2,2004,"ReH min. by thickness, Rm min. for t ≥ 3 mm (from published summaries)",MPa,80,245,410
+en10025-2-s275,product,EN 10025-2,2004,"ReH min. by thickness, Rm min. for t ≥ 3 mm (from published summaries)",MPa,100,235,410
+en10025-2-s275,product,EN 10025-2,2004,"ReH min. by thickness, Rm min. for t ≥ 3 mm (from published summaries)",MPa,150,225,400
+en10025-2-s355,product,EN 10025-2,2004,"ReH min. by thickness, Rm min. for t ≥ 3 mm (from published summaries)",MPa,16,355,470
+en10025-2-s355,product,EN 10025-2,2004,"ReH min. by thickness, Rm min. for t ≥ 3 mm (from published summaries)",MPa,40,345,470
+en10025-2-s355,product,EN 10025-2,2004,"ReH min. by thickness, Rm min. for t ≥ 3 mm (from published summaries)",MPa,63,335,470
+en10025-2-s355,product,EN 10025-2,2004,"ReH min. by thickness, Rm min. for t ≥ 3 mm (from published summaries)",MPa,80,325,470
+en10025-2-s355,product,EN 10025-2,2004,"ReH min. by thickness, Rm min. for t ≥ 3 mm (from published summaries)",MPa,100,315,470
+en10025-2-s355,product,EN 10025-2,2004,"ReH min. by thickness, Rm min. for t ≥ 3 mm (from published summaries)",MPa,150,295,450

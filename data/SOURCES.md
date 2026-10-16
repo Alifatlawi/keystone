@@ -10,6 +10,31 @@ the program.
 | `codes/en1993-1-1/2005/recommended.toml` | EN 1993-1-1 NDPs, recommended values (γM0, γM1, γM2, LTB method, λLT,0, β, f) | CEN, EN 1993-1-1:2005 + AC:2009, NOTEs to 6.1(1), 6.3.2.3(1), (2) | 2005 (data revision 1, 2026-10-16) | parameter values only, entered from the cited clauses; no text reproduced | equal to the former built-in defaults (test `recommended_ndps_equal_the_built_in_defaults`); engineer review pending |
 | `codes/en1992-1-1/2004/recommended.toml` | EN 1992-1-1 NDPs, recommended values (γc, γs, αcc, αct, CRd,c, k1, cot θ, ν, ρw,min, As limits, θ0, λlim) and the xu/d limits of 5.6.3(2) | CEN, EN 1992-1-1:2004 + AC:2010, NOTEs to the clauses cited in the file | 2004 (data revision 1, 2026-10-16) | parameter values only, entered from the cited clauses; no text reproduced | equal to the former built-in defaults (same test); engineer review pending |
 | `codes/aisc360/2022/listed-materials.toml` | AISC 360-22 Table A3.1 Listed Materials: ASTM designations, permissible grades, other limitations (30 rows) | AISC, ANSI/AISC 360-22 Specification for Structural Steel Buildings, Section A3.1a and Table A3.1, free PDF (Wayback copy of aisc.org `a360-22w.pdf`, snapshot 2025-01-15) | August 1, 2022 (data revision 1, 2026-10-16) | designations and grade names only (facts), entered from the table; no text reproduced | test `table_a3_1_loads_with_every_product_form`; engineer review pending |
+| [`materials/concrete.csv`](materials/concrete.csv) | 14 EN 1992-1-1 strength classes (all Table 3.1 values), 21 ACI 318 normal-weight concretes by f'c, 9 SBC 304 (as ACI 318), 9 ECP 203 by fcu (to be confirmed) | CEN, EN 1992-1-1:2004 Table 3.1, 3.1.3 (public copy: Wayback of law.resource.org `en.1992.1.1.2004.pdf`, snapshot 2013-08-13); EN 1991-1-1:2002 Table A.1; ACI 318-19 19.2.2.1, 22.2.2.1 (secondary: CalcTree, StructurePoint, ideCAD summaries); ECP 203: Ec = 4400√fcu from a secondary source only | 2004 / 318-19 (data revision 1, 2026-10-16) | values only (facts, or computed by the code's formula), entered with the clause of each; no text reproduced | `keystone-library/tests/materials.rs` (Table 3.1 against its formulas, C30/37 and ACI Ec by hand); engineer review pending |
+| [`materials/reinforcing-steel.csv`](materials/reinforcing-steel.csv) | EN 1992-1-1 B500A/B/C, BS 4449 B500A/B/C, ASTM A615 Gr 40/60/80/100 and A615M, A706 Gr 60/80 and A706M, ECP 203 240/350 … 400/600 and ES 262-2 B500DWR (to be confirmed), TS 708 B420C | EN 1992-1-1:2004 3.2.2, 3.2.7, Annex C Table C.1 (public copy as above); BS 4449:2005+A3:2016 via the Concrete Centre summary; ASTM A615-22 / A706-22a scope pages (store.astm.org) and producer tables; ECP/ES 262 and TS 708 from producer data | as in each row | grade names and minimum values only (facts); no text reproduced | same test file; engineer review pending |
+| [`materials/structural-steel.csv`](materials/structural-steel.csv), [`materials/structural-steel-thickness.csv`](materials/structural-steel-thickness.csv) | EN 10025-2/-3/-4, EN 10210-1, EN 10219-1 grades with EN 1993-1-1 Table 3.1 (two thickness ranges); EN 10025-2 ReH/Rm by thickness for S235/S275/S355; ASTM A36, A992, A572 Gr 50, A500 Gr B/C, A53 Gr B, A1085 | EN 1993-1-1:2005 incl. AC:2009, Table 3.1 and 3.2.6 (public copy: Wayback of law.resource.org `en.1993.1.1.2005.pdf`); EN 10025-2 ranges from SCI steelconstruction.info and Roymech summaries; AISC 360-22 (Table A3.1, Commentary Table C-A3.2, E and G) and the AISC Manual Table 2-4 as reproduced in Modern Steel Construction, April 2018 | as in each row | grade names and nominal strengths only (facts); no text reproduced | same test file (thickness lookup, rows by hand), `keystone-design/tests/steel_en1993_thickness.rs`; engineer review pending |
+
+### Material library: findings and uncertain values (2026-10-16)
+
+- **EN 1993-1-1 Table 3.1, S355 (EN 10025-2), t ≤ 40 mm:** fu = 490 MPa in the text incorporating
+  AC:2009; some older worked examples use 510 (the pre-corrigendum value). Keystone uses 490.
+- **ASTM A500:** since A500-21 round and shaped HSS have the same strengths (Grade B 46/58 ksi,
+  Grade C 50/62 ksi; AISC 360-22 Table C-A3.2). The older round values (42/58, 46/62) are not used.
+- **ASTM A615 Grade 75** was withdrawn in A615-20 and is not listed; A706-22a adds Grade 100 (not
+  listed yet). The SI maximum yield of A706M (540/675 MPa) was not checked (status `to-confirm`).
+- **ACI 318-19** has no free primary copy: Ec = 57 000√f'c psi / 4700√f'c MPa (19.2.2.1) and
+  εcu = 0.003 (22.2.2.1) were checked against secondary summaries. ν = 0.2, α and the 150 pcf /
+  23.6 kN/m³ weight are conventional values (ACI 318 gives none), stated in each row's notes. Steel
+  α = 6.5×10⁻⁶/°F and 490 pcf are AISC Manual values, not checked in a free source.
+- **SBC 304-2018:** the code text needs the SBC portal; nothing was verified. Rows are ACI 318
+  values with status `as-parent`.
+- **ECP 203:** the cube-strength grade list, Ec = 4400√fcu, weight, ν and α are to be confirmed
+  from the code; the rebar grades 240/350 … 400/600 are the 2007 designations (ES 262-2 now uses
+  B400C-R, B500DWR). All ECP rows have status `to-confirm` and no cylinder strength.
+- **EN 10025-2:2019** adds S460 and S500; values seen only in secondary sources, not listed. S420
+  and S460 are listed from EN 10025-3/-4 (N and M grades) with EN 1993-1-1 Table 3.1 values.
+- **Ecm** of EN 1992-1-1 is for quartzite aggregates (3.1.3(2): −10 % limestone, −30 % sandstone,
+  +20 % basalt); the library gives the tabulated value and says so in the notes.
 
 No producer or standards-body section table is built in. Users import tables they are licensed
 to use into their own section library folder (see [`sections/README.md`](sections/README.md)).

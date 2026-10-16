@@ -325,6 +325,19 @@ pub fn set_cell(
             }
             _ => {}
         },
+        Obj::Storey(s) => match col {
+            1 => s.elevation = number(Q::Length)?,
+            2 => s.height = number(Q::Length)?,
+            3 => {
+                let t = text.trim();
+                s.diaphragm = if t.is_empty() || t.eq_ignore_ascii_case("none") { None } else { Some(pick(&m.diaphragms, t)?) };
+            }
+            _ => {}
+        },
+        Obj::SectionCut(c) => set_cut_cell(c, col, text, &options, &number, m)?,
+        Obj::Seismic(_) | Obj::Wind(_) => {
+            return Err("generated loads are changed in their windows (Define › Seismic loads… or Wind loads…)".into());
+        }
     }
     Ok(())
 }
@@ -348,10 +361,80 @@ fn parse_set_frames(ctx: &Ctx, text: &str) -> Result<Vec<FrameId>, String> {
     Ok(frames)
 }
 
+/// One cell of a section cut: the type, the group (group cuts), the side, the
+/// point and normal (plane cuts).
+fn set_cut_cell(
+    c: &mut SectionCut,
+    col: usize,
+    text: &str,
+    options: &dyn Fn() -> Vec<String>,
+    number: &dyn Fn(Quantity) -> Result<f64, String>,
+    m: &Model,
+) -> Result<(), String> {
+    match col {
+        1 => {
+            let plane = parse_choice(text, &options())? == 1;
+            c.definition = match (&c.definition, plane) {
+                (CutDefinition::Plane { .. }, false) => CutDefinition::Group {
+                    group: m.groups.first_id().ok_or("define a group first (Define › Groups…)")?,
+                    reverse: false,
+                },
+                (CutDefinition::Group { .. }, true) => {
+                    CutDefinition::Plane { point: [0.0; 3], normal: [0.0, 0.0, 1.0], negative: false, limit: None }
+                }
+                (d, _) => d.clone(),
+            };
+        }
+        2 => match &mut c.definition {
+            CutDefinition::Group { group, .. } => *group = pick(&m.groups, text)?,
+            CutDefinition::Plane { .. } => not_used(text, "a plane cut")?,
+        },
+        3 => {
+            let v = parse_bool(text)?;
+            match &mut c.definition {
+                CutDefinition::Group { reverse, .. } => *reverse = v,
+                CutDefinition::Plane { negative, .. } => *negative = v,
+            }
+        }
+        4..=9 => match &mut c.definition {
+            CutDefinition::Plane { point, normal, .. } => {
+                if col < 7 {
+                    point[col - 4] = number(Q::Length)?;
+                } else {
+                    normal[col - 7] = number(Q::Dimensionless)?;
+                }
+            }
+            CutDefinition::Group { .. } => not_used(text, "a group cut")?,
+        },
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Checks an edited or new object as a whole.
 pub fn validate(ctx: &Ctx, obj: &Obj) -> Result<(), String> {
     let m = ctx.model;
     match obj {
+        Obj::Storey(s) => {
+            if !(s.height > 0.0) {
+                return Err("the storey height must be positive".into());
+            }
+            if !s.elevation.is_finite() {
+                return Err("the elevation must be a number".into());
+            }
+        }
+        Obj::SectionCut(c) => {
+            if let CutDefinition::Plane { normal, .. } = &c.definition {
+                if normal.iter().all(|&v| v == 0.0) {
+                    return Err("the cut plane needs a normal direction".into());
+                }
+            }
+            if let CutDefinition::Group { group, .. } = &c.definition {
+                if !m.groups.contains(*group) {
+                    return Err("the group of the cut no longer exists".into());
+                }
+            }
+        }
         Obj::MemberSet(set) => {
             keystone_core::groups::member_set::layout(m, &set.frames)?;
         }

@@ -6,10 +6,10 @@ grades, and design- and load-code coefficients (architecture rule 5: code data a
 | Folder | Holds | Read by |
 |---|---|---|
 | [`sections/`](sections/README.md) | section tables in the Keystone table format: built in only when the licence allows (today Keystone's own solid bars); producer tables (AISC, European, regional) are imported by users into their own library folder | `keystone-library` |
-| [`materials/`](materials/README.md) | material grades: steel, concrete, rebar, with the code they come from | `keystone-library` (Phase 8) |
+| [`materials/`](materials/README.md) | material grades: concrete classes, reinforcing steel and structural steel, with the standard, edition and clause of every row | `keystone-library` (`materials`) |
 | [`codes/`](codes/README.md) | coefficient tables of design and load codes (seismic zones, wind speeds, factors) and the NDP sets of the Eurocodes per edition and annex | `keystone-loads`, `keystone-design` (`common::ndp`) |
 
-`sections/` holds the built-in section tables (see its README for the format, the import of user tables and the accuracy of the computed properties); `codes/` holds the recommended NDP sets of EN 1993-1-1:2005 and EN 1992-1-1:2004; `materials/` is still empty.
+`sections/` holds the built-in section tables (see its README for the format, the import of user tables and the accuracy of the computed properties); `codes/` holds the recommended NDP sets of EN 1993-1-1:2005 and EN 1992-1-1:2004; `materials/` holds the material library (EN, ACI/ASTM, SBC, ECP, BS grades; see its README).
 
 ## Rules
 

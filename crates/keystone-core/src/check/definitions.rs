@@ -12,7 +12,9 @@ pub(super) fn wrap_validate(model: &Model, out: &mut Vec<ModelIssue>) {
             crate::model::Severity::Error => Severity::Error,
             crate::model::Severity::Warning => Severity::Warning,
         };
-        push(out, severity, IssueKind::Definition, i.message, Vec::new(), None);
+        // Joints, frames and areas the message names become its objects.
+        let objects = crate::message::named_objects(model, &i.message);
+        push(out, severity, IssueKind::Definition, i.message, objects, None);
     }
 }
 

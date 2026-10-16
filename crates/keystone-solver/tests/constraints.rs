@@ -46,6 +46,7 @@ fn setup() -> (Model, SectionId, PatternId, CaseId) {
         fy: 0.0,
         fu: 0.0,
         fc: 0.0,
+        grade: None,
     });
     let props = SectionProperties { area: A, torsion: J, i33: I, i22: I, ..Default::default() };
     let sec = m.sections.insert(FrameSection::new("S", mat, SectionShape::General(props)));
@@ -222,7 +223,7 @@ fn local_constraint_follows_rotated_joint_axes() {
     let c = eq.constraints.ids().next().unwrap();
     eq.constraints[c].kind = ConstraintKind::Equal { dofs: [true, false, false, false, false, false] };
     let re = analyze(&eq).unwrap();
-    assert!(re.warnings.iter().any(|w| w.contains("has local axes and is left out of constraint 'L1'")), "{:?}", re.warnings);
+    assert!(re.warnings.iter().any(|w| w.text.contains("has local axes and is left out of constraint 'L1'")), "{:?}", re.warnings);
 }
 
 #[test]
@@ -405,7 +406,7 @@ fn restraint_on_a_constrained_dof_governs() {
     constrain(&mut m, "E", ConstraintKind::Equal { dofs: [true, true, false, false, false, false] }, &[t1, t2]);
     m.add_joint_load(pat, t1, [1.0e3, 1.0e3, 0.0, 0.0, 0.0, 0.0]);
     let r = analyze(&m).unwrap();
-    assert!(r.warnings.iter().any(|w| w.contains("restrained in UX and also in constraint 'E'")), "{:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.text.contains("restrained in UX and also in constraint 'E'")), "{:?}", r.warnings);
     let s = static_result(&r, case);
     // UX of t1 is free (t2 left the constraint in UX), UY equal.
     assert!(s.displacements[&t1][0] > 0.0 && s.displacements[&t2][0] == 0.0);

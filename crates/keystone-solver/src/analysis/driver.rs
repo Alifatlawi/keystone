@@ -43,7 +43,7 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
     // reduced stiffness; modal cases keep the unreduced one (`pdelta_modal`).
     let (pdelta, pdelta_modal) = if needs_pdelta {
         let opts = model.options.p_delta.as_ref().ok_or_else(|| {
-            AnalysisError::InvalidModel("a load case uses P-Delta stiffness but no P-Delta loads are defined".into())
+            AnalysisError::InvalidModel("a load case uses the P-Delta stiffness, but no P-Delta loads are defined (Analyze › Analysis options… › P-Delta)".into())
         })?;
         let (axial, iterations, scales) = prepared.pdelta_axial_forces(opts, &mut warnings)?;
         stats.pdelta_iterations = Some(iterations);
@@ -122,6 +122,8 @@ pub fn analyze(model: &Model) -> Result<AnalysisResults, AnalysisError> {
     let combos = evaluate_combinations(model, &cases)?;
     stats.elapsed_ms = start.elapsed().as_secs_f64() * 1e3;
     warnings.dedup();
+    // Messages that name objects only in their text get them as links.
+    let warnings = warnings.into_iter().map(|w| w.linked(model)).collect();
     Ok(AnalysisResults { cases, combos, warnings, stats, mesh: prepared.mesh.clone() })
 }
 

@@ -205,30 +205,55 @@ pub(super) fn interaction(p: &PointInput) -> TraceSection {
         let span_z = span_containing(x, length, pr.unbraced_length_ratio_minor * length);
         let col = |k: usize| p.fr.forces.iter().map(|f| f[k]).collect::<Vec<f64>>();
         let (m2, m3) = (col(4), col(5));
-        cm_steps(
-            &mut s,
-            "y",
-            "of My (y-y buckling span)",
-            &MomentDiagram::of(&p.fr.stations, &m3, span_y.0, span_y.1),
-            span_y,
-            bc.cmy,
-        );
-        cm_steps(
-            &mut s,
-            "z",
-            "of Mz (z-z buckling span)",
-            &MomentDiagram::of(&p.fr.stations, &m2, span_z.0, span_z.1),
-            span_z,
-            bc.cmz,
-        );
-        cm_steps(
-            &mut s,
-            "LT",
-            "of My (LT restraint segment)",
-            &MomentDiagram::of(&p.fr.stations, &m3, m.segment.0, m.segment.1),
-            m.segment,
-            bc.cmlt,
-        );
+        if let Some([cy, cz, clt]) = pr.cm {
+            s.note("Cm factors: specified in the design parameters (an envelope design takes the largest factors of the design combinations).");
+            s.given(
+                "Annex B",
+                "Equivalent uniform moment factor (specified)",
+                "Cmy",
+                cy,
+                D,
+            );
+            s.given(
+                "Annex B",
+                "Equivalent uniform moment factor (specified)",
+                "Cmz",
+                cz,
+                D,
+            );
+            s.given(
+                "Annex B",
+                "Equivalent uniform moment factor (specified)",
+                "CmLT",
+                clt,
+                D,
+            );
+        } else {
+            cm_steps(
+                &mut s,
+                "y",
+                "of My (y-y buckling span)",
+                &MomentDiagram::of(&p.fr.stations, &m3, span_y.0, span_y.1),
+                span_y,
+                bc.cmy,
+            );
+            cm_steps(
+                &mut s,
+                "z",
+                "of Mz (z-z buckling span)",
+                &MomentDiagram::of(&p.fr.stations, &m2, span_z.0, span_z.1),
+                span_z,
+                bc.cmz,
+            );
+            cm_steps(
+                &mut s,
+                "LT",
+                "of My (LT restraint segment)",
+                &MomentDiagram::of(&p.fr.stations, &m3, m.segment.0, m.segment.1),
+                m.segment,
+                bc.cmlt,
+            );
+        }
         let (cmy, cmz, cmlt) = (("Cmy", bc.cmy, D), ("Cmz", bc.cmz, D), ("CmLT", bc.cmlt, D));
         let n_in = ("NEd", ny_ed, U::Force);
         let ny = s.val(

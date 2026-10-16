@@ -42,6 +42,7 @@ pub fn show(ui: &mut Ui, app: &mut KeystoneApp) {
             ui.separator();
             ui.label(app.windows.describe_active(&app.state));
             ui.separator();
+            design_progress(ui, app);
             if app.state.results.is_some() {
                 ui.label(RichText::new("Analysed").color(egui::Color32::from_rgb(70, 180, 100)));
                 ui.separator();
@@ -51,6 +52,31 @@ pub fn show(ui: &mut Ui, app: &mut KeystoneApp) {
             });
         });
     });
+}
+
+/// Progress of a running design with its Cancel button (right to left:
+/// the button, then the bar).
+fn design_progress(ui: &mut Ui, app: &mut KeystoneApp) {
+    let Some(p) = app.state.session.design_progress() else {
+        if let Some(kind) = app.state.session.design.busy_with() {
+            if ui.small_button("Cancel").on_hover_text(format!("Do not start the {} design after the analysis", kind.noun())).clicked() {
+                app.state.session.cancel_design();
+                app.state.status = format!("{} cancelled", kind.title());
+            }
+            ui.label(format!("{}: waiting for the analysis", kind.title()));
+            ui.separator();
+        }
+        return;
+    };
+    let cancel = ui.add_enabled(!p.cancelling, egui::Button::new("Cancel").small());
+    if cancel.on_hover_text("Stop the design; the previous design results are kept").clicked() {
+        app.state.session.cancel_design();
+    }
+    let text = if p.cancelling { "Cancelling…".to_string() } else { format!("{} / {} members", p.done, p.total) };
+    ui.add(egui::ProgressBar::new(p.fraction()).text(text).desired_width(170.0))
+        .on_hover_text(p.describe());
+    ui.label(p.kind.title());
+    ui.separator();
 }
 
 #[cfg(test)]

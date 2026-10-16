@@ -179,6 +179,28 @@ fn click_item(app: &mut KeystoneApp, nav: &mut Navigator, index: usize, item: It
                 zoom_to(s, &sel);
             }
         }
+        Item::LoadArea(id) => {
+            if !modifiers.command && !modifiers.ctrl {
+                s.selection.clear();
+            }
+            if !s.session.selection.load_areas.insert(id) {
+                s.session.selection.load_areas.remove(&id);
+            }
+        }
+        Item::Storey(_) => {
+            // The storey's floor and the columns and walls below it.
+            let sel = objects(&s.model, Entry::Item(item));
+            if !modifiers.command && !modifiers.ctrl {
+                s.selection.clear();
+            }
+            s.session.selection.joints.extend(sel.joints);
+            s.session.selection.frames.extend(sel.frames);
+            s.session.selection.areas.extend(sel.areas);
+            if nav.follow {
+                let sel = s.selection.clone();
+                zoom_to(s, &sel);
+            }
+        }
         Item::MemberSet(id) => {
             if !modifiers.command && !modifiers.ctrl {
                 s.selection.clear();
@@ -214,6 +236,22 @@ pub fn run(app: &mut KeystoneApp, nav: &mut Navigator, cmd: MenuCommand, entry: 
             }
             Entry::Item(item @ Item::SavedSelection(id)) => {
                 app.dialogs.rules.load(&app.state, id);
+                nav.current = Some(item);
+            }
+            Entry::Item(item @ Item::LoadArea(id)) => {
+                app.state.selection.clear();
+                app.state.session.selection.load_areas.insert(id);
+                app.dialogs.floor_loads.open();
+                nav.current = Some(item);
+            }
+            Entry::Item(item @ (Item::Seismic | Item::Wind | Item::Storey(_) | Item::SectionCut(_))) => {
+                match item {
+                    Item::Seismic => app.dialogs.seismic.open(),
+                    Item::Wind => app.dialogs.wind.open(),
+                    Item::Storey(_) => app.dialogs.storeys.open(),
+                    Item::SectionCut(id) => app.dialogs.section_cuts.open_at(&app.state, Some(id)),
+                    _ => {}
+                }
                 nav.current = Some(item);
             }
             Entry::Item(item) if item.define_item().is_some() => {
@@ -290,6 +328,11 @@ fn new_object(app: &mut KeystoneApp, entry: Entry) {
             Some(Class::ConcreteDesign) => crate::design::windows::open_preferences(&mut app.state, crate::design::DesignKind::Concrete),
             Some(Class::Groups) => app.dialogs.groups.open_at(None),
             Some(Class::SavedSelections) => app.dialogs.rules.open_new(&app.state),
+            Some(Class::LoadAreas) => app.set_tool(Tool::DrawLoadArea),
+            Some(Class::SeismicLoads) => app.dialogs.seismic.open(),
+            Some(Class::WindLoads) => app.dialogs.wind.open(),
+            Some(Class::Storeys) => app.dialogs.storeys.open(),
+            Some(Class::SectionCuts) => app.dialogs.section_cuts.open_at(&app.state, None),
             Some(Class::MemberSets | Class::DesignOverwrites | Class::DesignUnsupported) | None => {}
         },
     }

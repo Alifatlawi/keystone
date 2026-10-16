@@ -207,3 +207,26 @@ fn session_background_analysis_and_design() {
     assert!(s.design.busy_with().is_none());
     assert_eq!(s.valid_run(DesignKind::Steel).map(|r| r.rows.len()), Some(28));
 }
+
+#[test]
+fn session_workspace_is_saved_with_the_model() {
+    let mut s = portal();
+    assert!(!s.set_workspace(None), "no workspace is no change");
+    assert!(!s.dirty);
+    let ws = serde_json::json!({ "views": [{ "name": "Front" }] });
+    assert!(s.set_workspace(Some(ws.clone())));
+    assert!(s.dirty, "a workspace change is an unsaved change");
+    let dir = std::env::temp_dir().join(format!("keystone-session-ws-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("portal.ksm");
+    s.save_as(&path).unwrap();
+    assert!(!s.dirty);
+    let opened = Session::open(&path).unwrap();
+    assert_eq!(opened.workspace, Some(ws));
+    assert_eq!(opened.model, s.model);
+    // A file without a workspace opens and writes without one.
+    let plain = Session::open(verification_model("portal.ksm")).unwrap();
+    assert!(plain.workspace.is_none());
+    assert!(!plain.to_document_string().unwrap().contains("workspace"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

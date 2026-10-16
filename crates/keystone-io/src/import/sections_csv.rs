@@ -272,7 +272,7 @@ fn aisc_spec(header: &Header, row: &[String], ty: &str) -> Result<Spec, String> 
             .iter()
             .find(|(t, _)| *t == up)
             .map(|(_, s)| *s)
-            .ok_or_else(|| format!("unsupported type '{ty}'")),
+            .ok_or_else(|| format!("unsupported type '{ty}' (the AISC types read are W, M, S, HP, C, MC, WT, MT, ST, L, HSS and PIPE)")),
     }
 }
 
@@ -296,7 +296,7 @@ fn generic_kind(s: &str) -> Result<Kind, String> {
         "hss-round" | "pipe" => Kind::Pipe,
         "rect" => Kind::Rect,
         "circle" => Kind::Circle,
-        _ => return Err(format!("unsupported shape '{s}'")),
+        _ => return Err(format!("unsupported shape '{s}' (use I, C, T, L, tube, pipe, rect or circle)")),
     })
 }
 

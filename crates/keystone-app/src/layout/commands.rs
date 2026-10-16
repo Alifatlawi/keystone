@@ -758,7 +758,7 @@ pub static COMMANDS: &[Command] = &[
         }
         a.state.add_floor_areas(&cells);
         if !msgs.is_empty() {
-            a.state.messages.extend(msgs.into_iter().map(|m| format!("Cell skipped: {m}")));
+            a.state.messages.extend(msgs.into_iter().map(|m| keystone_core::Message::warning(format!("Cell skipped: {m}")).linked(&a.state.session.model)));
             a.state.show_messages = true;
         }
     }),

@@ -100,7 +100,7 @@ fn ui_area_mesh() {
     assert!(h.state().state().results.is_some(), "analysis failed: {:?}", h.state().state().messages);
     let res = h.state().state().results.clone().unwrap();
     assert!(res.mesh.summary.elements > 100, "{:?}", res.mesh.summary);
-    assert!(h.state().state().messages.iter().any(|m| m.starts_with("Area mesh:")), "{:?}", h.state().state().messages);
+    assert!(h.state().state().messages.iter().any(|m| m.text.starts_with("Area mesh:")), "{:?}", h.state().state().messages);
     h.state_mut().state_mut().show_messages = false;
     let src = ResultSource::Case(h.state().state().model.cases.find("DEAD").unwrap());
     {

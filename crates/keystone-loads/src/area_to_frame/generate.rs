@@ -52,14 +52,20 @@ impl Generation {
         self.reports.iter().find(|r| r.id == id)
     }
 
-    /// Every warning and error, prefixed with the load area's name.
-    pub fn messages(&self) -> Vec<String> {
+    /// Every warning and error, prefixed with the load area's name, with
+    /// what to do (roadmap U2).
+    pub fn messages(&self) -> Vec<keystone_core::Message> {
+        use keystone_core::{Message, Topic};
         let mut out = Vec::new();
         for r in &self.reports {
             if let Some(e) = &r.error {
-                out.push(format!("Load area {}: not distributed: {e}", r.name));
+                out.push(
+                    Message::error(format!("Load area {} was not distributed to the frames: {e}", r.name))
+                        .help("Its loads are not applied. Redraw the load area on corners that enclose one plane floor panel, or remove it.")
+                        .open(Topic::FloorLoads),
+                );
             }
-            out.extend(r.warnings.iter().map(|w| format!("Load area {}: {w}", r.name)));
+            out.extend(r.warnings.iter().map(|w| Message::warning(format!("Load area {}: {w}", r.name)).open(Topic::FloorLoads)));
         }
         out
     }

@@ -672,7 +672,7 @@ fn cover_fields(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSystem, a
 pub(crate) fn cover_sketch(ui: &mut Ui, p: &ConcreteDesignParams, units: &UnitSystem, section: Option<(f64, f64)>) {
     let (h, b) = section.unwrap_or((0.5, 0.3));
     // Never wider than the space given (the properties panel must not grow).
-    let size = egui::vec2(ui.available_width().min(220.0).max(100.0), 196.0);
+    let size = egui::vec2(ui.available_width().clamp(100.0, 220.0), 196.0);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let painter = ui.painter_at(rect);
     let v = ui.visuals();
@@ -960,6 +960,19 @@ fn preferences(ctx: &Context, state: &mut State) {
             DesignKind::Concrete => concrete_preferences(ui, &mut settings, n, &units, &state.model),
         }
         ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Combinations").on_hover_text(
+                "Enumeration checks every design combination at every station. Envelope first takes, at every station, \
+                 the extreme of each force over all design combinations and checks the corners of that envelope: \
+                 faster with many combinations, slightly conservative, and the governing combination is an envelope. \
+                 Deflection and drift checks use the combinations themselves in both modes. Applies to steel and concrete.",
+            );
+            egui::ComboBox::from_id_salt("design_mode").selected_text(settings.mode.label()).width(220.0).show_ui(ui, |ui| {
+                for m in keystone_design::DesignMode::ALL {
+                    ui.selectable_value(&mut settings.mode, m, m.label());
+                }
+            });
+        });
         ui.horizontal(|ui| {
             ui.label(RichText::new("Saved with the model. Start the design again to apply changes.").weak().size(11.0));
             if ui.button("Close").clicked() {
