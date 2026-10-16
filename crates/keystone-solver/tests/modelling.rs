@@ -23,6 +23,7 @@ fn setup() -> (Model, MaterialId) {
         fy: 0.0,
         fu: 0.0,
         fc: 0.0,
+        grade: None,
     });
     (m, mat)
 }

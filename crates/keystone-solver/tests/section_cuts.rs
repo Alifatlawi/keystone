@@ -20,6 +20,7 @@ fn setup() -> (Model, SectionId) {
         fy: 0.0,
         fu: 0.0,
         fc: 0.0,
+        grade: None,
     });
     let p = SectionProperties { area: 0.01, torsion: 1e-5, i33: 2e-4, i22: 1e-4, ..Default::default() };
     let sec = m.sections.insert(FrameSection::new("S", mat, SectionShape::General(p)));

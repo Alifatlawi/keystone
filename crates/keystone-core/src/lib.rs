@@ -38,8 +38,9 @@ pub use loads::time_function::{SeriesLayout, TimeFunction, TimeFunctionKind, par
 pub use loads::*;
 pub use model::*;
 pub use properties::{
-    FrameSection, GRAVITY, Material, MaterialKind, PropertyModifiers, SectionProfile,
-    SectionProperties, SectionShape, ShellKind, ShellModifiers, ShellSection,
+    FrameSection, GRAVITY, Material, MaterialGrade, MaterialKind, PropertyModifiers,
+    SectionProfile, SectionProperties, SectionShape, ShellKind, ShellModifiers, ShellSection,
+    ThicknessRange,
 };
 pub use pvec::PVec;
 pub use units::{Quantity, UnitSystem};

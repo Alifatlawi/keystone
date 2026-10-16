@@ -24,7 +24,7 @@ Keystone/
   Cargo.toml                 workspace
   crates/
     keystone-core/           model data, units, ids, editing operations, model check
-    keystone-library/        built-in section libraries (table format, loaders, search); materials later
+    keystone-library/        built-in section and material libraries (table formats, loaders, search)
     keystone-loads/          (new) load generators by code: combinations, notional, seismic, wind, snow
     keystone-solver/         elements, assembly, equation solvers, analysis types, results
     keystone-design/         member design by material and code, traces, optimisation
@@ -144,11 +144,18 @@ src/
                 format.rs (Keystone table format: parse / write), csv.rs, aisc.rs (AISC Shapes Database
                 CSV export → table), library.rs (BUILT_IN tables via include_str!, Library, Query,
                 user_library_dir, save_table), compare.rs (computed vs tabulated, expected per family)
-  later:        materials/ (grades by code), rebar sizes
+  materials/    mod.rs (GradeKind, Status, RowUnits, GradeEntry, MaterialLibrary::built_in, Query,
+                changes, reset_to_library, StarterSet, apply_starter_set), parse.rs (material table
+                format, joins thickness ranges to their grades)
+  later:        rebar sizes, user material library folder
 tests/          library.rs (format round trip, every family, search, user folder, AISC converter),
+                materials.rs (every row parses, EN 1992 Table 3.1 and ACI Ec against their formulas,
+                thickness lookup, search, change tracking, starter sets),
                 aisc_accuracy.rs (ignored: runs on the user's own AISC export, KEYSTONE_AISC_CSV)
 ```
 Tables live in `data/sections/<family>/<source>.csv` with a `#` header naming source, edition, licence and units; only tables whose licence clearly allows redistribution are built in (today Keystone's own solid bars; findings in `data/SOURCES.md`). Users import producer tables they are licensed to use into their section library folder (`KEYSTONE_SECTION_LIBRARY`, else the per-user application-data folder), which `Library::with_dir` loads beside the built-in ones. An entry becomes a `SectionShape` with nominal dimensions (Keystone computes the properties, fillets not modelled; rectangular hollow sections keep their corner radius, AISC HSS with tdes and ro = 2·tdes) or, on request, a General section with the tabulated values. The desktop's Define > Frame sections > Add from library… (`keystone-app/src/dialogs/section_library.rs`) uses it.
+
+Material grades live in `data/materials/*.csv` (format in its README: per-row standard, edition, source, units and status). A `GradeEntry` carries a ready `Material` whose optional `grade: MaterialGrade` (in keystone-core) holds the library id and the code data that go beyond the elastic constants (cube strength, fctm, εcu, rebar k/εuk/class, fy,max, thickness ranges). The analysis reads only the plain fields, so grade data never change results by themselves; files without grades are read and written exactly as before. The EN 1993-1-1 check (`steel/en1993/check.rs`, `thickness_strengths`) takes fy/fu of the thickest element from the ranges when the material still has the grade's values. Front ends: Define > Materials (`dialogs/materials.rs`) and its Add from library… window (`dialogs/material_library.rs`); File > New model applies a `StarterSet` to the template.
 
 ### 2.3 keystone-solver
 
@@ -381,7 +388,7 @@ src/
   panels/       mod.rs, navigator/ (mod.rs, tree.rs (incl. the "Groups and selections" folder,
                 shown when the model has any), data.rs, display.rs, objects.rs, views.rs (groups
                 and saved selections as visibilities), results.rs, commands.rs), properties.rs, inspector.rs, floor_loads.rs (load area rows)
-  dialogs/      mod.rs, one file per dialog: about.rs, grid.rs, materials.rs, frame_sections.rs,
+  dialogs/      mod.rs, one file per dialog: about.rs, grid.rs, materials.rs (+ material_library.rs), frame_sections.rs,
                 section_lists.rs, section_library.rs (Add from library…), shell_sections.rs, diaphragms.rs,
                 load_patterns.rs, load_cases.rs, combinations.rs, combo_wizard.rs, notional_loads.rs,
                 seismic_loads.rs, wind_loads.rs, floor_loads.rs (Define › Floor load areas…),

@@ -46,6 +46,7 @@ fn setup() -> (Model, SectionId, PatternId, CaseId) {
         fy: 0.0,
         fu: 0.0,
         fc: 0.0,
+        grade: None,
     });
     let props = SectionProperties { area: A, torsion: J, i33: I, i22: I, ..Default::default() };
     let sec = m.sections.insert(FrameSection::new("S", mat, SectionShape::General(props)));
