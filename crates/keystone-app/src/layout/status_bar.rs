@@ -33,6 +33,18 @@ pub fn show(ui: &mut Ui, app: &mut KeystoneApp) {
                 }
             });
             app.state.set_units(units);
+            if let Some(st) = &app.state.model.standards {
+                ui.separator();
+                let short = match (st.region, st.national_annex()) {
+                    (_, Some(a)) if a.id == "recommended" => "EN (CEN)".to_string(),
+                    (_, Some(a)) => format!("EN ({})", a.id.to_uppercase()),
+                    (keystone_core::Region::Us, _) => "US".into(),
+                    (keystone_core::Region::Saudi, _) => "SBC (framework)".into(),
+                    (keystone_core::Region::Egypt, _) => "ECP (framework)".into(),
+                    (keystone_core::Region::Eurocode, None) => "EN".into(),
+                };
+                ui.label(RichText::new(short).weak()).on_hover_text(format!("Project standards: {}\nDefine › Project standards…", st.summary()));
+            }
             ui.separator();
             crate::drawing::ui::command_bar(ui, &mut app.state);
             ui.label(RichText::new("Global").weak()).on_hover_text("Coordinate system of the cursor position");

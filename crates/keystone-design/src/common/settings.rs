@@ -509,7 +509,9 @@ impl DesignSettings {
     /// loaded into the settings). An edition that is not implemented, or an
     /// annex whose values are not available, is not applied (the
     /// recommended NDPs are used instead of an unavailable annex); each case
-    /// is returned as a message. Codes the standards leave open are kept.
+    /// is returned as a message. Codes the standards leave open, and codes
+    /// whose selected standard is already the one named, are kept with
+    /// their values.
     pub fn apply_standards(&mut self, standards: &keystone_core::ProjectStandards) -> Vec<String> {
         let mut problems = Vec::new();
         for designation in [&standards.steel_design, &standards.concrete_design].into_iter().flatten() {
@@ -532,6 +534,11 @@ impl DesignSettings {
                     AnnexId::recommended()
                 }
             });
+            // Already the selected standard: keep the project's values (NDPs edited in the preferences).
+            let selected = family == self.steel.code.family() || family == self.concrete_code.family();
+            if selected && self.standard_of(family) == (DesignStandard { edition, ndp: annex.clone() }) {
+                continue;
+            }
             if let Err(e) = self.set_standard(DesignStandard { edition, ndp: annex.clone() }) {
                 problems.push(e);
                 continue;
@@ -634,6 +641,11 @@ mod tests {
         let (gbs, problems) = DesignSettings::for_standards(&gb);
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert_eq!(gbs.steel_standard().ndp, Some(AnnexId::recommended()));
+        // Applying the same standards again keeps NDPs edited in the preferences.
+        let mut edited = en.clone();
+        edited.steel.ec3.defaults.gamma_m1 = 1.1;
+        assert!(edited.apply_standards(&ProjectStandards::for_region(Region::Eurocode)).is_empty());
+        assert_eq!(edited.steel.ec3.defaults.gamma_m1, 1.1);
         // Egypt (framework only) names no codes: the defaults stay.
         let (eg, problems) = DesignSettings::for_standards(&ProjectStandards::for_region(Region::Egypt));
         assert!(problems.is_empty() && eg.is_default());

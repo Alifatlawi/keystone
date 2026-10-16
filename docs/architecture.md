@@ -67,6 +67,9 @@ src/
                 stack.rs: FloorStack (basements, ground, typical, top storeys), parse_heights
                 ("4.5, 6x3.2, 3"), default level names Base / B1 / Ground / Level n / Roof),
                 section_cuts.rs (SectionCut: by group or plane, origin, axes),
+                standards.rs (ProjectStandards: region, National Annex, combination standard,
+                design code editions, SeismicMass rule, spectrum type, AxisNaming, UnitTemplate;
+                the SAP ↔ EN axis-name table AXIS_NAMES),
                 openings.rs (Opening; area_openings, opening_areas, area_net, area_size; the
                 model check's opening problems)
   polygon.rs    plane polygons: PolygonPlane (Newell plane, 2D axes), area and centroid,
@@ -97,7 +100,8 @@ src/
                 named_objects (links names in a text to joints, frames and areas)
   templates/    mod.rs, one file per template (blank, continuous_beam, portal_frame_2d,
                 pratt_truss_2d, slab_building, space_frame, mixed_building: the concrete podium
-                under a braced steel frame, the demo model)
+                under a braced steel frame, the demo model), standards.rs (apply_standards: a
+                template's units, action categories, spectra and seismic mass per standard)
                 frames, braces, secondary beams, areas), floors.rs (LevelMap and InnerJoints:
                 the model moves with its floor levels; move_floor_levels, insert_storeys
                 (keep heights / keep elevations, copy a storey into the new ones),
@@ -111,6 +115,10 @@ src/
                 given grid lines and floor levels)
 ```
 **Actions and combination settings (T-E).** A `LoadPattern` stores an optional `action` (`ActionCategory`: permanent, prestress, EN 1990 imposed category A–H, ASCE live / roof live, snow by site, wind, temperature, seismic, accidental, other); without one, `ActionCategory::default_for(kind)` gives it, so older files are unchanged. ψ values are code data and stay in `keystone-loads`. `Model::combination_settings` (`CombinationSettings`, left out of files when unset) is the combination wizard's saved state: the standard (EN 1990 or ASCE 7-22), the options of each (design situations, NDP factors and ψ table, SDS, ρ, Ω0, the seismic direction rule), one `CaseAction` per case (category, both signs, used, action group, seismic direction), the action groups (`ActionGroup`: cases acting together or alternatives) and the ids of the combinations it generated (deleting a case or combination updates them). The single-pattern case's category always comes from its pattern (one source of truth). The templates carry no combinations of their own (the core holds no code rules): every front end that creates a model from a template (New model window, start-up model, `keystone new`, the iPad bridge) passes it through `keystone_loads::combinations::with_code_combinations` (re-exported by `keystone-session`), which saves `us_template_settings` (ASCE 7-22 LRFD, SDS from the ASCE 7 spectrum of the response spectrum cases, X and Y seismic cases 100 % + 30 %) and generates the combinations. Tests pinned to the fixed combinations the templates had before (1.4D, 1.2D+1.6L, ENVELOPE, 1.2D+1.0W+L) call `templates::legacy_test_combinations`, which rebuilds them with the same ids; the committed `verification/*.ksm` models keep their combinations.
+
+**Project standards and display units (T-A).** `Model::standards` (`ProjectStandards`, left out of files when unset) records which standards a project follows, as RFEM's Base Data › Standards I does: the region (Eurocode with a National Annex, US, and the framework-only Saudi SBC and Egyptian ECP), the combination standard, the steel and concrete design code editions (by designation, so the core needs no design types), the seismic mass rule (`SeismicMass`: EN 1998-1 G + φ·ψ2·Q, ASCE 7-22 12.7.2 D with optional 25 % storage live, dead only), the spectrum type, the axis naming preference (EN y/z or SAP 2/3, with the mapping table `AXIS_NAMES`) and the unit template. Only the CEN recommended NDPs are available; other annexes are listed but cannot be chosen until their values are entered from the published annex. The defaults follow from it in the crate that owns each rule: `templates::apply_standards` (units, EN imposed categories, EN 1998-1 spectra with q in the function, mass source), `keystone_loads::combinations::with_standard_combinations` / `standard_template_settings` (EN 1990 with 100 % + 30 % seismic directions, or the ASCE 7-22 template settings; none without a combination standard), `keystone_design::DesignSettings::for_standards` / `apply_standards` (code, edition and NDP set; unimplemented editions and unavailable annexes are reported, not applied) and `keystone_library::materials::StarterSet::for_standards`. The template functions are unchanged, so tests and verification models built from them keep their results.
+
+`UnitSystem` (display units, storage stays SI) has, besides force, length and temperature, optional units for section dimensions, section properties, displacements and rotations (unset: mm, cm-based properties, mm, mrad for metric systems; in, in, in, rad for US systems) and optional decimal places per `UnitCategory`; only what was set is written, so older files are byte-identical. New quantities: `SectionDimension`, `SectionArea`, `WarpingConstant`, `Displacement`, `Rotation`; `SectionModulus` and `Inertia` are now in the section property unit (cm³, cm^4). `UnitSystem::format` / `format_with_unit` is the on-screen formatter: fixed decimals per category (defaults per unit, e.g. 2 for kN, 3 for m, 1 for mm section dimensions, 2 for mm displacements, 1 for MPa), four significant digits for quantities without a category, never exponent notation and never "-0" (`units::fmt_fixed`, `units::fmt_sig`). CSV export and the CLI keep `keystone_io::tables::results::fmt_num` (six significant digits) and their former units: the table builders take `impl Into<TableFmt>`, where a `&UnitSystem` means `Style::Export` and `TableFmt::display` gives the on-screen style (displacements and rotations in their own units, fixed decimals; `all_tables_in`, `modal_periods_in`, …).
 
 **Messages (U2).** Everything that tells the user something is wrong is a `message::Message`: what is wrong (naming the objects), the likely cause, what to do, the joints, frames and areas involved (`ObjectRef`, for Select buttons) and the `Topic` whose window fixes it. The solver, the model check (`ModelIssue::to_message`, advice per `IssueKind`), the review, the desktop messages window and the CLI (`Message::lines`) all use it; `Display` gives the full text.
 
@@ -301,7 +309,8 @@ Paths: the crate root re-exports the commonly used items (`check_steel_model`, `
 src/
   lib.rs
   format/       mod.rs, ksm.rs (read/write), version.rs, migrations/ (mod.rs, v1_legacy.rs)
-  tables/       mod.rs, results.rs, design.rs        later input.rs
+  tables/       mod.rs, results.rs (Table, TableFmt and Style: export or on-screen numbers),
+                design.rs        later input.rs
   import/       mod.rs, sections_csv.rs              later dxf.rs, ifc.rs, s2k.rs
   export/       mod.rs (placeholder)                 later csv.rs, json.rs, xlsx.rs
 ```
@@ -450,7 +459,10 @@ src/
                 Property modifiers, Frame / Joint local axes; Edit › Align joints, Trim/extend,
                 Change labels),
                 edit_dialogs.rs, model_check.rs, model_review.rs (Analyze > Model review…),
-                new_model.rs, history.rs, messages.rs (analysis messages: cause, what to do,
+                new_model.rs (Standards beside the structure template; new_model_for_standards),
+                project_standards.rs (the standards table shared with New model; Define › Project
+                standards…), units.rs (Options › Units and decimals…), history.rs, messages.rs
+                (analysis messages: cause, what to do,
                 Select and Open buttons),
                 performance.rs (Tools > Performance report…), recovery.rs (restore prompt),
                 storeys.rs (Define › Storeys (floors)…: floor table, insert / delete with
