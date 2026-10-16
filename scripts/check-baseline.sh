@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Restructure guard: verifies that the current code behaves exactly like the
+# baseline recorded before the restructure (target/baseline, made from main).
+#
+#   scripts/check-baseline.sh            tests + CLI outputs
+#   scripts/check-baseline.sh --ui       also renders all screenshots and compares them
+#   scripts/check-baseline.sh --record   (re)records the baseline from the current code
+#
+# Test names may move between modules; the check compares the multiset of test
+# function names and the totals, so moving code is fine but losing a test is not.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.cargo/bin:$PATH"
+B="${KEYSTONE_BASELINE:-$PWD/target/baseline}"
+T="${CARGO_TARGET_DIR:-target}"
+W=$(mktemp -d)
+fail=0
+
+echo "== clippy"
+cargo clippy -q --workspace --all-targets -- -D warnings
+
+echo "== tests"
+cargo test -q --workspace --no-fail-fast 2>&1 | tee "$W/test.log" | grep -E "FAILED|panicked" && fail=1 || true
+
+names() { sed -E 's/: test$//; s/.*:://' | sort; }
+cargo test -q --workspace -- --list 2>/dev/null | grep -E ": test$" | names > "$W/now.txt"
+names < "$B/tests.txt" > "$W/base.txt"
+if ! diff -q "$W/base.txt" "$W/now.txt" >/dev/null; then
+  echo "!! test names differ from the baseline (< baseline, > now):"; diff "$W/base.txt" "$W/now.txt" | head -40; fail=1
+else echo "   $(wc -l < "$W/now.txt" | tr -d ' ') tests, same names as the baseline"; fi
+cargo test -q -p keystone-app -- --ignored --list 2>/dev/null | grep -E ": test$" | names > "$W/ui_now.txt"
+names < "$B/ui_tests.txt" > "$W/ui_base.txt"
+diff -q "$W/ui_base.txt" "$W/ui_now.txt" >/dev/null || { echo "!! UI test names differ:"; diff "$W/ui_base.txt" "$W/ui_now.txt" | head -20; fail=1; }
+
+echo "== CLI outputs"
+cargo build -q --release -p keystone-cli
+K="$T/release/keystone"
+cli() { # cli <out dir>: analysis + design of the verification models into <out dir>
+  for m in portal building slab; do
+    "$K" run "verification/$m.ksm" --json --out "$1/${m}_results" 2>&1 | grep -v -e "wrote" -e " ms" > "$1/$m.run.txt" || true
+    "$K" design "verification/$m.ksm" --json --out "$1/${m}_design" 2>&1 | grep -v -e "wrote" -e " ms" > "$1/$m.design.txt" || true
+  done
+}
+if [[ "${1:-}" == "--record" ]]; then
+  rm -rf "$B/cli" && mkdir -p "$B/cli" && cli "$B/cli"
+  cargo test -q --workspace -- --list 2>/dev/null | grep -E ": test$" | sort > "$B/tests.txt"
+  cargo test -q -p keystone-app -- --ignored --list 2>/dev/null | grep -E ": test$" | sort > "$B/ui_tests.txt"
+  rm -rf "$B/shots" && mkdir -p "$B/shots"
+  KEYSTONE_UI_SHOTS="$B/shots" cargo test -q -p keystone-app -- --ignored --test-threads=1 >/dev/null 2>&1
+  git rev-parse --short HEAD > "$B/commit.txt"
+  echo "baseline recorded at $(cat "$B/commit.txt"): $(ls "$B/shots" | wc -l | tr -d ' ') screenshots"; exit 0
+fi
+mkdir -p "$W/cli" && cli "$W/cli"
+python3 - "$B/cli" "$W/cli" <<'PY' || fail=1
+import sys, os, json, filecmp
+base, now = sys.argv[1], sys.argv[2]
+def strip(x):  # timings differ from run to run
+    if isinstance(x, dict): return {k: strip(v) for k, v in x.items() if "elapsed" not in k and not k.endswith("_ms")}
+    if isinstance(x, list): return [strip(v) for v in x]
+    return x
+bad = 0
+for root, _, files in os.walk(base):
+    for f in files:
+        a = os.path.join(root, f); b = os.path.join(now, os.path.relpath(a, base))
+        if not os.path.exists(b): print("!! missing output", os.path.relpath(a, base)); bad += 1; continue
+        same = strip(json.load(open(a))) == strip(json.load(open(b))) if f.endswith(".json") else filecmp.cmp(a, b, shallow=False)
+        if not same: print("!! output differs:", os.path.relpath(a, base)); bad += 1
+print("   analysis and design outputs " + ("identical" if not bad else "DIFFER"))
+sys.exit(1 if bad else 0)
+PY
+
+if [[ "${1:-}" == "--ui" ]]; then
+  echo "== screenshots"
+  mkdir -p "$W/shots"
+  KEYSTONE_UI_SHOTS="$W/shots" cargo test -q -p keystone-app --no-fail-fast -- --ignored --test-threads=1 2>&1 | grep -E "FAILED|panicked" && fail=1 || true
+  python3 - "$B/shots" "$W/shots" <<'PY' || fail=1
+import sys, os, glob
+from PIL import Image, ImageChops
+base, now = sys.argv[1], sys.argv[2]
+bad = 0
+for f in sorted(glob.glob(os.path.join(base, "*.png"))):
+    n = os.path.basename(f); g = os.path.join(now, n)
+    if not os.path.exists(g): print("!! missing screenshot", n); bad += 1; continue
+    a, b = Image.open(f).convert("RGB"), Image.open(g).convert("RGB")
+    if a.size != b.size: print("!! size differs:", n); bad += 1; continue
+    w, h = a.size
+    box = (0, 0, w, h - 24)  # the status bar shows timings; ignore it
+    d = ImageChops.difference(a.crop(box), b.crop(box)).convert("L").point(lambda v: 255 if v > 24 else 0)
+    bb = d.getbbox()
+    if bb:
+        area = (bb[2] - bb[0]) * (bb[3] - bb[1])
+        if area <= 400:  # a tiny spot, typically a time display: look at it, but don't fail
+            print("   note: small difference in", n, "region", bb, "(check it is only a timing)", g)
+        else:
+            print("!! screenshot differs:", n, "region", bb, g); bad += 1
+print("   %d screenshots compared, %d differ" % (len(glob.glob(os.path.join(base, "*.png"))), bad))
+sys.exit(1 if bad else 0)
+PY
+fi
+
+[[ $fail == 0 ]] && echo "OK: identical to the baseline" || { echo "FAILED: see above (work dir $W)"; exit 1; }
