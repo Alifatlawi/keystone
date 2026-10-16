@@ -108,7 +108,7 @@ fn larger_frame() -> Model {
     }
     let (pattern, _) = m.add_pattern_with_case("H", PatternType::Wind, 0.0);
     m.add_joint_load(pattern, joint[&(nx, ny, storeys)], [10e3, 5e3, 0.0, 0.0, 0.0, 0.0]);
-    m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 6, use_pdelta: false } });
+    m.cases.insert(LoadCase::new("MODAL", LoadCaseKind::Modal { modes: 6, use_pdelta: false, target: None }));
     m
 }
 

@@ -288,7 +288,7 @@ fn cantilever_and_simple_beam_frequencies() {
     let (mut m, sec) = setup(props(area, i33, i22, 1.0e-5), rho);
     let js = line(&mut m, sec, l, 40);
     m.joints[js[0]].restraint = restraint::FIXED;
-    let case = m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 6, use_pdelta: false } });
+    let case = m.cases.insert(LoadCase::new("MODAL", LoadCaseKind::Modal { modes: 6, use_pdelta: false, target: None }));
     let r = analyze(&m).unwrap();
     let modal = r.modal(case).unwrap();
     let beta1 = 1.875_104_068_7;
@@ -307,7 +307,7 @@ fn cantilever_and_simple_beam_frequencies() {
     let js = line(&mut m, sec, l, 40);
     m.joints[js[0]].restraint = restraint::PINNED;
     m.joints[*js.last().unwrap()].restraint = restraint::ROLLER_Z;
-    let case = m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 3, use_pdelta: false } });
+    let case = m.cases.insert(LoadCase::new("MODAL", LoadCaseKind::Modal { modes: 3, use_pdelta: false, target: None }));
     let modal = analyze(&m).unwrap().modal(case).unwrap().clone();
     for n in 1..=2 {
         let w = (n as f64 * PI).powi(2) * (E * i33 / (mass_per_length * l.powi(4))).sqrt();
@@ -353,10 +353,7 @@ fn pdelta_amplification_of_a_cantilever_column() {
         tolerance: 1e-8,
         direct_analysis: None,
     });
-    let case = m.cases.insert(LoadCase {
-        name: "LAT-PD".into(),
-        kind: LoadCaseKind::LinearStatic { loads: vec![PatternFactor { pattern: lateral, factor: 1.0 }], use_pdelta: true },
-    });
+    let case = m.cases.insert(LoadCase::new("LAT-PD", LoadCaseKind::LinearStatic { loads: vec![PatternFactor { pattern: lateral, factor: 1.0 }], use_pdelta: true }));
     let r = analyze(&m).unwrap();
     assert!(r.stats.pdelta_iterations.is_some());
     let s = static_result(&r, case);
@@ -475,10 +472,7 @@ fn rs_case(
     mc: ModalCombination,
     dc: DirectionalCombination,
 ) -> CaseId {
-    m.cases.insert(LoadCase {
-        name: "RS".into(),
-        kind: LoadCaseKind::ResponseSpectrum { modal_case: modal, loads, modal_combination: mc, directional_combination: dc, damping: 0.05 },
-    })
+    m.cases.insert(LoadCase::new("RS", LoadCaseKind::ResponseSpectrum { modal_case: modal, loads, modal_combination: mc, directional_combination: dc, damping: 0.05 }))
 }
 
 fn spectrum_result(r: &AnalysisResults, case: CaseId) -> &SpectrumResult {
@@ -489,7 +483,7 @@ fn spectrum_result(r: &AnalysisResults, case: CaseId) -> &SpectrumResult {
 fn spectrum_single_mass_is_exact() {
     let (l, mass, ei, sa) = (4.0, 2.0e4, 5.0e6, 0.4);
     let (mut m, js) = lumped_column(&[l], mass, ei, true, 0.0);
-    let modal = m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 4, use_pdelta: false } });
+    let modal = m.cases.insert(LoadCase::new("MODAL", LoadCaseKind::Modal { modes: 4, use_pdelta: false, target: None }));
     let f = constant_spectrum(&mut m, sa);
     let case = rs_case(&mut m, modal, vec![SpectrumLoad { direction: 0, function: f, scale: 1.0 }], ModalCombination::Cqc, DirectionalCombination::Srss);
     let r = analyze(&m).unwrap();
@@ -551,7 +545,7 @@ fn spectrum_two_mass_column_matches_hand_cqc_and_srss() {
 
     for (method, expected) in [(ModalCombination::Cqc, cqc), (ModalCombination::Srss, srss)] {
         let (mut m, js) = lumped_column(&[h, 2.0 * h], mass, ei, true, 0.0);
-        let modal = m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 4, use_pdelta: false } });
+        let modal = m.cases.insert(LoadCase::new("MODAL", LoadCaseKind::Modal { modes: 4, use_pdelta: false, target: None }));
         let f = m.spectra.insert(SpectrumFunction { name: "S".into(), kind: SpectrumKind::UserDefined { points: spectrum_points.clone() } });
         let case = rs_case(&mut m, modal, vec![SpectrumLoad { direction: 0, function: f, scale: 1.0 }], method, DirectionalCombination::Srss);
         let r = analyze(&m).unwrap();
@@ -572,7 +566,7 @@ fn spectrum_directional_combinations() {
     ] {
         // Square column with local axes at 45°: X and Y shaking each load both M2 and M3.
         let (mut m, _) = lumped_column(&[l], mass, ei, false, 45.0);
-        let modal = m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 6, use_pdelta: false } });
+        let modal = m.cases.insert(LoadCase::new("MODAL", LoadCaseKind::Modal { modes: 6, use_pdelta: false, target: None }));
         let f = constant_spectrum(&mut m, sa);
         let loads = vec![
             SpectrumLoad { direction: 0, function: f, scale: 1.0 },
@@ -592,7 +586,7 @@ fn spectrum_cases_enter_combinations() {
     let (mut m, js) = lumped_column(&[4.0], 1.0e4, 5.0e6, true, 0.0);
     let (pat, dead) = m.add_pattern_with_case("LAT", PatternType::Other, 0.0);
     m.add_joint_load(pat, js[1], [1.0e3, 0.0, 0.0, 0.0, 0.0, 0.0]);
-    let modal = m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 2, use_pdelta: false } });
+    let modal = m.cases.insert(LoadCase::new("MODAL", LoadCaseKind::Modal { modes: 2, use_pdelta: false, target: None }));
     let f = constant_spectrum(&mut m, 0.2);
     let rs = rs_case(&mut m, modal, vec![SpectrumLoad { direction: 0, function: f, scale: 1.0 }], ModalCombination::Srss, DirectionalCombination::Srss);
     let combo = m.add_combo("D+E", ComboType::LinearAdd, &[(ResultSource::Case(dead), 1.0), (ResultSource::Case(rs), 1.0)]);

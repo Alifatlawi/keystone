@@ -56,13 +56,11 @@ fn sdof(l: f64, mass: f64, ei: f64) -> (Model, JointId, f64, f64) {
 }
 
 fn modal_case(m: &mut Model, modes: usize) -> CaseId {
-    m.cases.insert(LoadCase {
-        name: "MODAL".into(),
-        kind: LoadCaseKind::Modal {
-            modes,
-            use_pdelta: false,
-        },
-    })
+    m.cases.insert(LoadCase::new("MODAL", LoadCaseKind::Modal {
+        modes,
+        use_pdelta: false,
+        target: None,
+    }))
 }
 
 fn function(m: &mut Model, name: &str, kind: TimeFunctionKind) -> TimeFunctionId {
@@ -80,15 +78,12 @@ fn th_case(
     steps: usize,
     dt: f64,
 ) -> CaseId {
-    m.cases.insert(LoadCase {
-        name: name.into(),
-        kind: LoadCaseKind::LinearTimeHistory {
-            method,
-            loads,
-            steps,
-            dt,
-        },
-    })
+    m.cases.insert(LoadCase::new(name, LoadCaseKind::LinearTimeHistory {
+        method,
+        loads,
+        steps,
+        dt,
+    }))
 }
 
 fn modal_method(modal_case: CaseId, damping: f64) -> TimeHistoryMethod {
@@ -529,20 +524,17 @@ fn ground_motion_envelope_is_bounded_by_the_records_spectrum() {
             points: vec![[0.0, sa_g]],
         },
     });
-    let rs = m.cases.insert(LoadCase {
-        name: "RS".into(),
-        kind: LoadCaseKind::ResponseSpectrum {
-            modal_case: modal,
-            loads: vec![SpectrumLoad {
-                direction: 0,
-                function: spectrum,
-                scale: 1.0,
-            }],
-            modal_combination: ModalCombination::Cqc,
-            directional_combination: DirectionalCombination::Srss,
-            damping: zeta,
-        },
-    });
+    let rs = m.cases.insert(LoadCase::new("RS", LoadCaseKind::ResponseSpectrum {
+        modal_case: modal,
+        loads: vec![SpectrumLoad {
+            direction: 0,
+            function: spectrum,
+            scale: 1.0,
+        }],
+        modal_combination: ModalCombination::Cqc,
+        directional_combination: DirectionalCombination::Srss,
+        damping: zeta,
+    }));
     let ms = th_case(
         &mut m,
         "MS",

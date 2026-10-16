@@ -374,6 +374,11 @@ impl Model {
             pd.loads.retain(|pf| pf.pattern != id);
         }
         self.options.mass_source.patterns.retain(|pf| pf.pattern != id);
+        if let Some(MassPreset::Asce7 { partitions, .. }) = &mut self.options.mass_source.preset {
+            if *partitions == Some(id) {
+                *partitions = None;
+            }
+        }
         if let Some(s) = &mut self.seismic {
             s.patterns.retain(|&p| p != id);
         }
@@ -385,6 +390,25 @@ impl Model {
         for k in users {
             self.load_areas[k].loads.retain(|l| l.pattern != id);
         }
+    }
+
+    /// The cases an analysis computes: those marked "to solve", every case a
+    /// combination uses (directly or through other combinations), and the
+    /// modal case of each of these that needs one.
+    pub fn cases_to_analyse(&self) -> std::collections::BTreeSet<CaseId> {
+        let mut out: std::collections::BTreeSet<CaseId> = self.cases.iter().filter(|(_, c)| c.solve).map(|(id, _)| id).collect();
+        for combo in self.combos.values() {
+            for it in &combo.items {
+                if let ResultSource::Case(c) = it.source {
+                    if self.cases.contains(c) {
+                        out.insert(c);
+                    }
+                }
+            }
+        }
+        let deps: Vec<CaseId> = out.iter().filter_map(|&c| self.cases.get(c).and_then(|c| c.modal_dependency())).collect();
+        out.extend(deps.into_iter().filter(|&c| self.cases.contains(c)));
+        out
     }
 
     pub fn delete_case(&mut self, id: CaseId) {
@@ -578,13 +602,10 @@ impl Model {
     /// Adds a pattern and a linear static case of the same name using it.
     pub fn add_pattern_with_case(&mut self, name: &str, kind: PatternType, self_weight: f64) -> (PatternId, CaseId) {
         let p = self.add_pattern(name, kind, self_weight);
-        let c = self.cases.insert(LoadCase {
-            name: name.to_string(),
-            kind: LoadCaseKind::LinearStatic {
+        let c = self.cases.insert(LoadCase::new(name.to_string(), LoadCaseKind::LinearStatic {
                 loads: vec![PatternFactor { pattern: p, factor: 1.0 }],
                 use_pdelta: false,
-            },
-        });
+            }));
         (p, c)
     }
 
@@ -783,9 +804,17 @@ impl Model {
                         err(format!("load case '{}' uses P-Delta stiffness but P-Delta is not defined", c.name));
                     }
                 }
-                LoadCaseKind::Modal { modes, use_pdelta } => {
+                LoadCaseKind::Modal { modes, use_pdelta, target } => {
                     if *modes == 0 {
                         err(format!("modal case '{}' requests zero modes", c.name));
+                    }
+                    if let Some(t) = target {
+                        if !(t.ratio > 0.0 && t.ratio <= 1.0) {
+                            err(format!("modal case '{}': the mass participation target must be between 0 and 100 %", c.name));
+                        }
+                        if !t.directions.iter().any(|d| *d) {
+                            err(format!("modal case '{}': the mass participation target checks no direction", c.name));
+                        }
                     }
                     if *use_pdelta && self.options.p_delta.is_none() {
                         err(format!("modal case '{}' uses P-Delta stiffness but P-Delta is not defined", c.name));

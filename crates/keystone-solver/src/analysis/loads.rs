@@ -27,7 +27,7 @@ impl<'a> Prepared<'a> {
 
     /// Converts pattern loads into per-element local loads and joint load vectors.
     pub(crate) fn case_loads(&self, factors: &[PatternFactor], warnings: &mut Vec<Message>, case: &str) -> CaseLoads {
-        self.case_loads_with(factors, warnings, case, true)
+        self.case_loads_with(factors, warnings, case, true, true)
     }
 
     /// Gravity load per joint (positive downward, −Z) of one pattern: its
@@ -36,7 +36,7 @@ impl<'a> Prepared<'a> {
     /// a member are shared between its joints by statics). Imposed
     /// displacements are not loads and are left out.
     pub(crate) fn gravity_joint_loads(&self, pattern: PatternId, warnings: &mut Vec<Message>, case: &str) -> Vec<f64> {
-        let loads = self.case_loads_with(&[PatternFactor { pattern, factor: 1.0 }], warnings, case, false);
+        let loads = self.case_loads_with(&[PatternFactor { pattern, factor: 1.0 }], warnings, case, false, true);
         let mut fz: Vec<f64> = loads.joint.iter().map(|l| l[2]).collect();
         for (e, el) in self.elements.iter().enumerate() {
             if loads.elements[e].is_empty() {
@@ -61,7 +61,16 @@ impl<'a> Prepared<'a> {
         fz.iter().map(|v| -v).collect()
     }
 
-    pub(crate) fn case_loads_with(&self, factors: &[PatternFactor], warnings: &mut Vec<Message>, case: &str, notional: bool) -> CaseLoads {
+    /// `notional`: add the notional loads of notional patterns; `self_weight`:
+    /// add the self weight of patterns with a self-weight multiplier.
+    pub(crate) fn case_loads_with(
+        &self,
+        factors: &[PatternFactor],
+        warnings: &mut Vec<Message>,
+        case: &str,
+        notional: bool,
+        self_weight: bool,
+    ) -> CaseLoads {
         let mut out = self.empty_loads();
         for pf in factors {
             let f = pf.factor;
@@ -73,7 +82,7 @@ impl<'a> Prepared<'a> {
                     out.joint[j][n.direction.index()] += n.ratio * y * f;
                 }
             }
-            if pattern.self_weight != 0.0 {
+            if self_weight && pattern.self_weight != 0.0 {
                 for (e, el) in self.elements.iter().enumerate() {
                     let w = el.props.weight_per_length * pattern.self_weight * f;
                     push_dist(&mut out.elements[e], el, LoadDirection::Gravity, 0.0, el.length, w, w);

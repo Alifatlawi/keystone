@@ -372,7 +372,7 @@ fn constraint_mass_goes_to_the_master() {
         m.joints[b].mass = [mass, mass, mass, 0.0, 0.0, 0.0];
     }
     constrain(&mut m, "B", ConstraintKind::Body { dofs: [true; 6] }, &[a, b1, b2]);
-    let modal = m.cases.insert(LoadCase { name: "Modal".into(), kind: LoadCaseKind::Modal { modes: 6, use_pdelta: false } });
+    let modal = m.cases.insert(LoadCase::new("Modal", LoadCaseKind::Modal { modes: 6, use_pdelta: false, target: None }));
     let r = analyze(&m).unwrap();
     let CaseResult::Modal(md) = &r.cases[&modal] else { panic!() };
     let omegas: Vec<f64> = md.modes.iter().map(|x| x.circular_frequency).collect();

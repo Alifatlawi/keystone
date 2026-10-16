@@ -17,10 +17,17 @@ pub enum LoadCaseKind {
         #[serde(default)]
         use_pdelta: bool,
     },
+    /// Eigenmodes. Without a `target` exactly `modes` modes are found; with
+    /// one, modes are found until the cumulative effective modal mass reaches
+    /// the target, `modes` being the maximum.
     Modal {
         modes: usize,
         #[serde(default)]
         use_pdelta: bool,
+        /// Number of modes from a mass participation target (left out of the
+        /// file when unset, so earlier files and results are unchanged).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<MassTarget>,
     },
     /// Response spectrum analysis using the modes of `modal_case`.
     ResponseSpectrum {
@@ -39,6 +46,40 @@ pub enum LoadCaseKind {
         steps: usize,
         dt: f64,
     },
+}
+
+/// Stop criterion of a modal case: find modes until the sum of the effective
+/// modal masses reaches `ratio` of the total (unrestrained) mass in every
+/// checked direction: EN 1998-1 4.3.3.3.1(3) asks for 90 % in each relevant
+/// direction, ASCE 7-22 12.9.1.1 for 100 % (with a residual mode) or, as the
+/// alternative, 90 % in each orthogonal horizontal direction.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MassTarget {
+    /// Required cumulative mass ratio (0.9 = 90 %).
+    pub ratio: f64,
+    /// Directions checked: X, Y, Z (Z is usually off: many local vertical
+    /// modes hold little mass each).
+    pub directions: [bool; 3],
+}
+
+impl Default for MassTarget {
+    fn default() -> Self {
+        Self { ratio: 0.9, directions: [true, true, false] }
+    }
+}
+
+impl MassTarget {
+    /// Number of the leading modes needed to reach the target, from the
+    /// cumulative ratios [UX, UY, UZ, …] of each mode; `None` when the modes
+    /// given do not reach it in every checked direction.
+    pub fn modes_needed(&self, cumulative: &[[f64; 6]]) -> Option<usize> {
+        let mut needed = 0;
+        for d in (0..3).filter(|&d| self.directions[d]) {
+            let k = cumulative.iter().position(|c| c[d] >= self.ratio - 1e-9)?;
+            needed = needed.max(k + 1);
+        }
+        Some(needed.max(1).min(cumulative.len()))
+    }
 }
 
 /// Solution method of a linear time history case.
@@ -163,6 +204,23 @@ impl DirectionalCombination {
 pub struct LoadCase {
     pub name: String,
     pub kind: LoadCaseKind,
+    /// Free text shown in the case list and the report.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Analyse this case (RFEM "To solve"). A case that is off is still
+    /// analysed when a combination or an analysed case needs its results
+    /// ([`crate::Model::cases_to_analyse`]). On by default and left out of
+    /// the file while on.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub solve: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 impl Named for LoadCase {
@@ -172,6 +230,16 @@ impl Named for LoadCase {
 }
 
 impl LoadCase {
+    /// A case with no description that is analysed.
+    pub fn new(name: impl Into<String>, kind: LoadCaseKind) -> Self {
+        Self { name: name.into(), kind, description: String::new(), solve: true }
+    }
+
+    /// A modal case with a fixed number of modes.
+    pub fn modal(name: impl Into<String>, modes: usize) -> Self {
+        Self::new(name, LoadCaseKind::Modal { modes, use_pdelta: false, target: None })
+    }
+
     pub fn is_static(&self) -> bool {
         matches!(self.kind, LoadCaseKind::LinearStatic { .. })
     }

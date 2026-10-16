@@ -213,6 +213,55 @@ pub enum SeriesLayout {
     TimeValue,
 }
 
+/// Unit of the values of a recorded accelerogram. A time function used as a
+/// ground acceleration holds values in g (acceleration = f(t)·scale·g), so a
+/// record in another unit is converted on import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RecordUnit {
+    #[default]
+    G,
+    MetresPerSecondSquared,
+    /// cm/s² (gal).
+    CentimetresPerSecondSquared,
+    MillimetresPerSecondSquared,
+}
+
+impl RecordUnit {
+    pub const ALL: [RecordUnit; 4] =
+        [Self::G, Self::MetresPerSecondSquared, Self::CentimetresPerSecondSquared, Self::MillimetresPerSecondSquared];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::G => "g",
+            Self::MetresPerSecondSquared => "m/s²",
+            Self::CentimetresPerSecondSquared => "cm/s² (gal)",
+            Self::MillimetresPerSecondSquared => "mm/s²",
+        }
+    }
+
+    /// Factor from this unit to g (g = 9.80665 m/s²).
+    pub fn to_g(self) -> f64 {
+        match self {
+            Self::G => 1.0,
+            Self::MetresPerSecondSquared => 1.0 / crate::GRAVITY,
+            Self::CentimetresPerSecondSquared => 0.01 / crate::GRAVITY,
+            Self::MillimetresPerSecondSquared => 0.001 / crate::GRAVITY,
+        }
+    }
+}
+
+impl TimeFunctionKind {
+    /// The function with every value multiplied by `factor` (times unchanged).
+    pub fn scaled(mut self, factor: f64) -> Self {
+        match &mut self {
+            Self::Table { values, .. } => values.iter_mut().for_each(|v| *v *= factor),
+            Self::Points { points } => points.iter_mut().for_each(|p| p[1] *= factor),
+            Self::Sine { amplitude, .. } | Self::Ramp { amplitude, .. } => *amplitude *= factor,
+        }
+        self
+    }
+}
+
 fn parse_number(token: &str) -> Option<f64> {
     token.parse::<f64>().ok().or_else(|| {
         // Fortran-style exponents: 1.5D-03.
@@ -344,5 +393,15 @@ mod tests {
         assert_eq!(p.sample_count(), 3);
         assert!(parse_time_series(pairs, 0, SeriesLayout::TimeValue).is_err());
         assert!(parse_time_series("0 1 2\n", 0, SeriesLayout::TimeValue).is_err());
+    }
+
+    /// A record in cm/s² becomes g on import: 981 cm/s² = 1.0004 g.
+    #[test]
+    fn record_units_convert_to_g() {
+        let k = TimeFunctionKind::Table { dt: 0.01, values: vec![0.0, 98.0665, -196.133] }.scaled(RecordUnit::CentimetresPerSecondSquared.to_g());
+        let TimeFunctionKind::Table { values, .. } = k else { panic!() };
+        assert!(close(values[1], 0.1) && close(values[2], -0.2));
+        assert!(close(9.80665 * RecordUnit::MetresPerSecondSquared.to_g(), 1.0));
+        assert!(close(RecordUnit::G.to_g(), 1.0));
     }
 }

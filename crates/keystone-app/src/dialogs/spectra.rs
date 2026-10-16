@@ -95,12 +95,12 @@ impl SpectraDialog {
                     ui.separator();
                     let mut add = None;
                     if ui.button("Add ASCE 7").clicked() {
-                        add = Some(SpectrumFunction { name: state.model.spectra.unique_name("ASCE7"), kind: SpectrumKind::Asce7 { sds: 1.0, sd1: 0.6, tl: 8.0 } });
+                        add = Some(SpectrumFunction { name: state.model.spectra.unique_name("ASCE7"), kind: SpectrumKind::Asce7(Asce7Spectrum::new(1.0, 0.6, 8.0)) });
                     }
                     if ui.button("Add Eurocode 8").clicked() {
                         add = Some(SpectrumFunction {
                             name: state.model.spectra.unique_name("EC8"),
-                            kind: SpectrumKind::Eurocode8 { ag: 0.25, soil: SoilClass::B, spectrum_type: 1, damping: 0.05, q: Some(3.9) },
+                            kind: SpectrumKind::Eurocode8(Ec8Spectrum::new(0.25, SoilClass::B, 1, Some(3.9))),
                         });
                     }
                     if ui.button("Add user defined").clicked() {
@@ -138,7 +138,7 @@ impl SpectraDialog {
                         ui.text_edit_singleline(&mut d.name);
                     });
                     match &mut d.kind {
-                        SpectrumKind::Asce7 { sds, sd1, tl } => {
+                        SpectrumKind::Asce7(Asce7Spectrum { sds, sd1, tl, .. }) => {
                             egui::Grid::new("asce7").num_columns(2).show(ui, |ui| {
                                 ui.label("SDS (g)");
                                 ui.add(egui::DragValue::new(sds).speed(0.01).range(0.0..=5.0));
@@ -151,7 +151,7 @@ impl SpectraDialog {
                                 ui.end_row();
                             });
                         }
-                        SpectrumKind::Eurocode8 { ag, soil, spectrum_type, damping, q } => {
+                        SpectrumKind::Eurocode8(Ec8Spectrum { ag, soil, spectrum_type, damping, q, .. }) => {
                             egui::Grid::new("ec8").num_columns(2).show(ui, |ui| {
                                 ui.label("ag (g)");
                                 ui.add(egui::DragValue::new(ag).speed(0.01).range(0.0..=2.0));

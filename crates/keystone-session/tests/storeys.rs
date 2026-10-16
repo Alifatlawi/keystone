@@ -101,7 +101,7 @@ fn storey_results_against_seismic_forces_and_the_drift_check() {
 fn centre_of_mass_and_rigidity_by_hand() {
     let mut m = Model::new("cm");
     let mat = m.materials.insert(Material::steel("S", 355e6, 490e6));
-    m.options.mass_source = MassSource { element_self_mass: false, joint_mass: true, patterns: Vec::new() };
+    m.options.mass_source = MassSource { element_self_mass: false, joint_mass: true, patterns: Vec::new(), ..Default::default() };
     let d = m.diaphragms.insert(Diaphragm { name: "D1".into() });
     let corners = [[0.0, 0.0], [8.0, 0.0], [8.0, 5.0], [0.0, 5.0]];
     let masses = [1000.0, 2000.0, 1500.0, 500.0];

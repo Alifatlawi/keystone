@@ -271,9 +271,13 @@ pub fn case_details(m: &Model, c: &LoadCase) -> String {
             }
             s
         }
-        LoadCaseKind::Modal { modes, use_pdelta } => {
+        LoadCaseKind::Modal { modes, use_pdelta, target } => {
+            let count = match target {
+                None => format!("{modes} modes"),
+                Some(t) => format!("modes to {} % mass (max {modes})", n(100.0 * t.ratio)),
+            };
             format!(
-                "{modes} modes{}",
+                "{count}{}",
                 if *use_pdelta {
                     "; P-Delta stiffness"
                 } else {

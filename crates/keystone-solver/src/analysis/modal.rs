@@ -2,7 +2,7 @@
 
 use crate::elements::frame::Vec12;
 use crate::error::AnalysisError;
-use crate::linalg::eigen::subspace_iteration;
+use crate::linalg::eigen::{EigenSolution, subspace_iteration};
 use crate::results::*;
 use crate::assembly::Owner;
 use super::prepared::Prepared;
@@ -42,9 +42,10 @@ impl<'a> Prepared<'a> {
                 }
             }
         }
-        if !src.patterns.is_empty() {
+        let patterns = src.pattern_factors(self.model);
+        if !patterns.is_empty() {
             // Gravity loads → equivalent joint loads → mass = downward force / g.
-            let loads = self.case_loads(&src.patterns, warnings, "mass source");
+            let loads = self.case_loads_with(&patterns, warnings, "mass source", true, src.pattern_self_weight);
             let mut fz = vec![0.0; nj];
             for (j, l) in loads.joint.iter().enumerate() {
                 fz[j] += l[2];
@@ -103,7 +104,20 @@ impl<'a> Prepared<'a> {
         m
     }
 
-    pub(crate) fn modal(&self, state: &StiffnessState, modes: usize, warnings: &mut Vec<Message>, case: &str) -> Result<ModalResult, AnalysisError> {
+    /// Modes of a modal case. Without a `target`, `modes` modes; with one,
+    /// modes are found until the cumulative effective mass reaches the target
+    /// in every checked direction (at most `modes`): the solution starts with
+    /// up to 12 modes and doubles the number until the target is reached, the
+    /// maximum is hit or no more modes exist; then only the modes needed are
+    /// kept.
+    pub(crate) fn modal(
+        &self,
+        state: &StiffnessState,
+        modes: usize,
+        target: Option<&MassTarget>,
+        warnings: &mut Vec<Message>,
+        case: &str,
+    ) -> Result<ModalResult, AnalysisError> {
         let mass = self.mass_vector(warnings);
         if mass.iter().all(|&m| m == 0.0) {
             warnings.push(
@@ -113,25 +127,91 @@ impl<'a> Prepared<'a> {
                     .open(Topic::AnalysisOptions),
             );
         }
-        let sol = subspace_iteration(&*state.matrix, &state.diag, &mass, modes)
-            .map_err(|e| AnalysisError::Modal(format!("case '{case}': {e}")))?;
-        if sol.eigenvalues.len() < modes {
-            warnings.push(
-                Message::warning(format!(
-                    "Modal case '{case}': only {} of the {modes} requested modes exist",
-                    sol.eigenvalues.len()
-                ))
-                .cause("the model has fewer degrees of freedom with mass than modes requested (a small model, or rigid diaphragms and restraints remove them)")
-                .help("Request fewer modes; the results of the modes found are complete.")
-                .open(Topic::LoadCases),
-            );
-        }
-
         let influence = self.influence();
         let mut total_mass = [0.0; 6];
         for d in 0..6 {
             total_mass[d] = influence[d].iter().zip(&mass).map(|(r, m)| r * r * m).sum();
         }
+        let solve = |n: usize| subspace_iteration(&*state.matrix, &state.diag, &mass, n).map_err(|e| AnalysisError::Modal(format!("case '{case}': {e}")));
+
+        // Directions without mass (inactive DOFs, plane models) are not checked.
+        let target = target
+            .map(|t| {
+                let mut t = *t;
+                for d in 0..3 {
+                    t.directions[d] &= total_mass[d] > 0.0;
+                }
+                t
+            })
+            .filter(|t| t.directions.iter().any(|d| *d));
+        let sol = match target {
+            None => {
+                let sol = solve(modes)?;
+                if sol.eigenvalues.len() < modes {
+                    warnings.push(
+                        Message::warning(format!("Modal case '{case}': only {} of the {modes} requested modes exist", sol.eigenvalues.len()))
+                            .cause("the model has fewer degrees of freedom with mass than modes requested (a small model, or rigid diaphragms and restraints remove them)")
+                            .help("Request fewer modes; the results of the modes found are complete.")
+                            .open(Topic::LoadCases),
+                    );
+                }
+                sol
+            }
+            Some(t) => {
+                let cumulative = |sol: &EigenSolution| -> Vec<[f64; 6]> {
+                    let mut sum = [0.0; 6];
+                    sol.vectors
+                        .iter()
+                        .map(|phi| {
+                            for d in 0..6 {
+                                let g: f64 = phi.iter().zip(&mass).zip(&influence[d]).map(|((p, m), r)| p * m * r).sum();
+                                if total_mass[d] > 0.0 {
+                                    sum[d] += g * g / total_mass[d];
+                                }
+                            }
+                            sum
+                        })
+                        .collect()
+                };
+                let mut n = modes.clamp(1, 12);
+                loop {
+                    let mut sol = solve(n)?;
+                    let cum = cumulative(&sol);
+                    let exhausted = sol.eigenvalues.len() < n;
+                    match t.modes_needed(&cum) {
+                        Some(k) => {
+                            sol.eigenvalues.truncate(k);
+                            sol.vectors.truncate(k);
+                            break sol;
+                        }
+                        None if exhausted || n >= modes => {
+                            let last = cum.last().copied().unwrap_or_default();
+                            let short: Vec<String> = (0..3)
+                                .filter(|&d| t.directions[d] && last[d] < t.ratio - 1e-9)
+                                .map(|d| format!("{} {:.1} %", ["UX", "UY", "UZ"][d], 100.0 * last[d]))
+                                .collect();
+                            warnings.push(
+                                Message::warning(format!(
+                                    "Modal case '{case}': {} modes reach only {} of the mass, below the {:.0} % target",
+                                    sol.eigenvalues.len(),
+                                    short.join(", "),
+                                    100.0 * t.ratio
+                                ))
+                                .cause(if exhausted {
+                                    "the model has no more modes: mass sits on joints whose motion is restrained or tied (it never takes part), or the target is above what the free mass can reach".to_string()
+                                } else {
+                                    format!("the maximum number of modes ({modes}) is reached first; local modes (single members, slab panels) may each take little mass")
+                                })
+                                .help("Raise the maximum number of modes in the modal case. EN 1998-1 4.3.3.3.1(5) allows instead k ≥ 3·√n modes with Tk ≤ 0.20 s (n storeys); ASCE 7-22 12.9.1.1 allows a residual mode for the missing mass.")
+                                .open(Topic::LoadCases),
+                            );
+                            break sol;
+                        }
+                        None => n = (2 * n).min(modes),
+                    }
+                }
+            }
+        };
 
         let empty = self.empty_loads();
         let mut cumulative = [0.0; 6];

@@ -308,7 +308,7 @@ pub fn us_template_settings(model: &Model) -> CombinationSettings {
     for case in model.cases.values() {
         if let LoadCaseKind::ResponseSpectrum { loads, .. } = &case.kind {
             for l in loads {
-                if let Some(keystone_core::SpectrumKind::Asce7 { sds: v, .. }) = model.spectra.get(l.function).map(|f| &f.kind) {
+                if let Some(keystone_core::SpectrumKind::Asce7(keystone_core::Asce7Spectrum { sds: v, .. })) = model.spectra.get(l.function).map(|f| &f.kind) {
                     if !sds.contains(v) {
                         sds.push(*v);
                     }

@@ -358,7 +358,17 @@ pub(super) fn build(session: &Session) -> DesignBasis {
                 LoadCaseKind::LinearStatic { loads, use_pdelta } => {
                     format!("{}{}", factors(model, loads), if *use_pdelta { " (P-Delta stiffness)" } else { "" })
                 }
-                LoadCaseKind::Modal { modes, use_pdelta } => format!("{modes} modes{}", if *use_pdelta { " (P-Delta stiffness)" } else { "" }),
+                LoadCaseKind::Modal { modes, use_pdelta, target } => {
+                    let count = match target {
+                        None => format!("{modes} modes"),
+                        Some(t) => format!(
+                            "modes until {} of the mass in {} (at most {modes})",
+                            percent(t.ratio),
+                            ["X", "Y", "Z"].iter().zip(t.directions).filter(|(_, on)| *on).map(|(d, _)| *d).collect::<Vec<_>>().join(", ")
+                        ),
+                    };
+                    format!("{count}{}", if *use_pdelta { " (P-Delta stiffness)" } else { "" })
+                }
                 LoadCaseKind::ResponseSpectrum { modal_case, loads, modal_combination, directional_combination, damping } => format!(
                     "modes of {}; {} directions; {}, {}; damping {}",
                     model.cases.name_of(*modal_case),
@@ -377,6 +387,13 @@ pub(super) fn build(session: &Session) -> DesignBasis {
                     format!("{m}; {steps} steps of {} s", num(*dt))
                 }
             };
+            let mut detail = detail;
+            if !c.description.is_empty() {
+                detail = format!("{}: {detail}", c.description);
+            }
+            if !c.solve {
+                detail.push_str(" (not analysed on its own)");
+            }
             vec![c.name.clone(), c.type_label().into(), detail]
         })
         .collect();
@@ -405,8 +422,16 @@ pub(super) fn build(session: &Session) -> DesignBasis {
         format!("Element self mass: {}", if ms.element_self_mass { "included" } else { "not included" }),
         format!("Additional joint masses: {}", if ms.joint_mass { "included" } else { "not included" }),
     ];
-    if !ms.patterns.is_empty() {
-        lines.push(format!("Gravity loads converted to mass: {}", factors(model, &ms.patterns)));
+    let mass_patterns = ms.pattern_factors(model);
+    if let Some(p) = &ms.preset {
+        lines.push(format!("Load patterns converted to mass by {}", p.label()));
+    }
+    if !mass_patterns.is_empty() {
+        lines.push(format!(
+            "Gravity loads converted to mass: {}{}",
+            factors(model, &mass_patterns),
+            if ms.pattern_self_weight { "" } else { " (applied loads only; their self weight is the element self mass)" }
+        ));
     }
     if let Some(m) = ctx.total_mass() {
         lines.push(format!("Total mass × g = {}", quantity(u, Quantity::Force, super::loads::weight(m))));

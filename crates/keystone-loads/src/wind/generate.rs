@@ -197,7 +197,7 @@ pub fn apply(model: &mut Model, def: &WindLoads, outcome: &WindOutcome) -> Appli
                 None => {
                     out.new_cases += 1;
                     let unique = model.cases.unique_name(name);
-                    model.cases.insert(LoadCase { name: unique, kind })
+                    model.cases.insert(LoadCase::new(unique, kind))
                 }
             };
             out.cases.push(id);

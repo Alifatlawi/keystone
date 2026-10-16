@@ -559,40 +559,34 @@ fn dynamics_agree_with_explicitly_split_model() {
             cycles: 2.0,
         },
     });
-    let thm = m.cases.insert(LoadCase {
-        name: "THX".into(),
-        kind: LoadCaseKind::LinearTimeHistory {
-            method: TimeHistoryMethod::ModalSuperposition {
-                modal_case: modal,
-                damping: 0.05,
-            },
-            loads: vec![TimeHistoryLoad {
-                source: TimeHistorySource::GroundAcceleration { direction: 0 },
-                function: pulse,
-                scale: 2.0,
-            }],
-            steps: 60,
-            dt: 0.02,
+    let thm = m.cases.insert(LoadCase::new("THX", LoadCaseKind::LinearTimeHistory {
+        method: TimeHistoryMethod::ModalSuperposition {
+            modal_case: modal,
+            damping: 0.05,
         },
-    });
-    let thd = m.cases.insert(LoadCase {
-        name: "THD".into(),
-        kind: LoadCaseKind::LinearTimeHistory {
-            method: TimeHistoryMethod::DirectIntegration {
-                damping: RayleighDamping::default(),
-                gamma: 0.5,
-                beta: 0.25,
-                alpha: 0.0,
-            },
-            loads: vec![TimeHistoryLoad {
-                source: TimeHistorySource::Pattern(dead),
-                function: pulse,
-                scale: 1.0,
-            }],
-            steps: 40,
-            dt: 0.02,
+        loads: vec![TimeHistoryLoad {
+            source: TimeHistorySource::GroundAcceleration { direction: 0 },
+            function: pulse,
+            scale: 2.0,
+        }],
+        steps: 60,
+        dt: 0.02,
+    }));
+    let thd = m.cases.insert(LoadCase::new("THD", LoadCaseKind::LinearTimeHistory {
+        method: TimeHistoryMethod::DirectIntegration {
+            damping: RayleighDamping::default(),
+            gamma: 0.5,
+            beta: 0.25,
+            alpha: 0.0,
         },
-    });
+        loads: vec![TimeHistoryLoad {
+            source: TimeHistorySource::Pattern(dead),
+            function: pulse,
+            scale: 1.0,
+        }],
+        steps: 40,
+        dt: 0.02,
+    }));
     let split = split_everything(&m);
     assert!(split.frames.len() > m.frames.len());
     let ra = analyze(&m).unwrap();

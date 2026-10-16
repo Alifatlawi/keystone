@@ -34,13 +34,10 @@ impl CasesDialog {
                     ui.separator();
                     let mut add = None;
                     if ui.button("Add static case").clicked() {
-                        add = Some(LoadCase {
-                            name: state.model.cases.unique_name("CASE"),
-                            kind: LoadCaseKind::LinearStatic { loads: Vec::new(), use_pdelta: false },
-                        });
+                        add = Some(LoadCase::new(state.model.cases.unique_name("CASE"), LoadCaseKind::LinearStatic { loads: Vec::new(), use_pdelta: false }));
                     }
                     if ui.button("Add modal case").clicked() {
-                        add = Some(LoadCase { name: state.model.cases.unique_name("MODAL"), kind: LoadCaseKind::Modal { modes: 12, use_pdelta: false } });
+                        add = Some(LoadCase::new(state.model.cases.unique_name("MODAL"), LoadCaseKind::Modal { modes: 12, use_pdelta: false, target: None }));
                     }
                     let modal = state.model.cases.iter().find(|(_, c)| matches!(c.kind, LoadCaseKind::Modal { .. })).map(|(id, _)| id);
                     let spectrum = state.model.spectra.first_id();
@@ -51,16 +48,13 @@ impl CasesDialog {
                         .clicked()
                     {
                         if let (Some(modal_case), Some(function)) = (modal, spectrum) {
-                            add = Some(LoadCase {
-                                name: state.model.cases.unique_name("RS"),
-                                kind: LoadCaseKind::ResponseSpectrum {
-                                    modal_case,
-                                    loads: vec![SpectrumLoad { direction: 0, function, scale: 1.0 }],
-                                    modal_combination: ModalCombination::Cqc,
-                                    directional_combination: DirectionalCombination::Srss,
-                                    damping: 0.05,
-                                },
-                            });
+                            add = Some(LoadCase::new(state.model.cases.unique_name("RS"), LoadCaseKind::ResponseSpectrum {
+                                modal_case,
+                                loads: vec![SpectrumLoad { direction: 0, function, scale: 1.0 }],
+                                modal_combination: ModalCombination::Cqc,
+                                directional_combination: DirectionalCombination::Srss,
+                                damping: 0.05,
+                            }));
                         }
                     }
                     let function = state.model.time_functions.first_id();
@@ -128,7 +122,7 @@ impl CasesDialog {
                             ui.add_enabled(pdelta_defined, egui::Checkbox::new(use_pdelta, "Use P-Delta stiffness"))
                                 .on_disabled_hover_text("Define P-Delta loads under Analyze > Options first");
                         }
-                        LoadCaseKind::Modal { modes, use_pdelta } => {
+                        LoadCaseKind::Modal { modes, use_pdelta, .. } => {
                             ui.horizontal(|ui| {
                                 ui.label("Number of modes");
                                 ui.add(egui::DragValue::new(modes).range(1..=1000));
@@ -233,15 +227,15 @@ fn new_time_history_case(model: &Model, modal: Option<CaseId>, function: TimeFun
     let dt = 0.01;
     let duration = model.time_functions[function].kind.duration();
     let steps = ((duration / dt).ceil() as usize).clamp(100, 100_000);
-    LoadCase {
-        name: model.cases.unique_name("TH"),
-        kind: LoadCaseKind::LinearTimeHistory {
+    LoadCase::new(
+        model.cases.unique_name("TH"),
+        LoadCaseKind::LinearTimeHistory {
             method,
             loads: vec![TimeHistoryLoad { source: TimeHistorySource::GroundAcceleration { direction: 0 }, function, scale: 1.0 }],
             steps,
             dt,
         },
-    }
+    )
 }
 
 fn th_source_label(model: &Model, source: TimeHistorySource) -> String {
