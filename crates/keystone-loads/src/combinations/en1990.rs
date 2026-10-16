@@ -2,142 +2,6 @@
 
 use super::*;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Psi {
-    pub psi0: f64,
-    pub psi1: f64,
-    pub psi2: f64,
-}
-
-impl Psi {
-    pub const fn new(psi0: f64, psi1: f64, psi2: f64) -> Self {
-        Self { psi0, psi1, psi2 }
-    }
-}
-
-/// Partial and combination factors of EN 1990 (recommended values by default).
-#[derive(Debug, Clone, PartialEq)]
-pub struct En1990Params {
-    pub gamma_g_sup: f64,
-    pub gamma_g_inf: f64,
-    pub gamma_q: f64,
-    pub gamma_p: f64,
-    pub xi: f64,
-    /// Table A1.1 imposed loads A..H.
-    pub imposed: [Psi; 8],
-    pub snow_low: Psi,
-    pub snow_high: Psi,
-    pub wind: Psi,
-    pub temperature: Psi,
-    pub other: Psi,
-}
-
-impl Default for En1990Params {
-    fn default() -> Self {
-        Self {
-            gamma_g_sup: 1.35,
-            gamma_g_inf: 1.0,
-            gamma_q: 1.5,
-            gamma_p: 1.0,
-            xi: 0.85,
-            imposed: [
-                Psi::new(0.7, 0.5, 0.3),
-                Psi::new(0.7, 0.5, 0.3),
-                Psi::new(0.7, 0.7, 0.6),
-                Psi::new(0.7, 0.7, 0.6),
-                Psi::new(1.0, 0.9, 0.8),
-                Psi::new(0.7, 0.7, 0.6),
-                Psi::new(0.7, 0.5, 0.3),
-                Psi::new(0.0, 0.0, 0.0),
-            ],
-            snow_low: Psi::new(0.5, 0.2, 0.0),
-            snow_high: Psi::new(0.7, 0.5, 0.2),
-            wind: Psi::new(0.6, 0.2, 0.0),
-            temperature: Psi::new(0.6, 0.5, 0.0),
-            other: Psi::new(0.7, 0.5, 0.3),
-        }
-    }
-}
-
-impl En1990Params {
-    /// The combination factors that apply to a variable action category.
-    pub fn psi(&self, cat: ActionCategory) -> Psi {
-        match cat {
-            ActionCategory::Imposed(c) => self.imposed[c.index()],
-            ActionCategory::Live => self.imposed[ImposedCategory::B.index()],
-            ActionCategory::RoofLive => self.imposed[ImposedCategory::H.index()],
-            ActionCategory::Snow(SnowSite::Low) => self.snow_low,
-            ActionCategory::Snow(SnowSite::High) => self.snow_high,
-            ActionCategory::Wind => self.wind,
-            ActionCategory::Temperature => self.temperature,
-            _ => self.other,
-        }
-    }
-
-    /// The editable psi rows, labelled as in Table A1.1.
-    pub fn psi_rows_mut(&mut self) -> Vec<(String, &mut Psi)> {
-        let mut rows: Vec<(String, &mut Psi)> = Vec::new();
-        for (c, p) in ImposedCategory::ALL.iter().zip(self.imposed.iter_mut()) {
-            rows.push((format!("Imposed {}", c.description()), p));
-        }
-        rows.push(("Snow, altitude <= 1000 m".into(), &mut self.snow_low));
-        rows.push(("Snow, altitude > 1000 m".into(), &mut self.snow_high));
-        rows.push(("Wind".into(), &mut self.wind));
-        rows.push(("Temperature".into(), &mut self.temperature));
-        rows.push(("Other variable".into(), &mut self.other));
-        rows
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UlsMethod {
-    /// Expression 6.10.
-    Eq610,
-    /// 6.10a and 6.10b together.
-    Eq610ab,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct En1990Options {
-    pub params: En1990Params,
-    pub uls_method: UlsMethod,
-    /// ULS persistent and transient situations (STR).
-    pub persistent: bool,
-    /// Seismic situation, expression 6.12b.
-    pub seismic: bool,
-    /// Accidental situation, expression 6.11b.
-    pub accidental: bool,
-    pub sls_characteristic: bool,
-    pub sls_frequent: bool,
-    pub sls_quasi_permanent: bool,
-    /// Add the favourable permanent action (gamma_G,inf) variants with wind leading.
-    pub favourable_permanent: bool,
-    /// Use psi_1 (true) or psi_2 for the leading variable action in the accidental situation.
-    pub accidental_frequent_leading: bool,
-    /// Enumerate every subset of accompanying actions instead of all present.
-    pub all_subsets: bool,
-    pub max_combos: usize,
-}
-
-impl Default for En1990Options {
-    fn default() -> Self {
-        Self {
-            params: En1990Params::default(),
-            uls_method: UlsMethod::Eq610,
-            persistent: true,
-            seismic: true,
-            accidental: true,
-            sls_characteristic: true,
-            sls_frequent: true,
-            sls_quasi_permanent: true,
-            favourable_permanent: true,
-            accidental_frequent_leading: true,
-            all_subsets: false,
-            max_combos: 500,
-        }
-    }
-}
-
 pub(super) fn en_label(cat: ActionCategory) -> String {
     match cat {
         ActionCategory::Permanent => "G".into(),
@@ -156,23 +20,9 @@ pub(super) fn en_label(cat: ActionCategory) -> String {
 }
 
 /// Variable-action groups of EN 1990 for the categories accepted by `keep`.
-pub(super) fn en_groups(actions: &[Action], params: &En1990Params, keep: &dyn Fn(ActionCategory) -> bool) -> Vec<Group> {
+pub(super) fn en_groups(actions: &[Action], params: &En1990Params, keep: &dyn Fn(ActionCategory) -> bool, warnings: &mut Vec<String>) -> Vec<Group> {
     let labs = labels(actions, &|a| en_label(a.category));
-    let mut groups: Vec<Group> = Vec::new();
-    for (a, lab) in actions.iter().zip(&labs) {
-        if !keep(a.category) {
-            continue;
-        }
-        let opts = signed_options(a, lab);
-        if a.category.is_alternative_kind() {
-            if let Some(g) = groups.iter_mut().find(|g| g.cat == a.category) {
-                g.options.extend(opts);
-                continue;
-            }
-        }
-        groups.push(Group { cat: a.category, psi: params.psi(a.category), gamma_q: params.gamma_q, options: opts });
-    }
-    groups
+    build_groups(actions, &labs, keep, &|c| params.psi(c), params.gamma_q, warnings)
 }
 
 pub(super) fn is_en_variable(c: ActionCategory) -> bool {
@@ -197,7 +47,7 @@ pub fn generate_en1990(actions: &[Action], opts: &En1990Options) -> Generated {
     if actions.iter().any(|a| matches!(a.category, ActionCategory::Notional { .. })) {
         warnings.push("Notional loads (AISC 360 direct analysis) are not part of the EN 1990 combinations; they were left out.".to_string());
     }
-    let variable = en_groups(actions, p, &is_en_variable);
+    let variable = en_groups(actions, p, &is_en_variable, &mut warnings);
     let gq = |g: &Group| g.gamma_q;
     let gq_psi0 = |g: &Group| g.gamma_q * g.psi.psi0;
     let sub = opts.all_subsets;
@@ -233,30 +83,31 @@ pub fn generate_en1990(actions: &[Action], opts: &En1990Options) -> Generated {
         }
     }
 
-    // Seismic (6.12b): G + P + AEd + sum(psi2 Q), alternatives in both signs.
+    // Seismic (6.12b): G + P + AEd + sum(psi2 Q); AEd is one of the seismic
+    // cases in both signs, or the directional combination of the X and Y
+    // cases (EN 1998-1 4.3.3.5.1).
     if opts.seismic {
-        let seismic = en_groups(actions, p, &|c| c == ActionCategory::Seismic);
+        let groups = en_groups(actions, p, &|c| c == ActionCategory::Seismic, &mut warnings);
+        let seismic = seismic_options(&groups, opts.seismic_directions, &mut sink);
         let psi2 = |g: &Group| g.psi.psi2;
         sink.begin("ULS", "6.12b", "ULS 6.12b");
-        for sg in &seismic {
-            for o in &sg.options {
-                let mut b = base(1.0);
-                b.push(term(o.source, o.sign, &o.label));
-                run(&mut sink, &Situation { base: b, groups: &variable, lead: false, lead_ok: &always, lead_factor: &one, acc_factor: &psi2, subsets: false });
-            }
+        for o in &seismic {
+            let mut b = base(1.0);
+            b.extend(o.scaled(1.0));
+            run(&mut sink, &Situation { base: b, groups: &variable, lead: false, lead_ok: &always, lead_factor: &one, acc_factor: &psi2, subsets: false });
         }
     }
 
     // Accidental (6.11b): G + P + Ad + psi1,1 Q1 (or psi2,1) + sum(psi2,i Qi).
     if opts.accidental {
-        let acc = en_groups(actions, p, &|c| c == ActionCategory::Accidental);
+        let acc = en_groups(actions, p, &|c| c == ActionCategory::Accidental, &mut warnings);
         let psi2 = |g: &Group| g.psi.psi2;
         let lead_psi = |g: &Group| if opts.accidental_frequent_leading { g.psi.psi1 } else { g.psi.psi2 };
         sink.begin("ULS", "6.11b", "ULS 6.11b");
         for ag in &acc {
             for o in &ag.options {
                 let mut b = base(1.0);
-                b.push(term(o.source, o.sign, &o.label));
+                b.extend(o.scaled(1.0));
                 run(&mut sink, &Situation { base: b, groups: &variable, lead: true, lead_ok: &always, lead_factor: &lead_psi, acc_factor: &psi2, subsets: false });
             }
         }

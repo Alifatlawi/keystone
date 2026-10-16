@@ -53,6 +53,8 @@ fn reverse(m: &mut Model, f: FrameId) {
 /// alike.
 fn beam(pieces: usize, reversed: bool) -> (Model, Vec<FrameId>, Vec<ResultSource>) {
     let mut m = templates::continuous_beam(&[8.0]);
+    // The fixed combinations of the templates before T-E (see legacy_test_combinations).
+    templates::legacy_test_combinations(&mut m);
     m.options.output_stations = 60 / pieces + 1;
     let f = m.frames.first_id().unwrap();
     let frames = if pieces > 1 {

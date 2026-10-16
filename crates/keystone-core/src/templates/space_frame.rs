@@ -45,7 +45,6 @@ pub fn space_frame_on(xs: &[f64], ys: &[f64], zs: &[f64]) -> Model {
             }
         }
     }
-    add_gravity_combos(&mut m, &d);
     add_spectrum_cases(&mut m);
     m
 }

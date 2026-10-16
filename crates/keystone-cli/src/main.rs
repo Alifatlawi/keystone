@@ -125,6 +125,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 Template::Building => templates::space_frame(3, 6.0, 3, 6.0, 5, 3.5),
                 Template::Mixed => templates::mixed_building(&templates::MixedBuilding::default()),
             };
+            let model = keystone_session::with_code_combinations(model);
             keystone_io::save_model(&output, &model).map_err(|e| e.to_string())?;
             println!("wrote {}", output.display());
             Ok(())

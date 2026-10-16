@@ -86,6 +86,7 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
             kind: PatternType::Other,
             self_weight: 0.0,
             notional: None,
+            action: None,
         }),
         TableId::JointLoads => Obj::JointLoad(JointLoad {
             pattern: first_pattern()?,

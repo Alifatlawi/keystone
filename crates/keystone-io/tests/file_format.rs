@@ -25,6 +25,8 @@ const LEGACY: &str = include_str!("fixtures/format_v1_legacy.ksm");
 /// deletions, and every kind of load list.
 fn fixture_model() -> Model {
     let mut m = slab_building(1, 6.0, 1, 5.0, 1, 3.0, 2);
+    // The fixed combinations of the templates before T-E (see legacy_test_combinations).
+    keystone_core::templates::legacy_test_combinations(&mut m);
     let dead = m.patterns.find("DEAD").unwrap();
     let live = m.patterns.find("LIVE").unwrap();
     // Leave holes in the joint, frame and area id sequences.

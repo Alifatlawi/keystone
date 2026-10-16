@@ -33,7 +33,7 @@ fn ui_model_review_window() {
         .with_accessibility_check(false)
         .wgpu()
         .build_eframe(|_cc| KeystoneApp::new(None));
-    let mut model = templates::portal_frame_2d(2, 6.0, 2, 3.5);
+    let mut model = keystone_core::templates::with_legacy_test_combinations(templates::portal_frame_2d(2, 6.0, 2, 3.5));
     let p = model.patterns.first_id().unwrap();
     let loose = model.add_joint([6.0, 0.0, 9.0]);
     model.joint_loads.push(JointLoad::new(p, loose, [0.0, 0.0, -40e3, 0.0, 0.0, 0.0]));

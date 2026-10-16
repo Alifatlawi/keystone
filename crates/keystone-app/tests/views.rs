@@ -34,11 +34,11 @@ fn shot(h: &mut Harness<'_, KeystoneApp>, name: &str) -> image::RgbaImage {
 }
 
 fn building() -> Model {
-    templates::space_frame(3, 6.0, 2, 5.0, 3, 3.5)
+    keystone_core::templates::with_legacy_test_combinations(templates::space_frame(3, 6.0, 2, 5.0, 3, 3.5))
 }
 
 fn slab_building() -> Model {
-    templates::slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2)
+    keystone_core::templates::with_legacy_test_combinations(templates::slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2))
 }
 
 fn set_model(h: &mut Harness<'_, KeystoneApp>, model: Model, mode: DisplayMode) {

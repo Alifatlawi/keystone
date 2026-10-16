@@ -57,7 +57,7 @@ Moved to later phases: dock-layout persistence and extra OS windows (Phase 9); s
 
 ### Phase 7: Design in the app: done (merged into `main` 2026-10-16; the open items below carry into Phase 8)
 Done:
-- [x] Combination wizard (EN 1990 design situations, ASCE 7-22 strength and allowable stress) generating reviewable combinations.
+- [x] Combination wizard (EN 1990 design situations, ASCE 7-22 strength and allowable stress) generating reviewable combinations; settings, action categories and action groups saved with the model (T-E).
 - [x] Steel (AISC 360-16, EN 1993-1-1) and concrete (ACI 318-19) checks in the UI; ratio colouring in solid and wireframe views; design results table.
 - [x] Calculation traces (formula, substituted values, clause) for all three codes, shown in a check-sheet window per member.
 - [x] Design preferences, design combinations and per-member overwrites, saved in the model file.
@@ -204,7 +204,7 @@ The first practising engineer to test Keystone found, within minutes, that the f
 | **T-B** | **Material library** with standard grades (EN concrete classes with EN Ecm, ACI f'c with ACI Ec, rebar, structural steel with thickness-dependent fy), correct densities and E per code; EC3 uses thickness-reduced fy | in progress |
 | **T-C** | Section tables: first-run "get section tables" flow + type-ahead (shipping producer tables needs the owner's licence decision) | open |
 | **T-D** | **Floors/levels**: per-floor heights, names, basements, typical floors, similar-floor drawing; grid line table with labels and spacing patterns | in progress |
-| **T-E** | **Actions and combinations**: action category stored on patterns (ψ factors shown), wizard settings saved, remove the non-code "basic combos" buttons, templates use the wizard, seismic 100/30 or SRSS of directions | next |
+| **T-E** | **Actions and combinations**: action category stored on patterns (ψ factors shown read-only in Load patterns, self-weight check), wizard settings saved with the model and "Replace generated" / "Regenerate" reproduce them, action groups (cases together or alternatives), the non-code "basic combos" buttons removed (Load combinations points to the wizard), templates get ASCE 7-22 LRFD combinations from the wizard, ASCE 7-22 snow factors and numbering, seismic directions as alternatives, 100 % + 30 % or SRSS. Later: syntax line in Load combinations, EQU / GEO sets, "reduce number of combinations", using `model.standards` from T-A for the category list | done (branch, awaiting review) |
 | **T-F** | Load input dialogs (Assign › loads with sketch, point moments, absolute/relative distances, projected length) | open |
 | **T-G** | Supports/releases/shells: named support and hinge types, partial fixity, shell thickness presets and cracked-stiffness presets | open |
 | **T-H** | Dynamics: modal settings with 90 % participation target, mass source presets per standard, spectra (EC8 γI, elastic/vertical) | open |

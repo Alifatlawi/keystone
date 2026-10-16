@@ -48,7 +48,7 @@ fn execute(h: &mut Harness<'_, KeystoneApp>, cmd: Cmd) {
 
 /// A one-storey 2 × 1 bay frame with a slab panel.
 fn model() -> Model {
-    let mut m = templates::space_frame(2, 6.0, 1, 5.0, 1, 3.5);
+    let mut m = keystone_core::templates::with_legacy_test_combinations(templates::space_frame(2, 6.0, 1, 5.0, 1, 3.5));
     let mat = m.materials.ids().next().unwrap();
     let slab = m.shell_sections.insert(ShellSection::new("SLAB", mat, ShellKind::Shell, 0.2));
     let corners: Vec<JointId> = [[0.0, 0.0], [6.0, 0.0], [6.0, 5.0], [0.0, 5.0]].iter().map(|p| m.joint_at([p[0], p[1], 3.5], 1e-6).unwrap()).collect();

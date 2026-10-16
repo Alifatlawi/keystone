@@ -75,7 +75,10 @@ src/
                 beam, equal, local, weld; their constraint equations `terms` and balance check
                 `imbalance`; LineSpring, AreaSpring)
   properties/   mod.rs, material.rs, section.rs (shapes, properties, outline), shell.rs
-  loads/        mod.rs, patterns.rs, joint.rs, frame.rs, area.rs, cases.rs, combos.rs,
+  loads/        mod.rs, patterns.rs, actions.rs (ActionCategory, ImposedCategory, SnowSite: the
+                action category a pattern stores, `LoadPattern::action`), combination_settings.rs
+                (CombinationSettings: the combination wizard's saved state), joint.rs, frame.rs,
+                area.rs, cases.rs, combos.rs,
                 spectrum.rs, time_function.rs, seismic.rs and wind.rs (seismic and wind load
                 definitions saved with the model: inputs and the generated pattern/case ids),
                 load_area.rs (floor load areas: polygon of joints, distribution, loads per
@@ -107,6 +110,8 @@ src/
                 pratt_truss_2d, slab_building, space_frame; blank_on / space_frame_on take
                 given grid lines and floor levels)
 ```
+**Actions and combination settings (T-E).** A `LoadPattern` stores an optional `action` (`ActionCategory`: permanent, prestress, EN 1990 imposed category A–H, ASCE live / roof live, snow by site, wind, temperature, seismic, accidental, other); without one, `ActionCategory::default_for(kind)` gives it, so older files are unchanged. ψ values are code data and stay in `keystone-loads`. `Model::combination_settings` (`CombinationSettings`, left out of files when unset) is the combination wizard's saved state: the standard (EN 1990 or ASCE 7-22), the options of each (design situations, NDP factors and ψ table, SDS, ρ, Ω0, the seismic direction rule), one `CaseAction` per case (category, both signs, used, action group, seismic direction), the action groups (`ActionGroup`: cases acting together or alternatives) and the ids of the combinations it generated (deleting a case or combination updates them). The single-pattern case's category always comes from its pattern (one source of truth). The templates carry no combinations of their own (the core holds no code rules): every front end that creates a model from a template (New model window, start-up model, `keystone new`, the iPad bridge) passes it through `keystone_loads::combinations::with_code_combinations` (re-exported by `keystone-session`), which saves `us_template_settings` (ASCE 7-22 LRFD, SDS from the ASCE 7 spectrum of the response spectrum cases, X and Y seismic cases 100 % + 30 %) and generates the combinations. Tests pinned to the fixed combinations the templates had before (1.4D, 1.2D+1.6L, ENVELOPE, 1.2D+1.0W+L) call `templates::legacy_test_combinations`, which rebuilds them with the same ids; the committed `verification/*.ksm` models keep their combinations.
+
 **Messages (U2).** Everything that tells the user something is wrong is a `message::Message`: what is wrong (naming the objects), the likely cause, what to do, the joints, frames and areas involved (`ObjectRef`, for Select buttons) and the `Topic` whose window fixes it. The solver, the model check (`ModelIssue::to_message`, advice per `IssueKind`), the review, the desktop messages window and the CLI (`Message::lines`) all use it; `Display` gives the full text.
 
 **Frame and joint geometry.** `Frame` carries `angle`, an optional `axes_reference` (advanced orientation), an `insertion` (cardinal point, joint offsets, whether the analysis transforms the stiffness) and optional assigned `modifiers`; `Area` optional `modifiers` (`ShellModifiers`); `Joint` optional `local_axes` (angles A, B, C). All are left out of files while default, so older files and their results are unchanged. Joint constraints live in `Model::constraints` with membership in `Joint::constraints` (like `Joint::diaphragm`; edit tools carry it); frames have an optional `line_spring`, areas optional `springs`; also left out of files while unset. `Model::spring_supported_joints` and `has_supports` count line and area springs as supports. `Frame::local_angle` resolves the reference into an angle about local 1 (callers pass it to `local_axes`); `Model::frame_eccentricity` gives the global vectors from the joints to the centroid line and `Model::frame_drawn_line` the line the section is drawn along.
@@ -124,7 +129,10 @@ Paths: `keystone_core::check::check`, `keystone_core::edit::{divide_frame, mesh:
 ```
 src/
   lib.rs
-  combinations/ mod.rs, common.rs, en1990.rs, asce7.rs, tests.rs   (later sbc301.rs, ecp201.rs)
+  combinations/ mod.rs, common.rs (Action, Generated, the engine: action groups, seismic
+                directions), en1990.rs, asce7.rs, model.rs (case defaults, case_actions from the
+                saved settings, apply / regenerate / with_code_combinations, generated_ids),
+                tests.rs   (later sbc301.rs, ecp201.rs)
   notional.rs
   seismic/      mod.rs (compute, generate, combination_hint), generate.rs (patterns, cases),
                 common/ (storeys.rs: levels and masses from the mass source; period.rs: modal
@@ -149,6 +157,8 @@ src/
                 pieces), generate.rs
                 (compute, apply, is_stale), cells.rs (cells of a beam grid), tests.rs
 ```
+**Combinations (T-E).** The generators take `Action`s (case, category, signs, optional action group with its relation, optional seismic direction). `build_groups` turns them into variable actions whose options are sets of cases: a group acting together is one option (and its negative), a group of alternatives or the ungrouped cases of an alternative category (wind, temperature, accidental, seismic per direction) offer one case per option. `seismic_options` combines X and Y seismic cases by the selected rule: alternatives, 100 % + 30 % both ways (EN 1998-1 4.3.3.5.1(3), ASCE 7-22 12.5.1.2; static cases in both signs give 8 options per pair) or SRSS (EN 1998-1 4.3.3.5.1(2)), which is an auxiliary `Srss` combination (`Generated::aux`, placeholder ids from `AUX_BASE` that `add_to_model` replaces with the real ones) used as the seismic action. ASCE 7-22 uses strength-level snow (1.0S, 0.3S, 0.15S in LRFD; 0.7S, 0.525S, 0.1S in ASD) and the 7-22 numbering (LRFD 1–7, ASD 1–10). `apply` writes single-pattern categories back to the patterns, saves the settings and records the generated ids; `regenerate` reproduces the combinations from the saved settings (Load combinations › Regenerate, wizard › Replace generated).
+
 Floor load areas overlapping openings in their plane distribute only the remaining area (`area_to_frame/openings.rs`): the part under the openings is cut into triangles (`keystone_solver::polygons`), and each method takes exactly that part's share away from the sides it would have loaded: two-way the chord of each triangle across a side's bisector region (piecewise linear, exact), one-way the chord along each strip shared between the strip's ends by the lever rule (sampled four times between breakpoints; the two ends together exact), tributary the triangles' pieces in each sampling cell deposited with a negative sign. A side's pieces are then summed into one piecewise linear load, and a warning names the openings and the area left out.
 
 Floor load areas (`Model::load_areas`) have no stiffness: `area_to_frame` writes ordinary frame distributed loads (and joint loads for sides without a frame) marked `GeneratedBy::LoadArea(id)`, which the solver, tables and load display treat like any other load. Updating replaces exactly the marked loads (ids of load areas and patterns kept); the session updates them in every load area command and, when `is_stale` finds them out of date, before an analysis.

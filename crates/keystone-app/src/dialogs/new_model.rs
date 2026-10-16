@@ -172,9 +172,9 @@ impl NewModelDialog {
                 (stack, self.floors.level_names(&u))
             });
             let note = if self.kind == TemplateKind::Mixed {
-                "Concrete podium (2 storeys, 4.5 m and 4.0 m) under a braced steel frame (3.6 m storeys): slabs meshed at analysis time, auto-select steel sections, DEAD/LIVE/LROOF, modal and spectrum cases. Generate seismic and wind loads and combinations next."
+                "Concrete podium (2 storeys, 4.5 m and 4.0 m) under a braced steel frame (3.6 m storeys): slabs meshed at analysis time, auto-select steel sections, DEAD/LIVE/LROOF, modal and spectrum cases, ASCE 7-22 strength combinations. Generate seismic and wind loads next, then Regenerate the combinations (Define › Load combinations)."
             } else {
-                "Templates include the chosen concrete, steel and rebar grades, default steel sections, DEAD/LIVE patterns, a modal case and basic combinations."
+                "Templates include the chosen concrete, steel and rebar grades, default steel sections, DEAD/LIVE patterns, a modal case and the ASCE 7-22 strength combinations (Define › Combination wizard…)."
             };
             ui.label(RichText::new(note).small().weak());
             let can_create = !matches!(floors, Some((Err(_), _)));
@@ -208,7 +208,9 @@ impl NewModelDialog {
                     }
                     TemplateKind::Blank => Some(with_floors(templates::blank_on(&xs, &ys, &levels))),
                 };
-                if let Some(mut m) = model {
+                if let Some(m) = model {
+                    // The template's code combinations (ASCE 7-22 LRFD) from the combination wizard.
+                    let mut m = keystone_loads::combinations::with_code_combinations(m);
                     m.display_units = u;
                     keystone_library::materials::apply_starter_set(&mut m, self.materials);
                     created = Some(m);

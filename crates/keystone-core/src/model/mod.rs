@@ -115,6 +115,10 @@ pub struct Model {
     /// [`Joint::constraints`]. Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Arena::is_empty")]
     pub constraints: Arena<ConstraintId, JointConstraint>,
+    /// Saved settings of the combination wizard (see
+    /// [`crate::loads::combination_settings`]). Left out of the file when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combination_settings: Option<crate::loads::combination_settings::CombinationSettings>,
 }
 
 impl Default for Model {
@@ -170,6 +174,7 @@ impl Model {
             section_cuts: Arena::new(),
             openings: Arena::new(),
             constraints: Arena::new(),
+            combination_settings: None,
         }
     }
 
@@ -400,10 +405,16 @@ impl Model {
         if let Some(w) = &mut self.wind {
             w.cases.retain(|&c| c != id);
         }
+        if let Some(s) = &mut self.combination_settings {
+            s.remove_case(id);
+        }
     }
 
     pub fn delete_combo(&mut self, id: ComboId) {
         self.combos.remove(id);
+        if let Some(s) = &mut self.combination_settings {
+            s.remove_combo(id);
+        }
         for (_, combo) in self.combos.iter_mut() {
             combo.items.retain(|it| it.source != ResultSource::Combo(id));
         }
@@ -561,7 +572,7 @@ impl Model {
     // ---- convenience for building models in code ---------------------------------
 
     pub fn add_pattern(&mut self, name: &str, kind: PatternType, self_weight: f64) -> PatternId {
-        self.patterns.insert(LoadPattern { name: name.to_string(), kind, self_weight, notional: None })
+        self.patterns.insert(LoadPattern::new(name, kind, self_weight))
     }
 
     /// Adds a pattern and a linear static case of the same name using it.

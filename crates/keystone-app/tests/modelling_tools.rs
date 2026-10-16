@@ -69,7 +69,7 @@ fn steps(h: &Harness<'_, KeystoneApp>) -> usize {
 
 /// One window showing the XZ elevation at y = 0 of a 2 × 1 bay, 2-storey frame.
 fn elevation(gpu: bool) -> Harness<'static, KeystoneApp> {
-    let mut h = harness(templates::space_frame(2, 6.0, 1, 5.0, 2, 3.5), gpu);
+    let mut h = harness(keystone_core::templates::with_legacy_test_combinations(templates::space_frame(2, 6.0, 1, 5.0, 2, 3.5)), gpu);
     h.get_by_label("One window").click();
     h.run_steps(2);
     let s = h.state_mut().state_mut();
@@ -125,7 +125,7 @@ fn quick_draw_braces_and_beams_by_clicking() {
 
 #[test]
 fn edit_and_assign_commands() {
-    let mut h = harness(templates::portal_frame_2d(2, 6.0, 2, 3.5), false);
+    let mut h = harness(keystone_core::templates::with_legacy_test_combinations(templates::portal_frame_2d(2, 6.0, 2, 3.5)), false);
     let shared = h.state().state().model.joint_at([6.0, 0.0, 3.5], 1e-6).unwrap();
     h.state_mut().state_mut().selection.joints.insert(shared);
     let joints = h.state().state().model.joints.len();

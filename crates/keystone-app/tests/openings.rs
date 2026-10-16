@@ -33,7 +33,7 @@ const Z: f64 = 3.0;
 
 /// A 1 m grid, 10 × 10 m, one level at 3 m, a 0.2 m concrete slab section.
 fn model() -> Model {
-    let mut m = templates::blank(10, 1.0, 10, 1.0, 1, Z);
+    let mut m = keystone_core::templates::with_legacy_test_combinations(templates::blank(10, 1.0, 10, 1.0, 1, Z));
     let conc = m.materials.find("CONC").expect("concrete");
     m.shell_sections.insert(ShellSection::new("SLAB", conc, ShellKind::Shell, 0.2));
     m

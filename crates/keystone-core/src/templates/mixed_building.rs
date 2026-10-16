@@ -237,9 +237,9 @@ pub fn mixed_building(p: &MixedBuilding) -> Model {
     let steel_slab = m.shell_sections.insert(slab_section("SLAB150", 0.15, 0.25));
 
     // Patterns and cases. Mass from DEAD only.
-    let (dead, dead_case) = m.add_pattern_with_case("DEAD", PatternType::Dead, 1.0);
-    let (live, live_case) = m.add_pattern_with_case("LIVE", PatternType::Live, 0.0);
-    let (roof_live, roof_case) = m.add_pattern_with_case("LROOF", PatternType::RoofLive, 0.0);
+    let (dead, _) = m.add_pattern_with_case("DEAD", PatternType::Dead, 1.0);
+    let (live, _) = m.add_pattern_with_case("LIVE", PatternType::Live, 0.0);
+    let (roof_live, _) = m.add_pattern_with_case("LROOF", PatternType::RoofLive, 0.0);
     m.options.mass_source.element_self_mass = false;
     m.options.mass_source.patterns = vec![PatternFactor { pattern: dead, factor: 1.0 }];
     m.options.area_mesh = AreaMesh::new(MeshMethod::Auto { size: p.mesh_size });
@@ -433,7 +433,7 @@ pub fn mixed_building(p: &MixedBuilding) -> Model {
         m.groups.insert(Group { name: name.into(), color, objects });
     }
 
-    // Modal, response spectrum and basic gravity combinations.
+    // Modal and response spectrum cases.
     let modal = m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 5, use_pdelta: false } });
     let f = m.spectra.insert(SpectrumFunction { name: "ASCE7-22".into(), kind: SpectrumKind::Asce7 { sds: 0.8, sd1: 0.4, tl: 8.0 } });
     for (name, direction) in [("RSX", 0), ("RSY", 1)] {
@@ -448,9 +448,7 @@ pub fn mixed_building(p: &MixedBuilding) -> Model {
             },
         });
     }
-    let (d, l, lr) = (ResultSource::Case(dead_case), ResultSource::Case(live_case), ResultSource::Case(roof_case));
-    let c1 = m.add_combo("1.4D", ComboType::LinearAdd, &[(d, 1.4)]);
-    let c2 = m.add_combo("1.2D+1.6L+0.5Lr", ComboType::LinearAdd, &[(d, 1.2), (l, 1.6), (lr, 0.5)]);
-    m.add_combo("ENVELOPE", ComboType::Envelope, &[(ResultSource::Combo(c1), 1.0), (ResultSource::Combo(c2), 1.0)]);
+    // No combinations: the front ends add the ASCE 7-22 ones from the
+    // combination wizard (see the module docs of `templates`).
     m
 }

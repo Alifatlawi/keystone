@@ -25,7 +25,7 @@ fn shot(h: &mut Harness<'_, KeystoneApp>, name: &str) {
 /// The 3D building template (New model dialog defaults) plus two families of
 /// rolled I-sections, as if imported from a section table.
 fn building() -> Model {
-    let mut m = templates::space_frame(3, 6.0, 2, 5.0, 4, 3.5);
+    let mut m = keystone_core::templates::with_legacy_test_combinations(templates::space_frame(3, 6.0, 2, 5.0, 4, 3.5));
     let steel = m.materials.find("STEEL").unwrap();
     let mut add = |prefix: &str, base: [f64; 4]| {
         for k in 0..6 {

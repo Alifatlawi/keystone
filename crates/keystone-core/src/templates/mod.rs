@@ -1,4 +1,13 @@
 //! Starter models: quick templates for common structure types.
+//!
+//! Templates hold geometry, sections, patterns (with their action categories)
+//! and cases but no load combinations: the core holds no code rules. Every
+//! front end that creates a model from a template (New model window, start-up
+//! model, `keystone new`, the iPad bridge) passes it through
+//! `keystone_loads::combinations::with_code_combinations`, which saves the
+//! combination wizard settings of the template's standard (ASCE 7-22 LRFD) and
+//! generates the combinations. Tests pinned to the old fixed combinations call
+//! [`legacy_test_combinations`].
 
 use crate::ids::*;
 use crate::loads::*;
@@ -31,8 +40,6 @@ struct Defaults {
     brace: SectionId,
     dead: PatternId,
     live: PatternId,
-    dead_case: CaseId,
-    live_case: CaseId,
 }
 
 fn add_defaults(m: &mut Model) -> Defaults {
@@ -53,29 +60,38 @@ fn add_defaults(m: &mut Model) -> Defaults {
         steel,
         SectionShape::Pipe { diameter: 0.114, thickness: 0.006 },
     ));
-    let (dead, dead_case) = m.add_pattern_with_case("DEAD", PatternType::Dead, 1.0);
-    let (live, live_case) = m.add_pattern_with_case("LIVE", PatternType::Live, 0.0);
+    let (dead, _) = m.add_pattern_with_case("DEAD", PatternType::Dead, 1.0);
+    let (live, _) = m.add_pattern_with_case("LIVE", PatternType::Live, 0.0);
     m.cases.insert(LoadCase { name: "MODAL".into(), kind: LoadCaseKind::Modal { modes: 12, use_pdelta: false } });
     // Mass from loads: the DEAD pattern (self weight plus applied dead loads) is the
     // whole seismic mass, so element self mass is off; with both, self weight would
     // be counted twice.
     m.options.mass_source.element_self_mass = false;
     m.options.mass_source.patterns = vec![PatternFactor { pattern: dead, factor: 1.0 }];
-    Defaults { column, beam, brace, dead, live, dead_case, live_case }
+    Defaults { column, beam, brace, dead, live }
 }
 
-fn add_gravity_combos(m: &mut Model, d: &Defaults) {
-    let c1 = m.add_combo("1.4D", ComboType::LinearAdd, &[(ResultSource::Case(d.dead_case), 1.4)]);
-    let c2 = m.add_combo(
-        "1.2D+1.6L",
-        ComboType::LinearAdd,
-        &[(ResultSource::Case(d.dead_case), 1.2), (ResultSource::Case(d.live_case), 1.6)],
-    );
-    m.add_combo(
-        "ENVELOPE",
-        ComboType::Envelope,
-        &[(ResultSource::Combo(c1), 1.0), (ResultSource::Combo(c2), 1.0)],
-    );
+/// Test fixture only: the fixed combinations the templates carried before
+/// the code combinations of the combination wizard (T-E): 1.4D, 1.2D+1.6L and
+/// their envelope, plus 1.2D+1.0W+L when there is a WIND case, in that order
+/// (so ids and files of the models built by older tests stay the same).
+/// These are not complete code combinations; new models get theirs from
+/// `keystone_loads::combinations::with_code_combinations`.
+pub fn legacy_test_combinations(m: &mut Model) {
+    let case = |m: &Model, n: &str| m.cases.find(n).map(ResultSource::Case);
+    let (Some(d), Some(l)) = (case(m, "DEAD"), case(m, "LIVE")) else { return };
+    let c1 = m.add_combo("1.4D", ComboType::LinearAdd, &[(d, 1.4)]);
+    let c2 = m.add_combo("1.2D+1.6L", ComboType::LinearAdd, &[(d, 1.2), (l, 1.6)]);
+    m.add_combo("ENVELOPE", ComboType::Envelope, &[(ResultSource::Combo(c1), 1.0), (ResultSource::Combo(c2), 1.0)]);
+    if let Some(w) = case(m, "WIND") {
+        m.add_combo("1.2D+1.0W+L", ComboType::LinearAdd, &[(d, 1.2), (w, 1.0), (l, 1.0)]);
+    }
+}
+
+/// [`legacy_test_combinations`] on a template model, for test fixtures.
+pub fn with_legacy_test_combinations(mut m: Model) -> Model {
+    legacy_test_combinations(&mut m);
+    m
 }
 
 /// An ASCE 7 design spectrum and response spectrum cases in X and Y using the

@@ -36,7 +36,7 @@ fn harness() -> Harness<'static, KeystoneApp> {
 /// y = 2 from x = 0 to 10, a diagonal crossing it at (3, 2), and a slab panel
 /// between grid lines x = 0..4, y = 4..8.
 fn drawing_model() -> Model {
-    let mut m = templates::blank(3, 4.0, 2, 4.0, 1, 3.5);
+    let mut m = keystone_core::templates::with_legacy_test_combinations(templates::blank(3, 4.0, 2, 4.0, 1, 3.5));
     let sec = m.sections.first_id().expect("a frame section");
     let z = 3.5;
     let j = |m: &mut Model, x: f64, y: f64| m.add_joint([x, y, z]);

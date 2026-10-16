@@ -1,4 +1,5 @@
-//! Define › Load combinations window.
+//! Define › Load combinations window. Code combinations come from the
+//! combination wizard ("Combination wizard…", "Regenerate").
 
 use super::*;
 
@@ -7,41 +8,8 @@ pub struct CombosDialog {
     pub open: bool,
     pub(crate) selected: Option<ComboId>,
     pub(crate) draft: Option<Combination>,
-}
-
-/// Basic strength combinations for the dead/live patterns present in the model.
-fn generate_combos(model: &mut Model, eurocode: bool) {
-    let case_of = |m: &Model, kinds: &[PatternType]| -> Vec<CaseId> {
-        m.cases
-            .iter()
-            .filter(|(_, c)| match &c.kind {
-                LoadCaseKind::LinearStatic { loads, .. } => {
-                    loads.len() == 1 && m.patterns.get(loads[0].pattern).is_some_and(|p| kinds.contains(&p.kind))
-                }
-                _ => false,
-            })
-            .map(|(id, _)| id)
-            .collect()
-    };
-    let dead = case_of(model, &[PatternType::Dead, PatternType::SuperDead]);
-    let live = case_of(model, &[PatternType::Live, PatternType::RoofLive, PatternType::Snow]);
-    if dead.is_empty() {
-        return;
-    }
-    let items = |cases: &[CaseId], f: f64| cases.iter().map(|&c| (ResultSource::Case(c), f)).collect::<Vec<_>>();
-    let (a, b, (gd, gl)) = if eurocode { ("EC 1.35G", "EC 1.35G+1.5Q", (1.35, 1.5)) } else { ("1.4D", "1.2D+1.6L", (1.2, 1.6)) };
-    let first = if eurocode { 1.35 } else { 1.4 };
-    let n1 = model.combos.unique_name(a);
-    let c1 = model.add_combo(&n1, ComboType::LinearAdd, &items(&dead, first));
-    let mut env = vec![(ResultSource::Combo(c1), 1.0)];
-    if !live.is_empty() {
-        let mut it = items(&dead, gd);
-        it.extend(items(&live, gl));
-        let n2 = model.combos.unique_name(b);
-        env.push((ResultSource::Combo(model.add_combo(&n2, ComboType::LinearAdd, &it)), 1.0));
-    }
-    let name = model.combos.unique_name(if eurocode { "EC ENVELOPE" } else { "ENVELOPE" });
-    model.add_combo(&name, ComboType::Envelope, &env);
+    /// Set by the "Combination wizard…" button; `Dialogs::show` opens the wizard.
+    pub(crate) open_wizard: bool,
 }
 
 impl CombosDialog {
@@ -75,11 +43,24 @@ impl CombosDialog {
                         self.selected = new_id;
                         self.draft = Some(draft);
                     }
-                    if ui.button("Add basic US combos").on_hover_text("1.4D, 1.2D+1.6L and their envelope").clicked() {
-                        state.edit("Added combinations", |m| generate_combos(m, false));
+                    if ui
+                        .button("Combination wizard…")
+                        .on_hover_text("Generates the EN 1990 or ASCE 7-22 combinations from the action categories of the load cases")
+                        .clicked()
+                    {
+                        self.open_wizard = true;
                     }
-                    if ui.button("Add basic Eurocode combos").on_hover_text("1.35G, 1.35G+1.5Q and their envelope").clicked() {
-                        state.edit("Added combinations", |m| generate_combos(m, true));
+                    if state.model.combination_settings.is_some()
+                        && ui
+                            .button("Regenerate")
+                            .on_hover_text("Replaces the combinations the wizard made with those its saved settings give for the current load cases")
+                            .clicked()
+                    {
+                        let mut applied = None;
+                        state.edit("Regenerated combinations", |m| applied = keystone_loads::combinations::regenerate(m));
+                        if let Some(a) = applied {
+                            state.status = format!("Regenerated: {} combination(s) replaced by {}", a.removed, a.added);
+                        }
                     }
                     if let Some(id) = self.selected {
                         if ui.button("Delete").clicked() {

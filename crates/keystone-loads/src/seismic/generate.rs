@@ -219,7 +219,7 @@ pub fn apply(model: &mut Model, def: &SeismicLoads, outcome: &SeismicOutcome) ->
             None => {
                 out.new_patterns += 1;
                 let unique = model.patterns.unique_name(&name);
-                model.patterns.insert(LoadPattern { name: unique, kind: PatternType::Quake, self_weight: 0.0, notional: None })
+                model.patterns.insert(LoadPattern { name: unique, kind: PatternType::Quake, self_weight: 0.0, notional: None, action: None })
             }
         };
         by_name.insert(name, id);

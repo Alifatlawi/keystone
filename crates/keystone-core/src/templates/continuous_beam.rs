@@ -19,6 +19,5 @@ pub fn continuous_beam(spans: &[f64]) -> Model {
         m.add_frame_load(d.dead, f, FrameLoadKind::uniform(LoadDirection::Gravity, 5.0e3));
         m.add_frame_load(d.live, f, FrameLoadKind::uniform(LoadDirection::Gravity, 10.0e3));
     }
-    add_gravity_combos(&mut m, &d);
     m
 }

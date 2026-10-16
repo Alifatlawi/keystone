@@ -376,7 +376,9 @@ fn pdelta_amplification_of_a_cantilever_column() {
 
 #[test]
 fn equilibrium_and_combinations_on_a_space_frame() {
-    let m = templates::space_frame(2, 6.0, 2, 5.0, 3, 3.5);
+    let mut m = templates::space_frame(2, 6.0, 2, 5.0, 3, 3.5);
+    // The fixed combinations of the templates before T-E (see legacy_test_combinations).
+    templates::legacy_test_combinations(&mut m);
     let r = analyze(&m).unwrap();
     let dead = m.cases.find("DEAD").unwrap();
     let live = m.cases.find("LIVE").unwrap();

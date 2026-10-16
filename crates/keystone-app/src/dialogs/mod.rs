@@ -128,6 +128,9 @@ impl Dialogs {
         self.patterns.show(ctx, state);
         self.cases.show(ctx, state);
         self.combos.show(ctx, state);
+        if std::mem::take(&mut self.combos.open_wizard) {
+            self.combo_wizard.open();
+        }
         self.combo_wizard.show(ctx, state);
         self.notional.show(ctx, state);
         self.seismic.show(ctx, state);

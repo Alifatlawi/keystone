@@ -44,7 +44,7 @@ fn wait_for_results(h: &mut Harness<'_, KeystoneApp>) {
 }
 
 fn building() -> Model {
-    templates::space_frame(3, 6.0, 2, 5.0, 3, 3.5)
+    keystone_core::templates::with_legacy_test_combinations(templates::space_frame(3, 6.0, 2, 5.0, 3, 3.5))
 }
 
 /// A 6 m x 5 m slab on four columns with edge beams, meshed 4 x 4.
@@ -234,7 +234,7 @@ fn ui_gpu_screenshots() {
 
     set_model(&mut h, slab_model(), DisplayMode::Extruded);
     shot(&mut h, "extruded_slab");
-    set_model(&mut h, templates::slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2), DisplayMode::Extruded);
+    set_model(&mut h, keystone_core::templates::with_legacy_test_combinations(templates::slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2)), DisplayMode::Extruded);
     shot(&mut h, "extruded_slab_building");
 }
 
@@ -379,8 +379,8 @@ fn ui_gpu_click_picking() {
 fn gpu_scene_timings() {
     let mut h = harness();
     let cases = [
-        ("slab building (3x3 bays, 3 storeys, mesh 3)", templates::slab_building(3, 6.0, 3, 5.0, 3, 3.5, 3)),
-        ("space frame 20x20x16 (~20k frames)", templates::space_frame(20, 6.0, 20, 5.0, 16, 3.5)),
+        ("slab building (3x3 bays, 3 storeys, mesh 3)", keystone_core::templates::with_legacy_test_combinations(templates::slab_building(3, 6.0, 3, 5.0, 3, 3.5, 3))),
+        ("space frame 20x20x16 (~20k frames)", keystone_core::templates::with_legacy_test_combinations(templates::space_frame(20, 6.0, 20, 5.0, 16, 3.5))),
     ];
     for (name, model) in cases {
         let (joints, frames, areas) = (model.joints.len(), model.frames.len(), model.areas.len());

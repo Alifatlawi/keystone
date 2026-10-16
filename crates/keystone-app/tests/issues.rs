@@ -24,7 +24,7 @@ fn shot(h: &mut Harness<'_, KeystoneApp>, name: &str) {
 /// A portal frame with a duplicate frame, two coincident joints, a loose joint,
 /// a crossing member and a long thin slab.
 fn flawed_model() -> Model {
-    let mut m = templates::portal_frame_2d(2, 6.0, 2, 3.5);
+    let mut m = keystone_core::templates::with_legacy_test_combinations(templates::portal_frame_2d(2, 6.0, 2, 3.5));
     let sec = m.sections.first_id().unwrap();
     let f0 = m.frames.first_id().unwrap();
     let (a, b) = (m.frames[f0].joint_i, m.frames[f0].joint_j);

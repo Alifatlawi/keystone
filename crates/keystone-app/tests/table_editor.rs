@@ -108,7 +108,7 @@ fn row_shown(h: &Harness<'_, KeystoneApp>, label: &str) -> bool {
 }
 
 fn slab_building() -> Model {
-    templates::slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2)
+    keystone_core::templates::with_legacy_test_combinations(templates::slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2))
 }
 
 #[test]

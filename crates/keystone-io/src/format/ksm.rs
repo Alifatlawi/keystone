@@ -120,7 +120,9 @@ mod tests {
 
     #[test]
     fn design_settings_round_trip() {
-        let m = templates::space_frame(1, 6.0, 1, 5.0, 1, 3.0);
+        let mut m = templates::space_frame(1, 6.0, 1, 5.0, 1, 3.0);
+        // The fixed combinations of the templates before T-E (see legacy_test_combinations).
+        templates::legacy_test_combinations(&mut m);
         let mut d = DesignSettings::default();
         assert!(!to_string(&m).unwrap().contains("\"design\""), "default settings are not written");
         let f = m.frames.first_id().unwrap();
