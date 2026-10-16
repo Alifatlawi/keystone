@@ -119,8 +119,8 @@ fn summary(ui: &mut Ui, r: &Value) {
             row("Analysis", format!("{} equations, profile {} ({} MB){modes}", count(&a["equations"]), count(&a["profile"]), a["skyline_mb"]));
             if let Some(solver) = a["solver"].as_str() {
                 let label = match solver {
-                    "sparse" => "sparse LDLᵀ",
-                    "skyline" => "skyline LDLᵀ",
+                    "sparse" => "sparse (multithreaded)",
+                    "skyline" => "skyline (reference)",
                     s => s,
                 };
                 row("Equation solver", format!("{label}, factor {} numbers ({} MB)", count(&a["factor_entries"]), a["factor_mb"]));

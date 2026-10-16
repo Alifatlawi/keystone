@@ -58,10 +58,10 @@ impl OptionsDialog {
                     "Skyline below {from} equations, sparse from {from}. Both give the same results to round-off."
                 ),
                 EquationSolver::Skyline => {
-                    "Variable-band LDLᵀ on one thread: the reference solver. Time and memory grow quickly with model size.".into()
+                    "Variable-band LDL^T factorisation on one thread: the reference solver. Time and memory grow quickly with model size.".into()
                 }
                 EquationSolver::Sparse => {
-                    "Supernodal LDLᵀ with minimum-degree ordering on all cores: far faster and leaner for large models.".into()
+                    "Supernodal LDL^T factorisation with minimum-degree ordering on all cores: far faster and leaner for large models.".into()
                 }
             };
             ui.label(RichText::new(help).small().weak());
