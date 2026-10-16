@@ -542,6 +542,7 @@ impl eframe::App for KeystoneApp {
         crate::design::show_windows(&ctx, &mut self.state);
         info_popup::context_menu(&ctx, self);
         crate::dialogs::model_check::show(&ctx, &mut self.state);
+        crate::dialogs::model_review::show(&ctx, &mut self.state);
         self.confirm_window(&ctx);
         self.recovery_window(&ctx);
         self.autosave(&ctx);

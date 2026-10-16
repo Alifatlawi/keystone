@@ -11,6 +11,8 @@ use std::time::Instant;
 pub struct AnalysisJob {
     rx: Receiver<Result<AnalysisResults, AnalysisError>>,
     pub started: Instant,
+    /// Model revision being analysed.
+    model_rev: u64,
 }
 
 impl Session {
@@ -23,13 +25,26 @@ impl Session {
     /// Stale floor loads are regenerated first (an undo step of its own).
     pub fn analyze(&mut self) -> Result<Arc<AnalysisResults>, AnalysisError> {
         self.update_floor_loads_if_stale();
-        let results = Arc::new(keystone_solver::analyze(&self.model)?);
+        let results = match keystone_solver::analyze(&self.model) {
+            Ok(r) => Arc::new(r),
+            Err(e) => {
+                self.analysis_error = Some((self.model_rev, e.clone()));
+                return Err(e);
+            }
+        };
         self.set_results(results.clone());
         Ok(results)
     }
 
+    /// The error of the last analysis when it failed on the current model
+    /// (`None` after a successful analysis or once the model has changed).
+    pub fn analysis_error(&self) -> Option<&AnalysisError> {
+        self.analysis_error.as_ref().filter(|(rev, _)| *rev == self.model_rev).map(|(_, e)| e)
+    }
+
     /// Makes `results` the session's analysis results (new results revision).
     pub fn set_results(&mut self, results: Arc<AnalysisResults>) {
+        self.analysis_error = None;
         self.results = Some(results);
         self.results_rev = next_revision();
     }
@@ -50,7 +65,7 @@ impl Session {
             let _ = tx.send(result);
             notify();
         });
-        self.job = Some(AnalysisJob { rx, started: Instant::now() });
+        self.job = Some(AnalysisJob { rx, started: Instant::now(), model_rev: self.model_rev });
         true
     }
 
@@ -60,7 +75,11 @@ impl Session {
     pub fn poll_analysis(&mut self) -> Option<Result<Arc<AnalysisResults>, AnalysisError>> {
         let job = self.job.as_ref()?;
         let result = job.rx.try_recv().ok()?;
+        let rev = job.model_rev;
         self.job = None;
+        if let Err(e) = &result {
+            self.analysis_error = Some((rev, e.clone()));
+        }
         Some(result.map(|r| {
             let r = Arc::new(r);
             self.set_results(r.clone());

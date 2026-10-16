@@ -205,7 +205,8 @@ src/
                 replace_model, save_as, set_units, display_name, next_revision
   history.rs    edit, undo, redo, jump_to, history (HistoryInfo), Changed
   selection.rs  Selection (object ids), prune, to_edit
-  analysis.rs   analyze (synchronous), start_analysis / poll_analysis (background job), set_results
+  analysis.rs   analyze (synchronous), start_analysis / poll_analysis (background job), set_results,
+                analysis_error (the last failure, valid while the model is unchanged)
   design.rs     DesignKind, DesignRun, RunOutput, run_design, member_count, RowSummary,
                 DesignSession (settings, steel/concrete runs, job, deflection and drift results),
                 run_design / start_design / design_to_start / poll_design / clear_design,
@@ -223,8 +224,15 @@ src/
                 unsaved_recoveries, restore_recovery, discard_recovery, format_time
   profile.rs    Timings, Stage, peak_rss_bytes, profile_summary (anonymised performance report),
                 Session::performance_timings / performance_report
+  review/       model review (W1): mod.rs (Status, Category, ReviewItem, ReviewOptions, ModelReview,
+                review(), Session::model_review / model_review_with / analyze_and_review /
+                design_basis), loads.rs (applied-load resultants summed from the load definitions,
+                floor areas, load sanity), equilibrium.rs, modal.rs, stability.rs, hand_check.rs
+                (seismic V = Cs·W, wind patterns, gravity per column), hygiene.rs, service.rs,
+                basis.rs (design criteria and assumptions, W2 start), format.rs (text, Markdown,
+                JSON), tests.rs
 tests/          session.rs, recovery.rs, profile.rs, verification.rs (runs verification/*.ksm),
-                seismic.rs, wind.rs, floor_loads.rs
+                seismic.rs, wind.rs, floor_loads.rs, review.rs
 ```
 What the desktop app's `State` held that is not UI, so the desktop, iPad, CLI and Python all share it:
 - the model and its path / dirty flag;
@@ -240,9 +248,11 @@ Background jobs take a plain `notify` callback (the desktop passes "request a re
 
 **Design records.** `run_design` checks the members without calculation records (`Traces::Skip`, P3: the steel design of a 48,000-member frame no longer doubles peak memory); `DesignRun::trace(model, results, frame)` returns the record, rebuilding it by designing that one member again with the run's settings and sources (identical to the kept record, tested on the verification models). The check sheet caches it per (frame, source, revisions).
 
+**Model review (W1).** `Session::model_review()` returns a checklist of `ReviewItem`s (id, category, status pass/note/warning/fail, title, message in display units, values in SI, object references) in seven categories: equilibrium per static case, load sanity, mass and modal, stability and conditioning, hand-check estimates, model hygiene, drift and deflection. Equilibrium compares the solver's base reactions with applied loads summed *independently* from the load definitions (`review::loads::pattern_resultant`: joint, frame trapezoid and point, area, self weight, notional; generated floor, seismic and wind loads are ordinary loads), forces and moments about the plan centre at the base; joint loads without a load path (unconnected joints, inactive directions) are named. The other checks reuse the solver's `joint_masses`, the model check, the seismic and wind generators (`compute`, the W5 `indicators`) and the session's deflection and drift results. A failed analysis is kept per model revision (`Session::analysis_error`) so a mechanism appears as a failing item with its joint. Thresholds are `ReviewOptions`; every range that is not a code value is labelled a plausibility range or practice target. `Session::design_basis()` builds the design criteria and assumptions record (codes and editions, units, materials, sections, supports, patterns, cases, combinations, mass source, analysis options and solver, design settings, assumptions) as Markdown or text. Front ends: Analyze > Model review… (`dialogs/model_review.rs`) and `keystone review <model> [--json] [--markdown file]`.
+
 **Performance report (U6).** `profile::profile_summary(model, timings)` gives counts (objects, loads, cases by type), analysis size, time per stage, peak memory and the platform, never names, coordinates, sections or load values. `Session::performance_report` fills it from the last analysis (`analysis` stage, equations, profile, equation solver and factor size, modes, P-Delta iterations, warnings) and the valid design runs; the app shows it under Tools > Performance report… with Copy JSON and Save…. `keystone-bench` uses the same `Timings` and `profile_summary`, so benchmark records and user reports have the same fields.
 
-The desktop keeps camera, tools, windows, views, snaps, display options, the status line and the design windows (pure UI state). Its `State` holds `session: Session` plus those fields and dereferences to the session, so `state.model` and `state.selection` read the session; the `State` wrappers (`edit`, `undo`, `apply`, `run_analysis`, …) call the session and then update the status line and result view. The CLI (`run`, `design`, `check`) and the iPad bridge (`KeystoneModel` wraps a `Mutex<Session>`) use the same session for loading, analysis and design.
+The desktop keeps camera, tools, windows, views, snaps, display options, the status line and the design windows (pure UI state). Its `State` holds `session: Session` plus those fields and dereferences to the session, so `state.model` and `state.selection` read the session; the `State` wrappers (`edit`, `undo`, `apply`, `run_analysis`, …) call the session and then update the status line and result view. The CLI (`run`, `design`, `check`, `review`) and the iPad bridge (`KeystoneModel` wraps a `Mutex<Session>`) use the same session for loading, analysis and design.
 
 ### 2.7 keystone-render
 
@@ -279,7 +289,8 @@ src/
                 seismic_loads.rs, wind_loads.rs, floor_loads.rs (Define › Floor load areas…),
                 spectra.rs,
                 time_functions.rs, time_history_plot.rs, plots.rs, analysis_options.rs,
-                edit_dialogs.rs, model_check.rs, new_model.rs, history.rs, messages.rs,
+                edit_dialogs.rs, model_check.rs, model_review.rs (Analyze > Model review…),
+                new_model.rs, history.rs, messages.rs,
                 performance.rs (Tools > Performance report…), recovery.rs (restore prompt)
   tables/       mod.rs, editor.rs, editor_ui.rs, parse.rs, paste.rs, results.rs, results_window.rs,
                 schema/ (mod.rs, table_id.rs, columns.rs, rows.rs, cells.rs, objects.rs, edit.rs)
