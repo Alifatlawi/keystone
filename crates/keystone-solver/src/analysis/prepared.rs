@@ -188,14 +188,18 @@ impl<'a> Prepared<'a> {
                 let eccentricity = ecc.is_some().then(|| [link(t0), link(t1)]);
                 // End releases and offsets of the object apply at its ends only.
                 let mut releases = [false; 12];
+                let mut release_springs = [0.0; 12];
+                let springs = frame.releases.element_springs();
                 let mut rigid_i = 0.0;
                 let mut rigid_j = 0.0;
                 if k == 0 {
                     releases[..6].copy_from_slice(&frame.releases.i);
+                    release_springs[..6].copy_from_slice(&springs[..6]);
                     rigid_i = frame.offsets.i.max(0.0) * rf;
                 }
                 if k + 1 == count {
                     releases[6..].copy_from_slice(&frame.releases.j);
+                    release_springs[6..].copy_from_slice(&springs[6..]);
                     rigid_j = frame.offsets.j.max(0.0) * rf;
                 }
                 if count > 1 && rigid_i + rigid_j > 0.9 * length {
@@ -217,7 +221,7 @@ impl<'a> Prepared<'a> {
                     rigid_j *= scale;
                 }
                 pieces.push(Piece { element: elements.len(), t0, t1 });
-                let mut element = FrameElement { length, rigid_i, rigid_j, rot, props, releases, eccentricity, foundation: None };
+                let mut element = FrameElement { length, rigid_i, rigid_j, rot, props, releases, release_springs, eccentricity, foundation: None };
                 if let Some(spring) = frame.line_spring.filter(|s| !s.is_zero()) {
                     let rows: [[f64; 3]; 3] = std::array::from_fn(|a| std::array::from_fn(|b| rot[(a, b)]));
                     let k = spring.local_matrix(&rows);

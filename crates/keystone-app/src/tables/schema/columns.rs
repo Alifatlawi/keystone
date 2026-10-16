@@ -271,7 +271,6 @@ pub(crate) const SHAPES: [&str; 10] = [
 pub(crate) const FRAME_LOAD_TYPES: [&str; 5] = ["Distributed", "Point", "Temperature", "Point moment", "Temperature gradient"];
 pub(crate) const AREA_LOAD_TYPES: [&str; 4] = ["Uniform", "Temperature", "Linear", "Hydrostatic"];
 pub(crate) const CUT_TYPES: [&str; 2] = ["Group", "Plane"];
-pub(crate) const RELEASE_LABELS: [&str; 6] = ["P", "V2", "V3", "T", "M2", "M3"];
 
 fn labels<T: Copy>(all: &[T], f: impl Fn(T) -> &'static str) -> Vec<String> {
     all.iter().map(|&v| f(v).to_string()).collect()

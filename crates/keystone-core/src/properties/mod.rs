@@ -1,10 +1,17 @@
-//! Properties assigned to objects: materials, frame sections and shell
-//! sections.
+//! Properties assigned to objects: materials, frame sections, shell
+//! sections, named support and release (hinge) types, and input presets
+//! (thicknesses, cracked-stiffness factors).
 
+pub mod hinges;
 pub mod material;
+pub mod presets;
 pub mod section;
 pub mod shell;
+pub mod supports;
 
+pub use hinges::{ReleasePreset, ReleaseType, release_messages, releases_summary};
 pub use material::*;
+pub use presets::StiffnessPreset;
 pub use section::*;
 pub use shell::*;
+pub use supports::{DofSupport, SupportPreset, SupportType};

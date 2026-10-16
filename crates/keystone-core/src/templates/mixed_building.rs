@@ -329,7 +329,7 @@ pub fn mixed_building(p: &MixedBuilding) -> Model {
                 frames.push(f);
             } else {
                 let split = along_x || braced_y(a[0], a[1]);
-                let pins = |i: bool, j: bool| Releases { i: [false, false, false, false, i, i], j: [false, false, false, false, j, j] };
+                let pins = |i: bool, j: bool| Releases::new([false, false, false, false, i, i], [false, false, false, false, j, j]);
                 if split {
                     let (pa, pb) = (m.joints[ja].position, m.joints[jb].position);
                     let mid = m.add_joint(std::array::from_fn(|c| 0.5 * (pa[c] + pb[c])));
