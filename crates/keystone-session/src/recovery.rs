@@ -370,6 +370,11 @@ impl Session {
         self.autosave.last_write = Instant::now();
     }
 
+    /// True while a recovery file is being written in the background.
+    pub fn autosave_running(&self) -> bool {
+        self.autosave.job.is_some()
+    }
+
     /// Waits for a background recovery write to finish and reports it.
     pub fn wait_autosave(&mut self) -> Option<AutosaveEvent> {
         let rx = self.autosave.job.take()?;
