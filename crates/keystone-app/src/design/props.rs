@@ -381,17 +381,17 @@ pub(crate) fn design_group(ui: &mut Ui, state: &mut State, selected: &BTreeSet<F
                     }
                 } else {
                     let axis_tip = "From an older file: distance from the face to the centre of the bars (axis distance), not the cover";
-                    if let Some(v) = bar_row(ui, "d_ct", "Axis dist. top", axis_tip, Shared::of(&p, |p| p.cover_top), &units) {
+                    if let Some(v) = bar_row(ui, "d_ct", "Axis top", axis_tip, Shared::of(&p, |p| p.cover_top), &units) {
                         edits.aci.push(Box::new(move |p| p.cover_top = v));
                     }
-                    if let Some(v) = bar_row(ui, "d_cb_", "Axis dist. bottom", axis_tip, Shared::of(&p, |p| p.cover_bottom), &units) {
+                    if let Some(v) = bar_row(ui, "d_cb_", "Axis bottom", axis_tip, Shared::of(&p, |p| p.cover_bottom), &units) {
                         edits.aci.push(Box::new(move |p| p.cover_bottom = v));
                     }
-                    if let Some(v) = bar_row(ui, "d_cs", "Axis dist. sides", axis_tip, Shared::of(&p, |p| p.cover_side), &units) {
+                    if let Some(v) = bar_row(ui, "d_cs", "Axis sides", axis_tip, Shared::of(&p, |p| p.cover_side), &units) {
                         edits.aci.push(Box::new(move |p| p.cover_side = v));
                     }
                 }
-                let link = if aci { "Tie / stirrup Ø" } else { "Link Øw" };
+                let link = if aci { "Stirrup Ø" } else { "Link Øw" };
                 if let Some(v) = bar_row(ui, "d_link", link, "Diameter of the links, stirrups or ties", Shared::of(&p, |p| p.stirrup_diameter), &units) {
                     edits.aci.push(Box::new(move |p| {
                         p.stirrup_diameter = v;
@@ -412,10 +412,10 @@ pub(crate) fn design_group(ui: &mut Ui, state: &mut State, selected: &BTreeSet<F
                 let depth = Shared::of(&concrete, |&f| rect_of(&state.model, f).map(|(h, _)| h));
                 if let (Shared::One(q), Shared::One(depth)) = (Shared::of(&p, |p| *p), depth) {
                     let (axis, d) = super::windows::derived_text(&q, &units, depth);
-                    ui.label("Axis distance a").on_hover_text("Face to the centre of the bars, top / bottom / sides: a = cnom + Øw + Ø/2");
-                    ui.label(RichText::new(axis).monospace());
+                    ui.label("Axis distance a").on_hover_text(super::windows::AXIS_TIP);
+                    ui.label(RichText::new(axis).weak());
                     ui.end_row();
-                    ui.label("Effective depth d").on_hover_text("d = h − a of the tension bars");
+                    ui.label("Effective depth d").on_hover_text(super::windows::DEPTH_TIP);
                     ui.label(RichText::new(d).weak());
                     ui.end_row();
                 }

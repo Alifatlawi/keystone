@@ -569,16 +569,22 @@ pub(crate) fn cover_tip(aci: bool) -> &'static str {
 /// The axis distances and effective depths as a short text.
 pub(crate) fn derived_text(p: &ConcreteDesignParams, units: &UnitSystem, depth: Option<f64>) -> (String, String) {
     let [t, b, s] = p.axis_distances();
-    let axis = format!("{} / {} / {}", fmt_bar(units, t), fmt_bar(units, b), fmt_bar(units, s));
+    let unit = bar_unit(units).1;
+    let n = |v: f64| fmt_bar(units, v).trim_end_matches(unit).trim_end().to_string();
+    let axis = format!("{} / {} / {} {unit}", n(t), n(b), n(s));
     let d = match depth {
         Some(h) => {
             let (db, dt) = p.effective_depths(h);
-            format!("{} (bottom bars), {} (top bars)", fmt_bar(units, db), fmt_bar(units, dt))
+            format!("{} / {} {unit}", n(db), n(dt))
         }
-        None => format!("h − {} (bottom bars), h − {} (top bars)", fmt_bar(units, b), fmt_bar(units, t)),
+        None => format!("h − {} / h − {} {unit}", n(b), n(t)),
     };
     (axis, d)
 }
+
+/// Tooltips of the derived rows.
+pub(crate) const AXIS_TIP: &str = "Face to the centre of the bars, top / bottom / sides: a = cnom + Øw + Ø/2";
+pub(crate) const DEPTH_TIP: &str = "d = h − a of the bottom bars (+M) / of the top bars (−M)";
 
 /// Converts old axis-distance covers to the equivalent nominal cover (faces
 /// with no room for a link and half a bar get 1 mm).
@@ -631,10 +637,10 @@ fn cover_fields(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSystem, a
             bar_length(ui, &mut p.bar_diameter, units);
         });
         let (axis, d) = derived_text(p, units, None);
-        row(ui, "Axis distance a", "Face to the centre of the bars, top / bottom / sides: a = cnom + Øw + Ø/2", |ui| {
+        row(ui, "Axis distance a", AXIS_TIP, |ui| {
             ui.label(RichText::new(axis).monospace());
         });
-        row(ui, "Effective depth d", "d = h − a of the tension bars", |ui| {
+        row(ui, "Effective depth d", DEPTH_TIP, |ui| {
             ui.label(RichText::new(d).weak());
         });
     });
@@ -665,7 +671,8 @@ fn cover_fields(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSystem, a
 /// rectangular section, else a generic 300 × 500 beam.
 pub(crate) fn cover_sketch(ui: &mut Ui, p: &ConcreteDesignParams, units: &UnitSystem, section: Option<(f64, f64)>) {
     let (h, b) = section.unwrap_or((0.5, 0.3));
-    let size = egui::vec2(220.0, 196.0);
+    // Never wider than the space given (the properties panel must not grow).
+    let size = egui::vec2(ui.available_width().min(220.0).max(100.0), 196.0);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let painter = ui.painter_at(rect);
     let v = ui.visuals();

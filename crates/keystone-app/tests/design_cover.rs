@@ -77,7 +77,7 @@ fn preferences_show_nominal_cover_and_derived_values() {
     h.get_by_label("Cover top");
     h.get_by_label("Tie / stirrup Ø");
     h.get_by_label("Axis distance a");
-    h.get_by_label("60 mm / 60 mm / 60 mm");
+    h.get_by_label("60 / 60 / 60 mm");
     h.get_by_label("k33 / k22");
     // EN 1992-1-1: cnom to the links, y / z axis names.
     h.state_mut().state_mut().design.settings.concrete_code = ConcreteCode::En1992_1_1;
@@ -146,7 +146,7 @@ fn overwrites_edit_the_nominal_cover_and_convert_old_values() {
         s.selection.frames.insert(beam);
     }
     h.run_steps(3);
-    h.get_by_label("Axis dist. top (mm)");
+    h.get_by_label("Axis top (mm)");
     h.get_by_label("Cover sketch");
     h.get_by_label("Use nominal cover").click();
     h.run_steps(3);
@@ -155,7 +155,7 @@ fn overwrites_edit_the_nominal_cover_and_convert_old_values() {
     assert!((p.cover_top - 0.05).abs() < 1e-15);
     h.get_by_label("Cover top (mm)");
     // d of the 550 mm beam: 550 − 55 = 495 mm (bottom bars).
-    h.get_by_label("495 mm (bottom bars), 500 mm (top bars)");
+    h.get_by_label("495 / 500 mm");
 }
 
 // ---- screenshots -------------------------------------------------------------------------------
@@ -247,5 +247,5 @@ fn design_sway_imperfections_window() {
     open_notional_dialog(&mut h);
     h.get_by_label("Preview totals").click();
     h.run_steps(3);
-    shot(&mut h, "design_30_sway_imperfections");
+    shot(&mut h, "design_39_sway_imperfections");
 }
