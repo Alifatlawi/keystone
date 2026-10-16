@@ -207,8 +207,13 @@ impl ConstraintKind {
     /// constrained axes: global, or the joint's local axes for Local).
     /// Independent of the reference point when the forces balance.
     pub fn imbalance(&self, joints: &[([f64; 3], [f64; 6])]) -> f64 {
+        self.imbalance_work(joints).iter().fold(0.0, |m, v| m.max(v.abs()))
+    }
+
+    /// [`Self::imbalance`] per master DOF: forces for k < 3, moments above.
+    pub fn imbalance_work(&self, joints: &[([f64; 3], [f64; 6])]) -> [f64; 6] {
         if joints.is_empty() {
-            return 0.0;
+            return [0.0; 6];
         }
         let n = joints.len() as f64;
         let c: [f64; 3] = std::array::from_fn(|k| joints.iter().map(|j| j.0[k]).sum::<f64>() / n);
@@ -222,7 +227,7 @@ impl ConstraintKind {
                 }
             }
         }
-        work.iter().fold(0.0, |m, v| m.max(v.abs()))
+        work
     }
 
     /// Short description for tables and the properties panel ("Body: UX UY RZ",

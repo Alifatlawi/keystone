@@ -471,6 +471,28 @@ impl Model {
         }
     }
 
+    /// Joints held by distributed springs: the joints of frames with line
+    /// springs and of areas with area springs (the foundation supports them).
+    pub fn spring_supported_joints(&self) -> BTreeSet<JointId> {
+        let mut out = BTreeSet::new();
+        for f in self.frames.values().filter(|f| f.line_spring.is_some_and(|s| !s.is_zero())) {
+            out.insert(f.joint_i);
+            out.insert(f.joint_j);
+        }
+        for a in self.areas.values().filter(|a| a.springs.is_some_and(|s| !s.is_zero())) {
+            out.extend(a.joints.iter().copied());
+        }
+        out
+    }
+
+    /// Whether anything supports the structure: a restraint or spring at a
+    /// joint, or a line or area spring.
+    pub fn has_supports(&self) -> bool {
+        self.joints.values().any(Joint::is_supported)
+            || self.frames.values().any(|f| f.line_spring.is_some_and(|s| !s.is_zero()))
+            || self.areas.values().any(|a| a.springs.is_some_and(|s| !s.is_zero()))
+    }
+
     /// The joints of constraint `id`, in joint order.
     pub fn constraint_joints(&self, id: ConstraintId) -> Vec<JointId> {
         self.joints.iter().filter(|(_, j)| j.constraints.contains(&id)).map(|(k, _)| k).collect()
@@ -830,7 +852,7 @@ impl Model {
         if self.frames.is_empty() && self.areas.is_empty() {
             issues.push(Issue { severity: Severity::Warning, message: "the model has no frame or area elements".into() });
         }
-        if !self.joints.values().any(Joint::is_supported) {
+        if !self.has_supports() {
             issues.push(Issue { severity: Severity::Warning, message: "no joint is restrained or supported by a spring".into() });
         }
         issues

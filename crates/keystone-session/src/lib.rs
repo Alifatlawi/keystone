@@ -40,6 +40,7 @@
 
 pub mod analysis;
 pub mod commands;
+pub mod constraints;
 pub mod design;
 mod floor_loads;
 mod groups;
@@ -55,6 +56,7 @@ mod wind;
 
 pub use analysis::AnalysisJob;
 pub use commands::{CommandError, CommandResult};
+pub use constraints::ConstraintAssign;
 pub use design::{DesignKind, DesignRun, DesignSession, RunOutput};
 pub use floor_loads::FloorLoadsUpdated;
 pub use groups::SelectMode;

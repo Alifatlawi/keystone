@@ -121,6 +121,7 @@ pub(super) fn check(model: &Model, ctx: &LoadContext, results: Option<&AnalysisR
         }
         out.push(item);
     }
+    constraint_balance(model, results, opts, out);
     let others = model.cases.values().filter(|c| !c.is_static()).count();
     if others > 0 {
         out.push(ReviewItem::new(
@@ -131,4 +132,69 @@ pub(super) fn check(model: &Model, ctx: &LoadContext, results: Option<&AnalysisR
             format!("{others} case(s) are not static: equilibrium is checked on the static cases only (combinations follow from them)."),
         ));
     }
+}
+
+/// The joint constraint forces of each static case balance per constraint
+/// (they are internal: what a rigid constraint passes between its joints).
+/// The largest imbalance (virtual work of a unit master motion) is judged
+/// against the sum of the constraint force magnitudes.
+fn constraint_balance(model: &Model, results: &AnalysisResults, opts: &ReviewOptions, out: &mut Vec<ReviewItem>) {
+    if model.constraints.is_empty() {
+        return;
+    }
+    let members: Vec<(keystone_core::ConstraintId, Vec<keystone_core::JointId>)> =
+        model.constraints.ids().map(|id| (id, model.constraint_joints(id))).collect();
+    for (cid, case) in model.cases.iter().filter(|(_, c)| c.is_static()) {
+        let Some(CaseResult::Static(r)) = results.cases.get(&cid) else { continue };
+        if r.constraint_forces.is_empty() {
+            continue;
+        }
+        let (mut worst, mut gross, mut name) = ([0.0f64; 2], 0.0f64, String::new());
+        for (id, joints) in &members {
+            let c = &model.constraints[*id];
+            let local = matches!(c.kind, keystone_core::ConstraintKind::Local { .. });
+            let forces: Vec<([f64; 3], [f64; 6])> = joints
+                .iter()
+                .filter_map(|j| {
+                    let f = *r.constraint_forces.get(j)?;
+                    let jt = &model.joints[*j];
+                    gross += norm([f[0], f[1], f[2]]);
+                    let f = match (local, jt.rotation()) {
+                        (true, Some(rot)) => {
+                            let turn = |v: [f64; 3]| -> [f64; 3] { std::array::from_fn(|a| (0..3).map(|b| rot[a][b] * v[b]).sum()) };
+                            let (t, m) = (turn([f[0], f[1], f[2]]), turn([f[3], f[4], f[5]]));
+                            [t[0], t[1], t[2], m[0], m[1], m[2]]
+                        }
+                        _ => f,
+                    };
+                    Some((jt.position, f))
+                })
+                .collect();
+            // Weld groups balance one by one, and so all together.
+            let work = c.kind.imbalance_work(&forces);
+            let part = |r: std::ops::Range<usize>| work[r].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            let (f, m) = (part(0..3), part(3..6));
+            if f > worst[0] || m > worst[1] {
+                name = c.name.clone();
+            }
+            worst = [worst[0].max(f), worst[1].max(m)];
+        }
+        let scale = gross.max(f64::MIN_POSITIVE);
+        let rel = (worst[0] / scale).max(worst[1] / (scale * ctx_size(model)));
+        let status = if rel <= opts.equilibrium_pass { Status::Pass } else if rel <= opts.equilibrium_fail { Status::Warn } else { Status::Fail };
+        let message = if status == Status::Pass {
+            format!("The joint constraint forces balance per constraint (relative error {}).", percent(rel))
+        } else {
+            format!("Constraint {name}: its forces do not balance (relative error {}); check the constraint and its joints.", percent(rel))
+        };
+        let mut item = ReviewItem::new(Category::Equilibrium, format!("equilibrium.constraints.{}", case.name), status, format!("Joint constraints, case {}", case.name), message);
+        item.values.push(super::ReviewValue::new("Relative error", rel, Quantity::Dimensionless));
+        out.push(item);
+    }
+}
+
+/// The model's size (largest extent) for moment errors, at least 1.
+fn ctx_size(model: &Model) -> f64 {
+    let (lo, hi) = model.bounds();
+    (0..3).map(|k| hi[k] - lo[k]).fold(1.0, f64::max)
 }
