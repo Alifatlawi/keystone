@@ -3,6 +3,7 @@
 //! wind load definitions.
 
 mod actions;
+mod assign;
 mod area;
 mod cases;
 mod combos;
@@ -17,6 +18,7 @@ pub mod time_function;
 pub mod wind;
 
 pub use actions::*;
+pub use assign::*;
 pub use area::*;
 pub use cases::*;
 pub use combos::*;

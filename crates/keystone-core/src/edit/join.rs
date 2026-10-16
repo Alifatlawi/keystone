@@ -32,11 +32,18 @@ pub fn join_collinear_frames(model: &mut Model, frames: &BTreeSet<FrameId>) -> u
         at_joint.entry(fr.joint_i).or_default().push(f);
         at_joint.entry(fr.joint_j).or_default().push(f);
     }
-    let temperatures = |model: &Model, f: FrameId| -> BTreeMap<PatternId, f64> {
-        let mut out: BTreeMap<PatternId, f64> = BTreeMap::new();
+    // Uniform temperatures and gradients (whole-member loads) per pattern.
+    let temperatures = |model: &Model, f: FrameId| -> BTreeMap<(PatternId, u8), f64> {
+        let mut out: BTreeMap<(PatternId, u8), f64> = BTreeMap::new();
         for l in model.frame_loads.iter().filter(|l| l.frame == f) {
-            if let FrameLoadKind::Temperature { delta } = l.kind {
-                *out.entry(l.pattern).or_default() += delta;
+            let key = match l.kind {
+                FrameLoadKind::Temperature { delta } => Some((0, delta)),
+                FrameLoadKind::TemperatureGradient { direction: LoadDirection::Local3, delta } => Some((2, delta)),
+                FrameLoadKind::TemperatureGradient { delta, .. } => Some((1, delta)),
+                _ => None,
+            };
+            if let Some((k, delta)) = key {
+                *out.entry((l.pattern, k)).or_default() += delta;
             }
         }
         out.retain(|_, d| *d != 0.0);
@@ -103,16 +110,21 @@ pub fn join_collinear_frames(model: &mut Model, frames: &BTreeSet<FrameId>) -> u
         let mut loads = Vec::new();
         for l in model.frame_loads.iter().filter(|l| members.contains(&l.frame)) {
             let k = chain.iter().position(|&f| f == l.frame).unwrap();
-            let kind = match l.kind {
+            let kind = match l.relative_kind(lengths[k]) {
                 FrameLoadKind::Distributed { direction, start, end, value_start, value_end } => {
                     FrameLoadKind::Distributed { direction, start: map(k, start), end: map(k, end), value_start, value_end }
                 }
                 FrameLoadKind::Point { direction, at, value } => FrameLoadKind::Point { direction, at: map(k, at), value },
+                FrameLoadKind::PointMoment { direction, at, value } => FrameLoadKind::PointMoment { direction, at: map(k, at), value },
                 // Equal on every piece (checked above): keep the first piece's.
-                FrameLoadKind::Temperature { .. } if k > 0 => continue,
-                FrameLoadKind::Temperature { delta } => FrameLoadKind::Temperature { delta },
+                FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } if k > 0 => continue,
+                kind @ (FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. }) => kind,
             };
-            loads.push(crate::loads::FrameLoad { pattern: l.pattern, frame: head, kind, generated: l.generated });
+            let mut joined = crate::loads::FrameLoad { frame: head, kind, absolute: false, ..l.clone() };
+            if l.absolute {
+                joined.make_absolute(total);
+            }
+            loads.push(joined);
         }
         let loads = merge_continuous_loads(loads);
         model.frame_loads.retain(|l| !members.contains(&l.frame));
@@ -190,7 +202,7 @@ pub(super) fn merge_continuous_loads(mut loads: Vec<crate::loads::FrameLoad>) ->
     for l in loads {
         if let FrameLoadKind::Distributed { direction, start, end, value_start, value_end } = l.kind {
             let mut merged = false;
-            for prev in out.iter_mut().filter(|p| p.pattern == l.pattern && p.generated == l.generated) {
+            for prev in out.iter_mut().filter(|p| p.pattern == l.pattern && p.generated == l.generated && p.absolute == l.absolute && p.projected == l.projected) {
                 let FrameLoadKind::Distributed { direction: d0, start: s0, end: e0, value_start: v0, value_end: v1 } = &mut prev.kind else {
                     continue;
                 };

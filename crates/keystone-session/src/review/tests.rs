@@ -60,7 +60,7 @@ fn area_loads_and_notional_loads_are_summed() {
     let mut m = templates::slab_building(1, 6.0, 1, 5.0, 1, 3.5, 2);
     let p = m.add_pattern("SDL", PatternType::SuperDead, 0.0);
     for aid in m.areas.ids().collect::<Vec<_>>() {
-        m.area_loads.push(AreaLoad { pattern: p, area: aid, kind: AreaLoadKind::Uniform { direction: LoadDirection::Gravity, value: 1.5e3 } });
+        m.area_loads.push(AreaLoad::new(p, aid, AreaLoadKind::Uniform { direction: LoadDirection::Gravity, value: 1.5e3 }));
     }
     let r = pattern_resultant(&m, p);
     assert!(close(r.gravity(), 1.5e3 * 30.0), "{}", r.gravity());
@@ -76,7 +76,7 @@ fn area_loads_and_self_weight_leave_openings_out_and_concave_areas_count_right()
     let mut m = templates::slab_building(1, 6.0, 1, 5.0, 1, 3.5, 2);
     let p = m.add_pattern("SDL", PatternType::SuperDead, 0.0);
     let aid = m.areas.first_id().unwrap();
-    m.area_loads.push(AreaLoad { pattern: p, area: aid, kind: AreaLoadKind::Uniform { direction: LoadDirection::Gravity, value: 1e3 } });
+    m.area_loads.push(AreaLoad::new(p, aid, AreaLoadKind::Uniform { direction: LoadDirection::Gravity, value: 1e3 }));
     let pts = m.area_points(aid);
     let (x0, x1) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q[0]), b.max(q[0])));
     let (y0, y1) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q[1]), b.max(q[1])));

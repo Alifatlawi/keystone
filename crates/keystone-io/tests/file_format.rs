@@ -223,3 +223,31 @@ fn numbers_round_trip_to_the_last_bit() {
     }
     assert_eq!(back, m);
 }
+
+#[test]
+fn load_dialog_types_round_trip() {
+    // T-F load types and options (point moments, temperature gradients,
+    // absolute distances, projected length and area, linear and hydrostatic
+    // area loads, joint loads in local axes) are written only when used: the
+    // reference file has none of them, and a model with them reads back
+    // identical.
+    let fixture = std::fs::read_to_string(FIXTURE_PATH).unwrap();
+    for key in ["absolute", "projected", "PointMoment", "TemperatureGradient", "Hydrostatic", "\"local\""] {
+        assert!(!fixture.contains(key), "the reference file mentions {key}");
+    }
+    let mut m = slab_building(1, 6.0, 1, 5.0, 1, 3.0, 2);
+    let dead = m.patterns.find("DEAD").unwrap();
+    let beam = m.frames.ids().next().unwrap();
+    let area = m.areas.ids().next().unwrap();
+    let joint = m.joints.ids().last().unwrap();
+    m.frame_loads.push(FrameLoad { absolute: true, ..FrameLoad::new(dead, beam, FrameLoadKind::PointMoment { direction: LoadDirection::Local3, at: 1.5, value: 2.0e3 }) });
+    m.frame_loads.push(FrameLoad { projected: true, ..FrameLoad::new(dead, beam, FrameLoadKind::uniform(LoadDirection::Gravity, 1.0e3)) });
+    m.add_frame_load(dead, beam, FrameLoadKind::TemperatureGradient { direction: LoadDirection::Local2, delta: 15.0 });
+    m.area_loads.push(AreaLoad { projected: true, ..AreaLoad::new(dead, area, AreaLoadKind::Hydrostatic { direction: LoadDirection::Local3, level: 3.0, unit_weight: 9.81e3 }) });
+    m.add_area_load(dead, area, AreaLoadKind::Linear { direction: LoadDirection::Gravity, points: [[0.0; 3], [6.0, 0.0, 0.0], [0.0, 5.0, 0.0]], values: [1.0, 2.0, 3.0] });
+    m.joint_loads.push(JointLoad { local: true, ..JointLoad::new(dead, joint, [1.0, 2.0, 3.0, 0.0, 0.0, 0.0]) });
+    let text = keystone_io::to_string(&m).unwrap();
+    let read = keystone_io::from_str(&text).unwrap();
+    assert_eq!(read, m);
+    assert_eq!(keystone_io::to_string(&read).unwrap(), text);
+}

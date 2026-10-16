@@ -367,7 +367,7 @@ fn load_resultants(m: &Model) -> (f64, f64, f64, f64, f64) {
     for l in &m.frame_loads {
         let (a, _) = m.frame_endpoints(l.frame);
         let len = m.frame_length(l.frame);
-        match l.kind {
+        match l.relative_kind(len) {
             FrameLoadKind::Distributed { start, end, value_start: w0, value_end: w1, .. } => {
                 let (x0, x1) = (a[0] + start * len, a[0] + end * len);
                 let h = x1 - x0;
@@ -380,6 +380,7 @@ fn load_resultants(m: &Model) -> (f64, f64, f64, f64, f64) {
                 r.3 += value * (a[0] + at * len);
             }
             FrameLoadKind::Temperature { delta } => r.4 += delta * len,
+            FrameLoadKind::PointMoment { .. } | FrameLoadKind::TemperatureGradient { .. } => {}
         }
     }
     r

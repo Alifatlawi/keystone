@@ -6,7 +6,10 @@
 //! * frame distributed loads (trapezoidal, over a relative part of the
 //!   member) and point loads, in global, gravity or local directions;
 //! * area uniform loads (load per area times the polygon area, at its
-//!   centroid);
+//!   centroid), linear and hydrostatic area loads summed over small
+//!   triangles, projected loads times their projection factor;
+//! * concentrated moments on frames (couples) and joint loads in joint
+//!   local axes (turned to global);
 //! * self weight: unit weight × section area × weight modifier × length for
 //!   frames, unit weight × thickness × area for shells, times the pattern's
 //!   multiplier;
@@ -129,6 +132,30 @@ pub(super) fn polygon(points: &[V3]) -> (f64, V3) {
     (area, c)
 }
 
+/// Sample points with their areas covering a polygon: each fan triangle
+/// divided into 4⁴ = 256 similar triangles, sampled at their centroids
+/// (exact for loads varying linearly; the fan assumes a convex polygon,
+/// as walls and slabs with varying loads are).
+fn fan_samples(points: &[V3]) -> Vec<(V3, f64)> {
+    fn split(t: [V3; 3], depth: u32, out: &mut Vec<(V3, f64)>) {
+        let mid = |a: V3, b: V3| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (a[2] + b[2]) / 2.0];
+        if depth == 0 {
+            let c = [(t[0][0] + t[1][0] + t[2][0]) / 3.0, (t[0][1] + t[1][1] + t[2][1]) / 3.0, (t[0][2] + t[1][2] + t[2][2]) / 3.0];
+            out.push((c, 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0])))));
+            return;
+        }
+        let (ab, bc, ca) = (mid(t[0], t[1]), mid(t[1], t[2]), mid(t[2], t[0]));
+        for s in [[t[0], ab, ca], [ab, t[1], bc], [ca, bc, t[2]], [ab, bc, ca]] {
+            split(s, depth - 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    for k in 1..points.len().saturating_sub(1) {
+        split([points[0], points[k], points[k + 1]], 4, &mut out);
+    }
+    out
+}
+
 fn row(m: &impl std::ops::Index<(usize, usize), Output = f64>, k: usize) -> V3 {
     [m[(k, 0)], m[(k, 1)], m[(k, 2)]]
 }
@@ -173,7 +200,7 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
     let Some(pattern) = model.patterns.get(pid) else { return r };
     for l in model.joint_loads.iter().filter(|l| l.pattern == pid) {
         let Some(j) = model.joints.get(l.joint) else { continue };
-        let v = l.values;
+        let v = l.global_values(j);
         r.force_at(j.position, [v[0], v[1], v[2]]);
         r.couple([v[3], v[4], v[5]]);
     }
@@ -183,10 +210,12 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
         let Some(rot) = local_axes(pi, pj, frame.local_angle(pi, pj)) else { continue };
         let length = norm(sub(pj, pi));
         let e = row(&rot, 0);
-        match l.kind {
+        match l.relative_kind(length) {
             FrameLoadKind::Distributed { direction: dir, start, end, value_start, value_end } => {
                 let (mut a, mut b) = (start.clamp(0.0, 1.0), end.clamp(0.0, 1.0));
-                let (mut wa, mut wb) = (value_start, value_end);
+                // Per projected length: times |e × d| per true length.
+                let factor = l.intensity_factor(e);
+                let (mut wa, mut wb) = (value_start * factor, value_end * factor);
                 if b < a {
                     std::mem::swap(&mut a, &mut b);
                     std::mem::swap(&mut wa, &mut wb);
@@ -207,15 +236,33 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
                 let p = [pi[0] + e[0] * x, pi[1] + e[1] * x, pi[2] + e[2] * x];
                 r.force_at(p, d.map(|c| c * value));
             }
-            FrameLoadKind::Temperature { .. } => {}
+            FrameLoadKind::PointMoment { direction: dir, value, .. } => {
+                // A couple: the same moment about every point.
+                r.couple(direction(dir, &rot).map(|c| c * value));
+            }
+            FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } => {}
         }
     }
     for l in model.area_loads.iter().filter(|l| l.pattern == pid) {
-        let AreaLoadKind::Uniform { direction: dir, value } = l.kind else { continue };
+        let Some(dir) = l.kind.direction() else { continue };
         let Some(points) = model.areas.get(l.area).and_then(|a| corners(model, &a.joints)) else { continue };
         let Some(rot) = shell_axes(&points) else { continue };
-        let (area, c) = net_polygon(model, l.area, &points);
-        r.force_at(c, direction(dir, &rot).map(|v| v * value * area));
+        let d = direction(dir, &rot);
+        let factor = l.intensity_factor(row(&rot, 2));
+        match l.kind {
+            AreaLoadKind::Uniform { value, .. } => {
+                let (area, c) = net_polygon(model, l.area, &points);
+                r.force_at(c, d.map(|v| v * value * factor * area));
+            }
+            // Varying loads: summed over small triangles of the polygon
+            // (openings are not taken out).
+            _ => {
+                for (p, a) in fan_samples(&points) {
+                    let Some(q) = l.kind.value_at(p) else { break };
+                    r.force_at(p, d.map(|v| v * q * factor * a));
+                }
+            }
+        }
     }
     if pattern.self_weight != 0.0 {
         let sw = pattern.self_weight;

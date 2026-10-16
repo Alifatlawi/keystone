@@ -62,7 +62,7 @@ pub fn divide_area_with(model: &mut Model, id: AreaId, nx: usize, ny: usize, spl
             model.areas[a].springs = area.springs;
             model.areas[a].mesh = area.mesh;
             for l in &loads {
-                model.add_area_load(l.pattern, a, l.kind.clone());
+                model.area_loads.push(crate::loads::AreaLoad { area: a, ..l.clone() });
             }
             out.push(a);
         }
@@ -127,9 +127,14 @@ pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> Frame
         f.axes_reference = original.axes_reference;
         f.line_spring = original.line_spring;
     }
-    let _ = len;
-    let mut moved = Vec::new();
+    // Absolute distances are worked on as fractions of the original length
+    // and turned back into lengths on each piece afterwards.
+    for l in model.frame_loads.iter_mut().filter(|l| l.frame == fid && l.absolute) {
+        l.kind.scale_distances(1.0 / len.max(f64::MIN_POSITIVE));
+    }
+    let mut moved: Vec<(FrameLoad, FrameLoadKind)> = Vec::new();
     for l in model.frame_loads.iter_mut().filter(|l| l.frame == fid) {
+        let template = l.clone();
         match &mut l.kind {
             FrameLoadKind::Distributed { direction, start, end, value_start, value_end } => {
                 let (s, e, ws, we) = (*start, *end, *value_start, *value_end);
@@ -138,7 +143,7 @@ pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> Frame
                 if e > t {
                     let a = s.max(t);
                     moved.push((
-                        (l.pattern, l.generated),
+                        template,
                         FrameLoadKind::Distributed {
                             direction: *direction,
                             start: (a - t) / (1.0 - t),
@@ -158,24 +163,39 @@ pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> Frame
                     *end = -1.0; // marker: nothing left on the first piece
                 }
             }
-            FrameLoadKind::Point { direction, at, value } => {
+            FrameLoadKind::Point { at, .. } | FrameLoadKind::PointMoment { at, .. } => {
                 if *at > t {
-                    moved.push(((l.pattern, l.generated), FrameLoadKind::Point { direction: *direction, at: (*at - t) / (1.0 - t), value: *value }));
-                    *at = -1.0;
+                    let mut kind = template.kind.clone();
+                    kind.scale_distances(0.0);
+                    if let FrameLoadKind::Point { at: x, .. } | FrameLoadKind::PointMoment { at: x, .. } = &mut kind {
+                        *x = (*at - t) / (1.0 - t);
+                    }
+                    moved.push((template, kind));
+                    *at = -1.0; // marker: moved to the second piece
                 } else {
                     *at /= t;
                 }
             }
-            FrameLoadKind::Temperature { delta } => moved.push(((l.pattern, l.generated), FrameLoadKind::Temperature { delta: *delta })),
+            FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } => {
+                let kind = template.kind.clone();
+                moved.push((template, kind));
+            }
         }
     }
     model.frame_loads.retain(|l| {
         !(l.frame == fid
-            && matches!(l.kind, FrameLoadKind::Distributed { end, .. } | FrameLoadKind::Point { at: end, .. } if end < 0.0))
+            && matches!(l.kind, FrameLoadKind::Distributed { end, .. } | FrameLoadKind::Point { at: end, .. } | FrameLoadKind::PointMoment { at: end, .. } if end < 0.0))
     });
-    // Generated loads keep their mark on both pieces.
-    for ((pattern, generated), kind) in moved {
-        model.frame_loads.push(FrameLoad { pattern, frame: second, kind, generated });
+    // Generated loads keep their mark on both pieces, and every load its options.
+    for (template, kind) in moved {
+        model.frame_loads.push(FrameLoad { frame: second, kind, ..template });
+    }
+    for l in model.frame_loads.iter_mut().filter(|l| l.absolute) {
+        if l.frame == fid {
+            l.kind.scale_distances(len * t);
+        } else if l.frame == second {
+            l.kind.scale_distances(len * (1.0 - t));
+        }
     }
     second
 }
@@ -260,5 +280,37 @@ mod tests {
         let point = m.frame_loads.iter().find(|l| matches!(l.kind, FrameLoadKind::Point { .. })).unwrap();
         assert_ne!(point.frame, f);
         assert!(matches!(point.kind, FrameLoadKind::Point { at, .. } if (at - 0.4).abs() < 1e-12));
+    }
+
+    /// Absolute loads stay where they were (in metres on each piece), keep
+    /// their options, and joining the pieces again restores them.
+    #[test]
+    fn split_and_join_keep_absolute_loads_in_place() {
+        let mut m = Model::new("t");
+        let mat = m.materials.insert(Material::steel("S", 345e6, 450e6));
+        let fs = m.sections.insert(FrameSection::new("B", mat, SectionShape::Rectangle { depth: 0.5, width: 0.3 }));
+        let f = m.add_frame_between([0.0; 3], [10.0, 0.0, 0.0], fs);
+        let p = m.add_pattern("L", PatternType::Live, 0.0);
+        let abs = |kind| FrameLoad { absolute: true, projected: true, ..FrameLoad::new(p, f, kind) };
+        m.frame_loads.push(abs(FrameLoadKind::PointMoment { direction: LoadDirection::Local3, at: 7.0, value: 3.0 }));
+        m.frame_loads.push(abs(FrameLoadKind::Distributed { direction: LoadDirection::Gravity, start: 2.0, end: 8.0, value_start: 1.0, value_end: 1.0 }));
+        let j = m.add_joint([4.0, 0.0, 0.0]);
+        split_frames_at_joint(&mut m, j);
+        let second = m.frames.ids().find(|&id| id != f).unwrap();
+        assert!(m.frame_loads.iter().all(|l| l.absolute && l.projected));
+        let moment = m.frame_loads.iter().find(|l| matches!(l.kind, FrameLoadKind::PointMoment { .. })).unwrap();
+        assert_eq!(moment.frame, second);
+        assert!(matches!(moment.kind, FrameLoadKind::PointMoment { at, .. } if (at - 3.0).abs() < 1e-12), "{:?}", moment.kind);
+        let first_part = m.frame_loads.iter().find(|l| l.frame == f && matches!(l.kind, FrameLoadKind::Distributed { .. })).unwrap();
+        assert!(matches!(first_part.kind, FrameLoadKind::Distributed { start, end, .. } if (start - 2.0).abs() < 1e-12 && (end - 4.0).abs() < 1e-12));
+        let second_part = m.frame_loads.iter().find(|l| l.frame == second && matches!(l.kind, FrameLoadKind::Distributed { .. })).unwrap();
+        assert!(matches!(second_part.kind, FrameLoadKind::Distributed { start, end, .. } if start.abs() < 1e-12 && (end - 4.0).abs() < 1e-12));
+        // Joining merges the distributed parts back into one absolute load.
+        let removed = crate::edit::join_collinear_frames(&mut m, &BTreeSet::from([f, second]));
+        assert_eq!(removed, 1);
+        assert_eq!(m.frame_loads.len(), 2, "{:?}", m.frame_loads);
+        assert!(m.frame_loads.iter().all(|l| l.absolute && l.projected && l.frame == f));
+        assert!(m.frame_loads.iter().any(|l| matches!(l.kind, FrameLoadKind::Distributed { start, end, .. } if (start - 2.0).abs() < 1e-9 && (end - 8.0).abs() < 1e-9)));
+        assert!(m.frame_loads.iter().any(|l| matches!(l.kind, FrameLoadKind::PointMoment { at, .. } if (at - 7.0).abs() < 1e-9)));
     }
 }

@@ -550,7 +550,7 @@ impl Model {
     }
 
     pub fn add_area_load(&mut self, pattern: PatternId, area: AreaId, kind: crate::AreaLoadKind) {
-        self.area_loads.push(AreaLoad { pattern, area, kind });
+        self.area_loads.push(AreaLoad::new(pattern, area, kind));
     }
 
     /// The meshing that applies to area `id`: its own setting, else the model default.
