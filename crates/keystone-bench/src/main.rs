@@ -100,8 +100,8 @@ fn run_options(cli: &Cli) -> RunOptions {
 
 fn run_here(name: &str, cli: &Cli) -> Result<Value, String> {
     let spec = models::spec(name).ok_or_else(|| format!("unknown model '{name}'"))?;
-    let (model, timings, solver) = run_spec(spec, &run_options(cli))?;
-    Ok(bench_record(spec, &model, &timings, &solver))
+    let (model, timings) = run_spec(spec, &run_options(cli))?;
+    Ok(bench_record(spec, &model, &timings))
 }
 
 fn run_child(name: &str, cli: &Cli) -> Result<Value, String> {

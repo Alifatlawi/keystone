@@ -173,6 +173,15 @@ fn ui_section_lists_and_optimisation() {
         h.run_steps(1);
     }
     h.run_steps(3);
+    // The optimiser re-runs the steel design on the final sections; wait for it so
+    // the screenshots don't depend on how fast that run is.
+    let start = std::time::Instant::now();
+    while h.state().state().design.busy_with().is_some() {
+        assert!(start.elapsed().as_secs() < 300, "design after optimisation did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.run_steps(1);
+    }
+    h.run_steps(5);
     let s = h.state().state();
     let history = s.history();
     assert_eq!(history.descriptions.len(), steps_before + 1, "one undoable step");

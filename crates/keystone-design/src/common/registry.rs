@@ -8,7 +8,7 @@
 //! alongside the old one (decision 0004): a new module with its own
 //! registration, listed in [`REGISTRY`]; nothing else in the dispatch changes.
 
-use crate::common::dispatch::{ConcreteResults, SteelCheckResults};
+use crate::common::dispatch::{ConcreteResults, SteelCheckResults, Traces};
 use crate::common::edition::{CodeEdition, CodeFamily};
 use crate::common::settings::SteelDesignSettings;
 use crate::common::status::EnvelopeSide;
@@ -20,10 +20,11 @@ use keystone_solver::AnalysisResults;
 /// Entry points of a steel code edition.
 #[derive(Debug, Clone, Copy)]
 pub struct SteelEngine {
-    /// Checks every steel frame (member sets as one member).
-    pub check_model: fn(&Model, &AnalysisResults, &[ResultSource], &SteelDesignSettings) -> SteelCheckResults,
+    /// Checks every steel frame (member sets as one member), members in
+    /// parallel, in the order of the frames.
+    pub check_model: fn(&Model, &AnalysisResults, &[ResultSource], &SteelDesignSettings, Traces) -> SteelCheckResults,
     /// Checks one frame (its whole member set when it is in one); a one-member result.
-    pub check_frame: fn(&Model, FrameId, &AnalysisResults, &[ResultSource], &SteelDesignSettings) -> SteelCheckResults,
+    pub check_frame: fn(&Model, FrameId, &AnalysisResults, &[ResultSource], &SteelDesignSettings, Traces) -> SteelCheckResults,
     /// The check record of a frame at one output station.
     #[allow(clippy::type_complexity)]
     pub trace_at: fn(&Model, FrameId, &AnalysisResults, ResultSource, EnvelopeSide, usize, &SteelDesignSettings) -> Option<CheckTrace>,
@@ -32,10 +33,10 @@ pub struct SteelEngine {
 /// Entry points of a concrete code edition.
 #[derive(Debug, Clone, Copy)]
 pub struct ConcreteEngine {
-    /// Designs every concrete frame.
-    pub design_model: fn(&Model, &AnalysisResults, &[ResultSource], &ConcreteDesignSettings) -> ConcreteResults,
+    /// Designs every concrete frame, members in parallel, in the order of the frames.
+    pub design_model: fn(&Model, &AnalysisResults, &[ResultSource], &ConcreteDesignSettings, Traces) -> ConcreteResults,
     /// Designs one frame; a one-member result.
-    pub design_frame: fn(&Model, FrameId, &AnalysisResults, &[ResultSource], &ConcreteDesignSettings) -> ConcreteResults,
+    pub design_frame: fn(&Model, FrameId, &AnalysisResults, &[ResultSource], &ConcreteDesignSettings, Traces) -> ConcreteResults,
     /// The design record of a frame at one output station.
     #[allow(clippy::type_complexity)]
     pub trace_at: fn(&Model, FrameId, &AnalysisResults, ResultSource, EnvelopeSide, usize, &ConcreteDesignSettings) -> Option<CheckTrace>,

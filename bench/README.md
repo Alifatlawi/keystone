@@ -59,7 +59,7 @@ suite analyses the model several times with different case sets and takes differ
 | `static` | all static cases and combinations | `analyze` with the static cases |
 | `modal` | the modal case (prepare, assembly, factorisation, eigen) | `analyze` with the modal case only |
 | `eigen` | mass assembly and the eigen solution | `modal` minus one-case `analyze` |
-| `design` | steel (AISC 360-16) or concrete (ACI 318-19) design over every combination | `check_steel_model` / `design_concrete_model` |
+| `design` | steel (AISC 360-16) or concrete (ACI 318-19) design over every combination, as the app runs it: members in parallel, no calculation records kept | `keystone_session::design::run_design` |
 | `save`, `load` | `.ksm` write and read | `keystone_io::save_model` / `load_model` |
 | `peak MB` | peak resident memory of the model's process | `getrusage` max RSS (n/a on Windows) |
 
@@ -111,6 +111,39 @@ runners are too noisy to gate on timings, so the history is recorded locally.
 of `slab-100k` (same floor plate, five times the height): about 9 GB and 18 minutes per
 factorisation (see the baseline below). With the sparse solver (P2) it runs; see the P2
 results below.
+
+## P3: parallel design and assembly, constant-time naming (2026-10-16, Apple M3 Max; other agents' builds were running)
+
+Before (the P3 starting point, commit 98ebce5; design measured as `check_steel_model` / `design_concrete_model` with every calculation record kept):
+
+```
+model           eq  profile  sky MB   solver  fact MB   build   check  prepare  asm+fact  solves  static  modal  eigen  design   save    load  peak MB
+------------------------------------------------------------------------------------------------------------------------------------------------------
+frame-1k       960    90264       1  skyline        1  0.53ms  0.03ms      3ms       3ms     4ms     9ms   27ms   21ms    27ms    1ms  0.83ms       45
+frame-10k     9720     4.0M      31   sparse       19    45ms  0.36ms     22ms      59ms    49ms   129ms  556ms  476ms   293ms    6ms     6ms      426
+slab-10k     10440     5.9M      45   sparse        6    46ms  0.94ms     19ms      44ms    26ms    89ms      -      -   3.98s    6ms     5ms      164
+frame-100k  100572   156.5M    1194   sparse      698   5.52s     4ms    230ms   (2.56s)       -   2.79s  7.62s      -   3.09s   74ms    65ms     5034
+slab-100k   100884   239.1M    1824   sparse       94   4.60s    10ms    159ms   (793ms)       -   952ms      -      -  20.75s   47ms    46ms     1087
+tall-500k   504420  3006.4M   22937   sparse      482    117s    50ms    802ms   (4.21s)       -   5.01s      -      -  61.58s  300ms   246ms     5585
+```
+
+After (commit 86503c9):
+
+```
+model           eq  profile  sky MB   solver  fact MB   build   check  prepare  asm+fact  solves  static  modal  eigen  design   save   load  peak MB
+-----------------------------------------------------------------------------------------------------------------------------------------------------
+frame-1k       960    90264       1  skyline        1  0.20ms  0.03ms      3ms       3ms     5ms    10ms   25ms   20ms    10ms    1ms    1ms       24
+frame-10k     9720     4.0M      31   sparse       19  0.36ms  0.39ms     22ms      64ms    34ms   120ms  468ms  382ms    20ms    7ms    6ms      202
+slab-10k     10440     5.9M      45   sparse        6  0.64ms  0.89ms     19ms      38ms    20ms    77ms      -      -   346ms    5ms    5ms      130
+frame-100k  100572   156.5M    1194   sparse      698     3ms     4ms    228ms   (2.32s)       -   2.55s  7.01s      -   163ms   82ms   63ms     2950
+slab-100k   100884   239.1M    1824   sparse       94     6ms    10ms    160ms   (660ms)       -   820ms      -      -   1.68s   54ms   47ms     1003
+tall-500k   504420  3006.4M   22937   sparse      482    27ms    52ms    767ms   (3.51s)       -   4.28s      -      -   5.43s  297ms  254ms     4820
+```
+
+- **Build:** linear again (automatic names kept by the arena, `Arena::next_numeric_name` no longer scans every name): tall-500k 117 s to 27 ms, frame-100k 5.5 s to 3 ms.
+- **Design:** members in parallel and no calculation records kept (about 50 kB each; the check sheet rebuilds the one it shows by designing that member again, with the same result): frame-100k steel 3.1 s to 0.16 s, slab-100k concrete 20.8 s to 1.7 s, tall-500k 62 s to 5.4 s. The design stage no longer raises the peak: frame-100k peak after the static stage 2.69 GB, after design 2.69 GB (before: 5.03 GB); the frame's peak (2.95 GB) is now the modal stage.
+- **Assembly:** the sparse scatter runs by column blocks in parallel, bit-identical to one thread: stiffness assembly with element matrices 31 to 13 ms at 100k equations, 0.77 to 0.27 s at 500k; together with the rest the static time of tall-500k went from 5.0 s to 4.3 s.
+- `peak_rss_after_mb` per stage (MB), before → after: frame-100k static 2687 → 2694, design 5034 → 2694; slab-100k design 1087 → 1003; tall-500k static 4757 → 4626, design 5585 → 4820.
 
 ## P2: sparse solver (2026-10-16, commit 20d7b4e, Apple M3 Max; another build was running)
 
@@ -193,7 +226,8 @@ entries (about 9 GB, a process peak of about 15 GB) and each factorisation would
 `keystone_session::profile::profile_summary(&Model, &Timings) -> serde_json::Value` (re-exported
 as `keystone_bench::profile_summary`) produces the anonymised profile of the performance report:
 counts (joints, frames by material, areas, diaphragms, sections, patterns, cases by type,
-combinations, loads, options), analysis size (equations, profile, frame elements, modes), time
+combinations, loads, options), analysis size (equations, profile, equation solver and factor size,
+frame elements, modes), time
 per stage, peak memory and the platform (OS, architecture, cores). It never contains names,
 coordinates, section sizes or load values, so a user can send it without sharing the model;
 tests in this crate and in `keystone-session` check that no model names appear in it.
@@ -203,7 +237,7 @@ module; the suite re-uses them, so its records and the app's report have the sam
 
 In the desktop app, **Tools > Performance report…** shows the summary of the open model, filled
 by `Session::performance_report()` from the last analysis (stage `analysis`, the solver's own
-time, with equations, profile, frame elements, modes, P-Delta iterations and the number of
+time, with equations, profile, equation solver and factor size, frame elements, modes, P-Delta iterations and the number of
 warnings) and the design runs still valid (`design_steel`, `design_concrete`, members designed),
 plus the process's peak memory so far. The window can copy the JSON or save it to a file; nothing
 is sent automatically. Once the solver exposes its stages separately (see above), the session's

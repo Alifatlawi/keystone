@@ -13,6 +13,11 @@
 //! * autosave to a recovery file and crash recovery ([`recovery`], off
 //!   unless a front end enables it: the desktop app does, the CLI does not).
 //!
+//! [`review`] reviews the model as a checking engineer would (equilibrium,
+//! load sanity, mass and modes, stability, hand checks, hygiene) and builds
+//! the design criteria and assumptions record ([`Session::model_review`],
+//! [`Session::design_basis`]).
+//!
 //! [`profile`] builds the anonymised performance report of the open model
 //! (counts and timings of the last analysis and design runs).
 //!
@@ -41,6 +46,7 @@ mod groups;
 mod history;
 pub mod profile;
 pub mod recovery;
+pub mod review;
 mod seismic;
 mod selection;
 mod wind;
@@ -52,6 +58,7 @@ pub use floor_loads::FloorLoadsUpdated;
 pub use groups::SelectMode;
 pub use history::{Changed, HistoryInfo};
 pub use recovery::{Autosave, AutosaveEvent, Recovery, RecoveryCheck};
+pub use review::{DesignBasis, ModelReview, ReviewItem, ReviewOptions};
 pub use seismic::SeismicGenerated;
 pub use selection::Selection;
 pub use wind::WindGenerated;
@@ -93,6 +100,9 @@ pub struct Session {
     pub results: Option<Arc<AnalysisResults>>,
     /// The analysis running in the background.
     pub job: Option<AnalysisJob>,
+    /// Error of the last analysis with the model revision it ran on (see
+    /// [`Session::analysis_error`]).
+    analysis_error: Option<(u64, keystone_solver::AnalysisError)>,
     /// Changes whenever the model is replaced or edited.
     pub model_rev: u64,
     /// Changes whenever new analysis results arrive.
@@ -118,6 +128,7 @@ impl Session {
             selection: Selection::default(),
             results: None,
             job: None,
+            analysis_error: None,
             model_rev: next_revision(),
             results_rev: next_revision(),
             generation: next_revision(),

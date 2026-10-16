@@ -1,0 +1,134 @@
+//! Equilibrium per static load case: the applied loads summed from the
+//! model's load definitions against the sum of the support and spring
+//! reactions, forces and moments about a reference point.
+//!
+//! The relative error is the larger of the force error over the force scale
+//! and the moment error over the force scale times the model size. The force
+//! scale is the largest of the applied resultant, the sum of the applied
+//! load magnitudes and the sum of the reaction magnitudes, so loads that
+//! cancel each other (or self-equilibrated reactions under temperature or
+//! imposed displacements) are judged against what actually acts. P-Delta
+//! cases are judged on forces only: their reaction moments include the
+//! second-order (P-Δ) moments, which the undeformed loads do not.
+
+use super::format::{num, percent, quantity};
+use super::loads::{LoadContext, norm};
+use super::{Category, ReviewItem, ReviewOptions, Status};
+use keystone_core::check::ObjectRef;
+use keystone_core::{LoadCaseKind, Model, Quantity};
+use keystone_solver::{AnalysisResults, CaseResult};
+use std::collections::BTreeSet;
+
+pub(super) fn check(model: &Model, ctx: &LoadContext, results: Option<&AnalysisResults>, opts: &ReviewOptions, out: &mut Vec<ReviewItem>) {
+    let cat = Category::Equilibrium;
+    let u = &model.display_units;
+    let statics: Vec<_> = model.cases.iter().filter(|(_, c)| c.is_static()).collect();
+    if statics.is_empty() {
+        out.push(ReviewItem::new(cat, "equilibrium", Status::Note, "Static load cases", "The model has no linear static load case: nothing to compare."));
+        return;
+    }
+    let Some(results) = results else {
+        out.push(ReviewItem::new(
+            cat,
+            "equilibrium",
+            Status::Note,
+            "Applied loads against reactions",
+            "Not checked: run the analysis to compare the applied loads of each static case with its reactions.",
+        ));
+        return;
+    };
+    let lost = ctx.lost_joint_loads(model);
+    let c = ctx.reference;
+    let f = |v: f64| quantity(u, Quantity::Force, v);
+    let fv = |v: [f64; 3]| format!("({}, {}, {}) {}", num(u.to_display(Quantity::Force, v[0])), num(u.to_display(Quantity::Force, v[1])), num(u.to_display(Quantity::Force, v[2])), u.label(Quantity::Force));
+    for (cid, case) in statics {
+        let LoadCaseKind::LinearStatic { loads, use_pdelta } = &case.kind else { continue };
+        let title = format!("Case {}", case.name);
+        let id = format!("equilibrium.case.{}", case.name);
+        let Some(CaseResult::Static(r)) = results.cases.get(&cid) else {
+            out.push(ReviewItem::new(cat, id, Status::Note, title, "No results for this case."));
+            continue;
+        };
+        let applied = ctx.case(loads);
+        let b = r.base_reaction;
+        let reaction_f = [b[0], b[1], b[2]];
+        let reaction_m = [b[3], b[4], b[5]];
+        // Moments about the reference point.
+        let rm_c = {
+            let m = [reaction_m[0], reaction_m[1], reaction_m[2]];
+            let cf = [c[1] * reaction_f[2] - c[2] * reaction_f[1], c[2] * reaction_f[0] - c[0] * reaction_f[2], c[0] * reaction_f[1] - c[1] * reaction_f[0]];
+            [m[0] - cf[0], m[1] - cf[1], m[2] - cf[2]]
+        };
+        let am_c = applied.moment_about(c);
+        let ef = norm([applied.force[0] + reaction_f[0], applied.force[1] + reaction_f[1], applied.force[2] + reaction_f[2]]);
+        let em = norm([am_c[0] + rm_c[0], am_c[1] + rm_c[1], am_c[2] + rm_c[2]]);
+        let reaction_gross: f64 = r.reactions.values().map(|v| norm([v[0], v[1], v[2]])).sum();
+        let scale = norm(applied.force).max(applied.gross).max(reaction_gross);
+        let mut item = ReviewItem::new(cat, id, Status::Pass, title, String::new())
+            .value("Applied Fx", applied.force[0], Quantity::Force)
+            .value("Applied Fy", applied.force[1], Quantity::Force)
+            .value("Applied Fz", applied.force[2], Quantity::Force)
+            .value("Reaction Fx", reaction_f[0], Quantity::Force)
+            .value("Reaction Fy", reaction_f[1], Quantity::Force)
+            .value("Reaction Fz", reaction_f[2], Quantity::Force)
+            .value("Force error", ef, Quantity::Force)
+            .value("Moment error", em, Quantity::Moment);
+        if scale == 0.0 {
+            item.status = Status::Note;
+            item.message = "No load and no reactions.".into();
+            out.push(item);
+            continue;
+        }
+        let rel_f = ef / scale;
+        let rel_m = em / (scale * ctx.size);
+        let rel = if *use_pdelta { rel_f } else { rel_f.max(rel_m) };
+        item.values.push(super::ReviewValue::new("Relative error", rel, Quantity::Dimensionless));
+        item.status = if rel <= opts.equilibrium_pass {
+            Status::Pass
+        } else if rel <= opts.equilibrium_fail {
+            Status::Warn
+        } else {
+            Status::Fail
+        };
+        let pdelta = if *use_pdelta { " (P-Delta case: forces compared; reaction moments include the P-Δ moments)" } else { "" };
+        item.message = format!(
+            "Applied {} against reactions {}; relative error {} (forces {}, moments about ({}, {}, {}) {}){pdelta}.",
+            fv(applied.force),
+            fv(reaction_f),
+            percent(rel),
+            f(ef),
+            num(u.to_display(Quantity::Length, c[0])),
+            num(u.to_display(Quantity::Length, c[1])),
+            num(u.to_display(Quantity::Length, c[2])),
+            quantity(u, Quantity::Moment, em),
+        );
+        if item.status != Status::Pass {
+            // Point at the likely missing load paths among this case's patterns.
+            let patterns: BTreeSet<_> = loads.iter().map(|p| p.pattern).collect();
+            let joints: BTreeSet<_> = lost.iter().filter(|l| patterns.contains(&l.0)).map(|l| l.1).collect();
+            if joints.is_empty() {
+                item.message.push_str(
+                    " Part of the load does not reach the supports: look for loads on degrees of freedom without stiffness \
+                     (moments at pinned joints, loads on membranes out of plane) or a mechanism the solver could not resolve.",
+                );
+            } else {
+                item.message.push_str(&format!(
+                    " {} loaded joint(s) of this case have no load path (unconnected joints or inactive directions).",
+                    joints.len()
+                ));
+                item = item.objects(joints.into_iter().take(opts.max_items).map(ObjectRef::Joint));
+            }
+        }
+        out.push(item);
+    }
+    let others = model.cases.values().filter(|c| !c.is_static()).count();
+    if others > 0 {
+        out.push(ReviewItem::new(
+            cat,
+            "equilibrium.dynamic",
+            Status::Note,
+            "Modal, spectrum and time history cases",
+            format!("{others} case(s) are not static: equilibrium is checked on the static cases only (combinations follow from them)."),
+        ));
+    }
+}

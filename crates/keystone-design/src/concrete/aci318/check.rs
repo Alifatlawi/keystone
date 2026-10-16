@@ -15,8 +15,10 @@ use super::params::{
     ConcreteMaterial, ConcreteMemberType, Confinement, PHI_SHEAR,
 };
 use super::trace::{Rec, beam_trace, column_trace};
+use crate::common::dispatch::Traces;
 use crate::common::status::{CheckStatus, EnvelopeSide};
 use crate::common::trace::{CheckTrace, Comparison, TraceUnit as U};
+use rayon::prelude::*;
 use keystone_core::{FrameId, MaterialKind, Model, ResultSource, SectionShape};
 use keystone_solver::{AnalysisResults, FrameResult};
 use serde::Serialize;
@@ -291,6 +293,18 @@ pub fn design_frame(
     combos: &[ResultSource],
     params: &ConcreteDesignParams,
 ) -> ConcreteDesign {
+    design_frame_with(model, frame_id, results, combos, params, Traces::Keep)
+}
+
+/// [`design_frame`], building the calculation record of the governing point or not.
+pub(crate) fn design_frame_with(
+    model: &Model,
+    frame_id: FrameId,
+    results: &AnalysisResults,
+    combos: &[ResultSource],
+    params: &ConcreteDesignParams,
+    traces: Traces,
+) -> ConcreteDesign {
     let mut out = ConcreteDesign::empty(model, frame_id);
     let (shape, mat) = match frame_material(model, frame_id, params) {
         Ok(v) => v,
@@ -304,22 +318,34 @@ pub fn design_frame(
             .push("f'c below 17 MPa, the minimum of 19.2.1.1".into());
     }
     match kind {
-        ConcreteMemberKind::Beam => design_beam(model, out, &shape, results, combos, params, &mat),
+        ConcreteMemberKind::Beam => design_beam(model, out, &shape, results, combos, params, &mat, traces),
         ConcreteMemberKind::Column => {
-            design_column(model, out, &shape, results, combos, params, &mat)
+            design_column(model, out, &shape, results, combos, params, &mat, traces)
         }
     }
 }
 
 /// Designs every frame whose section material is concrete. Shapes outside
-/// the implemented scope are returned with a `NotSupported` status.
+/// the implemented scope are returned with a `NotSupported` status. Frames
+/// are designed in parallel; the results are in frame order.
 pub fn design_model(
     model: &Model,
     results: &AnalysisResults,
     combos: &[ResultSource],
     settings: &ConcreteDesignSettings,
 ) -> Vec<ConcreteDesign> {
-    model
+    design_model_with(model, results, combos, settings, Traces::Keep)
+}
+
+/// [`design_model`], building the calculation records or not.
+pub(crate) fn design_model_with(
+    model: &Model,
+    results: &AnalysisResults,
+    combos: &[ResultSource],
+    settings: &ConcreteDesignSettings,
+    traces: Traces,
+) -> Vec<ConcreteDesign> {
+    let frames: Vec<FrameId> = model
         .frames
         .iter()
         .filter(|(_, f)| {
@@ -329,8 +355,9 @@ pub fn design_model(
                 .and_then(|s| model.materials.get(s.material))
                 .is_some_and(|m| m.kind == MaterialKind::Concrete)
         })
-        .map(|(id, _)| design_frame(model, id, results, combos, settings.params_for(id)))
-        .collect()
+        .map(|(id, _)| id)
+        .collect();
+    frames.par_iter().map(|&id| design_frame_with(model, id, results, combos, settings.params_for(id), traces)).collect()
 }
 
 pub(crate) fn keep_larger<T>(slot: &mut Option<Governed<T>>, new: Governed<T>, key: impl Fn(&T) -> f64) {
@@ -542,6 +569,7 @@ pub(super) fn beam_sample(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn design_beam(
     model: &Model,
     mut out: ConcreteDesign,
@@ -550,6 +578,7 @@ fn design_beam(
     combos: &[ResultSource],
     params: &ConcreteDesignParams,
     mat: &ConcreteMaterial,
+    traces: Traces,
 ) -> ConcreteDesign {
     let geo = match beam_geometry(shape, params) {
         Ok(g) => g,
@@ -805,7 +834,7 @@ fn design_beam(
             });
         }
     }
-    if let Some(g) = &out.governing {
+    if let Some(g) = out.governing.as_ref().filter(|_| traces.keep()) {
         let trace = sides
             .iter()
             .find(|s| s.0 == g.source && s.1 == g.side)
@@ -1136,6 +1165,7 @@ pub(super) fn column_shear(
     ([s2, s3], required)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn design_column(
     model: &Model,
     mut out: ConcreteDesign,
@@ -1144,6 +1174,7 @@ fn design_column(
     combos: &[ResultSource],
     params: &ConcreteDesignParams,
     mat: &ConcreteMaterial,
+    traces: Traces,
 ) -> ConcreteDesign {
     let setup = match column_setup(shape, params, mat, out.length) {
         Ok(s) => s,
@@ -1391,7 +1422,7 @@ fn design_column(
     } else {
         CheckStatus::Pass
     };
-    if let (Some((k, cap)), Some(g)) = (traced, &out.governing) {
+    if let (Some((k, cap)), Some(g), true) = (traced, &out.governing, traces.keep()) {
         let note = (params.column_mode == ColumnMode::Design).then(|| {
             "bar area from the design: the smallest steel ratio between 1 % and 8 % that \
              satisfies every demand of the designed result sources"
