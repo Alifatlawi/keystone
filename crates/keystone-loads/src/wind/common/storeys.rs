@@ -8,7 +8,7 @@
 //! along X is the storey's plan dimension in Y (and the other way round),
 //! unless the definition gives the building's plan dimensions.
 
-use crate::seismic::common::storeys::{cluster, lowest_support};
+use crate::seismic::common::storeys::{base_elevation, cluster, level_tolerance, storey_levels, uses_model_storeys};
 use crate::seismic::Direction;
 use keystone_core::seismic::LevelSource;
 use keystone_core::{DiaphragmId, JointId, Model};
@@ -104,19 +104,8 @@ fn loadable_joints(model: &Model) -> BTreeSet<JointId> {
 /// Derives the wind storeys of `model`. `plan` overrides the plan dimensions [Lx, Ly].
 pub fn storeys(model: &Model, levels: &LevelSource, base: Option<f64>, plan: Option<[f64; 2]>) -> Result<WindStoreys, String> {
     let mut notes = Vec::new();
-    let base = match base {
-        Some(b) => {
-            notes.push("Base (ground) elevation given.".to_string());
-            b
-        }
-        None => {
-            let b = lowest_support(model).ok_or("No joint is supported: the base level cannot be found.")?;
-            notes.push("Base (ground) elevation: the lowest supported joint.".to_string());
-            b
-        }
-    };
-    let (lo, hi) = model.bounds();
-    let tol = (1e-3 * (hi[2] - lo[2]).abs()).max(model.merge_tolerance()).max(1e-4);
+    let base = base_elevation(model, levels, base, &mut notes, "Base (ground) elevation")?;
+    let tol = level_tolerance(model);
     let loadable = loadable_joints(model);
     let above: Vec<Placed> =
         loadable.iter().filter_map(|&id| model.joints.get(id).map(|j| (id, j.position))).filter(|(_, p)| p[2] > base + tol).collect();
@@ -124,6 +113,10 @@ pub fn storeys(model: &Model, levels: &LevelSource, base: Option<f64>, plan: Opt
         return Err("No structural joint above the base.".into());
     }
     let elevations: Vec<f64> = match levels {
+        LevelSource::Auto if uses_model_storeys(model, levels) => {
+            notes.push("Levels: the model's storeys.".into());
+            storey_levels(model, base, tol)
+        }
         LevelSource::Auto => {
             let with_diaphragm: Vec<f64> = above.iter().filter(|(id, _)| model.joints[*id].diaphragm.is_some()).map(|(_, p)| p[2]).collect();
             if !with_diaphragm.is_empty() {
