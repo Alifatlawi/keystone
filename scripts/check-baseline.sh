@@ -8,6 +8,20 @@
 #
 # Test names may move between modules; the check compares the multiset of test
 # function names and the totals, so moving code is fine but losing a test is not.
+#
+# CLI outputs are compared exactly by default. With KEYSTONE_BASELINE_RTOL set
+# (for example 1e-9, when a change such as a new equation solver is expected to
+# move results in the last digits) numbers are compared with a tolerance instead:
+#   - JSON (full precision): |a - b| <= RTOL * max(|a|, |b|), or <= ATOL * scale,
+#     where scale is the largest |value| of the same quantity in the file (the
+#     same key path with ids and array indices dropped), so values that are
+#     round-off of zero pass. KEYSTONE_BASELINE_ATOL defaults to RTOL.
+#   - CSV and the printed tables (6 significant digits): the same, and also
+#     within one unit of the last printed digit (a value next to a rounding
+#     boundary may print differently); scale per CSV column / table column.
+#   - Text that is not a number, keys and row counts must match exactly.
+# The largest relative difference seen is reported. Screenshots are always
+# compared as before (displayed values are rounded).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -52,23 +66,7 @@ if [[ "${1:-}" == "--record" ]]; then
   echo "baseline recorded at $(cat "$B/commit.txt"): $(ls "$B/shots" | wc -l | tr -d ' ') screenshots"; exit 0
 fi
 mkdir -p "$W/cli" && cli "$W/cli"
-python3 - "$B/cli" "$W/cli" <<'PY' || fail=1
-import sys, os, json, filecmp
-base, now = sys.argv[1], sys.argv[2]
-def strip(x):  # timings differ from run to run
-    if isinstance(x, dict): return {k: strip(v) for k, v in x.items() if "elapsed" not in k and not k.endswith("_ms")}
-    if isinstance(x, list): return [strip(v) for v in x]
-    return x
-bad = 0
-for root, _, files in os.walk(base):
-    for f in files:
-        a = os.path.join(root, f); b = os.path.join(now, os.path.relpath(a, base))
-        if not os.path.exists(b): print("!! missing output", os.path.relpath(a, base)); bad += 1; continue
-        same = strip(json.load(open(a))) == strip(json.load(open(b))) if f.endswith(".json") else filecmp.cmp(a, b, shallow=False)
-        if not same: print("!! output differs:", os.path.relpath(a, base)); bad += 1
-print("   analysis and design outputs " + ("identical" if not bad else "DIFFER"))
-sys.exit(1 if bad else 0)
-PY
+python3 scripts/compare-outputs.py "$B/cli" "$W/cli" || fail=1
 
 if [[ "${1:-}" == "--ui" ]]; then
   echo "== screenshots"
@@ -99,4 +97,5 @@ sys.exit(1 if bad else 0)
 PY
 fi
 
-[[ $fail == 0 ]] && echo "OK: identical to the baseline" || { echo "FAILED: see above (work dir $W)"; exit 1; }
+match="identical to"; [[ -n "${KEYSTONE_BASELINE_RTOL:-}" ]] && match="within RTOL $KEYSTONE_BASELINE_RTOL of"
+[[ $fail == 0 ]] && echo "OK: $match the baseline" || { echo "FAILED: see above (work dir $W)"; exit 1; }
