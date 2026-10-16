@@ -299,7 +299,7 @@ mod tests {
     fn storey_and_section_cut_tables() {
         let mut m = templates::slab_building(1, 6.0, 1, 5.0, 2, 3.5, 1);
         assert!(!TableId::Storeys.is_shown(&m) && !TableId::SectionCuts.is_shown(&m) && !TableId::GeneratedLoads.is_shown(&m));
-        m.storeys.insert(Storey { name: "L1".into(), elevation: 3.5, height: 3.5, diaphragm: None });
+        m.storeys.insert(Storey { name: "L1".into(), elevation: 3.5, height: 3.5, diaphragm: None, similar_to: None });
         let g = m.add_group("CORE", &Default::default());
         m.section_cuts.insert(SectionCut::horizontal("BASE", 0.0));
         assert!(TableId::Storeys.is_shown(&m) && TableId::SectionCuts.is_shown(&m));

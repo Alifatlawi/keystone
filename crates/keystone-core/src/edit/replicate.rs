@@ -11,11 +11,15 @@ pub(super) struct Xform {
     t: V3,
     /// `true` for improper transforms (mirror).
     reflects: bool,
+    /// Scale of positions along Z about `origin` (1 except when copying a
+    /// storey to one of another height). Vectors (loads, offsets, axes) are
+    /// not scaled.
+    stretch: f64,
 }
 
 impl Xform {
     pub(super) fn translate(t: V3) -> Self {
-        Self { m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], origin: [0.0; 3], t, reflects: false }
+        Self { m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], origin: [0.0; 3], t, reflects: false, stretch: 1.0 }
     }
 
     pub(super) fn rotate(origin: V3, axis: Axis, angle_deg: f64) -> Self {
@@ -25,7 +29,7 @@ impl Xform {
             Axis::X => [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]],
             Axis::Y => [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]],
         };
-        Self { m, origin, t: [0.0; 3], reflects: false }
+        Self { m, origin, t: [0.0; 3], reflects: false, stretch: 1.0 }
     }
 
     pub(super) fn mirror(plane: MirrorPlane) -> Self {
@@ -36,7 +40,14 @@ impl Xform {
                 *v = if r == c { 1.0 } else { 0.0 } - 2.0 * n[r] * n[c];
             }
         }
-        Self { m, origin: plane.point, t: [0.0; 3], reflects: true }
+        Self { m, origin: plane.point, t: [0.0; 3], reflects: true, stretch: 1.0 }
+    }
+
+    /// Maps the storey from `from` (bottom, top) onto `to` (bottom, top):
+    /// positions are moved and stretched along Z, everything else is kept.
+    pub(super) fn storey(from: (f64, f64), to: (f64, f64)) -> Self {
+        let ratio = (to.1 - to.0) / (from.1 - from.0);
+        Self { stretch: ratio, origin: [0.0, 0.0, from.0], ..Self::translate([0.0, 0.0, to.0 - from.0]) }
     }
 
     pub(super) fn vector(&self, v: V3) -> V3 {
@@ -44,7 +55,9 @@ impl Xform {
     }
 
     pub(super) fn point(&self, p: V3) -> V3 {
-        add(add(self.origin, self.vector(sub(p, self.origin))), self.t)
+        let mut d = sub(p, self.origin);
+        d[2] *= self.stretch;
+        add(add(self.origin, self.vector(d)), self.t)
     }
 
     pub(super) fn is_translation(&self) -> bool {

@@ -473,3 +473,42 @@ Reddit is blocked for the browser tool; Eng-Tips threads were read in full. Para
   - A researcher is prototyping a Swift + Metal general FEM app for Apple Silicon iPads (structural, thermal, meshing, Pencil-based result probing). No structural design codes; no community response, so demand remains unproven.
 
 **Implications added to the roadmap:** sensible default buckling assumptions with clear notes (already K = 1, Lb = L) and errors that explain themselves; effective lengths from buckling shown transparently with override; foundation design linked to superstructure reactions; shareable, affordable licences; timber and masonry as a later differentiator; genuine community engagement instead of disguised marketing; the iPad's edge is design codes and check sheets, not only FEM.
+
+## First tester: floors (2026-10-16)
+
+A practising structural engineer tried the Phase 8 build. He said the floor definition "is not perfect" and that we should look at how RFEM 6 does it, not SAP2000. The plan grid itself was fine. Everything below is paraphrased from the vendors' online manuals (read 2026-10-16). Confidence is high where a manual page was read, and lower where marked.
+
+- **RFEM 6 Building Model** (dlubal.com online manual "Building Model", chapter on stories 005742; KB 001686):
+  - A story list with commands to add a story on top, above or below the selected one, or at the bottom, plus a generator that builds stories from existing geometry, and delete.
+  - Each story has a top elevation, a bottom (the story below), a height linked to both, and optionally a clear height with slab thickness.
+  - A global ground-floor elevation.
+  - A "story height modification" setting decides what a height change does: leave the model alone, or move it with the inner nodes kept at their distance from the top, at their distance from the bottom, or proportionally.
+  - Drawing works story by story in a 2D top view of the selected stories, and the floor type sets diaphragm behaviour.
+  - Not documented: story names, copying stories, similar stories (a KB example built one story and copied it).
+- **RFEM 6 building grid** (manual 000221): one object with X/Y/Z line sets.
+  - Lines are entered as coordinates with a count × spacing short form, with editable labels.
+  - Display options cover lines, labels and dimensions, extensions past the end lines, and labels at either end.
+  - Types are Cartesian, inclined, cylindrical and spherical, and grid intersections can be snapped to.
+  - The Z set has no story meaning.
+- **ETABS** (CSI help: Story Data form, Add/Delete Story, Similar Stories):
+  - Quick entry asks for the number of stories, a typical height and a bottom story height.
+  - The story table holds name, height (input), elevation (computed), master story, similar to, and splice point/height.
+  - The BASE row carries the base elevation, which may be negative for basements.
+  - Adding a story either keeps heights (the stories above move up) or keeps elevations (an existing story is split). Either way the new story can be copied from an existing one.
+  - Deleting a story either removes its structure (the building gets shorter) or keeps it (only the level goes).
+  - A status-bar choice sets whether drawing, selecting and assigning act on one story, on similar stories (the master and those similar to it), or on all stories.
+  - Plan views are opened per story.
+- **SAP2000**: Z grid lines only, with no stories. With "glue to grid lines" on, joints follow a moved grid line.
+- **Revit**: levels have a name, an elevation and a "building story" flag, and show heads in elevation views. Model elements hang off levels.
+
+What Keystone had: storeys as optional objects generated from Z lines, diaphragms or elevations. Changing them never moved the model. The New model window offered only "stories × one storey height", plans were labelled by Z, and nothing let you draw on several floors at once.
+
+What engineers expect, ranked:
+1. Quick entry (typical height plus a separate ground and top storey, and basements below a ground level).
+2. A storey table with names and heights driving elevations.
+3. Height changes that carry the model, with a choice for joints inside the storey.
+4. Insert and delete storeys with explicit choices.
+5. Plans per storey, and drawing on similar or all storeys.
+6. Level names in every view.
+
+All six were built in Phase 8 ("Floors" in the roadmap). Splice points and clear heights remain open.

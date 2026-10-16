@@ -41,7 +41,7 @@ fn storey_and_cut_commands_keep_the_results() {
     let id = s.model.joints.first_id().unwrap();
     s.edit("move", |m| m.joints[id].position[0] += 0.1);
     assert!(s.results.is_none());
-    assert!(s.set_storeys(vec![Storey { name: "A".into(), elevation: 3.0, height: 0.0, diaphragm: None }]).is_err());
+    assert!(s.set_storeys(vec![Storey::new("A", 3.0, 0.0)]).is_err());
 }
 
 #[test]
@@ -139,4 +139,102 @@ fn centre_of_mass_and_rigidity_by_hand() {
     eprintln!("centre of rigidity ({:.6}, {:.6}), hand ({x:.6}, {y:.6})", cr[0], cr[1]);
     close(cr[0], x, 1e-9, "x of the centre of rigidity");
     close(cr[1], y, 1e-9, "y of the centre of rigidity");
+}
+
+// ---- floors ------------------------------------------------------------------------------
+
+fn floor_rows(s: &Session) -> Vec<Storey> {
+    s.model.storeys_bottom_up().into_iter().map(|(_, s)| s.clone()).collect()
+}
+
+#[test]
+fn floor_table_edits_move_the_model_in_one_undo_step() {
+    let mut s = building();
+    s.generate_storeys(&StoreySource::GridZ, None).unwrap();
+    s.analyze().unwrap();
+    let original = s.model.clone();
+    let levels = s.model.floor_levels();
+    // Renaming keeps the results.
+    let mut rows = floor_rows(&s);
+    rows[0].name = "Ground".into();
+    let c = s.apply_floor_table(rows.clone(), levels[0], keystone_core::edit::InnerJoints::Proportional, true).unwrap().unwrap();
+    assert!(!c.results_cleared);
+    assert_eq!(floor_rows(&s)[0].name, "Ground");
+    // A taller first storey moves every joint above it up by the difference.
+    let dh = 0.5;
+    for r in rows.iter_mut() {
+        r.elevation += dh;
+    }
+    let top_before = s.model.joints.values().map(|j| j.position[2]).fold(f64::MIN, f64::max);
+    let c = s.apply_floor_table(rows, levels[0], keystone_core::edit::InnerJoints::Proportional, true).unwrap().unwrap();
+    assert!(c.results_cleared);
+    let top_after = s.model.joints.values().map(|j| j.position[2]).fold(f64::MIN, f64::max);
+    close(top_after, top_before + dh, 1e-9, "top of the building");
+    close(floor_rows(&s)[0].height, levels[1] - levels[0] + dh, 1e-12, "first storey height");
+    assert!(s.model.grid.z.iter().any(|&z| (z - (levels[1] + dh)).abs() < 1e-9), "Z grid line follows the level");
+    s.analyze().unwrap();
+    // Two undos return to the original model.
+    s.undo();
+    s.undo();
+    assert_eq!(s.model, original);
+    // Bad tables are refused.
+    let mut bad = floor_rows(&s);
+    bad[1].elevation = bad[0].elevation;
+    assert!(s.apply_floor_table(bad, levels[0], Default::default(), true).is_err());
+    let mut bad = floor_rows(&s);
+    bad[1].similar_to = Some("missing".into());
+    assert!(s.apply_floor_table(bad, levels[0], Default::default(), true).is_err());
+}
+
+#[test]
+fn insert_delete_and_copy_floors() {
+    let mut s = building();
+    s.generate_storeys(&StoreySource::GridZ, None).unwrap();
+    let original = s.model.clone();
+    let n = s.model.storeys.len();
+    let frames = s.model.frames.len();
+    s.insert_floors(2, &[3.0], &["Transfer".into()], keystone_core::edit::InsertMode::KeepHeights, Some(1)).unwrap();
+    assert_eq!(s.model.storeys.len(), n + 1);
+    assert!(s.model.frames.len() > frames);
+    assert!(s.model.validate().iter().all(|i| i.severity != keystone_core::Severity::Error));
+    s.delete_floor(2, false).unwrap();
+    assert_eq!(s.model.storeys.len(), n);
+    assert_eq!(s.model.frames.len(), frames, "deleting the inserted copy gives back the frames");
+    assert_eq!(s.model.floor_levels(), original.floor_levels());
+    s.undo();
+    s.undo();
+    assert_eq!(s.model, original);
+    assert!(s.delete_floor(99, false).is_err());
+    // Copying a storey onto one that has all its objects already is refused.
+    assert!(s.copy_floor(1, &[2]).is_err());
+    assert!(s.copy_floor(1, &[1]).is_err(), "no other storey chosen");
+}
+
+#[test]
+fn drawing_on_similar_floors_is_one_undo_step() {
+    use keystone_core::edit::FloorScope;
+    let mut s = building();
+    s.generate_storeys(&StoreySource::GridZ, None).unwrap();
+    let mut rows = floor_rows(&s);
+    let master = rows[1].name.clone();
+    for r in rows.iter_mut().skip(2) {
+        r.similar_to = Some(master.clone());
+    }
+    let base = s.model.floor_levels()[0];
+    s.apply_floor_table(rows, base, Default::default(), true).unwrap();
+    let before = s.model.clone();
+    let z = s.model.floor_levels()[2];
+    let section = s.model.sections.first_id().unwrap();
+    let mark = s.object_mark();
+    s.edit("Drew frame", |m| {
+        m.add_frame_between([0.37, 0.41, z], [1.37, 0.41, z], section);
+    });
+    let c = s.copy_drawn_to_floors(&mark, FloorScope::Similar).unwrap();
+    assert!(c.description.starts_with("Drew frame"), "{}", c.description);
+    let similar = s.model.storeys.len() - 2;
+    assert_eq!(s.model.frames.len(), before.frames.len() + 1 + similar, "on the master and every similar storey");
+    s.undo();
+    assert_eq!(s.model, before, "one undo removes the frame and its copies");
+    let mark = s.object_mark();
+    assert!(s.copy_drawn_to_floors(&mark, FloorScope::All).is_none(), "nothing new drawn");
 }

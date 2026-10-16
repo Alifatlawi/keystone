@@ -44,6 +44,24 @@ pub(crate) fn fit(state: &mut State, rect: Rect) {
         }
     }
     state.camera.fit(rect, &pts);
+    // Room for the level heads right of the Z lines in elevations of a
+    // model with storeys (named floor levels): about 130 pixels.
+    let axis = match state.view {
+        ViewPlane::ElevationXZ(_) => Some(0),
+        ViewPlane::ElevationYZ(_) => Some(1),
+        _ => None,
+    };
+    if let (Some(axis), false) = (axis, state.model.storeys.is_empty()) {
+        if let Some(far) = pts.iter().copied().max_by(|a, b| a[axis].total_cmp(&b[axis])) {
+            for _ in 0..3 {
+                let mut q = far;
+                q[axis] += 130.0 / state.camera.scale.max(1e-9);
+                let mut with = pts.clone();
+                with.push(q);
+                state.camera.fit(rect, &with);
+            }
+        }
+    }
 }
 
 // ---- drawing aids (snapping, work plane, guide lines: see `crate::drawing`) ----------------

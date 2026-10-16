@@ -1,5 +1,9 @@
-//! File › New model window (templates).
+//! File › New model window (templates). The grid-only and 3D frame
+//! templates take the floors as engineers give them (basements, ground
+//! storey, typical storeys, top storey, or a list of heights) and create
+//! the storeys with the model, Z grid lines on every level.
 
+use super::floor_stack::FloorStackInput;
 use super::*;
 use keystone_library::materials::StarterSet;
 
@@ -36,6 +40,8 @@ pub struct NewModelDialog {
     story_height: f64,
     /// Parameters of the mixed steel–concrete building.
     mixed: templates::MixedBuilding,
+    /// Floors of the grid-only and 3D frame templates.
+    pub floors: FloorStackInput,
 }
 
 impl Default for NewModelDialog {
@@ -54,6 +60,7 @@ impl Default for NewModelDialog {
             bay_width_y: 5.0,
             story_height: 3.5,
             mixed: templates::MixedBuilding::default(),
+            floors: FloorStackInput::uniform(4, 3.5),
         }
     }
 }
@@ -66,7 +73,7 @@ impl NewModelDialog {
         let _ = state;
         let mut created = None;
         let mut open = true;
-        crate::util::dialog(ctx, "New model").open(&mut open).collapsible(false).default_width(380.0).show(ctx, |ui| {
+        crate::util::dialog(ctx, "New model").open(&mut open).collapsible(false).default_width(560.0).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Units");
                 egui::ComboBox::from_id_salt("new_units").selected_text(self.units.to_string()).show_ui(ui, |ui| {
@@ -156,13 +163,13 @@ impl NewModelDialog {
                     ui.label(format!("Spacing Y ({len})"));
                     ui.add(egui::DragValue::new(&mut self.bay_width_y).speed(0.1));
                     ui.end_row();
-                    ui.label("Stories");
-                    ui.add(egui::DragValue::new(&mut self.stories).range(1..=200));
-                    ui.end_row();
-                    ui.label(format!("Story height ({len})"));
-                    ui.add(egui::DragValue::new(&mut self.story_height).speed(0.1));
-                    ui.end_row();
                 }
+            });
+            let floors = matches!(self.kind, TemplateKind::Building | TemplateKind::Blank).then(|| {
+                ui.separator();
+                ui.strong("Floors");
+                let stack = self.floors.ui(ui, &u, "new_model");
+                (stack, self.floors.level_names(&u))
             });
             let note = if self.kind == TemplateKind::Mixed {
                 "Concrete podium (2 storeys, 4.5 m and 4.0 m) under a braced steel frame (3.6 m storeys): slabs meshed at analysis time, auto-select steel sections, DEAD/LIVE/LROOF, modal and spectrum cases. Generate seismic and wind loads and combinations next."
@@ -170,8 +177,21 @@ impl NewModelDialog {
                 "Templates include the chosen concrete, steel and rebar grades, default steel sections, DEAD/LIVE patterns, a modal case and basic combinations."
             };
             ui.label(RichText::new(note).small().weak());
-            if ui.button("Create").clicked() {
+            let can_create = !matches!(floors, Some((Err(_), _)));
+            if ui.add_enabled(can_create, egui::Button::new("Create")).clicked() {
                 let l = |v: f64| u.from_display(Quantity::Length, v);
+                let line = |n: usize, d: f64| (0..=n).map(|k| k as f64 * l(d)).collect::<Vec<f64>>();
+                let (xs, ys) = (line(self.bays, self.bay_width), line(self.bays_y, self.bay_width_y));
+                let with_floors = |mut m: Model| {
+                    if let Some((Ok(stack), names)) = &floors {
+                        m.set_storeys(stack.storeys(names));
+                    }
+                    m
+                };
+                let levels = match &floors {
+                    Some((Ok(stack), _)) => stack.levels(),
+                    _ => vec![0.0],
+                };
                 let model = match self.kind {
                     TemplateKind::Beam => {
                         let spans: Vec<f64> = self.spans.split(',').filter_map(|s| s.trim().parse::<f64>().ok()).filter(|v| *v > 0.0).map(l).collect();
@@ -179,14 +199,14 @@ impl NewModelDialog {
                     }
                     TemplateKind::Portal => Some(templates::portal_frame_2d(self.bays, l(self.bay_width), self.stories, l(self.story_height))),
                     TemplateKind::Truss => Some(templates::pratt_truss_2d(self.bays, l(self.bay_width), l(self.story_height))),
-                    TemplateKind::Building => Some(templates::space_frame(self.bays, l(self.bay_width), self.bays_y, l(self.bay_width_y), self.stories, l(self.story_height))),
+                    TemplateKind::Building => Some(with_floors(templates::space_frame_on(&xs, &ys, &levels))),
                     TemplateKind::Mixed => {
                         let mut b = self.mixed.clone();
                         b.bay_x = l(b.bay_x);
                         b.bay_y = l(b.bay_y);
                         Some(templates::mixed_building(&b))
                     }
-                    TemplateKind::Blank => Some(templates::blank(self.bays, l(self.bay_width), self.bays_y, l(self.bay_width_y), self.stories, l(self.story_height))),
+                    TemplateKind::Blank => Some(with_floors(templates::blank_on(&xs, &ys, &levels))),
                 };
                 if let Some(mut m) = model {
                     m.display_units = u;
