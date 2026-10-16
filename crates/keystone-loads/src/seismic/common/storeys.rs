@@ -113,7 +113,7 @@ pub fn lowest_support(model: &Model) -> Option<f64> {
 
 /// Groups sorted values that lie within `tol` of the first value of a group;
 /// returns the mean of each group.
-fn cluster(mut values: Vec<f64>, tol: f64) -> Vec<f64> {
+pub(crate) fn cluster(mut values: Vec<f64>, tol: f64) -> Vec<f64> {
     values.sort_by(|a, b| a.total_cmp(b));
     let mut out: Vec<(f64, f64, usize)> = Vec::new(); // (first, sum, count)
     for v in values {
