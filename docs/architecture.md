@@ -73,8 +73,12 @@ src/
                 ("4.5, 6x3.2, 3"), default level names Base / B1 / Ground / Level n / Roof),
                 section_cuts.rs (SectionCut: by group or plane, origin, axes),
                 standards.rs (ProjectStandards: region, National Annex, combination standard,
-                design code editions, seismic mass as a MassPreset, spectrum type, AxisNaming, UnitTemplate;
-                the SAP ↔ EN axis-name table AXIS_NAMES),
+                design code editions, seismic mass as a MassPreset, spectrum type, AxisNaming, UnitTemplate),
+                terms.rs (TERMS: the one SAP2000 ↔ RFEM/EN name table per TermKind: member forces,
+                section properties, joint-local and global DOFs, joint loads in local axes, member
+                and joint/area local axes, bending axes, member planes, object names; unique in both
+                directions within a kind; AxisNaming::term / name / forces / local_dofs /
+                global_dofs / local_loads / member_axis / local_axis / object, sap_name),
                 openings.rs (Opening; area_openings, opening_areas, area_net, area_size; the
                 model check's opening problems)
   polygon.rs    plane polygons: PolygonPlane (Newell plane, 2D axes), area and centroid,
@@ -471,6 +475,15 @@ Depends on `wgpu` (the exact version eframe uses), `glam`, `bytemuck` and keysto
 ```
 src/
   app.rs, lib.rs, main.rs, render_glue.rs, widgets.rs, util.rs,
+  widgets/      footer.rs (the footer of every window: edit_footer OK / Cancel / Apply with
+                "Changes not applied yet" or the error, action_footer for windows that act on
+                the selection, close_footer; Unsaved + Pending: the Apply changes / Discard
+                changes / Keep editing prompt for a close or list switch with unapplied edits;
+                window_body: content above the footer that scrolls when the window would not fit)
+  terms.rs      labels in the project's naming (model.standards.axis_naming; SAP without
+                standards) from keystone_core::terms: forces, DOFs, section properties, object
+                names, load directions per member or joint/area axes, on-screen table headers
+                (copies and CSV keep the built headers), force names inside sentences
   building.rs   PostCache: section cut and storey results and the Σ loads check per model/results revision
   state.rs      State = Session + UI state (tool, camera, view, display, status, aids, design windows);
                 ViewPlane: 3D, global plans/elevations by index, and SystemLine (a plan or a vertical
@@ -613,6 +626,44 @@ Steps 1–4 run sequentially in one worktree, because each updates imports in th
 
 **Element** (`keystone-solver/src/elements/<name>.rs`): stiffness, mass, geometric stiffness, load vectors and recovery, plus benchmark tests in `tests/` (patch tests, closed-form or published benchmarks).
 
+### 2.9 Dialog behaviour and terminology (T-K)
+
+**Windows.** A window that edits model data works on a copy (`draft`). The
+footer is the same everywhere (`widgets::edit_footer`): **OK** applies and
+closes, **Cancel** discards and closes, **Apply** applies and stays open;
+each apply is one undo step (one `state.edit` / session command, or
+`Session::amend_last` when a second command belongs to the same step:
+save + assign a support or release type, frame + area modifiers). The
+title-bar close and switching to another item of the window's list never
+drop unapplied edits: `widgets::Unsaved` keeps the request and the window
+shows *'name' has changes that are not applied* with Apply changes /
+Discard changes / Keep editing. Cancel is the explicit discard and does not
+ask. Windows that act on the selection (assign, springs, mesh, openings,
+modelling tools) have OK / Cancel / Apply (load dialogs: OK / Cancel /
+Apply & Next); generators keep their verb buttons (Generate, Add to model);
+windows that only show something have the title-bar close (and Close where
+they had one). List editors follow one pattern: `dirty` (draft ≠ model),
+`request(Pending)`, `perform`, `apply -> bool`, `prompt`, `finish(footer,
+open)`.
+
+**Names.** One table, `keystone_core::terms::TERMS`, holds both
+conventions; the app reads it through `crate::terms` with the project's
+`AxisNaming`. Only on-screen text changes; files, results, CSV export,
+copied table text and the command line keep the SAP2000 names, and values
+and signs are the same in both namings. Check sheets name axes by design
+code (T-I), not by this preference.
+
+| What | SAP2000 | EN / RFEM 6 |
+|---|---|---|
+| Objects | joint, frame, area; restraints; end releases; frame / shell section | node, member, surface; nodal supports; member hinges; section / thickness |
+| Member forces | P, V2, V3, T, M2, M3 | N, Vz, Vy, MT, Mz, My |
+| Member local axes | 1, 2, 3 (planes 1-2, 1-3; bending 3-3 major, 2-2 minor) | x, z, y (planes x-z, x-y; y-y major, z-z minor) |
+| Joint / area local axes | 1, 2, 3 | x, y, z |
+| Section properties | A, As2, As3, I33, I22, J, Cw, S33, S22, Z33, Z22, r33, r22 | A, Az, Ay, Iy, Iz, It, Iw, Wel,y, Wel,z, Wpl,y, Wpl,z, iy, iz |
+| DOFs, joint local | U1 U2 U3 R1 R2 R3 | ux uy uz φx φy φz |
+| DOFs, global | UX UY UZ RX RY RZ | uX uY uZ φX φY φZ |
+| Joint loads, local | F1 F2 F3 M1 M2 M3 | Px Py Pz Mx My Mz |
+
 ## 6. Decisions recorded
 
 - **One repository** for engine, desktop, CLI and iPad: atomic changes, one CI, no version drift (2026-10-16).
@@ -620,4 +671,5 @@ Steps 1–4 run sequentially in one worktree, because each updates imports in th
 - **The `.ksm` format stays JSON** with an explicit version and migrations; a table-based text format comes in Phase 9 alongside it.
 - **Design codes are selectable by edition** (decision 0004): editions side by side behind the registry, the edition stored with the model and stamped on check sheets, NDPs as versioned data per edition and annex (2026-10-16, E1/E2).
 - **AISC 360-22 beside 360-16 in one parameterised implementation** (E3, 2026-10-16): the two editions differ in a handful of member clauses, so copying the code would double the AISC module for a few branches; the 360-16 tests and baseline outputs prove the older edition unchanged.
+- **Dialogs edit a copy; nothing unapplied is dropped silently** (T-K, 2026-10-17): OK / Cancel / Apply in RFEM's order, one undo step per apply, a prompt on close or list switch with unapplied edits; terminology from one SAP ↔ EN table chosen by the project's axis naming, on screen only.
 - **Sparse direct solver from `faer`** (pinned version, pure Rust), with Keystone's own pivot checks; the skyline stays as the reference and for small systems (decision 0007, 2026-10-16).
