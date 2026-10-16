@@ -475,7 +475,7 @@ pub(crate) fn draw_diagrams(
     let objects: Vec<value_labels::Sides> = drawn.iter().map(|d| [d.vals[0].as_slice(), d.vals[1].as_slice()]).collect();
     let tol = 1e-6 * peak;
     if state.display.show_values {
-        let picks = value_labels::pick(state.display.value_labels, &objects, envelope, tol);
+        let picks = value_labels::pick(state.display.value_labels.resolve(state.view), &objects, envelope, tol);
         let labels = picks.iter().take(4000).map(|p| {
             let d = &drawn[p.obj];
             let (tip, base) = (d.tips[p.side][p.at], d.base[p.at]);
@@ -568,7 +568,7 @@ pub(crate) fn draw_reactions(painter: &egui::Painter, state: &State, r: &StaticR
         if !state.display.show_values {
             continue;
         }
-        let comps: Vec<usize> = match state.display.value_labels {
+        let comps: Vec<usize> = match state.display.value_labels.resolve(state.view) {
             ValueLabels::GlobalExtremes => extremes.iter().filter(|e| e.2 == *id).map(|e| e.0).collect(),
             _ => (0..6).filter(|&k| v[k].abs() > 1e-9 * peaks[k].max(1e-9)).collect(),
         };
