@@ -23,6 +23,25 @@ fn files_without_constraints_or_springs_are_unchanged() {
 }
 
 #[test]
+fn constraint_forces_table_only_with_constraints() {
+    let mut m = templates::portal_frame_2d(1, 6.0, 1, 3.5);
+    let u = UnitSystem::KN_M_C;
+    let r = keystone_solver::analyze(&m).unwrap();
+    let names: Vec<&str> = keystone_io::tables::results::all_tables(&m, &r, &u).iter().map(|t| t.name).collect();
+    assert!(!names.contains(&"Joint constraint forces"));
+    let c = m.constraints.insert(JointConstraint { name: "E".into(), kind: ConstraintKind::Equal { dofs: [true, false, false, false, false, false] } });
+    let tops: Vec<JointId> = m.joints.iter().filter(|(_, j)| j.position[2] > 3.0).map(|(id, _)| id).collect();
+    for j in tops {
+        m.joints[j].constraints.push(c);
+    }
+    let r = keystone_solver::analyze(&m).unwrap();
+    let tables = keystone_io::tables::results::all_tables(&m, &r, &u);
+    let t = tables.iter().find(|t| t.name == "Joint constraint forces").expect("table");
+    assert!(!t.rows.is_empty());
+    assert_eq!(tables[3].name, "Joint constraint forces");
+}
+
+#[test]
 fn constraints_and_springs_round_trip() {
     let mut m = slab_building(2, 6.0, 1, 5.0, 2, 3.0, 2);
     let kinds = [
