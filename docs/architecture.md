@@ -58,7 +58,10 @@ src/
   lib.rs
   ids.rs, pvec.rs, units.rs
   model/        mod.rs (Model), joint.rs, frame.rs, area.rs, area_mesh.rs (AreaMesh, MeshMethod:
-                analysis-time meshing settings per area and as the model default), grid.rs, options.rs
+                analysis-time meshing settings per area and as the model default), grid.rs, options.rs,
+                storeys/ (mod.rs: Storey, StoreySource, generate; levels.rs: base, level
+                tolerance and clustering shared with the seismic and wind generators),
+                section_cuts.rs (SectionCut: by group or plane, origin, axes)
   properties/   mod.rs, material.rs, section.rs (shapes, properties, outline), shell.rs
   loads/        mod.rs, patterns.rs, joint.rs, frame.rs, area.rs, cases.rs, combos.rs,
                 spectrum.rs, time_function.rs, seismic.rs and wind.rs (seismic and wind load
@@ -142,11 +145,17 @@ src/
                 interest, lines in areas, cutting into regions; divide.rs: sub-edge divisions,
                 balancing, meshing a region; mapped.rs; unstructured.rs; cdt.rs: constrained
                 Delaunay triangulation; geometry.rs; tests.rs)
+                rigidity.rs (centres of rigidity of rigid diaphragms by unit loads)
                 later buckling.rs, nonlinear/, staged.rs, moving_load.rs
   results/      mod.rs, static_result.rs, modal.rs, envelopes.rs, mesh.rs (AnalysisMesh, MeshedArea,
                 MeshNodeId, ElementQuality, QualityBand, MeshedAreaResult)
+  post/         mod.rs, section_cuts.rs (cut geometry, forces per case, spectrum and
+                combination), storeys.rs (storey results, column lines and drift statistics
+                shared with the drift check)
 ```
-Public: `elements`, `linalg`, `results` (also glob re-exported at the root) and `analyze`, `analysis_mesh`, `gravity_joint_loads`, `joint_masses`, `pattern_joint_forces`, `AnalysisError`. `analysis` and `assembly` are private. Frame local axes are `keystone_solver::elements::frame::local_axes`; shell axes and resultant labels are in `keystone_solver::elements::shell`.
+Public: `elements`, `linalg`, `post`, `results` (also glob re-exported at the root) and `analyze`, `analysis_mesh`, `centres_of_rigidity`, `gravity_joint_loads`, `joint_masses`, `pattern_joint_forces`, `AnalysisError`. `analysis` and `assembly` are private. Frame local axes are `keystone_solver::elements::frame::local_axes`; shell axes and resultant labels are in `keystone_solver::elements::shell`.
+
+**Section cuts and storey results (post-processing).** A `SectionCut` of the model is resolved into contributions (`post::section_cuts::prepare`, with the analysis mesh of meshed areas): frame ends at cut joints (station forces), frames crossed between stations (forces interpolated, moments carried on by the shear), area element corners at cut joints (the elements' nodal forces, `AreaResult::nodal`: global forces on the element at each corner, one per area joint or four per mesh element; combinable like every result value but not written to result files) and area elements crossed between corners (stress resultants integrated with three Gauss points). The resultant is the force the summed side exerts on the rest. Static cases are evaluated directly; response spectrum cases mode by mode and combined by `analysis::spectrum::spectrum_peaks` (the case's own modal and directional rules, shared with `response_spectrum`); combinations apply their rules to the six components. Storey results cut each storey at its bottom and add masses (`joint_masses`), centres of rigidity (`centres_of_rigidity`: Fx, Fy, Mz on each diaphragm master, one factorisation, `solve_many`) and drifts (`post::storeys::column_lines`/`drift_stats`, which the design drift check calls too). The session's storey and cut commands use `Session::edit_keeping_results` (and undo between states that differ only in storeys and cuts keeps the results), since the analysis does not depend on them.
 
 **Analysis-time meshing.** Two kinds, both leaving the model's objects whole and reporting results per object. *Frames* (`frame_mesh.rs`): a frame is split into pieces at joints lying on it that something else uses; results are stations along the object. *Areas* (`area_mesh/`): an area whose mesh setting (`Area::mesh`, else `AnalysisOptions::area_mesh`; "none" by default) is not "none" is divided into shell elements:
 1. Points of interest go into one pool merged within the merge tolerance: corners, used joints on edges or inside, the ends and crossings of lines lying in the area (frames, other areas' edges, grid lines for "auto"). Lines crossing from boundary to boundary cut the area into regions; lines ending inside and joints inside stay as constraints of their region.
@@ -236,6 +245,8 @@ src/
                 from the valid runs), select_objects / select_group / select_by_rule with
                 SelectMode (Replace, Add, Remove; not undo steps)
   seismic.rs    preview_seismic_loads, generate_seismic_loads, remove_seismic_loads
+  storeys.rs    preview_storeys, set_storeys, generate_storeys; add / change / delete
+                section cuts; section_cut_results, storey_results (with centres of rigidity)
   wind.rs       preview_wind_loads, generate_wind_loads, remove_wind_loads
   floor_loads.rs preview_floor_loads, floor_loads_stale, add_load_areas, change_load_areas,
                 delete_load_areas, update_floor_loads, update_floor_loads_if_stale (called by
@@ -297,13 +308,15 @@ Depends on `wgpu` (the exact version eframe uses), `glam`, `bytemuck` and keysto
 
 ```
 src/
-  app.rs, lib.rs, main.rs, render_glue.rs, widgets.rs, util.rs
+  app.rs, lib.rs, main.rs, render_glue.rs, widgets.rs, util.rs,
+  building.rs   PostCache: section cut and storey results per model/results revision
   state.rs      State = Session + UI state (tool, camera, view, display, status, aids, design windows)
   layout/       mod.rs, commands.rs, menus.rs, toolbars.rs, icons.rs, status_bar.rs, windows.rs,
                 info_popup.rs
   viewport/     mod.rs, camera.rs, input.rs, overlays.rs, labels.rs, colors.rs, diagrams.rs,
                 grid.rs, results.rs, load_areas.rs (floor load areas, tributary map, cell picking),
-                line_select.rs (Select › Intersecting line),
+                line_select.rs (Select › Intersecting line), section_cuts.rs (cuts on the view
+                with their forces; Draw › Section cut),
                 mesh.rs (Display › Analysis mesh by quality, contours and deformed shape on the mesh)
   panels/       mod.rs, navigator/ (mod.rs, tree.rs (incl. the "Groups and selections" folder,
                 shown when the model has any), data.rs, display.rs, objects.rs, views.rs (groups
@@ -318,6 +331,8 @@ src/
                 edit_dialogs.rs, model_check.rs, model_review.rs (Analyze > Model review…),
                 new_model.rs, history.rs, messages.rs,
                 performance.rs (Tools > Performance report…), recovery.rs (restore prompt),
+                storeys.rs (Define › Storeys…), section_cuts.rs (Define › Section cuts…),
+                storey_plot.rs (Display › Building › Storey response plot…),
                 groups.rs (Define › Groups…; select / show / hide helpers), select_by.rs (Select ›
                 By group, property, label, box, plane), selection_rules.rs (Select › Rule-based
                 selection…)
