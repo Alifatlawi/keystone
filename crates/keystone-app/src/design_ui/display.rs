@@ -253,53 +253,87 @@ pub fn draw_overlay(painter: &egui::Painter, state: &State, frames: &[(FrameId, 
                 Some((row, *a, *b))
             })
             .collect();
-        // Overstressed and high ratios are placed first so they win overlaps.
-        let mut order: Vec<usize> = (0..shown.len()).collect();
-        order.sort_by(|&i, &j| shown[j].0.color_ratio.unwrap_or(-1.0).total_cmp(&shown[i].0.color_ratio.unwrap_or(-1.0)));
-        for k in order {
-            let (row, a, b) = shown[k];
+        let mut galleys = Vec::new();
+        let mut candidates = Vec::new();
+        for (row, a, b) in &shown {
             let Some(text) = label_text(&units, row) else { continue };
-            let mid = a + (b - a) * 0.5;
-            if !rect.contains(mid) {
-                continue;
-            }
             let galley = painter.layout_no_wrap(text, font.clone(), colors.text);
-            let size = galley.size();
-            let d = b - a;
-            // Vertical members: label beside the line; others above it.
-            let at = if d.x.abs() < d.y.abs() * 0.35 { mid + vec2(5.0, -size.y / 2.0) } else { mid + vec2(-size.x / 2.0, -size.y - 4.0) };
-            let r = Rect::from_min_size(at, size).expand(2.0);
-            if placed.iter().any(|p| p.intersects(r)) || !rect.contains_rect(r) {
-                continue;
-            }
-            placed.push(r);
+            candidates.push(LabelCandidate { ratio: row.color_ratio.unwrap_or(-1.0), a: *a, b: *b, size: galley.size() });
+            galleys.push((*row, galley));
+        }
+        let three_d = state.view == crate::state::ViewPlane::ThreeD;
+        for (k, r) in place_labels(&candidates, rect, &placed, three_d) {
+            let (row, galley) = &galleys[k];
             let [cr, cg, cb] = row_rgb(row);
             painter.rect_filled(r, 2.0, colors.background.gamma_multiply(0.78));
             painter.rect_stroke(r, 2.0, Stroke::new(1.0, Color32::from_rgb(cr, cg, cb)), StrokeKind::Inside);
-            painter.galley(at, galley, colors.text);
+            painter.galley(r.min + vec2(LABEL_PAD, LABEL_PAD), galley.clone(), colors.text);
         }
     }
+}
+
+/// Padding between a label's text and its frame.
+const LABEL_PAD: f32 = 2.0;
+/// Extra clearance between labels in 3D views, where members cross at all angles.
+const GAP_3D: f32 = 3.0;
+
+/// A member label to place: the member's projected end points and the text size.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LabelCandidate {
+    pub ratio: f64,
+    pub a: Pos2,
+    pub b: Pos2,
+    pub size: egui::Vec2,
+}
+
+/// Chooses which labels to draw and where (index into `candidates`, framed
+/// rectangle). Labels are placed highest ratio first, so overstressed members
+/// win; a label whose rectangle would overlap one already placed (or an
+/// obstacle such as the legend), or leave the view, is skipped. Vertical
+/// members get the label beside the line, others above it. In 3D views the
+/// labels also keep a small gap from each other, and members seen nearly
+/// end-on (projected shorter than half the label) get none, since their label
+/// cannot be told apart from their neighbours'.
+pub(crate) fn place_labels(candidates: &[LabelCandidate], view: Rect, obstacles: &[Rect], three_d: bool) -> Vec<(usize, Rect)> {
+    let mut order: Vec<usize> = (0..candidates.len()).collect();
+    order.sort_by(|&i, &j| candidates[j].ratio.total_cmp(&candidates[i].ratio).then(i.cmp(&j)));
+    let mut taken: Vec<Rect> = obstacles.to_vec();
+    let mut out = Vec::new();
+    for k in order {
+        let c = &candidates[k];
+        let mid = c.a + (c.b - c.a) * 0.5;
+        if !view.contains(mid) {
+            continue;
+        }
+        let d = c.b - c.a;
+        if three_d && d.length() < 0.5 * c.size.x {
+            continue;
+        }
+        let at = if d.x.abs() < d.y.abs() * 0.35 { mid + vec2(5.0, -c.size.y / 2.0) } else { mid + vec2(-c.size.x / 2.0, -c.size.y - 4.0) };
+        let r = Rect::from_min_size(at, c.size).expand(LABEL_PAD);
+        let probe = if three_d { r.expand(GAP_3D) } else { r };
+        if taken.iter().any(|p| p.intersects(probe)) || !view.contains_rect(r) {
+            continue;
+        }
+        taken.push(r);
+        out.push((k, r));
+    }
+    out
 }
 
 /// Deflection ratio labels of the checked members.
 fn deflection_labels(painter: &egui::Painter, state: &State, frames: &[(FrameId, Pos2, Pos2)], rect: Rect, colors: &OverlayColors, placed: &mut Vec<Rect>) {
     let Some(checks) = super::service::deflections(state) else { return };
     let by_frame: HashMap<FrameId, &MemberDeflection> = checks.iter().map(|c| (c.frame, c)).collect();
-    let mut shown: Vec<(&MemberDeflection, Pos2, Pos2)> = frames.iter().filter_map(|(id, a, b)| Some((*by_frame.get(id)?, *a, *b))).filter(|(c, _, _)| c.source.is_some()).collect();
-    shown.sort_by(|a, b| b.0.ratio.total_cmp(&a.0.ratio));
-    for (c, a, b) in shown {
-        let mid = a + (b - a) * 0.5;
-        let galley = painter.layout_no_wrap(format!("{:.2}", c.ratio), FontId::proportional(10.5), colors.text);
-        let size = galley.size();
-        let at = mid + vec2(-size.x / 2.0, -size.y - 4.0);
-        let r = Rect::from_min_size(at, size).expand(2.0);
-        if placed.iter().any(|p| p.intersects(r)) || !rect.contains_rect(r) {
-            continue;
-        }
+    let shown: Vec<(&MemberDeflection, Pos2, Pos2)> = frames.iter().filter_map(|(id, a, b)| Some((*by_frame.get(id)?, *a, *b))).filter(|(c, _, _)| c.source.is_some()).collect();
+    let galleys: Vec<_> = shown.iter().map(|(c, _, _)| painter.layout_no_wrap(format!("{:.2}", c.ratio), FontId::proportional(10.5), colors.text)).collect();
+    let candidates: Vec<LabelCandidate> = shown.iter().zip(&galleys).map(|((c, a, b), g)| LabelCandidate { ratio: c.ratio, a: *a, b: *b, size: g.size() }).collect();
+    let three_d = state.view == crate::state::ViewPlane::ThreeD;
+    for (k, r) in place_labels(&candidates, rect, placed, three_d) {
         placed.push(r);
         painter.rect_filled(r, 2.0, colors.background.gamma_multiply(0.78));
-        painter.rect_stroke(r, 2.0, Stroke::new(1.0, rgb(deflection_rgb(c))), StrokeKind::Inside);
-        painter.galley(at, galley, colors.text);
+        painter.rect_stroke(r, 2.0, Stroke::new(1.0, rgb(deflection_rgb(shown[k].0))), StrokeKind::Inside);
+        painter.galley(r.min + vec2(LABEL_PAD, LABEL_PAD), galleys[k].clone(), colors.text);
     }
 }
 
@@ -501,6 +535,43 @@ mod tests {
         // Cool below 0.5: blue dominates red.
         let c = ratio_rgb(0.3);
         assert!(c[2] > c[0]);
+    }
+
+    #[test]
+    fn labels_never_overlap_and_high_ratios_win() {
+        let view = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let size = vec2(30.0, 12.0);
+        // A dense 3D-like tangle: 200 members crossing around the centre.
+        let mut cands = Vec::new();
+        for i in 0..200 {
+            let t = i as f32 * 0.37;
+            let c = pos2(400.0 + 60.0 * t.sin(), 300.0 + 40.0 * (1.3 * t).cos());
+            let d = vec2(80.0 * (0.7 * t).cos(), 50.0 * (0.9 * t).sin());
+            cands.push(LabelCandidate { ratio: (i % 17) as f64 / 10.0, a: c - d, b: c + d, size });
+        }
+        for three_d in [false, true] {
+            let placed = place_labels(&cands, view, &[], three_d);
+            assert!(!placed.is_empty() && placed.len() < cands.len());
+            for (i, (_, a)) in placed.iter().enumerate() {
+                for (_, b) in &placed[i + 1..] {
+                    assert!(!a.intersects(*b), "{a:?} overlaps {b:?}");
+                }
+            }
+            // The highest ratio is always shown.
+            let best = (0..cands.len()).max_by(|&i, &j| cands[i].ratio.total_cmp(&cands[j].ratio).then(j.cmp(&i))).unwrap();
+            assert_eq!(placed[0].0, best);
+        }
+        // An obstacle (the legend) keeps labels away.
+        let legend = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        assert!(place_labels(&cands, view, &[legend], false).is_empty());
+        // Plan/elevation: well separated labels are all kept, with or without the 3D gap.
+        let grid: Vec<LabelCandidate> = (0..5).map(|i| LabelCandidate { ratio: 0.5, a: pos2(50.0 + 150.0 * i as f32, 300.0), b: pos2(150.0 + 150.0 * i as f32, 300.0), size }).collect();
+        assert_eq!(place_labels(&grid, view, &[], false).len(), 5);
+        assert_eq!(place_labels(&grid, view, &[], true).len(), 5);
+        // 3D: a member seen end-on gets no label; in plan it would.
+        let end_on = [LabelCandidate { ratio: 0.9, a: pos2(400.0, 300.0), b: pos2(402.0, 301.0), size }];
+        assert!(place_labels(&end_on, view, &[], true).is_empty());
+        assert_eq!(place_labels(&end_on, view, &[], false).len(), 1);
     }
 
     #[test]

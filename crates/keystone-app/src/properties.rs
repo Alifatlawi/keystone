@@ -511,11 +511,21 @@ fn result_grid(ui: &mut Ui, id: &str, labels: &[&str], qs: &[Quantity], ranges: 
             ui.label(RichText::new("Max").weak());
         }
         ui.end_row();
+        // Round-off is judged against the largest value of the same quantity in the grid.
+        let peak = |q: Quantity| {
+            qs.iter()
+                .zip(ranges)
+                .filter(|(qq, _)| **qq == q)
+                .filter_map(|(_, r)| *r)
+                .map(|(lo, hi)| units.to_display(q, lo).abs().max(units.to_display(q, hi).abs()))
+                .fold(0.0, f64::max)
+        };
         for ((l, q), r) in labels.iter().zip(qs).zip(ranges) {
             ui.label(*l);
             match r {
                 Some((lo, hi)) => {
-                    let f = |v: f64| RichText::new(fmt_num(units.to_display(*q, v))).monospace();
+                    let p = peak(*q);
+                    let f = |v: f64| RichText::new(keystone_io::tables::fmt_result(units.to_display(*q, v), p, *q)).monospace();
                     if single {
                         ui.label(f(*hi));
                     } else {

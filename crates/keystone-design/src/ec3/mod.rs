@@ -40,8 +40,8 @@ pub mod resistance;
 mod sheet;
 
 pub use buckling::{
-    AnnexBInput, BeamColumnInteraction, BucklingCurve, FlexuralBuckling, LateralTorsional,
-    MomentDiagram, annex_b, flexural_buckling, flexural_curves, lateral_torsional, ltb_curve, mcr,
+    AnnexBInput, BeamColumnInteraction, BucklingCurve, C1Factor, C1Method, FlexuralBuckling,
+    LateralTorsional, MomentDiagram, SN003_C1_LINEAR, annex_b, c1_linear_published, flexural_buckling, flexural_curves, lateral_torsional, ltb_curve, mcr,
     reduction_factor,
 };
 pub use check::{

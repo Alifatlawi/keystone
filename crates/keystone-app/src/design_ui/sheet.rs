@@ -55,7 +55,11 @@ pub fn fmt_value(v: f64) -> String {
 /// A value in display units with its unit label.
 pub fn fmt_quantity(v: f64, unit: TraceUnit, units: &UnitSystem) -> String {
     let (f, label) = unit_of(unit, units);
-    let n = fmt_value(v / f);
+    let d = v / f;
+    // Forces, moments and stresses at round-off level read as 0.
+    let force_like = matches!(unit, TraceUnit::Force | TraceUnit::Moment | TraceUnit::Stress | TraceUnit::ForcePerLength);
+    let d = if force_like && d.abs() < keystone_io::tables::FORCE_NOISE_ABS { 0.0 } else { d };
+    let n = fmt_value(d);
     if label.is_empty() { n } else { format!("{n} {label}") }
 }
 
@@ -561,6 +565,11 @@ mod tests {
         assert_eq!(fmt_quantity(345.0e6, TraceUnit::Stress, &mm), "345.0 N/mm²");
         assert_eq!(fmt_quantity(0.5e-3, TraceUnit::AreaPerLength, &mm), "0.5000 mm²/mm");
         assert_eq!(fmt_value(0.0), "0");
+        // Stresses in engineering units; force noise reads as 0.
+        assert_eq!(fmt_quantity(355.0e6, TraceUnit::Stress, &u), "355.0 MPa");
+        assert_eq!(fmt_quantity(210.0e9, TraceUnit::Stress, &u), "210000 MPa");
+        assert_eq!(fmt_quantity(344.737_9e6, TraceUnit::Stress, &UnitSystem::KIP_IN_F), "50.00 ksi");
+        assert_eq!(fmt_quantity(-2.9e-7, TraceUnit::Force, &u), "0 kN");
     }
 
     #[test]
@@ -587,7 +596,7 @@ mod tests {
         let l = lines(&t, &UnitSystem::KN_M_C);
         assert_eq!(l[0], Line::Heading("Flexure".into()));
         assert_eq!(l[2], Line::Formula("Mn = Fy·Zx".into()));
-        assert_eq!(l[3], Line::Formula("   = 345000 kN/m² · 0.001230 m³".into()));
+        assert_eq!(l[3], Line::Formula("   = 345.0 MPa · 0.001230 m³".into()));
         assert_eq!(l[4], Line::Result("   = 424.4 kN-m".into()));
         assert_eq!(l[6], Line::Result("L = 6.000 m".into()));
         assert!(matches!(&l[8], Line::Check { passed: false, text } if text.contains("NOT OK")));

@@ -917,7 +917,7 @@ impl ShellSectionsDialog {
                     ui.label(RichText::new(note).weak());
                     if let Some(mat) = state.model.materials.get(d.material) {
                         let w = mat.unit_weight * d.thickness;
-                        ui.label(format!("Self-weight: {} {}", fmt_num(u.to_display(Quantity::Stress, w)), u.label(Quantity::Stress)));
+                        ui.label(format!("Self-weight: {} {}", fmt_num(u.to_display(Quantity::Pressure, w)), u.label(Quantity::Pressure)));
                     }
                     if d.thickness <= 0.0 {
                         ui.colored_label(ui.visuals().error_fg_color, "Thickness must be positive");
