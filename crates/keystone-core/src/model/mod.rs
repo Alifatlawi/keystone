@@ -19,6 +19,7 @@ mod frame;
 mod grid;
 mod joint;
 mod options;
+mod openings;
 pub mod section_cuts;
 pub mod storeys;
 
@@ -29,6 +30,7 @@ pub use frame::*;
 pub use grid::*;
 pub use joint::*;
 pub use options::*;
+pub use openings::{NetArea, Opening};
 pub use section_cuts::{CutAxes, CutDefinition, CutOrigin, SectionCut};
 pub use storeys::{Storey, StoreySource};
 
@@ -102,6 +104,10 @@ pub struct Model {
     /// Section cuts (see [`section_cuts`]). Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Arena::is_empty")]
     pub section_cuts: Arena<SectionCutId, SectionCut>,
+    /// Openings: polygons of joints cut out of every area they overlap (see
+    /// [`Opening`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub openings: Arena<OpeningId, Opening>,
 }
 
 impl Default for Model {
@@ -155,6 +161,7 @@ impl Model {
             selection_rules: Arena::new(),
             storeys: Arena::new(),
             section_cuts: Arena::new(),
+            openings: Arena::new(),
         }
     }
 
@@ -299,6 +306,9 @@ impl Model {
         let load_areas: BTreeSet<LoadAreaId> =
             self.load_areas.iter().filter(|(_, a)| a.joints.iter().any(|j| ids.contains(j))).map(|(id, _)| id).collect();
         self.delete_load_areas(&load_areas);
+        let openings: BTreeSet<OpeningId> =
+            self.openings.iter().filter(|(_, o)| o.joints.iter().any(|j| ids.contains(j))).map(|(id, _)| id).collect();
+        self.delete_openings(&openings);
         for id in ids {
             self.joints.remove(*id);
         }
@@ -315,6 +325,7 @@ impl Model {
             .flat_map(|f| [f.joint_i, f.joint_j])
             .chain(self.areas.values().flat_map(|a| a.joints.iter().copied()))
             .chain(self.load_areas.values().flat_map(|a| a.joints.iter().copied()))
+            .chain(self.openings.values().flat_map(|o| o.joints.iter().copied()))
             .collect();
         let loaded: BTreeSet<JointId> = self.joint_loads.iter().map(|l| l.joint).collect();
         let orphans: BTreeSet<JointId> = self
@@ -647,6 +658,11 @@ impl Model {
                 err(p);
             }
         }
+        if !self.openings.is_empty() {
+            for p in self.opening_problems() {
+                err(p);
+            }
+        }
         for (_, j) in self.joints.iter() {
             if j.diaphragm.is_some_and(|d| !self.diaphragms.contains(d)) {
                 err(format!("joint '{}' references a missing diaphragm", j.name));
@@ -792,6 +808,9 @@ impl Model {
         }
         if !self.joints.values().any(Joint::is_supported) {
             issues.push(Issue { severity: Severity::Warning, message: "no joint is restrained or supported by a spring".into() });
+        }
+        if !self.openings.is_empty() {
+            issues.extend(self.opening_warnings().into_iter().map(|message| Issue { severity: Severity::Warning, message }));
         }
         issues
     }

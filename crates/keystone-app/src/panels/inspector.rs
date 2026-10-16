@@ -617,7 +617,7 @@ fn area_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSys
             "Area {}: joints {}, A = {} {}",
             a.name,
             joints.join(", "),
-            fmt_num(units.to_display(Quantity::Area, polygon_area(&m.area_points(id)))),
+            fmt_num(units.to_display(Quantity::Area, m.area_size(id))),
             Quantity::Area.label(units)
         ));
     }

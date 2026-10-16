@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 /// An area object. Joints are listed around the perimeter; the local 3 axis
 /// follows the right-hand rule (counter-clockwise seen from +3). Without
 /// meshing an area is one shell element and has 3 or 4 joints; a meshed area
-/// may be any simple polygon (convex or not).
+/// may be any simple polygon (convex or not) and may be cut by openings
+/// ([`crate::Opening`], objects of their own that subtract from every area
+/// they overlap).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Area {
     pub name: String,

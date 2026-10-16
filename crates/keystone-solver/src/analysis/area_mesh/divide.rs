@@ -8,6 +8,10 @@ pub(super) fn region_edges(r: &Region) -> Vec<(usize, usize)> {
     for c in &r.constraints {
         v.extend(c.windows(2).map(|w| (w[0], w[1])));
     }
+    for h in &r.holes {
+        let m = h.len();
+        v.extend((0..m).map(|k| (h[k], h[(k + 1) % m])));
+    }
     v
 }
 
@@ -185,6 +189,8 @@ pub(super) fn mesh_region(r: &Region, general: bool, w: &AreaWork, pool: &Pool, 
             constraints.push(v);
         }
     }
+    let holes: Vec<Vec<Vec<u32>>> =
+        r.holes.iter().map(|h| (0..h.len()).map(|k| fx.chain(h[k], h[(k + 1) % h.len()])).collect()).collect();
     let points: Vec<u32> = r.interior.iter().map(|&p| fx.pool_point(p)).collect();
     let fixed2: Vec<P2> = fx.pos.iter().map(|&p| w.plane.to2(p)).collect();
     let size = match w.mesh.method {
@@ -196,7 +202,7 @@ pub(super) fn mesh_region(r: &Region, general: bool, w: &AreaWork, pool: &Pool, 
             perimeter / n.max(1) as f64
         }
     };
-    let input = unstructured::GeneralInput { fixed: &fixed2, boundary: &boundary, constraints: &constraints, points: &points, size };
+    let input = unstructured::GeneralInput { fixed: &fixed2, boundary: &boundary, holes: &holes, constraints: &constraints, points: &points, size };
     let m = unstructured::mesh(&input)?;
     let new_nodes: Vec<P3> = if w.warped {
         let c2: [P2; 4] = std::array::from_fn(|k| w.plane.to2(w.corners3[k]));
