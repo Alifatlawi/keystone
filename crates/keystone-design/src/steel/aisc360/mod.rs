@@ -43,6 +43,24 @@
 //! Single angles, tees and double angles are computed in [`angles`];
 //! the functions here dispatch to it.
 
+use crate::common::dispatch::SteelCheckResults;
+use crate::common::edition::CodeEdition;
+use crate::common::registry::{Engine, Registration, SteelEngine};
+
+/// The edition this module implements.
+pub const EDITION: CodeEdition = CodeEdition::AISC_360_16;
+
+/// Registration of AISC 360-16 in [`crate::common::registry`].
+pub const REGISTRATION: Registration = Registration {
+    edition: EDITION,
+    title: "ANSI/AISC 360-16 Specification for Structural Steel Buildings",
+    engine: Engine::Steel(SteelEngine {
+        check_model: |m, r, c, s| SteelCheckResults::Aisc360_16(crate::common::member_sets::check_model_aisc(m, r, c, s)),
+        check_frame: |m, f, r, c, s| SteelCheckResults::Aisc360_16(vec![crate::common::member_sets::check_frame_aisc(m, f, r, c, s)]),
+        trace_at: crate::common::member_sets::trace_aisc_steel_at,
+    }),
+};
+
 pub mod angles;
 pub mod check;
 pub mod classify;

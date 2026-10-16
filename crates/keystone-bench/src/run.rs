@@ -18,11 +18,12 @@
 //! recovery and combinations are small next to the factorisation.
 //!
 //! Differences give the stages in between (see `derived_ms` in
-//! [`crate::report::profile_summary`]). Exposing preparation, assembly,
+//! `keystone_session::profile`). Exposing preparation, assembly,
 //! ordering, factorisation, solves and recovery as separate solver calls would
 //! make these exact; see `bench/README.md`.
 
 use crate::measure::Timings;
+pub use keystone_session::profile::frames_of;
 use crate::models::{Spec, generate};
 use keystone_core::{LoadCaseKind, MaterialKind, Model, Severity};
 use keystone_design::DesignSettings;
@@ -61,19 +62,6 @@ fn with_cases(m: &Model, keep: impl Fn(usize, &LoadCaseKind) -> bool, combos: bo
 
 fn is_static(kind: &LoadCaseKind) -> bool {
     matches!(kind, LoadCaseKind::LinearStatic { .. })
-}
-
-/// Frames whose material is of `kind`.
-pub fn frames_of(m: &Model, kind: MaterialKind) -> usize {
-    m.frames
-        .values()
-        .filter(|f| {
-            m.sections
-                .get(f.section)
-                .and_then(|s| m.materials.get(s.material))
-                .is_some_and(|mat| mat.kind == kind)
-        })
-        .count()
 }
 
 /// Builds, analyses, designs, saves and loads the model of `spec`, timing each stage.

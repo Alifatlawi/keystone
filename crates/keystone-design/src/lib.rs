@@ -12,7 +12,11 @@
 //!
 //! The steel code is selected with [`DesignCode`] and run by
 //! [`check_steel_model`]; the concrete code with [`ConcreteCode`] and
-//! [`design_concrete_model`]. Every check also returns a calculation trace
+//! [`design_concrete_model`]. Each code is selectable by edition
+//! ([`CodeEdition`], [`DesignStandard`]): the implemented editions are listed
+//! in [`common::registry`], nationally determined parameters are versioned
+//! data ([`common::ndp`], files under `data/codes/`), and
+//! [`DesignSettings::code_profile`] summarises the selected codes. Every check also returns a calculation trace
 //! ([`common::trace::CheckTrace`]) of its governing point.
 //!
 //! All quantities are SI (N, m, Pa). Required strengths are taken directly
@@ -25,9 +29,12 @@ pub mod concrete;
 pub mod steel;
 
 pub use common::dispatch::{
-    ConcreteResults, SteelCheckResults, check_steel_model, design_concrete_frame,
+    ConcreteResults, SteelCheckResults, check_steel_frame, check_steel_model, design_concrete_frame,
     design_concrete_model, trace_concrete_frame_at,
 };
+pub use common::edition::{AnnexId, ClauseRef, CodeEdition, CodeFamily, DesignStandard};
+pub use common::profile::{CodeProfile, ProfileEntry};
+pub use common::registry::EditionWarning;
 pub use common::optimize::{
     IterationSummary, MemberOutcome, OptimizeEnd, OptimizeOptions, OptimizeReport, SectionChange,
     SectionComparison, compare_sections, optimize_steel,

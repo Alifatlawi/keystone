@@ -444,7 +444,7 @@ fn trace_point(
         (true, EnvelopeSide::Max) => " (max)",
         (true, EnvelopeSide::Min) => " (min)",
     };
-    let mut t = CheckTrace::new(format!(
+    let mut t = CheckTrace::for_edition(super::EDITION, format!(
         "AISC 360-16 {} — frame {} ({}), {}{}, x = {:.3} m",
         method.label(),
         frame.name,

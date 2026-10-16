@@ -49,6 +49,24 @@ macro_rules! aci {
     };
 }
 
+use crate::common::dispatch::ConcreteResults;
+use crate::common::edition::CodeEdition;
+use crate::common::registry::{ConcreteEngine, Engine, Registration};
+
+/// The edition this module implements.
+pub const EDITION: CodeEdition = CodeEdition::ACI_318_19;
+
+/// Registration of ACI 318-19 in [`crate::common::registry`].
+pub const REGISTRATION: Registration = Registration {
+    edition: EDITION,
+    title: "ACI 318-19 Building Code Requirements for Structural Concrete",
+    engine: Engine::Concrete(ConcreteEngine {
+        design_model: |m, r, c, s| ConcreteResults::Aci318_19(check::design_model(m, r, c, s)),
+        design_frame: |m, f, r, c, s| ConcreteResults::Aci318_19(vec![check::design_frame(m, f, r, c, s.params_for(f))]),
+        trace_at: |m, f, r, src, side, k, s| trace::trace_frame_at(m, f, r, src, side, k, s.params_for(f)),
+    }),
+};
+
 pub mod beam;
 pub mod check;
 pub mod column;

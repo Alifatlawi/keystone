@@ -108,6 +108,7 @@ The `crates/keystone-solver/tests/verification.rs` suite compares results with c
   - Rigid diaphragm kinematics and modes
   - A divided slab on edge beams
 - Design (`crates/keystone-design/tests/`): AISC 360, EN 1993-1-1 and ACI 318 strengths and interaction checks against hand calculations, calculation traces, optimisation and end-to-end checks of analysed models
+- Benchmark models (`verification/`): every model is analysed and designed on each test run and its key results (displacements, base reactions, periods, design ratios) compared with `verification/expected/` to a relative 1e-9; see [`verification/README.md`](verification/README.md) for how to add a model
 
 ```sh
 cargo test --workspace

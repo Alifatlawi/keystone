@@ -165,6 +165,7 @@ pub enum Cmd {
     Colours,
     // Tools
     ModelStatistics,
+    PerformanceReport,
     ScriptConsole,
     // Help
     Shortcuts,
@@ -666,6 +667,7 @@ pub static COMMANDS: &[Command] = &[
     c(Colours, "Colours…", "Background colour of the model windows").short("Colour options").icon(Icon::Options).run(|a, _| a.edit.colours = true),
     // ---- Tools ----
     c(ModelStatistics, "Model statistics", "Counts of objects, loads and cases").run(|a, _| a.model_statistics()),
+    c(PerformanceReport, "Performance report…", "Anonymised counts and timings of the last analysis and design (no names or coordinates) to copy or save and send").run(|a, _| a.dialogs.performance.open(&a.state)),
     planned(ScriptConsole, "Script console"),
     // ---- Help ----
     c(Shortcuts, "Keyboard shortcuts", "List of keyboard shortcuts and mouse controls").run(|a, _| a.edit.shortcuts = true),

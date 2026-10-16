@@ -2103,6 +2103,7 @@ dependencies = [
  "keystone-session",
  "keystone-solver",
  "rfd",
+ "serde_json",
 ]
 
 [[package]]
@@ -2113,8 +2114,8 @@ dependencies = [
  "keystone-core",
  "keystone-design",
  "keystone-io",
+ "keystone-session",
  "keystone-solver",
- "libc",
  "serde_json",
 ]
 
@@ -2148,6 +2149,7 @@ dependencies = [
  "keystone-solver",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -2213,6 +2215,8 @@ dependencies = [
  "keystone-io",
  "keystone-loads",
  "keystone-solver",
+ "libc",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

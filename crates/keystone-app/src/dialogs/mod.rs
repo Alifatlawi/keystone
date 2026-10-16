@@ -23,7 +23,9 @@ mod messages;
 pub(crate) mod model_check;
 mod new_model;
 mod notional_loads;
+pub(crate) mod performance;
 mod plots;
+pub(crate) mod recovery;
 pub(crate) mod section_lists;
 mod seismic_loads;
 mod shell_sections;
@@ -67,6 +69,8 @@ pub struct Dialogs {
     pub spectra: SpectraDialog,
     pub time_functions: TimeFunctionsDialog,
     pub time_history_plot: TimeHistoryPlot,
+    /// Tools > Performance report… window.
+    pub performance: performance::PerformanceReport,
     pub about: bool,
 }
 
@@ -89,6 +93,7 @@ impl Dialogs {
         self.spectra.show(ctx, state);
         self.time_functions.show(ctx, state);
         self.time_history_plot.show(ctx, state);
+        self.performance.show(ctx, state);
         messages_window(ctx, state);
         if self.about {
             about_window(ctx, &mut self.about);

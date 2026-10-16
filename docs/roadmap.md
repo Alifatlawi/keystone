@@ -82,12 +82,12 @@ Still to do:
 - [ ] **Concrete:** T and L beams; member sets for concrete; ACI sway magnification; EN 1992-1-1 nominal-stiffness method and torsion reinforcement of columns.
 - [ ] **Review with a practising engineer:** check sheets, assumptions marked in code comments (circular-column shear in EC2, default φef, torsion wall thickness limit, F10/F9 equation numbers).
 
-### Restructure (between Phase 7 and Phase 8)
-Reorganise the code for growth without changing behaviour; full plan in [`architecture.md`](architecture.md).
+### Restructure (between Phase 7 and Phase 8): done
+Reorganise the code for growth without changing behaviour; full plan in [`architecture.md`](architecture.md). Done 2026-10-16: tests, file-format fixtures, CLI output on the verification models and the app screenshots unchanged throughout (checked by `scripts/check-baseline.sh`); autosave/crash recovery (U1) and the performance report (U6) landed with the session. Decision records are in `docs/decisions/`. Still open from the plan: an `xtask` helper (the verification runner is a cargo test for now), with the remaining CI work (architecture step 9).
 - Engine crates into folders: design by material and code (`steel/aisc360`, `steel/en1993`, `concrete/aci318`, `concrete/en1992`, `common/`), solver (`elements/`, `assembly/`, `linalg/`, `analysis/`, `results/`), core (`model/`, `properties/`, `edit/`, `check/`), io (`format/` with versioned migrations, `tables/`, `import/`, `export/`).
 - New crates: `keystone-loads` (combinations, notional loads; seismic/wind/snow land here in Phase 8), `keystone-library` (section and material data), `keystone-render` (renderer shared by desktop and iPad), `keystone-session` (model, undo, results, design state and commands shared by desktop, iPad, CLI and Python).
 - Split the app's large files (dialogs, table schema, navigator, viewport) into one file per dialog / panel.
-- `data/`, a `verification/` runner and an `xtask` helper; decision records in `docs/decisions/`.
+- `data/` (rules: every table states its source, edition and licence; folders for sections, materials and codes) and a `verification/` runner (expected results per benchmark model, compared on every test run; `verification/README.md`).
 - **Speed benchmark suite** (see the performance track): models of about 1k, 10k, 100k and 500k equations with timings and peak memory recorded on every push.
 - Proof of no change: same tests, unchanged file-format fixtures, byte-identical CLI output on the verification models, pixel-identical CI screenshots.
 
@@ -213,7 +213,7 @@ The engine already runs on iPad with results identical to the Mac (`apps/ipad/`,
 
 ### Verification and trust
 - Every new element, analysis type and design clause ships with hand-calculation or benchmark tests (already the rule).
-- Grow `verification/` into a **verification manual**: textbook and published benchmark problems with expected values and Keystone's results, generated automatically from the test models (Phase 9 draft, Phase 13 published).
+- Grow `verification/` into a **verification manual**: textbook and published benchmark problems with expected values and Keystone's results, generated automatically from the test models (Phase 9 draft, Phase 13 published). Seeded in the restructure: each model's key results are in `verification/expected/` and compared on every test run (see `verification/README.md`).
 - Cross-checks against results engineers trust (published examples; where possible the same model in other programs).
 - **Practising-engineer review:** every design code and load code is reviewed by an engineer before it is called finished, starting with the Phase 7 check sheets.
 - Regional codes (Saudi SBC, Egyptian ECP) are implemented only from the official documents, never from memory.
@@ -223,8 +223,8 @@ Keystone implements AISC 360-16, ACI 318-19 and the first-generation Eurocodes. 
 
 | Step | Work | When |
 |---|---|---|
-| **E1** | **Edition-aware design architecture:** several editions of one code side by side, clause tags per edition, edition stamped in check sheets and reports, project-level code profile with an "out of date" warning | Phase 8 (before any new edition) |
-| **E2** | **NDP data pipeline:** nationally determined parameters as versioned data per edition and country, so national annexes arriving after 2027 load as data | Phase 8 |
+| **E1** ✅ | **Edition-aware design architecture:** several editions of one code side by side, clause tags per edition, edition stamped in check sheets and reports, project-level code profile with an "out of date" warning. *Done (Phase 8):* `CodeEdition`/`DesignStandard` identifiers and a registry in `keystone-design/src/common/` through which the dispatch finds each edition's engine; the edition is stored per design in the model file (absent = the legacy edition, so old files are unchanged); traces carry their edition; check-sheet headers and the design results table show "AISC 360-16 LRFD" / "EN 1993-1-1:2005 + NDPs: recommended"; `DesignSettings::code_profile()` with superseded-edition warnings, shown as a note in the design preferences. Reports stamp it when W2 lands | Phase 8 (before any new edition) |
+| **E2** ✅ | **NDP data pipeline:** nationally determined parameters as versioned data per edition and country, so national annexes arriving after 2027 load as data. *Done (Phase 8):* `data/codes/<code>/<edition>/<annex>.toml` with source, licence and revision, embedded at build time; the recommended sets of EN 1993-1-1:2005 and EN 1992-1-1:2004 equal the former built-in defaults bit for bit (tested); the preferences choose the NDP set, show where the values came from and which ones the project changed; `data/codes/README.md` says how to add an annex (UK/DE values only from the official documents) | Phase 8 |
 | **E3** | **AISC 360-22** alongside 360-16: E4(d)/(e) bracing offset from the shear centre, F6/F7/F11 changes, G2.3 end-panel tension field; Chapter H interaction unchanged (from AISC's official comparison) | H1 2027 |
 | **E4** | **ACI 318-25** alongside 318-19: φ in the compression-to-tension transition (21.2.2.3, affects column interaction), lower bound on Vc (22.5.5.1), perimeter-beam stirrups (9.7.7.1(c)), hooked and headed bar development, anchorage | H1 2027 |
 | **E5** | **EN 1993-1-1:2022**: interaction by Method 2 in the main text (Method 1 lives on in CEN/TS 1993-1-101, an option for Germany), Annex C (mono-symmetric sections, torsion with bimoment), new lateral-torsional buckling curves, Class 3 elastic-plastic modulus, analysis methods M0–M5; UK and German NA data first | beta mid-2027, release before 30 Sep 2027 |
@@ -264,12 +264,12 @@ From research on calculation submissions, plan checking and day-to-day practice.
 ### Usability and reliability (from engineer feedback)
 | Item | Work | When |
 |---|---|---|
-| **U1** | **Autosave and crash recovery:** periodic background save to a recovery file, restore offer after a crash, atomic saves (already), never a corrupt model | Restructure / early Phase 8 |
+| **U1** ✅ | **Autosave and crash recovery:** periodic background save to a recovery file, restore offer after a crash, atomic saves (already), never a corrupt model. Done: `keystone_session::recovery` writes `.<name>.ksm.recovery` beside the model (or the per-user recovery folder for unsaved models) at most every 60 s while there are unsaved changes, atomically from a background thread; the app offers Restore / Discard on opening or start-up; deleted on save and close; the CLI never writes one | Restructure / early Phase 8 |
 | **U2** | **Specific error messages:** every analysis, design and import error names the objects involved, the likely cause and a fix (select them, open the dialog); instability messages show the mechanism | Phase 8, then every phase |
 | **U3** | **Fast onboarding:** guided first model, example models per typical job, searchable command palette, in-app help per dialog, consistent tool placement | Phase 9 |
 | **U4** | **Results that scale:** keep base case results and compute combinations and envelopes on demand with a cache, instead of storing full results per combination; never write results into the model file unless asked | Phase 8 (with P2/P3) |
 | **U5** | **Design with hundreds of combinations:** real progress, cancel, enumeration and envelope modes without losing deflection results; parallel per member | Phase 8 |
-| **U6** | **Performance report:** an exportable, anonymised profile (model size, timings per stage) users can send without sharing the model | Restructure (with P1) |
+| **U6** ✅ | **Performance report:** an exportable, anonymised profile (model size, timings per stage) users can send without sharing the model. Done: Tools > Performance report… (counts, equations, timings of the last analysis and design, peak memory; copy as JSON or save), built by `keystone_session::profile`, which the benchmark suite shares | Restructure (with P1) |
 | **U7** | **Show loads for every combination type** in the graphic view | Phase 9 |
 | **U8** | **Import with a report:** every import (CSV, DXF, IFC, `.s2k`/`.e2k`) lists what transferred, what was skipped and why, with repair suggestions; no silent failures | Phase 9 |
 | **U9** | **Independent units:** choose force, length, stress and temperature units separately (presets stay) | Phase 9 |

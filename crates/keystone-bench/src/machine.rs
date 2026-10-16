@@ -32,9 +32,7 @@ pub fn cpu_model() -> String {
     found.unwrap_or_else(|| "unknown".into())
 }
 
-pub fn cores() -> usize {
-    std::thread::available_parallelism().map_or(1, |n| n.get())
-}
+pub use keystone_session::profile::cores;
 
 pub fn memory_bytes() -> Option<u64> {
     if cfg!(target_os = "macos") {

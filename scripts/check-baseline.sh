@@ -31,7 +31,9 @@ else echo "   $(wc -l < "$W/now.txt" | tr -d ' ') tests; every baseline test is 
 [[ -n "$added" ]] && echo "   new tests (not in the baseline): $(echo "$added" | wc -l | tr -d ' ')" || true
 cargo test -q -p keystone-app -- --ignored --list 2>/dev/null | grep -E ": test$" | names > "$W/ui_now.txt"
 names < "$B/ui_tests.txt" > "$W/ui_base.txt"
-diff -q "$W/ui_base.txt" "$W/ui_now.txt" >/dev/null || { echo "!! UI test names differ:"; diff "$W/ui_base.txt" "$W/ui_now.txt" | head -20; fail=1; }
+ui_missing=$(comm -23 "$W/ui_base.txt" "$W/ui_now.txt"); ui_added=$(comm -13 "$W/ui_base.txt" "$W/ui_now.txt")
+if [[ -n "$ui_missing" ]]; then echo "!! UI tests missing compared with the baseline:"; echo "$ui_missing" | head -20; fail=1; fi
+[[ -n "$ui_added" ]] && echo "   new UI tests (not in the baseline): $(echo "$ui_added" | tr '\n' ' ')" || true
 
 echo "== CLI outputs"
 cargo build -q --release -p keystone-cli
@@ -87,6 +89,8 @@ for f in sorted(glob.glob(os.path.join(base, "*.png"))):
     w, h = a.size
     box = (0, 0, w, h - 24)  # the status bar shows timings; ignore it
     d = ImageChops.difference(a.crop(box), b.crop(box)).convert("L").point(lambda v: 255 if v > 24 else 0)
+    if n.startswith("perf_"):  # performance report: timings and memory differ on every run
+        continue
     bb = d.getbbox()
     if bb:
         area = (bb[2] - bb[0]) * (bb[3] - bb[1])

@@ -254,9 +254,10 @@ fn ec2_concrete_design_and_beam_utilisation() {
     let lines = design_ui::sheet::lines(&trace, &s.units());
     assert!(lines.iter().any(|l| matches!(l, design_ui::sheet::Line::Title(_, c) if c.starts_with("EN 1992-1-1 6.2"))));
     assert!(design_ui::sheet::record(&s, column).is_some_and(|(t, _)| t.sections.iter().any(|x| x.heading.contains("radial"))));
-    // The table lists the code.
+    // The table lists the code with its edition and NDP set; the trace carries the edition.
     let (_, rows) = design_ui::table::build(&s, &s.units());
-    assert!(rows.iter().all(|(_, cells)| cells.contains(&"EN 1992-1-1".to_string())));
+    assert!(rows.iter().all(|(_, cells)| cells.contains(&"EN 1992-1-1:2004 + NDPs: recommended".to_string())));
+    assert_eq!(trace.edition, Some(keystone_design::CodeEdition::EN_1992_1_1_2004));
 
     // Beam check mode: ratios for beams, coloured by them, labelled with them.
     check_beams(&mut s);
@@ -415,6 +416,7 @@ fn design_ec3_preferences_and_check() {
     let s = h.state().state();
     let run = design_ui::valid_run(s, DesignKind::Steel).unwrap();
     assert_eq!(run.code, "EN 1993-1-1");
+    assert_eq!(run.standard, "EN 1993-1-1:2005 + NDPs: recommended (modified)", "γM1 = 1.1 differs from the recommended set");
     assert!(run.rows.iter().filter(|r| r.is_checked()).count() > 20);
     shot(&mut h, "design_05_ec3_ratios");
 }
@@ -592,6 +594,7 @@ fn design_ec2_concrete_preferences_colours_and_sheets() {
     analyse(h.state_mut().state_mut());
     design(&mut h, DesignKind::Concrete);
     assert_eq!(design_ui::valid_run(h.state().state(), DesignKind::Concrete).unwrap().code, "EN 1992-1-1");
+    assert_eq!(design_ui::valid_run(h.state().state(), DesignKind::Concrete).unwrap().standard, "EN 1992-1-1:2004 + NDPs: recommended (modified)");
     shot(&mut h, "design_19_ec2_solid");
     let (beam, column) = governing(h.state().state(), DesignKind::Concrete);
     {

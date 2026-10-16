@@ -192,7 +192,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
         ],
     ),
     ("Options", &[C(Colours), Sub("Units", &[Custom(units)])]),
-    ("Tools", &[C(CheckModel), C(ModelStatistics), C(MergeJoints), C(RemoveUnusedJoints), Sep, C(ScriptConsole)]),
+    ("Tools", &[C(CheckModel), C(ModelStatistics), C(PerformanceReport), C(MergeJoints), C(RemoveUnusedJoints), Sep, C(ScriptConsole)]),
     ("Help", &[C(Shortcuts), C(Documentation), Sep, C(About)]),
 ];
 

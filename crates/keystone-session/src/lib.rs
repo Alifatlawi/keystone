@@ -9,7 +9,12 @@
 //! * the selection, as object ids ([`Selection`]);
 //! * the analysis results and the background analysis job ([`analysis`]);
 //! * the design settings saved with the model, the design runs, the design
-//!   job and the serviceability results ([`design`]).
+//!   job and the serviceability results ([`design`]);
+//! * autosave to a recovery file and crash recovery ([`recovery`], off
+//!   unless a front end enables it: the desktop app does, the CLI does not).
+//!
+//! [`profile`] builds the anonymised performance report of the open model
+//! (counts and timings of the last analysis and design runs).
 //!
 //! Every change to the model goes through the session: [`Session::edit`]
 //! applies a closure as one undoable step with a description, and the named
@@ -27,6 +32,8 @@ pub mod analysis;
 pub mod commands;
 pub mod design;
 mod history;
+pub mod profile;
+pub mod recovery;
 mod seismic;
 mod selection;
 
@@ -34,6 +41,7 @@ pub use analysis::AnalysisJob;
 pub use commands::{CommandError, CommandResult};
 pub use design::{DesignKind, DesignRun, DesignSession, RunOutput};
 pub use history::{Changed, HistoryInfo};
+pub use recovery::{Autosave, AutosaveEvent, Recovery, RecoveryCheck};
 pub use seismic::SeismicGenerated;
 pub use selection::Selection;
 
@@ -82,6 +90,8 @@ pub struct Session {
     pub generation: u64,
     /// Design settings (saved with the model), runs, job and serviceability results.
     pub design: DesignSession,
+    /// Recovery-file settings and the background writer (see [`recovery`]).
+    pub autosave: Autosave,
 }
 
 impl Session {
@@ -101,6 +111,7 @@ impl Session {
             results_rev: next_revision(),
             generation: next_revision(),
             design: DesignSession::default(),
+            autosave: Autosave::default(),
         }
     }
 
@@ -128,9 +139,18 @@ impl Session {
     }
 
     /// Replaces the whole model (new / open): history, selection, results and
-    /// design state start afresh; the history limit is kept. A new model
-    /// (`path` is `None`) keeps the current display units.
+    /// design state start afresh; the history limit and autosave settings are
+    /// kept. A new model (`path` is `None`) keeps the current display units.
+    /// With autosave on, the old model's recovery file is deleted (its
+    /// changes were saved or discarded).
     pub fn replace_model(&mut self, model: Model, path: Option<PathBuf>) {
+        let autosave = self.autosave_for_replace();
+        self.reset(model, path);
+        self.autosave = autosave;
+    }
+
+    /// [`Session::replace_model`] without touching recovery files.
+    fn reset(&mut self, model: Model, path: Option<PathBuf>) {
         let units = self.model.display_units;
         let limit = self.history_limit;
         *self = Self::new(model);
@@ -146,13 +166,16 @@ impl Session {
     }
 
     /// Saves the model and its design settings to `path` (which becomes the
-    /// session's path) and clears the dirty flag.
+    /// session's path) and clears the dirty flag. With autosave on, the
+    /// recovery files of the old and the new path are deleted.
     pub fn save_as(&mut self, path: impl AsRef<Path>) -> Result<(), IoError> {
         let path = path.as_ref();
         self.design.settings.prune(&self.model);
         keystone_io::save_document(path, &self.model, &self.design.settings)?;
+        let old = self.recovery_path();
         self.path = Some(path.to_path_buf());
         self.dirty = false;
+        self.recovery_after_save(old);
         Ok(())
     }
 

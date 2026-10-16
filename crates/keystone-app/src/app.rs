@@ -15,6 +15,8 @@ use crate::tables::TableEditor;
 use crate::tables::results_window::TablesView;
 use eframe::egui::{self, Key, Modifiers, Ui};
 use keystone_core::{Model, templates};
+use keystone_session::recovery::{self, RecoveryCheck};
+use keystone_session::{AutosaveEvent, Recovery};
 use std::path::PathBuf;
 
 pub(crate) enum Pending {
@@ -50,6 +52,8 @@ pub struct KeystoneApp {
     gfx_probed: bool,
     /// Selection seen at the end of the last frame (for "Previous selection").
     last_selection: Selection,
+    /// A recovery file found on opening or start-up, waiting for Restore / Discard.
+    recovery_offer: Option<Box<Recovery>>,
 }
 
 impl KeystoneApp {
@@ -78,11 +82,58 @@ impl KeystoneApp {
             gfx: None,
             gfx_probed: false,
             last_selection: Selection::default(),
+            recovery_offer: None,
         };
         if let Some(p) = path {
             app.open_path(p);
         }
         app
+    }
+
+    /// The application as `main` starts it: autosave to recovery files on
+    /// (every 60 s, or `KEYSTONE_AUTOSAVE_SECONDS`; 0 turns it off), and,
+    /// without a model to open, an offer to restore an unsaved model left by
+    /// a crash.
+    pub fn with_recovery(path: Option<PathBuf>) -> Self {
+        let mut app = Self::new(None);
+        let seconds = std::env::var("KEYSTONE_AUTOSAVE_SECONDS").ok().and_then(|s| s.trim().parse::<u64>().ok());
+        let autosave = &mut app.state.session.autosave;
+        autosave.enabled = seconds != Some(0);
+        if let Some(s) = seconds.filter(|&s| s > 0) {
+            autosave.interval = std::time::Duration::from_secs(s);
+        }
+        match path {
+            Some(p) => app.open_path(p),
+            None => {
+                let dir = app.state.session.autosave.dir.clone().or_else(recovery::default_recovery_dir);
+                for found in dir.map(|d| recovery::unsaved_recoveries(&d)).unwrap_or_default() {
+                    if app.offer_recovery(found) {
+                        break;
+                    }
+                }
+            }
+        }
+        app
+    }
+
+    /// The recovery file waiting for Restore / Discard, if any.
+    pub fn recovery_offer(&self) -> Option<&Recovery> {
+        self.recovery_offer.as_deref()
+    }
+
+    /// Offers a recovery file found by a check (true), or reports one that
+    /// cannot be read in the status line.
+    fn offer_recovery(&mut self, check: RecoveryCheck) -> bool {
+        if let Some(message) = check.message() {
+            self.state.status = message;
+        }
+        match check {
+            RecoveryCheck::Found(r) => {
+                self.recovery_offer = Some(r);
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn state(&self) -> &State {
@@ -166,6 +217,7 @@ impl KeystoneApp {
                 self.state.replace_model(doc.model, Some(path.clone()));
                 self.state.design.settings = doc.design;
                 self.state.status = format!("Opened {}", path.display());
+                self.offer_recovery(recovery::check_recovery(&path));
             }
             Err(e) => self.state.status = format!("Could not open {}: {e}", path.display()),
         }
@@ -188,7 +240,11 @@ impl KeystoneApp {
                     self.open_path(path);
                 }
             }
-            Pending::Quit => self.allow_close = true,
+            Pending::Quit => {
+                // The changes were saved or discarded: no recovery file is kept.
+                self.state.session.delete_recovery();
+                self.allow_close = true;
+            }
         }
     }
 
@@ -368,6 +424,40 @@ impl KeystoneApp {
         }
     }
 
+    /// The Restore / Discard prompt for a recovery file found on opening.
+    fn recovery_window(&mut self, ctx: &egui::Context) {
+        let Some(offer) = &self.recovery_offer else { return };
+        let Some(choice) = crate::dialogs::recovery::prompt(ctx, offer) else { return };
+        let offer = *self.recovery_offer.take().expect("an offer");
+        let time = recovery::format_time(offer.modified);
+        match choice {
+            crate::dialogs::recovery::RecoveryChoice::Restore => {
+                self.state.status = match self.state.restore_recovery(offer) {
+                    Ok(()) => format!("Restored the unsaved changes from {time}"),
+                    Err(e) => format!("Restored the unsaved changes from {time} (the recovery file could not be moved: {e})"),
+                };
+            }
+            crate::dialogs::recovery::RecoveryChoice::Discard => {
+                self.state.status = match recovery::discard_recovery(&offer) {
+                    Ok(()) => format!("Discarded the unsaved changes from {time}"),
+                    Err(e) => format!("Could not delete the recovery file {}: {e}", offer.file.display()),
+                };
+            }
+        }
+    }
+
+    /// Writes the recovery file in the background when it is due (autosave).
+    fn autosave(&mut self, ctx: &egui::Context) {
+        if let Some(AutosaveEvent::Failed(e)) = self.state.session.autosave_tick() {
+            self.state.status = format!("Autosave failed: {e}");
+        }
+        if self.state.session.autosave_running() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        } else if let Some(due) = self.state.session.autosave_due_in() {
+            ctx.request_repaint_after(due);
+        }
+    }
+
     /// Remembers the selection before each change (Select > Previous selection).
     fn track_selection(&mut self) {
         if self.state.selection != self.last_selection {
@@ -393,9 +483,13 @@ impl eframe::App for KeystoneApp {
         self.table_editor.take_escape(&ctx);
         self.shortcuts(&ctx);
 
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.state.dirty {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.pending = Some(Pending::Quit);
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            if self.state.dirty {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.pending = Some(Pending::Quit);
+            } else {
+                self.state.session.delete_recovery();
+            }
         }
         if self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -437,6 +531,8 @@ impl eframe::App for KeystoneApp {
         info_popup::context_menu(&ctx, self);
         crate::dialogs::model_check::show(&ctx, &mut self.state);
         self.confirm_window(&ctx);
+        self.recovery_window(&ctx);
+        self.autosave(&ctx);
 
         if let Some(gfx) = &mut self.gfx {
             gfx.end_frame();

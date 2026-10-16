@@ -12,6 +12,10 @@ keystone-loads.workspace = true
 keystone-design.workspace = true
 keystone-io.workspace = true
 thiserror.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [lints]
 workspace = true
