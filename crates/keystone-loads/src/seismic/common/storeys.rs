@@ -7,6 +7,11 @@
 //! weights are exactly what modal analysis uses. Each joint above the base is
 //! lumped into its nearest level; joints at or below the base, and the
 //! directions in which a joint is restrained or inactive, carry no seismic mass.
+//!
+//! With the automatic level source and storeys defined in the model, the
+//! levels are the storey elevations and the base is the bottom of the lowest
+//! storey (the level rules are shared with the storeys:
+//! [`keystone_core::model::storeys::levels`]).
 
 use keystone_core::seismic::LevelSource;
 use keystone_core::{DiaphragmId, GRAVITY, JointId, Model};
@@ -101,50 +106,44 @@ impl Storeys {
     }
 }
 
-/// Lowest elevation of a joint with a translational restraint or spring.
-pub fn lowest_support(model: &Model) -> Option<f64> {
-    model
-        .joints
-        .values()
-        .filter(|j| j.restraint[..3].iter().any(|&r| r) || j.spring[..3].iter().any(|&k| k > 0.0))
-        .map(|j| j.position[2])
-        .min_by(|a, b| a.total_cmp(b))
+pub use keystone_core::model::storeys::levels::{cluster, level_tolerance, lowest_support};
+
+/// True when the levels come from the model's storeys: an automatic level
+/// source on a model with storeys.
+pub fn uses_model_storeys(model: &Model, levels: &LevelSource) -> bool {
+    matches!(levels, LevelSource::Auto) && !model.storeys.is_empty()
 }
 
-/// Groups sorted values that lie within `tol` of the first value of a group;
-/// returns the mean of each group.
-pub(crate) fn cluster(mut values: Vec<f64>, tol: f64) -> Vec<f64> {
-    values.sort_by(|a, b| a.total_cmp(b));
-    let mut out: Vec<(f64, f64, usize)> = Vec::new(); // (first, sum, count)
-    for v in values {
-        match out.last_mut() {
-            Some((first, sum, n)) if v - *first <= tol => {
-                *sum += v;
-                *n += 1;
-            }
-            _ => out.push((v, v, 1)),
+/// The base elevation: given, else the bottom of the lowest storey (when
+/// the levels come from the storeys), else the lowest supported joint; with a
+/// note on where it came from.
+pub fn base_elevation(model: &Model, levels: &LevelSource, base: Option<f64>, notes: &mut Vec<String>, what: &str) -> Result<f64, String> {
+    if let Some(b) = base {
+        notes.push(format!("{what} given."));
+        return Ok(b);
+    }
+    if uses_model_storeys(model, levels) {
+        if let Some(b) = model.storey_base() {
+            notes.push(format!("{what}: the bottom of the lowest storey."));
+            return Ok(b);
         }
     }
-    out.into_iter().map(|(_, s, n)| s / n as f64).collect()
+    let b = lowest_support(model).ok_or("No joint is supported: the base level cannot be found.")?;
+    notes.push(format!("{what}: the lowest supported joint."));
+    Ok(b)
+}
+
+/// Storey elevations above the base, when the levels come from the storeys.
+pub fn storey_levels(model: &Model, base: f64, tol: f64) -> Vec<f64> {
+    cluster(model.storey_elevations().into_iter().filter(|&z| z > base + tol).collect(), tol)
 }
 
 /// Derives the storeys of `model` with the joint masses `masses` (from
 /// [`keystone_solver::joint_masses`]).
 pub fn storeys(model: &Model, levels: &LevelSource, base: Option<f64>, masses: &[(JointId, [f64; 6])]) -> Result<Storeys, String> {
     let mut notes = Vec::new();
-    let base = match base {
-        Some(b) => {
-            notes.push("Base elevation given.".to_string());
-            b
-        }
-        None => {
-            let b = lowest_support(model).ok_or("No joint is supported: the base level cannot be found.")?;
-            notes.push("Base elevation: the lowest supported joint.".to_string());
-            b
-        }
-    };
-    let (lo, hi) = model.bounds();
-    let tol = (1e-3 * (hi[2] - lo[2]).abs()).max(model.merge_tolerance()).max(1e-4);
+    let base = base_elevation(model, levels, base, &mut notes, "Base elevation")?;
+    let tol = level_tolerance(model);
     let active = model.options.active_dofs;
     // Seismic mass per joint in X and Y above the base.
     let mut mass_joints: Vec<StoreyJoint> = Vec::new();
@@ -164,6 +163,10 @@ pub fn storeys(model: &Model, levels: &LevelSource, base: Option<f64>, masses: &
         return Err("No mass above the base: check the mass source (Analysis options).".into());
     }
     let elevations: Vec<f64> = match levels {
+        LevelSource::Auto if uses_model_storeys(model, levels) => {
+            notes.push("Levels: the model's storeys; other masses are lumped to the nearest level.".into());
+            storey_levels(model, base, tol)
+        }
         LevelSource::Auto => {
             let with_diaphragm: Vec<f64> = mass_joints
                 .iter()

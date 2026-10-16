@@ -29,6 +29,15 @@ pub struct AreaResult {
     /// analysed as one element).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mesh: Option<MeshedAreaResult>,
+    /// Forces acting on the area's elements at their corners, global axes
+    /// [Fx, Fy, Fz, Mx, My, Mz] (stiffness times displacements plus the
+    /// fixed-joint forces of their loads): one per joint of an area analysed
+    /// as one element; for a meshed area four per mesh element (element k:
+    /// entries 4k..4k+4, a triangle's fourth is zero). Section cuts through
+    /// the elements' corners use them (exact equilibrium). Not written to
+    /// result files.
+    #[serde(skip)]
+    pub nodal: Vec<[f64; 6]>,
 }
 
 impl AreaResult {
@@ -37,7 +46,7 @@ impl AreaResult {
         let mesh = self.mesh.as_mut().into_iter().flat_map(|m| {
             m.displacements.iter_mut().flat_map(|d| d.iter_mut()).chain(m.forces.iter_mut().flat_map(|f| f.iter_mut()))
         });
-        self.forces.iter_mut().flat_map(|f| f.iter_mut()).chain(mesh)
+        self.forces.iter_mut().flat_map(|f| f.iter_mut()).chain(mesh).chain(self.nodal.iter_mut().flat_map(|f| f.iter_mut()))
     }
 }
 
@@ -86,6 +95,9 @@ impl StaticResult {
                 for f in &m.forces {
                     v.extend_from_slice(f);
                 }
+            }
+            for f in &a.nodal {
+                v.extend_from_slice(f);
             }
         }
         for r in self.generated_reactions.values() {

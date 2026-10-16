@@ -290,6 +290,11 @@ impl TableEditor {
                 let kinds = vec![ColKind::Fixed; h.len()];
                 (h, kinds, rows)
             }
+            TableId::Result(rt @ (ResultTable::SectionCuts | ResultTable::StoreyResults | ResultTable::StoreyProperties)) => {
+                let (h, rows) = results::post(state, &units, rt);
+                let kinds = vec![ColKind::Fixed; h.len()];
+                (h, kinds, rows)
+            }
             TableId::Result(rt) => match &state.results {
                 Some(r) => {
                     let (h, rows) = results::build(&state.model, r, &units, rt, key.source);

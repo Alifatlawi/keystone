@@ -19,6 +19,8 @@ mod frame;
 mod grid;
 mod joint;
 mod options;
+pub mod section_cuts;
+pub mod storeys;
 
 pub use area::*;
 pub use axes::{AxesPlane, AxesReference, AxesTarget, CardinalPoint, InsertionPoint, LOCAL_DOF_LABELS};
@@ -27,6 +29,8 @@ pub use frame::*;
 pub use grid::*;
 pub use joint::*;
 pub use options::*;
+pub use section_cuts::{CutAxes, CutDefinition, CutOrigin, SectionCut};
+pub use storeys::{Storey, StoreySource};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Model {
@@ -92,6 +96,12 @@ pub struct Model {
     /// of the file when empty.
     #[serde(default, skip_serializing_if = "Arena::is_empty")]
     pub selection_rules: Arena<SelectionRuleId, crate::groups::rules::SelectionRule>,
+    /// Storeys of the building (see [`storeys`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub storeys: Arena<StoreyId, Storey>,
+    /// Section cuts (see [`section_cuts`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub section_cuts: Arena<SectionCutId, SectionCut>,
 }
 
 impl Default for Model {
@@ -143,6 +153,8 @@ impl Model {
             load_areas: Arena::new(),
             groups: Arena::new(),
             selection_rules: Arena::new(),
+            storeys: Arena::new(),
+            section_cuts: Arena::new(),
         }
     }
 

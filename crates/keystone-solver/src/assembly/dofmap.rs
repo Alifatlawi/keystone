@@ -38,6 +38,7 @@ pub(crate) enum Owner {
 }
 
 pub(crate) struct Master {
+    pub(crate) id: DiaphragmId,
     pub(crate) name: String,
     pub(crate) position: [f64; 3],
 }
@@ -170,7 +171,7 @@ impl<'a> Prepared<'a> {
                         }
                     }
                     let index = self.masters.len();
-                    self.masters.push(Master { name: model.diaphragms.name_of(*did).to_string(), position: c });
+                    self.masters.push(Master { id: *did, name: model.diaphragms.name_of(*did).to_string(), position: c });
                     for &j in joints {
                         master_of[j] = Some(index);
                         for d in [0, 1, 5] {

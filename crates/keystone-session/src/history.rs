@@ -42,6 +42,17 @@ impl Session {
     /// that changes nothing adds no undo step; the comparison skips every part
     /// still shared with the snapshot, so it costs about as much as the edit.
     pub fn edit(&mut self, description: &str, f: impl FnOnce(&mut Model)) -> Option<Changed> {
+        self.edit_with(description, f, false)
+    }
+
+    /// Like [`Session::edit`] for changes that leave the analysis valid: the
+    /// storeys and section cuts (post-processing definitions). The results
+    /// are kept unless something else changed too.
+    pub fn edit_keeping_results(&mut self, description: &str, f: impl FnOnce(&mut Model)) -> Option<Changed> {
+        self.edit_with(description, f, true)
+    }
+
+    fn edit_with(&mut self, description: &str, f: impl FnOnce(&mut Model), post_only: bool) -> Option<Changed> {
         let before = self.model.clone();
         f(&mut self.model);
         if self.model == before {
@@ -57,16 +68,17 @@ impl Session {
             self.history.pop_front();
             self.position -= 1;
         }
-        Some(self.after_change(description.to_string()))
+        let keep = post_only && analysis_unchanged(&self.history[self.position - 1].model, &self.model);
+        Some(self.after_change(description.to_string(), keep))
     }
 
     /// Bookkeeping after the model changed: dirty flag, revision, selection
     /// of objects that still exist, results discarded.
-    fn after_change(&mut self, description: String) -> Changed {
+    fn after_change(&mut self, description: String, keep_results: bool) -> Changed {
         self.dirty = true;
         self.model_rev = next_revision();
         self.selection.prune(&self.model);
-        let results_cleared = self.results.take().is_some();
+        let results_cleared = !keep_results && self.results.take().is_some();
         Changed { description, results_cleared }
     }
 
@@ -119,6 +131,16 @@ impl Session {
                 n => format!("Redid {n} steps"),
             }
         };
-        Some(self.after_change(status))
+        let keep = analysis_unchanged(&self.history[from].model, &self.model);
+        Some(self.after_change(status, keep))
     }
+}
+
+/// True when `a` and `b` differ at most in what the analysis does not use:
+/// the storeys and the section cuts.
+pub(crate) fn analysis_unchanged(a: &Model, b: &Model) -> bool {
+    let mut a = a.clone();
+    a.storeys = b.storeys.clone();
+    a.section_cuts = b.section_cuts.clone();
+    a == *b
 }

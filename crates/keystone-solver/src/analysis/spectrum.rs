@@ -56,6 +56,83 @@ fn combine_modes(responses: &[Vec<f64>], omegas: &[f64], method: ModalCombinatio
     out
 }
 
+/// Ground acceleration per mode and direction (m/s²).
+fn mode_accelerations(model: &Model, case_name: &str, modal: &ModalResult, loads: &[SpectrumLoad]) -> Result<Vec<[f64; 3]>, AnalysisError> {
+    let mut accel = vec![[0.0f64; 3]; modal.modes.len()];
+    for l in loads {
+        let f = model
+            .spectra
+            .get(l.function)
+            .ok_or_else(|| AnalysisError::Spectrum(format!("case '{case_name}': missing spectrum function")))?;
+        for (k, m) in modal.modes.iter().enumerate() {
+            let t = if m.period.is_finite() { m.period } else { 0.0 };
+            accel[k][l.direction] += f.kind.sa(t) * GRAVITY * l.scale;
+        }
+    }
+    Ok(accel)
+}
+
+/// The peak (non-negative) response of quantities whose values per mode
+/// shape are `shapes[mode]`: modal then directional combination, exactly as
+/// the case's results are combined. Used for the case itself (every result
+/// value) and for quantities derived linearly from its mode shapes, such as
+/// section cut forces.
+pub(crate) fn combine_spectrum(
+    modal: &ModalResult,
+    accel: &[[f64; 3]],
+    shapes: &[Vec<f64>],
+    loads: &[SpectrumLoad],
+    modal_combination: ModalCombination,
+    directional_combination: DirectionalCombination,
+    damping: f64,
+) -> Vec<f64> {
+    let omegas: Vec<f64> = modal.modes.iter().map(|m| m.circular_frequency).collect();
+    let mut per_direction: Vec<Vec<f64>> = Vec::new();
+    for dir in 0..3 {
+        if !loads.iter().any(|l| l.direction == dir) {
+            continue;
+        }
+        let responses: Vec<Vec<f64>> = modal
+            .modes
+            .iter()
+            .zip(shapes)
+            .enumerate()
+            .map(|(k, (m, shape))| {
+                let w2 = m.circular_frequency * m.circular_frequency;
+                let factor = if w2 > 0.0 { m.participation_factor[dir] * accel[k][dir] / w2 } else { 0.0 };
+                shape.iter().map(|v| v * factor).collect()
+            })
+            .collect();
+        per_direction.push(combine_modes(&responses, &omegas, modal_combination, damping));
+    }
+
+    let n = shapes.first().map_or(0, Vec::len);
+    (0..n)
+        .map(|k| {
+            let vals = per_direction.iter().map(|d| d[k]);
+            match directional_combination {
+                DirectionalCombination::Srss => vals.map(|v| v * v).sum::<f64>().sqrt(),
+                DirectionalCombination::Abs => vals.sum(),
+                DirectionalCombination::Percent30 => {
+                    let all: Vec<f64> = vals.collect();
+                    let total: f64 = all.iter().sum();
+                    all.iter().map(|&v| v + 0.3 * (total - v)).fold(0.0, f64::max)
+                }
+            }
+        })
+        .collect()
+}
+
+/// Peak response of linear quantities of a response spectrum case: `shapes`
+/// holds their values per mode shape of the case's modal results.
+pub(crate) fn spectrum_peaks(model: &Model, case: &LoadCase, modal: &ModalResult, shapes: &[Vec<f64>]) -> Result<Vec<f64>, AnalysisError> {
+    let LoadCaseKind::ResponseSpectrum { loads, modal_combination, directional_combination, damping, .. } = &case.kind else {
+        return Err(AnalysisError::Spectrum(format!("case '{}' is not a response spectrum case", case.name)));
+    };
+    let accel = mode_accelerations(model, &case.name, modal, loads)?;
+    Ok(combine_spectrum(modal, &accel, shapes, loads, *modal_combination, *directional_combination, *damping))
+}
+
 pub fn response_spectrum(
     model: &Model,
     case_name: &str,
@@ -71,55 +148,8 @@ pub fn response_spectrum(
         .ok_or_else(|| AnalysisError::Spectrum(format!("case '{case_name}': the modal case produced no modes")))?;
     let template = &first.shape;
     let shapes: Vec<Vec<f64>> = modal.modes.iter().map(|m| m.shape.flatten()).collect();
-    let omegas: Vec<f64> = modal.modes.iter().map(|m| m.circular_frequency).collect();
-
-    // Ground acceleration per mode and direction (m/s²).
-    let mut accel = vec![[0.0f64; 3]; modal.modes.len()];
-    for l in loads {
-        let f = model
-            .spectra
-            .get(l.function)
-            .ok_or_else(|| AnalysisError::Spectrum(format!("case '{case_name}': missing spectrum function")))?;
-        for (k, m) in modal.modes.iter().enumerate() {
-            let t = if m.period.is_finite() { m.period } else { 0.0 };
-            accel[k][l.direction] += f.kind.sa(t) * GRAVITY * l.scale;
-        }
-    }
-
-    let mut per_direction: Vec<Vec<f64>> = Vec::new();
-    for dir in 0..3 {
-        if !loads.iter().any(|l| l.direction == dir) {
-            continue;
-        }
-        let responses: Vec<Vec<f64>> = modal
-            .modes
-            .iter()
-            .zip(&shapes)
-            .enumerate()
-            .map(|(k, (m, shape))| {
-                let w2 = m.circular_frequency * m.circular_frequency;
-                let factor = if w2 > 0.0 { m.participation_factor[dir] * accel[k][dir] / w2 } else { 0.0 };
-                shape.iter().map(|v| v * factor).collect()
-            })
-            .collect();
-        per_direction.push(combine_modes(&responses, &omegas, modal_combination, damping));
-    }
-
-    let n = shapes[0].len();
-    let combined: Vec<f64> = (0..n)
-        .map(|k| {
-            let vals = per_direction.iter().map(|d| d[k]);
-            match directional_combination {
-                DirectionalCombination::Srss => vals.map(|v| v * v).sum::<f64>().sqrt(),
-                DirectionalCombination::Abs => vals.sum(),
-                DirectionalCombination::Percent30 => {
-                    let all: Vec<f64> = vals.collect();
-                    let total: f64 = all.iter().sum();
-                    all.iter().map(|&v| v + 0.3 * (total - v)).fold(0.0, f64::max)
-                }
-            }
-        })
-        .collect();
+    let accel = mode_accelerations(model, case_name, modal, loads)?;
+    let combined = combine_spectrum(modal, &accel, &shapes, loads, modal_combination, directional_combination, damping);
     let negative: Vec<f64> = combined.iter().map(|v| -v).collect();
 
     let modes = modal

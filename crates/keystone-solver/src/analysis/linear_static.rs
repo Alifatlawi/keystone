@@ -286,9 +286,20 @@ impl<'a> Prepared<'a> {
             .enumerate()
             .map(|(o, &aid)| {
                 let range = self.area_shells[o].clone();
-                let Some(nodes) = &self.area_nodes[o] else {
-                    return (aid, AreaResult { forces: shell_resultants[range.start].clone(), mesh: None });
+                // Forces on the elements at their corners, global axes.
+                let nodal_of = |s: usize, pad: bool| -> Vec<[f64; 6]> {
+                    let fg = self.shells[s].transformation().transpose() * &shell_forces[s];
+                    let n = self.shell_joints[s].len();
+                    let mut v: Vec<[f64; 6]> = (0..n).map(|k| std::array::from_fn(|d| fg[6 * k + d])).collect();
+                    if pad {
+                        v.resize(4, [0.0; 6]);
+                    }
+                    v
                 };
+                let Some(nodes) = &self.area_nodes[o] else {
+                    return (aid, AreaResult { forces: shell_resultants[range.start].clone(), mesh: None, nodal: nodal_of(range.start, false) });
+                };
+                let nodal: Vec<[f64; 6]> = range.clone().flat_map(|s| nodal_of(s, true)).collect();
                 // Corner values, four per element (triangles repeat their value).
                 let mut forces = Vec::with_capacity(4 * range.len());
                 for s in range.clone() {
@@ -315,7 +326,7 @@ impl<'a> Prepared<'a> {
                     })
                     .collect();
                 let mesh = MeshedAreaResult { displacements: nodes.iter().map(|&j| displacements[j]).collect(), forces };
-                (aid, AreaResult { forces: corner, mesh: Some(mesh) })
+                (aid, AreaResult { forces: corner, mesh: Some(mesh), nodal })
             })
             .collect();
 

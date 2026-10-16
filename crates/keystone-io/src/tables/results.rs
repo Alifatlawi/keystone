@@ -378,9 +378,160 @@ pub fn joint_time_histories(model: &Model, results: &AnalysisResults, joints: Op
     Table { name: "Joint time histories", headers, rows: rows.finish() }
 }
 
+/// Section cut forces: one row per cut, output case and step (Max/Min for
+/// envelopes), in each cut's axes about its reference point.
+pub fn section_cut_forces(model: &Model, cuts: &[post::CutResult], u: &UnitSystem) -> Table {
+    let f = u.label(Quantity::Force);
+    let m = u.label(Quantity::Moment);
+    let mut headers = vec!["Cut".to_string(), "Output case".into(), "Step".into()];
+    headers.extend(["F1", "F2", "F3"].map(|h| format!("{h} ({f})")));
+    headers.extend(["M1", "M2", "M3"].map(|h| format!("{h} ({m})")));
+    let mut rows = NumRows::default();
+    for c in cuts {
+        if let Err(e) = &c.geometry {
+            rows.push(u, vec![c.name.clone(), String::new(), format!("not resolved: {e}")], &[], &[]);
+            continue;
+        }
+        for ((src, forces), &envelope) in c.forces.iter().zip(&c.envelopes) {
+            let name = model.source_name(*src).to_string();
+            match forces {
+                None => rows.push(u, vec![c.name.clone(), name, "not available".into()], &[], &[]),
+                Some(fv) if envelope => {
+                    rows.push(u, vec![c.name.clone(), name.clone(), "Max".into()], &fv.max, &FORCE_Q);
+                    rows.push(u, vec![c.name.clone(), name, "Min".into()], &fv.min, &FORCE_Q);
+                }
+                Some(fv) => rows.push(u, vec![c.name.clone(), name, String::new()], &fv.max, &FORCE_Q),
+            }
+        }
+    }
+    Table { name: "Section cut forces", headers, rows: rows.finish() }
+}
+
+/// Storey shears, overturning moments, drifts and stiffness per storey and
+/// output case (top storey first, as storey tables are read).
+pub fn storey_forces(model: &Model, sr: &post::StoreyResults, u: &UnitSystem) -> Table {
+    let (f, m, l, k) = (u.label(Quantity::Force), u.label(Quantity::Moment), u.label(Quantity::Length), u.label(Quantity::TranslationalStiffness));
+    let mut headers = vec!["Storey".to_string(), format!("Elevation ({l})"), "Output case".into(), "Step".into()];
+    headers.extend([format!("VX ({f})"), format!("VY ({f})"), format!("P ({f})"), format!("MX ({m})"), format!("MY ({m})"), format!("MZ ({m})")]);
+    headers.extend([format!("Drift X ({l})"), format!("Drift Y ({l})"), "Drift ratio X".into(), "Drift ratio Y".into(), "Max/avg X".into(), "Max/avg Y".into()]);
+    headers.extend([format!("KX ({k})"), format!("KY ({k})")]);
+    let q = [
+        Quantity::Force,
+        Quantity::Force,
+        Quantity::Force,
+        Quantity::Moment,
+        Quantity::Moment,
+        Quantity::Moment,
+        Quantity::Length,
+        Quantity::Length,
+        Quantity::Dimensionless,
+        Quantity::Dimensionless,
+        Quantity::Dimensionless,
+        Quantity::Dimensionless,
+        Quantity::TranslationalStiffness,
+        Quantity::TranslationalStiffness,
+    ];
+    let mut rows = NumRows::default();
+    let n = |v: Option<f64>| v.unwrap_or(f64::NAN);
+    let mut order: Vec<(ResultSource, &'static str)> = Vec::new();
+    for r in &sr.rows {
+        if !order.contains(&(r.source, r.step)) {
+            order.push((r.source, r.step));
+        }
+    }
+    for (src, step) in order {
+        for row in sr.rows.iter().filter(|r| r.source == src && r.step == step).rev() {
+            let st = &sr.storeys[row.storey];
+            let d = |k: usize| row.drift[k];
+            let values = [
+                n(row.shear.map(|v| v[0])),
+                n(row.shear.map(|v| v[1])),
+                n(row.axial),
+                n(row.overturning.map(|v| v[0])),
+                n(row.overturning.map(|v| v[1])),
+                n(row.torsion),
+                n(d(0).map(|x| x.max)),
+                n(d(1).map(|x| x.max)),
+                n(d(0).map(|x| x.ratio)),
+                n(d(1).map(|x| x.ratio)),
+                n(d(0).map(|x| x.max_over_avg)),
+                n(d(1).map(|x| x.max_over_avg)),
+                n(row.stiffness[0]),
+                n(row.stiffness[1]),
+            ];
+            let prefix = vec![st.name.clone(), fmt_num(u.to_display(Quantity::Length, st.elevation)), model.source_name(src).to_string(), step.to_string()];
+            rows.push(u, prefix, &values, &q);
+        }
+    }
+    let mut table = Table { name: "Storey results", headers, rows: rows.finish() };
+    blank_missing(&mut table);
+    table
+}
+
+/// Storey heights, masses, centres of mass and of rigidity (top storey first).
+pub fn storey_properties(model: &Model, sr: &post::StoreyResults, u: &UnitSystem) -> Table {
+    let (l, ms) = (u.label(Quantity::Length), u.label(Quantity::Mass));
+    let headers = vec![
+        "Storey".to_string(),
+        format!("Elevation ({l})"),
+        format!("Height ({l})"),
+        "Diaphragm".into(),
+        format!("Mass X ({ms})"),
+        format!("Mass Y ({ms})"),
+        format!("XCM ({l})"),
+        format!("YCM ({l})"),
+        format!("XCR ({l})"),
+        format!("YCR ({l})"),
+        "Column lines".into(),
+    ];
+    let q = [Quantity::Length, Quantity::Mass, Quantity::Mass, Quantity::Length, Quantity::Length, Quantity::Length, Quantity::Length];
+    let mut rows = NumRows::default();
+    for st in sr.storeys.iter().rev() {
+        let d = st.diaphragm.map_or_else(String::new, |d| model.diaphragms.name_of(d).to_string());
+        let cm = st.centre_of_mass.unwrap_or([f64::NAN; 2]);
+        let cr = st.centre_of_rigidity.unwrap_or([f64::NAN; 2]);
+        let values = [st.height, st.mass[0], st.mass[1], cm[0], cm[1], cr[0], cr[1]];
+        rows.push(u, vec![st.name.clone(), fmt_num(u.to_display(Quantity::Length, st.elevation))], &values, &q);
+        let row = rows.rows.last_mut().expect("row just pushed");
+        row.0.push(d);
+        row.0.push(st.lines.to_string());
+    }
+    let mut table = Table { name: "Storey mass and rigidity", headers, rows: rows.finish() };
+    // The diaphragm and line columns were kept with the text cells: move them into place.
+    for r in &mut table.rows {
+        let lines = r.remove(3);
+        let diaphragm = r.remove(2);
+        r.insert(3, diaphragm);
+        r.push(lines);
+    }
+    blank_missing(&mut table);
+    table
+}
+
+/// Cells of values that do not exist (NaN) are shown empty.
+fn blank_missing(t: &mut Table) {
+    for r in &mut t.rows {
+        for c in r.iter_mut() {
+            if c == "NaN" {
+                c.clear();
+            }
+        }
+    }
+}
+
 pub fn all_tables(model: &Model, results: &AnalysisResults, u: &UnitSystem) -> Vec<Table> {
     let sources = static_sources(model, results);
-    vec![
+    let mut post_tables = Vec::new();
+    if !model.section_cuts.is_empty() {
+        post_tables.push(section_cut_forces(model, &post::section_cut_results(model, results), u));
+    }
+    if !model.storeys.is_empty() {
+        let rigidity = keystone_solver::centres_of_rigidity(model).ok();
+        let sr = post::storey_results(model, results, rigidity.as_deref());
+        post_tables.push(storey_forces(model, &sr, u));
+        post_tables.push(storey_properties(model, &sr, u));
+    }
+    let mut out = vec![
         joint_displacements(model, results, &sources, u),
         joint_reactions(model, results, &sources, u),
         base_reactions(results, &sources, u),
@@ -390,7 +541,9 @@ pub fn all_tables(model: &Model, results: &AnalysisResults, u: &UnitSystem) -> V
         modal_participation(model, results),
         spectrum_modes(model, results),
         joint_time_histories(model, results, None, u),
-    ]
+    ];
+    out.extend(post_tables);
+    out
 }
 
 /// Writes every table as `<dir>/<table_name>.csv`; returns the files written.
@@ -488,5 +641,35 @@ mod tests {
         assert!(r.time_history(case).is_some());
         // The model with a time history case survives a save/load round trip.
         assert_eq!(crate::from_str(&crate::to_string(&m).unwrap()).unwrap(), m);
+    }
+}
+
+#[cfg(test)]
+mod post_tests {
+    use super::*;
+
+    #[test]
+    fn section_cut_and_storey_tables() {
+        let mut m = templates::space_frame(2, 6.0, 1, 5.0, 2, 3.5);
+        let r = analyze(&m).unwrap();
+        let plain = all_tables(&m, &r, &UnitSystem::KN_M_C);
+        assert!(plain.iter().all(|t| t.name != "Storey results" && t.name != "Section cut forces"));
+        let g = keystone_core::model::storeys::generate(&m, &StoreySource::GridZ, None).unwrap();
+        m.set_storeys(g.storeys);
+        m.section_cuts.insert(SectionCut::horizontal("Base", 0.0));
+        let r = analyze(&m).unwrap();
+        let tables = all_tables(&m, &r, &UnitSystem::KN_M_C);
+        let sources: usize = static_sources(&m, &r).iter().map(|(s, _)| if r.is_envelope(*s) { 2 } else { 1 }).sum();
+        let cut = tables.iter().find(|t| t.name == "Section cut forces").unwrap();
+        assert_eq!(cut.rows.len(), sources);
+        assert!(cut.to_csv().starts_with("Cut,Output case,Step,F1 (kN)"));
+        let st = tables.iter().find(|t| t.name == "Storey results").unwrap();
+        assert_eq!(st.rows.len(), 2 * sources);
+        assert_eq!(st.rows[0][0], "Storey 2", "top storey first");
+        let props = tables.iter().find(|t| t.name == "Storey mass and rigidity").unwrap();
+        assert_eq!(props.headers[3], "Diaphragm");
+        assert_eq!(props.rows.len(), 2);
+        assert_eq!(props.rows[1][2], "3.5");
+        assert_eq!(props.rows[1][10], "6", "six column lines");
     }
 }

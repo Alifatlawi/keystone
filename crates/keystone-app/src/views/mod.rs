@@ -205,13 +205,25 @@ fn objects_where(model: &Model, inside: impl Fn([f64; 3]) -> bool) -> ObjectSet 
     }
 }
 
-/// Storey `k` of the grid: the floor at level `z[k]` with the columns and walls
-/// below it down to `z[k - 1]` (storey 0 is the base level only).
-pub fn storey_objects(model: &Model, k: usize) -> ObjectSet {
+/// The storeys "Show only storey" offers, as (name, bottom, top): the base
+/// level first, then the model's storeys (Define › Storeys…) or, without
+/// them, one storey per Z grid line.
+pub fn storey_ranges(model: &Model) -> Vec<(String, f64, f64)> {
+    let storeys = model.storeys_bottom_up();
+    if let (Some(base), false) = (model.storey_base(), storeys.is_empty()) {
+        let mut v = vec![("Base".to_string(), base, base)];
+        v.extend(storeys.into_iter().map(|(_, s)| (s.name.clone(), s.bottom(), s.elevation)));
+        return v;
+    }
     let z = &model.grid.z;
+    (0..z.len()).map(|k| if k == 0 { ("Base".to_string(), z[0], z[0]) } else { (format!("Storey {k}"), z[k - 1], z[k]) }).collect()
+}
+
+/// Storey `k` of [`storey_ranges`]: the floor at its top with the columns and
+/// walls below it down to its bottom (entry 0 is the base level only).
+pub fn storey_objects(model: &Model, k: usize) -> ObjectSet {
     let tol = model.merge_tolerance();
-    let Some(&top) = z.get(k) else { return ObjectSet::default() };
-    let bottom = if k == 0 { top } else { z[k - 1] };
+    let Some((_, bottom, top)) = storey_ranges(model).get(k).cloned() else { return ObjectSet::default() };
     let mut set = objects_where(model, |p| p[2] >= bottom - tol && p[2] <= top + tol);
     // Keep only objects that reach the storey's level (not the floor below).
     let reaches_top = |pts: Vec<[f64; 3]>| pts.iter().any(|p| (p[2] - top).abs() <= tol);
@@ -234,12 +246,12 @@ pub fn plane_objects(model: &Model, view: ViewPlane) -> ObjectSet {
 pub fn storey_label(model: &Model, k: usize) -> String {
     let u = model.display_units;
     let f = |v: f64| keystone_io::tables::results::fmt_num(u.to_display(keystone_core::Quantity::Length, v));
-    let z = &model.grid.z;
     let len = u.length.label();
+    let Some((name, bottom, top)) = storey_ranges(model).get(k).cloned() else { return String::new() };
     if k == 0 {
-        format!("Base  (Z = {} {len})", f(z[0]))
+        format!("{name}  (Z = {} {len})", f(top))
     } else {
-        format!("Storey {k}  (Z = {} .. {} {len})", f(z[k - 1]), f(z[k]))
+        format!("{name}  (Z = {} .. {} {len})", f(bottom), f(top))
     }
 }
 
