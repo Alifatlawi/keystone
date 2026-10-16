@@ -165,6 +165,9 @@ pub struct DrawingAids {
     pub last_hit: Option<SnapHit>,
     /// Text of the coordinate entry in the status bar.
     pub command: String,
+    /// Coordinate system of the coordinate entry and the cursor position:
+    /// 0 = global, k = grid system k (see `GridSystem::all`).
+    pub csys: usize,
 }
 
 impl Default for DrawingAids {
@@ -180,6 +183,7 @@ impl Default for DrawingAids {
             direction: None,
             last_hit: None,
             command: String::new(),
+            csys: 0,
         }
     }
 }
@@ -293,7 +297,7 @@ mod tests {
         let mut s = State::new(keystone_core::templates::portal_frame_2d(2, 6.0, 1, 4.0));
         s.view = ViewPlane::ElevationXZ(0);
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
-        if let Some((yaw, pitch)) = s.view.camera_angles() {
+        if let Some((yaw, pitch)) = s.view.camera_angles(&s.model.grid) {
             s.camera.set_view(yaw, pitch);
         }
         s.camera.fit(rect, &[[-1.0, 0.0, -1.0], [13.0, 0.0, 5.0]]);

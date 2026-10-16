@@ -204,6 +204,11 @@ impl KeystoneApp {
         &mut self.dialogs.new_model
     }
 
+    /// The Define › Grid systems window, with the state.
+    pub fn grid_window(&mut self) -> (&mut crate::GridDialog, &mut State) {
+        (&mut self.dialogs.grid, &mut self.state)
+    }
+
     /// The Storeys, Section cuts and Storey response windows, with the state.
     pub fn building_windows(&mut self) -> (&mut crate::StoreysDialog, &mut crate::SectionCutsDialog, &mut crate::StoreyPlot, &mut State) {
         let d = &mut self.dialogs;

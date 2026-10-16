@@ -388,6 +388,13 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             };
             let tol = model.merge_tolerance();
             let lines = grid_lines(state);
+            // Elevations along rotated grid lines: objects off the plane hidden.
+            let plane_visibility = (view.coordinate(&model.grid).is_none() && view.plane(&model.grid).is_some()).then(|| {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (state.visibility.rev(), state.model_rev, format!("{view:?}")).hash(&mut h);
+                state.visibility.hiding_outside(model, &crate::views::plane_objects(model, view), h.finish())
+            });
             let params = ViewParams {
                 model,
                 model_rev: state.model_rev,
@@ -406,7 +413,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                 // Design ratios: slabs and walls fade so the members stand out.
                 fade: if design_view { [0.0, 0.6] } else { solid.fade },
                 style: scene_style(state),
-                visibility: &state.visibility,
+                visibility: plane_visibility.as_ref().unwrap_or(&state.visibility),
                 clip,
             };
             gfx.render_window(key, &params)

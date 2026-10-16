@@ -2,6 +2,7 @@
 
 use super::commands::{Cmd, Cmd::*, command};
 use crate::app::KeystoneApp;
+use crate::state::ViewPlane;
 use eframe::egui::{self, RichText, Role, Ui, WidgetInfo};
 use keystone_core::UnitSystem;
 
@@ -79,6 +80,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(HideSelection),
             C(ShowAll),
             Sub("Plan at storey", &[Custom(storey_plans)]),
+            Sub("Plan or elevation at grid line", &[Custom(grid_line_views)]),
             Sub("Show only storey", &[Custom(storeys)]),
             C(ShowOnlyPlane),
             C(GuideLines),
@@ -299,6 +301,47 @@ fn storey_plans(ui: &mut Ui, app: &mut KeystoneApp) {
             super::commands::plan_at(app, z);
             ui.close();
         }
+    }
+}
+
+/// Per grid system and direction, one entry per grid line: the active
+/// window shows the plan at a Z line or the elevation along an X or Y line
+/// (also of rotated systems) or a radial line.
+fn grid_line_views(ui: &mut Ui, app: &mut KeystoneApp) {
+    let grid = app.state.model.grid.clone();
+    let units = app.state.units();
+    let f = |v: f64| crate::util::fmt_num(units.to_display(keystone_core::Quantity::Length, v));
+    let mut chosen = None;
+    for (s, def) in grid.all().iter().enumerate() {
+        ui.menu_button(&def.name, |ui| {
+            let names = def.kind.axis_names();
+            for axis in 0..3 {
+                if def.lines[axis].is_empty() || (def.kind == keystone_core::GridKind::Cylindrical && axis == 0) {
+                    continue;
+                }
+                let title = match (def.kind, axis) {
+                    (_, 2) => "Plans".to_string(),
+                    (keystone_core::GridKind::Cylindrical, _) => "Elevations along radial lines".to_string(),
+                    _ => format!("Elevations along {} lines", names[axis]),
+                };
+                ui.label(RichText::new(title).weak());
+                for (k, l) in def.lines[axis].iter().enumerate() {
+                    let at = if def.kind.is_angle(axis) { format!("{}°", crate::util::fmt_num(l.ordinate)) } else { format!("{} {}", f(l.ordinate), units.length.label()) };
+                    if ui.button(format!("{}   {} = {at}", l.label, names[axis])).clicked() {
+                        chosen = Some(match (s, axis) {
+                            (0, 0) => ViewPlane::ElevationYZ(k),
+                            (0, 1) => ViewPlane::ElevationXZ(k),
+                            (0, _) => ViewPlane::Plan(k),
+                            _ => ViewPlane::SystemLine { system: s as u16, axis: axis as u8, line: k as u16 },
+                        });
+                    }
+                }
+            }
+        });
+    }
+    if let Some(v) = chosen {
+        app.set_view(v);
+        ui.close();
     }
 }
 

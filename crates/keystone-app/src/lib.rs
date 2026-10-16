@@ -24,3 +24,4 @@ pub use dialogs::storey_plot::StoreyPlot;
 pub use dialogs::floor_stack::{FloorStackInput, StackMode};
 pub use dialogs::storeys::{Pending as StoreyAction, SourcePick, StoreysDialog};
 pub use dialogs::NewModelDialog;
+pub use dialogs::{Draft as GridDraft, GridDialog};

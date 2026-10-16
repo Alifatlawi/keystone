@@ -127,6 +127,18 @@ impl Visibility {
         self.touch();
     }
 
+    /// Also hides the frames and areas outside `keep` (the window's hidden
+    /// objects stay hidden), with `key` as the revision: the GPU view of an
+    /// elevation along a rotated grid line, whose plane is not one the
+    /// renderer filters by.
+    pub fn hiding_outside(&self, model: &Model, keep: &ObjectSet, key: u64) -> Self {
+        let mut v = self.clone();
+        v.frames.extend(model.frames.ids().filter(|f| !keep.frames.contains(f)));
+        v.areas.extend(model.areas.ids().filter(|a| !keep.areas.contains(a)));
+        v.rev = key;
+        v
+    }
+
     /// Shows only the selected objects.
     pub fn show_only_selection(&mut self, model: &Model, sel: &Selection) {
         self.show_only(model, &ObjectSet::from_selection(sel));
@@ -238,7 +250,7 @@ pub fn storey_objects(model: &Model, k: usize) -> ObjectSet {
 /// Objects lying in the plane of a plan or elevation view.
 pub fn plane_objects(model: &Model, view: ViewPlane) -> ObjectSet {
     let tol = model.merge_tolerance();
-    match view.coordinate(&model.grid) {
+    match view.plane(&model.grid) {
         None => ObjectSet::default(),
         Some(_) => objects_where(model, |p| view.contains(&model.grid, p, tol)),
     }

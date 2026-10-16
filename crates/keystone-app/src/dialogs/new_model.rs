@@ -56,15 +56,21 @@ pub struct NewModelDialog {
     materials_chosen: bool,
     spans: String,
     bays: usize,
-    bays_y: usize,
     stories: usize,
     bay_width: f64,
-    bay_width_y: f64,
     story_height: f64,
     /// Parameters of the mixed steel–concrete building.
     mixed: templates::MixedBuilding,
     /// Floors of the grid-only and 3D frame templates.
     pub floors: FloorStackInput,
+    /// Bays of the grid-only and 3D frame templates in X and Y, display
+    /// units: "3*6, 7.5" (three bays of 6 and one of 7.5; see
+    /// [`keystone_core::parse_bays`]).
+    pub x_bays: String,
+    pub y_bays: String,
+    /// Grid labels: X lines numbered 1, 2, 3… and Y lines lettered A, B,
+    /// C… (common in Europe) instead of X lettered and Y numbered.
+    pub numbers_along_x: bool,
     /// The page shown under the template choice.
     step: Step,
 }
@@ -97,13 +103,14 @@ impl Default for NewModelDialog {
             materials_chosen: false,
             spans: "6, 8, 6".into(),
             bays: 3,
-            bays_y: 2,
             stories: 4,
             bay_width: 6.0,
-            bay_width_y: 5.0,
             story_height: 3.5,
             mixed: templates::MixedBuilding::default(),
             floors: FloorStackInput::uniform(4, 3.5),
+            x_bays: "3*6".into(),
+            y_bays: "2*5".into(),
+            numbers_along_x: false,
             step: Step::Standards,
         }
     }
@@ -240,17 +247,25 @@ impl NewModelDialog {
                 ui.end_row();
             }
             TemplateKind::Building | TemplateKind::Blank => {
-                ui.label("Bays in X");
-                ui.add(egui::DragValue::new(&mut self.bays).range(1..=100));
-                ui.end_row();
-                ui.label(format!("Spacing X ({len})"));
-                ui.add(egui::DragValue::new(&mut self.bay_width).speed(0.1));
-                ui.end_row();
-                ui.label("Bays in Y");
-                ui.add(egui::DragValue::new(&mut self.bays_y).range(1..=100));
-                ui.end_row();
-                ui.label(format!("Spacing Y ({len})"));
-                ui.add(egui::DragValue::new(&mut self.bay_width_y).speed(0.1));
+                let tip = format!(
+                    "Bay widths in {len}: every number is one bay, n*s is n bays of s.\nExample: 3*6, 7.5 → three bays of 6 and one of 7.5 (grid lines at 0, 6, 12, 18, 25.5).\nThe grid can be edited later in Define › Grid systems…"
+                );
+                for (name, text) in [("X", &mut self.x_bays), ("Y", &mut self.y_bays)] {
+                    ui.label(format!("Bays in {name} ({len})"));
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(text).desired_width(160.0).hint_text("3*6, 7.5")).on_hover_text(tip.clone());
+                        match keystone_core::parse_bays(text) {
+                            Ok(v) => ui.label(RichText::new(format!("{} bays, {} {len}", v.len() - 1, fmt_num(*v.last().unwrap_or(&0.0)))).weak()),
+                            Err(e) => ui.colored_label(ui.visuals().error_fg_color, e),
+                        };
+                    });
+                    ui.end_row();
+                }
+                ui.label("Grid labels");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut self.numbers_along_x, false, "X: A, B, C…  Y: 1, 2, 3…");
+                    ui.radio_value(&mut self.numbers_along_x, true, "X: 1, 2, 3…  Y: A, B, C…");
+                });
                 ui.end_row();
             }
         });
@@ -276,6 +291,13 @@ impl NewModelDialog {
 
     /// The floors of the grid-only and 3D frame templates, as entered.
     fn floors(&mut self) -> Floors {
+        if matches!(self.kind, TemplateKind::Building | TemplateKind::Blank) {
+            for (name, text) in [("X", &self.x_bays), ("Y", &self.y_bays)] {
+                if let Err(e) = keystone_core::parse_bays(text) {
+                    return Some((Err(format!("Bays in {name}: {e}")), Vec::new()));
+                }
+            }
+        }
         let u = self.units;
         matches!(self.kind, TemplateKind::Building | TemplateKind::Blank).then(|| (self.floors.stack(&u), self.floors.level_names(&u)))
     }
@@ -284,11 +306,21 @@ impl NewModelDialog {
     fn build(&self, floors: &Floors) -> Option<Model> {
         let u = self.units;
         let l = |v: f64| u.from_display(Quantity::Length, v);
-        let line = |n: usize, d: f64| (0..=n).map(|k| k as f64 * l(d)).collect::<Vec<f64>>();
-        let (xs, ys) = (line(self.bays, self.bay_width), line(self.bays_y, self.bay_width_y));
+        let bays = |t: &str| keystone_core::parse_bays(t).unwrap_or_else(|_| vec![0.0]).into_iter().map(l).collect::<Vec<f64>>();
+        let (xs, ys) = (bays(&self.x_bays), bays(&self.y_bays));
+        let numbers_along_x = self.numbers_along_x;
         let with_floors = |mut m: Model| {
             if let Some((Ok(stack), names)) = floors {
                 m.set_storeys(stack.storeys(names));
+            }
+            if numbers_along_x {
+                let mut g = m.grid.global();
+                for (axis, letters) in [(0, false), (1, true)] {
+                    for (k, line) in g.lines[axis].iter_mut().enumerate() {
+                        line.label = if letters { keystone_core::letter_label(k) } else { (k + 1).to_string() };
+                    }
+                }
+                m.grid.set_global(&g);
             }
             m
         };

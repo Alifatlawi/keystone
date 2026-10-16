@@ -4,8 +4,12 @@ use super::*;
 
 /// Exact intersection of the pointer ray with the plane of a 2D view.
 pub(crate) fn plane_point(state: &State, rect: Rect, h: Pos2) -> Option<[f64; 3]> {
-    let (axis, value) = state.view.coordinate(&state.model.grid)?;
     let ray = state.camera.ray(rect, h);
+    let Some((axis, value)) = state.view.coordinate(&state.model.grid) else {
+        // Elevations along rotated grid lines.
+        let plane = crate::drawing::view_plane(state)?;
+        return plane.intersect(&ray, false).map(|p| p.to_array());
+    };
     if ray.dir[axis].abs() < 1e-12 {
         return None;
     }
@@ -16,7 +20,7 @@ pub(crate) fn plane_point(state: &State, rect: Rect, h: Pos2) -> Option<[f64; 3]
 }
 
 pub(crate) fn fit(state: &mut State, rect: Rect) {
-    if let Some((yaw, pitch)) = state.view.camera_angles() {
+    if let Some((yaw, pitch)) = state.view.camera_angles(&state.model.grid) {
         state.camera.set_view(yaw, pitch);
     }
     let tol = state.model.merge_tolerance();
