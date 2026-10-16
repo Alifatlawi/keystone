@@ -630,7 +630,7 @@ impl TableEditor {
                 ),
             )
         };
-        state.edit(&desc, |m| put(m, key, new));
+        state.edit_table(t, &desc, |m| put(m, key, new));
         Ok(true)
     }
 
@@ -755,7 +755,7 @@ impl TableEditor {
         } else {
             let mut keys = Vec::new();
             let ops = plan.ops;
-            state.edit(&summary, |m| keys = paste::apply(m, ops));
+            state.edit_table(t, &summary, |m| keys = paste::apply(m, ops));
             // Select the pasted rows and show the first added one.
             self.scroll_to_key = keys.iter().find(|k| k.1).or(keys.first()).map(|k| k.0);
             let keys: Vec<RowKey> = keys.into_iter().map(|k| k.0).collect();
@@ -793,7 +793,7 @@ impl TableEditor {
             Ok(objs) => {
                 let n = objs.len();
                 let mut keys = Vec::new();
-                state.edit(&format!("Added {n} row(s) to {}", t.title()), |m| {
+                state.edit_table(t, &format!("Added {n} row(s) to {}", t.title()), |m| {
                     keys = objs.into_iter().map(|o| insert(m, o)).collect()
                 });
                 if t.rows_are_objects() {
@@ -841,7 +841,7 @@ impl TableEditor {
         let t = self.table;
         if !keys.is_empty() {
             let n = keys.len();
-            state.edit(&format!("Deleted {n} row(s) from {}", t.title()), |m| {
+            state.edit_table(t, &format!("Deleted {n} row(s) from {}", t.title()), |m| {
                 delete_rows(m, &keys)
             });
             self.local_sel.clear();

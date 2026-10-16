@@ -96,14 +96,14 @@ impl TableEditor {
                         .id_salt("table_editor_tabs")
                         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| self.tabs(ui, &available));
+                            ui.horizontal(|ui| self.tabs(ui, &available, &state.model));
                         });
                 });
             });
         });
     }
 
-    fn tabs(&mut self, ui: &mut Ui, available: &[ResultTable]) {
+    fn tabs(&mut self, ui: &mut Ui, available: &[ResultTable], model: &keystone_core::Model) {
         ui.spacing_mut().item_spacing.x = 2.0;
         let current = self.table.category();
         for cat in Category::ALL {
@@ -141,7 +141,7 @@ impl TableEditor {
                 }
                 v
             }
-            c => c.tables().to_vec(),
+            c => c.tables().iter().copied().filter(|t| t.is_shown(model) || *t == self.table).collect(),
         };
         for t in tabs {
             let selected = t == self.table;

@@ -443,6 +443,15 @@ impl State {
         }
     }
 
+    /// An edit made in a table: tables whose rows the analysis does not use
+    /// (storeys, section cuts) keep the analysis results.
+    pub fn edit_table(&mut self, t: crate::tables::schema::TableId, description: &str, f: impl FnOnce(&mut Model)) {
+        let changed = if t.keeps_results() { self.session.edit_keeping_results(description, f) } else { self.session.edit(description, f) };
+        if let Some(c) = changed {
+            self.after_change(c);
+        }
+    }
+
     /// Shows the outcome of a session command: the change in the status line,
     /// or why it was refused.
     pub fn apply(&mut self, result: CommandResult) {

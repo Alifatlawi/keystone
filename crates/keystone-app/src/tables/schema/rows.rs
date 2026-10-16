@@ -110,6 +110,16 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
             kind: ComboType::LinearAdd,
             items: Vec::new(),
         }),
+        TableId::Storeys => {
+            // A storey on top of the highest one, as high as it.
+            let top = m.storeys_bottom_up().last().map(|(_, s)| (s.elevation, s.height));
+            let (z, h) = top.map_or((3.0, 3.0), |(z, h)| (z + h, h));
+            Obj::Storey(Storey { name: m.storeys.unique_name("STOREY"), elevation: z, height: h, diaphragm: None })
+        }
+        TableId::SectionCuts => Obj::SectionCut(SectionCut::horizontal(m.section_cuts.unique_name("SCUT"), 0.0)),
+        TableId::GeneratedLoads => {
+            return Err("seismic and wind loads are generated in Define › Seismic loads… and Wind loads…".into());
+        }
         TableId::Cases | TableId::Result(_) => {
             return Err("rows cannot be added to this table".into());
         }
@@ -334,6 +344,12 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
             RowKey::Case(id) if m.cases.contains(id) => m.delete_case(id),
             RowKey::Combo(id) => m.delete_combo(id),
             RowKey::MemberSet(id) => m.delete_member_set(id),
+            RowKey::Storey(id) => {
+                m.storeys.remove(id);
+            }
+            RowKey::SectionCut(id) => {
+                m.section_cuts.remove(id);
+            }
             _ => {}
         }
     }

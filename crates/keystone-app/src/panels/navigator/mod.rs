@@ -323,7 +323,7 @@ mod tests {
         let rows = build_tree(&m, &Navigator::default().expanded, "");
         let shown: Vec<Category> = Category::ALL.into_iter().filter(|c| c.is_shown(&m)).collect();
         assert!(!shown.contains(&Category::Organisation), "no groups or saved selections: no folder");
-        let classes: usize = shown.iter().map(|c| c.classes().len()).sum();
+        let classes: usize = shown.iter().map(|c| c.classes().iter().filter(|k| k.is_shown(&m)).count()).sum();
         assert_eq!(rows.len(), shown.len() + classes);
         let frames = rows.iter().find(|r| r.entry == Entry::Node(Node::Class(Class::Frames))).unwrap();
         assert_eq!(frames.count as usize, m.frames.len());
@@ -486,5 +486,52 @@ mod tests {
         nav.reveal = None;
         nav.track_selection(&s);
         assert_eq!(nav.reveal, None);
+    }
+
+    #[test]
+    fn building_and_load_definitions_appear_with_their_objects() {
+        let mut s = State::new(slab());
+        let plain = build_tree(&s.model, &open_all(&s.model), "");
+        assert!(!plain.iter().any(|r| r.entry == Entry::Node(Node::Category(Category::Building))), "no storeys or cuts: no folder");
+        assert!(!plain.iter().any(|r| r.entry == Entry::Node(Node::Class(Class::SeismicLoads))));
+        // Storeys, a section cut, a floor load area and a seismic definition.
+        s.session.generate_storeys(&keystone_core::StoreySource::GridZ, None).unwrap();
+        s.session.add_section_cut(keystone_core::SectionCut::horizontal("BASE", 0.0)).unwrap();
+        s.edit("Added load area", |m| {
+            let js: Vec<JointId> = m.joints.ids().take(3).collect();
+            m.load_areas.insert(keystone_core::LoadArea::new("LA1", js, Default::default(), Vec::new()));
+        });
+        s.edit("Seismic", |m| m.seismic = Some(keystone_core::loads::seismic::SeismicLoads::new(keystone_core::loads::seismic::SeismicCode::En1998_1(Default::default()))));
+        let m = &s.model;
+        let rows = build_tree(m, &open_all(m), "");
+        let has = |e: Entry| rows.iter().any(|r| r.entry == e);
+        assert!(has(Entry::Node(Node::Category(Category::Building))));
+        let storeys = m.storeys_bottom_up();
+        assert!(storeys.len() >= 2);
+        for (id, _) in &storeys {
+            assert!(has(Entry::Item(Item::Storey(*id))));
+        }
+        let cut = m.section_cuts.first_id().unwrap();
+        assert!(has(Entry::Item(Item::SectionCut(cut))));
+        let la = m.load_areas.first_id().unwrap();
+        assert!(has(Entry::Item(Item::LoadArea(la))));
+        assert!(has(Entry::Item(Item::Seismic)));
+        assert!(!has(Entry::Node(Node::Class(Class::WindLoads))), "no wind loads: no class row");
+        // A storey stands for its floor and the columns below it.
+        let top = storeys.last().unwrap().0;
+        let objs = objects(m, Entry::Item(Item::Storey(top)));
+        assert!(!objs.frames.is_empty() && !objs.joints.is_empty());
+        // Deleting from the tree goes through the session commands (undoable).
+        let n = m.storeys.len();
+        delete(&mut s, Entry::Item(Item::Storey(top)));
+        assert_eq!(s.model.storeys.len(), n - 1);
+        delete(&mut s, Entry::Item(Item::SectionCut(cut)));
+        assert!(s.model.section_cuts.is_empty());
+        delete(&mut s, Entry::Item(Item::LoadArea(la)));
+        assert!(s.model.load_areas.is_empty());
+        delete(&mut s, Entry::Item(Item::Seismic));
+        assert!(s.model.seismic.is_none());
+        s.undo();
+        assert!(s.model.seismic.is_some());
     }
 }
