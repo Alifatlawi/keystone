@@ -5,7 +5,6 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use keystone_app::KeystoneApp;
 use keystone_app::layout::commands::{Cmd, command};
-use keystone_core::*;
 use std::path::PathBuf;
 
 fn building_path() -> PathBuf {
