@@ -63,6 +63,10 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
                 .expect("a free name"),
             frames: Vec::new(),
         }),
+        TableId::Groups => Obj::Group(keystone_core::groups::Group::new(
+            (1..).map(|n| format!("G{n}")).find(|n| m.groups.find(n).is_none()).expect("a free name"),
+            m.next_group_color(),
+        )),
         TableId::Materials => Obj::Material(Material::steel(
             m.materials.unique_name("STEEL"),
             345.0e6,
@@ -232,6 +236,20 @@ pub fn rows_to_add(
             }
             vec![set]
         }
+        TableId::Groups => {
+            // A new group of the selected objects.
+            let mut g = new_default(ctx, t, None)?;
+            if let Obj::Group(g) = &mut g {
+                g.objects = keystone_core::groups::ObjectSet {
+                    joints: sel.joints.clone(),
+                    frames: sel.frames.clone(),
+                    areas: sel.areas.clone(),
+                    load_areas: sel.load_areas.clone(),
+                    member_sets: Default::default(),
+                };
+            }
+            vec![g]
+        }
         TableId::JointLoads | TableId::FrameLoads | TableId::AreaLoads => {
             let pattern = pattern.ok_or("define a load pattern first")?;
             let rows: Vec<Obj> = match t {
@@ -298,6 +316,9 @@ pub fn delete_blocker(m: &Model, key: RowKey) -> Option<&'static str> {
         RowKey::Material(id) if m.material_in_use(id) => Some("is used by a section"),
         RowKey::Section(id) if m.section_in_use(id) => Some("is used by frames"),
         RowKey::Shell(id) if m.shell_section_in_use(id) => Some("is used by areas"),
+        RowKey::Group(id) if m.section_cuts.values().any(|c| matches!(c.definition, CutDefinition::Group { group, .. } if group == id)) => {
+            Some("is used by a section cut")
+        }
         RowKey::Result(_) => Some("is a result"),
         _ => None,
     }
@@ -356,6 +377,9 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
             RowKey::Case(id) if m.cases.contains(id) => m.delete_case(id),
             RowKey::Combo(id) => m.delete_combo(id),
             RowKey::MemberSet(id) => m.delete_member_set(id),
+            RowKey::Group(id) => {
+                m.groups.remove(id);
+            }
             RowKey::Storey(id) => {
                 m.storeys.remove(id);
             }

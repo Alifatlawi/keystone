@@ -18,6 +18,8 @@ pub enum ColorMode {
     Material,
     /// Columns, beams, braces, slabs and walls.
     ObjectType,
+    /// The colour of the (first) group holding the object; grey outside groups.
+    Group,
 }
 
 /// World-space ray; `dir` is unit length.

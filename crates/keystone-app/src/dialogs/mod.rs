@@ -20,6 +20,7 @@ pub(crate) mod combo_wizard;
 mod diaphragms;
 pub(crate) mod dimensions;
 pub(crate) mod edit_dialogs;
+pub(crate) mod find;
 mod floor_loads;
 pub(crate) mod free_loads;
 pub(crate) mod floor_stack;
@@ -124,6 +125,8 @@ pub struct Dialogs {
     pub groups: groups::GroupsDialog,
     /// Select › By group / coordinates / plane / label / property window.
     pub select_by: select_by::SelectByDialog,
+    /// Select › Find by label… window.
+    pub find: find::FindDialog,
     /// Select › Rule-based selection… window.
     pub rules: selection_rules::RulesDialog,
     /// Define › Storeys… window.
@@ -199,6 +202,7 @@ impl Dialogs {
         self.performance.show(ctx, state);
         self.groups.show(ctx, state);
         self.select_by.show(ctx, state);
+        self.find.show(ctx, state);
         self.rules.show(ctx, state);
         self.storeys.show(ctx, state);
         self.section_cuts.show(ctx, state);

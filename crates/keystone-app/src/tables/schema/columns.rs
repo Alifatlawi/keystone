@@ -130,6 +130,16 @@ const MEMBER_SET_COLS: &[Col] = &[
     fixed("Section", None),
     fixed("Continuity", None),
 ];
+const GROUP_COLS: &[Col] = &[
+    name(),
+    text("Colour"),
+    text("Joints"),
+    text("Frames"),
+    text("Areas"),
+    text("Floor load areas"),
+    text("Member sets"),
+    fixed("Objects", None),
+];
 const MATERIAL_COLS: &[Col] = &[
     name(),
     choice("Type"),
@@ -231,6 +241,7 @@ pub fn columns(t: TableId) -> &'static [Col] {
         TableId::Frames => FRAME_COLS,
         TableId::Areas => AREA_COLS,
         TableId::MemberSets => MEMBER_SET_COLS,
+        TableId::Groups => GROUP_COLS,
         TableId::Materials => MATERIAL_COLS,
         TableId::FrameSections => SECTION_COLS,
         TableId::ShellSections => SHELL_COLS,

@@ -17,7 +17,7 @@ use super::{ClipPlane, ClipState, SavedView, SectionBox, Visibility};
 use crate::drawing::{Guide, WorkPlaneMode};
 use crate::state::{ColorMode, DeformComponent, DisplayMode, DisplayOptions, ResultView, State, ValueLabels, ViewPlane};
 use crate::viewport::camera::Camera;
-use keystone_core::{AreaId, CaseId, FrameId, JointId, PatternId, ResultSource};
+use keystone_core::{AreaId, CaseId, FrameId, GroupId, JointId, PatternId, ResultSource};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -148,8 +148,11 @@ pub struct DisplayFile {
     pub show_frames: bool,
     pub show_areas: bool,
     pub show_supports: bool,
-    /// "section", "material" or "object_type".
+    /// "section", "material", "object_type" or "group".
     pub color: String,
+    /// Groups left out when colouring by group.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub uncoloured_groups: BTreeSet<GroupId>,
     pub show_load_areas: bool,
     pub tributary_map: bool,
     pub show_mesh: bool,
@@ -175,6 +178,7 @@ fn color_name(c: ColorMode) -> &'static str {
         ColorMode::Section => "section",
         ColorMode::Material => "material",
         ColorMode::ObjectType => "object_type",
+        ColorMode::Group => "group",
     }
 }
 
@@ -182,6 +186,7 @@ fn color_of(name: &str) -> ColorMode {
     match name {
         "material" => ColorMode::Material,
         "object_type" => ColorMode::ObjectType,
+        "group" => ColorMode::Group,
         _ => ColorMode::Section,
     }
 }
@@ -205,6 +210,7 @@ impl From<&DisplayOptions> for DisplayFile {
             show_areas: d.show_areas,
             show_supports: d.show_supports,
             color: color_name(d.color_mode).into(),
+            uncoloured_groups: d.uncoloured_groups.clone(),
             show_load_areas: d.show_load_areas,
             tributary_map: d.tributary_map,
             show_mesh: d.show_mesh,
@@ -233,6 +239,7 @@ impl From<&DisplayFile> for DisplayOptions {
             show_areas: d.show_areas,
             show_supports: d.show_supports,
             color_mode: color_of(&d.color),
+            uncoloured_groups: d.uncoloured_groups.clone(),
             show_load_areas: d.show_load_areas,
             tributary_map: d.tributary_map,
             show_mesh: d.show_mesh,

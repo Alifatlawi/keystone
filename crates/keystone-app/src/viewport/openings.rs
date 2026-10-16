@@ -122,9 +122,9 @@ pub(crate) fn draw(painter: &egui::Painter, state: &State, rect: Rect, pal: &Pal
     hovered
 }
 
-/// Openings inside a selection box (all corners inside; any corner for a
-/// crossing box).
-pub(crate) fn in_box(state: &State, rect: Rect, r: Rect, crossing: bool) -> Vec<OpeningId> {
+/// Openings a selection box, lasso or polygon selects (window: the whole
+/// outline inside; crossing: touching too).
+pub(crate) fn in_region(state: &State, rect: Rect, region: &render::screen::Region, crossing: bool) -> Vec<OpeningId> {
     if !state.display.show_areas {
         return Vec::new();
     }
@@ -134,8 +134,8 @@ pub(crate) fn in_box(state: &State, rect: Rect, r: Rect, crossing: bool) -> Vec<
         .ids()
         .filter_map(|id| {
             let s = screen_polygon(state, rect, id)?;
-            let hit = if crossing { s.iter().any(|p| r.contains(*p)) } else { s.iter().all(|p| r.contains(*p)) };
-            hit.then_some(id)
+            let s: Vec<_> = s.iter().map(|p| Some(super::region_select::sp(*p))).collect();
+            render::picking::region_hit(region, &s, true, crossing).then_some(id)
         })
         .collect()
 }

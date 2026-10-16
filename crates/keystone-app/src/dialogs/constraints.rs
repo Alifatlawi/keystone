@@ -227,7 +227,7 @@ impl ConstraintDialogs {
 
     fn show_assign(&mut self, ctx: &Context, state: &mut State) {
         let Some(form) = &mut self.assign else { return };
-        let joints = state.selection.joints.clone();
+        let joints = state.assign_targets().joints;
         let (mut open, mut close) = (true, false);
         let mut action = None;
         let mut define = false;
@@ -305,7 +305,7 @@ impl ConstraintDialogs {
     fn show_line(&mut self, ctx: &Context, state: &mut State) {
         let Some(form) = &mut self.line else { return };
         let naming = crate::terms::naming(&state.model);
-        let frames = state.selection.frames.clone();
+        let frames = state.assign_targets().frames;
         let units = state.units();
         let (mut open, mut apply, mut remove, mut close) = (true, false, false, false);
         crate::util::dialog(ctx, "Line springs").open(&mut open).default_width(400.0).show(ctx, |ui| {
@@ -345,7 +345,7 @@ impl ConstraintDialogs {
     fn show_area(&mut self, ctx: &Context, state: &mut State) {
         let Some(form) = &mut self.area else { return };
         let naming = crate::terms::naming(&state.model);
-        let areas = state.selection.areas.clone();
+        let areas = state.assign_targets().areas;
         let units = state.units();
         let (mut open, mut apply, mut remove, mut close) = (true, false, false, false);
         crate::util::dialog(ctx, "Area springs").open(&mut open).default_width(400.0).show(ctx, |ui| {

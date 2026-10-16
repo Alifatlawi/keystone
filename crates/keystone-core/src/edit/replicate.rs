@@ -1,6 +1,7 @@
 //! Replicating objects (linear, radial, mirror) with the affine transform they use.
 
 use super::*;
+use crate::groups::ObjectRef;
 use crate::model::{AxesReference, AxesTarget};
 
 /// `p' = origin + M (p - origin) + t`.
@@ -211,6 +212,8 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
     // Snapshot the sources so that earlier copies (merged into source joints) never feed later ones.
     let sources: BTreeMap<JointId, crate::model::Joint> =
         used.iter().filter_map(|&j| model.joints.get(j).map(|s| (j, s.clone()))).collect();
+    // (original, copy) pairs whose groups the copy joins (`copy_groups`).
+    let mut members: Vec<(ObjectRef, ObjectRef)> = Vec::new();
     for xf in xforms {
         // Joints.
         let mut map: BTreeMap<JointId, JointId> = BTreeMap::new();
@@ -224,6 +227,9 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
                 continue;
             }
             out.joints.insert(id);
+            if existing.is_none() {
+                members.push((ObjectRef::Joint(old), ObjectRef::Joint(id)));
+            }
             if opts.copy_joint_assignments {
                 // Copies join welds only: a copy in the original's body,
                 // equal, … constraint would tie the copies to the original.
@@ -313,6 +319,7 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
                 },
             });
             out.frames.insert(nf);
+            members.push((ObjectRef::Frame(fid), ObjectRef::Frame(nf)));
             if opts.copy_loads {
                 let fl: Vec<_> = model.frame_loads.iter().filter(|l| l.frame == fid && l.generated.is_none()).cloned().collect();
                 for l in fl {
@@ -342,6 +349,7 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
             model.areas[na].modifiers = src.modifiers;
             model.areas[na].springs = src.springs;
             out.areas.insert(na);
+            members.push((ObjectRef::Area(aid), ObjectRef::Area(na)));
             if opts.copy_loads {
                 let al: Vec<_> = model.area_loads.iter().filter(|l| l.area == aid).cloned().collect();
                 for l in al {
@@ -352,5 +360,22 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
             }
         }
     }
+    if opts.copy_groups && !model.groups.is_empty() {
+        copy_membership(model, &members);
+    }
     out
+}
+
+/// Puts each copy in the groups of its original.
+fn copy_membership(model: &mut Model, pairs: &[(ObjectRef, ObjectRef)]) {
+    let groups: Vec<GroupId> = model.groups.ids().collect();
+    for g in groups {
+        let add: Vec<ObjectRef> = pairs.iter().filter(|(src, _)| model.groups[g].objects.contains(*src)).map(|&(_, copy)| copy).collect();
+        if !add.is_empty() {
+            let objects = &mut model.groups[g].objects;
+            for o in add {
+                objects.insert(o);
+            }
+        }
+    }
 }

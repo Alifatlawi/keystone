@@ -106,6 +106,10 @@ pub(crate) fn frame_color(state: &State, id: FrameId) -> Color32 {
     }
     match state.display.color_mode {
         ColorMode::Section => section_color(state.model.frames[id].section),
+        ColorMode::Group => {
+            let c = crate::selection::group_colours(state);
+            c.map_or(Color32::GRAY, |c| unpack(c.frames.get(&id).copied().unwrap_or(c.other)))
+        }
         mode => render::mesh_builder::frame_color(&state.model, id, mode).map_or(Color32::GRAY, unpack),
     }
 }
@@ -114,6 +118,7 @@ pub(crate) fn frame_color(state: &State, id: FrameId) -> Color32 {
 pub(crate) fn area_color(state: &State, id: AreaId) -> Color32 {
     match state.display.color_mode {
         ColorMode::Section => shell_color(state.model.areas[id].section),
+        ColorMode::Group => crate::selection::group_colours(state).and_then(|c| c.area(id)).map_or(Color32::GRAY, unpack),
         mode => render::mesh_builder::area_color(&state.model, id, mode).map_or(Color32::GRAY, unpack),
     }
 }

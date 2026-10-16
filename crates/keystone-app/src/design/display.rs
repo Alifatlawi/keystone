@@ -141,7 +141,7 @@ fn build_colors(state: &State) -> ColorOverride {
         colors_key(state).hash(&mut h);
         h.finish()
     };
-    ColorOverride { key, frames, other: pack_rgba(r, g, b, 255) }
+    ColorOverride { key, frames, other: pack_rgba(r, g, b, 255), ..Default::default() }
 }
 
 /// Keeps the cached frame colours in step with the runs and the display.

@@ -46,7 +46,8 @@ impl Session {
     }
 
     /// Like [`Session::edit`] for changes that leave the analysis valid: the
-    /// storeys and section cuts (post-processing definitions). The results
+    /// storeys, section cuts, groups and saved selections (post-processing
+    /// and organisation; the analysis does not read them). The results
     /// are kept unless something else changed too.
     pub fn edit_keeping_results(&mut self, description: &str, f: impl FnOnce(&mut Model)) -> Option<Changed> {
         self.edit_with(description, f, true)
@@ -157,10 +158,12 @@ impl Session {
 }
 
 /// True when `a` and `b` differ at most in what the analysis does not use:
-/// the storeys and the section cuts.
+/// the storeys, the section cuts, the groups and the saved selections.
 pub(crate) fn analysis_unchanged(a: &Model, b: &Model) -> bool {
     let mut a = a.clone();
     a.storeys = b.storeys.clone();
     a.section_cuts = b.section_cuts.clone();
+    a.groups = b.groups.clone();
+    a.selection_rules = b.selection_rules.clone();
     a == *b
 }

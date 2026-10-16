@@ -162,7 +162,7 @@ impl ModellingDialogs {
 
     fn show_insertion(&mut self, ctx: &Context, state: &mut State) {
         let Some(form) = &mut self.insertion else { return };
-        let frames = state.selection.frames.clone();
+        let frames = state.assign_targets().frames;
         let units = state.units();
         let (mut open, mut apply, mut close) = (true, false, false);
         crate::util::dialog(ctx, "Insertion point").open(&mut open).default_width(430.0).show(ctx, |ui| {
@@ -219,8 +219,9 @@ impl ModellingDialogs {
 
     fn show_modifiers(&mut self, ctx: &Context, state: &mut State) {
         let Some(form) = &mut self.modifiers else { return };
-        let frames = state.selection.frames.clone();
-        let areas = state.selection.areas.clone();
+        let targets = state.assign_targets();
+        let frames = targets.frames.clone();
+        let areas = targets.areas;
         let (mut open, mut apply, mut remove, mut close) = (true, false, false, false);
         crate::util::dialog(ctx, "Property modifiers").open(&mut open).default_width(420.0).show(ctx, |ui| {
             ui.label("Factors on the section's properties, multiplied with the section's own modifiers (e.g. 0.35 on I33 for cracked beams).");
@@ -298,7 +299,7 @@ impl ModellingDialogs {
 
     fn show_frame_axes(&mut self, ctx: &Context, state: &mut State) {
         let Some(form) = &mut self.frame_axes else { return };
-        let frames = state.selection.frames.clone();
+        let frames = state.assign_targets().frames;
         let units = state.units();
         let naming = crate::terms::naming(&state.model);
         let a = |k| naming.member_axis(k);
@@ -353,7 +354,7 @@ impl ModellingDialogs {
 
     fn show_joint_axes(&mut self, ctx: &Context, state: &mut State) {
         let Some(form) = &mut self.joint_axes else { return };
-        let joints = state.selection.joints.clone();
+        let joints = state.assign_targets().joints;
         let (mut open, mut apply, mut close) = (true, false, false);
         crate::util::dialog(ctx, "Joint local axes").open(&mut open).default_width(400.0).show(ctx, |ui| {
             ui.label(format!(

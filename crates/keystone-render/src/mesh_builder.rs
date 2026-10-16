@@ -14,10 +14,10 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Vec3};
 use crate::ColorMode;
-use keystone_core::{AreaId, FrameId, FrameSection, JointId, MaterialId, Model, SectionId, SectionProfile, ShellSectionId};
+use keystone_core::{AreaId, FrameId, FrameSection, GroupId, JointId, MaterialId, Model, SectionId, SectionProfile, ShellSectionId};
 use keystone_solver::{AnalysisMesh, FrameResult, MeshNodeId};
 use keystone_solver::elements::frame::local_axes;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 /// Longitudinal subdivisions of every frame prototype (deflection samples − 1).
@@ -252,6 +252,7 @@ pub fn frame_color(model: &Model, id: FrameId, mode: ColorMode) -> Option<u32> {
             let (a, b) = (model.joints.get(f.joint_i)?.position, model.joints.get(f.joint_j)?.position);
             ObjectType::of_frame(a, b).color()
         }
+        ColorMode::Group => group_of(model, keystone_core::groups::ObjectRef::Frame(id), None).map_or(UNGROUPED, |g| group_color(model, g)),
     })
 }
 
@@ -265,17 +266,71 @@ pub fn area_color(model: &Model, id: AreaId, mode: ColorMode) -> Option<u32> {
             let pts = a.joints.iter().map(|&j| model.joints.get(j).map(|j| j.position)).collect::<Option<Vec<_>>>()?;
             ObjectType::of_area(&pts).color()
         }
+        ColorMode::Group => group_of(model, keystone_core::groups::ObjectRef::Area(id), None).map_or(UNGROUPED, |g| group_color(model, g)),
     })
 }
 
-/// Per-frame colours replacing the colour mode (e.g. design ratios).
+// ---- colour by group ----------------------------------------------------------
+
+/// Colour of the objects in no (shown) group when colouring by group.
+pub const UNGROUPED: u32 = u32::from_le_bytes([150, 152, 158, 255]);
+
+/// The display colour of group `g` (packed; grey for a missing group).
+pub fn group_color(model: &Model, g: GroupId) -> u32 {
+    model.groups.get(g).map_or(UNGROUPED, |g| pack_rgba(g.color[0], g.color[1], g.color[2], 255))
+}
+
+/// The group an object is coloured by: the first group of the model's list
+/// (among `shown`, when given) that holds it; a frame also through a member
+/// set the group holds.
+pub fn group_of(model: &Model, o: keystone_core::groups::ObjectRef, shown: Option<&BTreeSet<GroupId>>) -> Option<GroupId> {
+    use keystone_core::groups::ObjectRef as O;
+    model.groups.iter().filter(|(id, _)| shown.is_none_or(|s| s.contains(id))).find_map(|(id, g)| {
+        let hit = g.objects.contains(o)
+            || match o {
+                O::Frame(f) => g.objects.member_sets.iter().any(|&s| model.member_sets.get(s).is_some_and(|ms| ms.frames.contains(&f))),
+                _ => false,
+            };
+        hit.then_some(id)
+    })
+}
+
+/// Frame and area colours of "colour by group" (see [`group_of`]): objects
+/// in no shown group are [`UNGROUPED`]. `key` identifies the colours (the
+/// model revision and the shown groups).
+pub fn group_override(model: &Model, shown: Option<&BTreeSet<GroupId>>, key: u64) -> ColorOverride {
+    let mut frames = HashMap::new();
+    let mut areas = HashMap::new();
+    for (_, g) in model.groups.iter().filter(|(id, _)| shown.is_none_or(|s| s.contains(id))) {
+        let c = pack_rgba(g.color[0], g.color[1], g.color[2], 255);
+        for f in g.objects.frames_with_sets(model) {
+            frames.entry(f).or_insert(c);
+        }
+        for &a in g.objects.areas.iter().filter(|&&a| model.areas.contains(a)) {
+            areas.entry(a).or_insert(c);
+        }
+    }
+    ColorOverride { key, frames, other: UNGROUPED, areas, other_area: Some(UNGROUPED) }
+}
+
+/// Per-object colours replacing the colour mode (design ratios, colour by group).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ColorOverride {
     /// Changes whenever the colours change.
     pub key: u64,
-    pub frames: std::collections::HashMap<FrameId, u32>,
+    pub frames: HashMap<FrameId, u32>,
     /// Colour of the frames not in `frames`.
     pub other: u32,
+    pub areas: HashMap<AreaId, u32>,
+    /// Colour of the areas not in `areas` (`None`: their colour-mode colour).
+    pub other_area: Option<u32>,
+}
+
+impl ColorOverride {
+    /// The overriding colour of area `id`, if any.
+    pub fn area(&self, id: AreaId) -> Option<u32> {
+        self.areas.get(&id).copied().or(self.other_area)
+    }
 }
 
 /// Which classes the scene contains and how they are coloured (objects hidden
@@ -285,7 +340,7 @@ pub struct SceneStyle {
     pub colors: ColorMode,
     pub frames: bool,
     pub areas: bool,
-    /// Frame colours overriding `colors`.
+    /// Frame (and area) colours overriding `colors`.
     pub frame_colors: Option<std::sync::Arc<ColorOverride>>,
 }
 
@@ -302,6 +357,7 @@ impl SceneStyle {
             ColorMode::Section => 0,
             ColorMode::Material => 1,
             ColorMode::ObjectType => 2,
+            ColorMode::Group => 3,
         };
         let base = mode | (self.frames as u64) << 2 | (self.areas as u64) << 3;
         match &self.frame_colors {
@@ -310,11 +366,25 @@ impl SceneStyle {
         }
     }
 
-    fn frame_color(&self, model: &Model, id: FrameId, section: SectionId) -> u32 {
-        match &self.frame_colors {
+    /// The override in effect: the given one, or the groups' colours when
+    /// colouring by group without one.
+    fn resolved(&self, model: &Model) -> Option<std::borrow::Cow<'_, ColorOverride>> {
+        match (&self.frame_colors, self.colors) {
+            (Some(o), _) => Some(std::borrow::Cow::Borrowed(o.as_ref())),
+            (None, ColorMode::Group) => Some(std::borrow::Cow::Owned(group_override(model, None, 0))),
+            _ => None,
+        }
+    }
+
+    fn frame_color(&self, model: &Model, over: Option<&ColorOverride>, id: FrameId, section: SectionId) -> u32 {
+        match over {
             Some(o) => o.frames.get(&id).copied().unwrap_or(o.other),
             None => frame_color(model, id, self.colors).unwrap_or_else(|| section_color(section)),
         }
+    }
+
+    fn area_color(&self, model: &Model, over: Option<&ColorOverride>, id: AreaId, section: ShellSectionId) -> u32 {
+        over.and_then(|o| o.area(id)).or_else(|| area_color(model, id, self.colors)).unwrap_or_else(|| shell_color(section))
     }
 }
 
@@ -747,6 +817,8 @@ pub fn build_scene_styled(model: &Model, origin: DVec3, style: &SceneStyle) -> S
 /// [`build_scene_styled`] drawing the areas of `mesh` as their analysis mesh
 /// elements (so deflections and contours follow the mesh).
 pub fn build_scene_meshed(model: &Model, origin: DVec3, style: &SceneStyle, mesh: Option<&AnalysisMesh>) -> SceneMeshes {
+    let over = style.resolved(model);
+    let over = over.as_deref();
     let pos = |j: JointId| model.joints.get(j).map(|jt| DVec3::from_array(jt.position));
     // A tapered section's drawing depends on the frame's length and end
     // offsets (absolute segments, the clear length): one batch per
@@ -757,7 +829,7 @@ pub fn build_scene_meshed(model: &Model, origin: DVec3, style: &SceneStyle, mesh
             continue;
         }
         let (Some(pi), Some(pj)) = (pos(f.joint_i), pos(f.joint_j)) else { continue };
-        let color = style.frame_color(model, id, f.section);
+        let color = style.frame_color(model, over, id, f.section);
         // The section at its true position (insertion point, joint offsets)
         // and orientation (advanced local axes).
         let (pi, pj, angle) = if f.insertion.is_eccentric() || f.axes_reference.is_some() {
@@ -799,7 +871,7 @@ pub fn build_scene_meshed(model: &Model, origin: DVec3, style: &SceneStyle, mesh
         let n = a.joints.len();
         if let Some(m) = mesh.and_then(|m| m.areas.get(&id)).filter(|_| style.areas) {
             let Some(section) = model.shell_sections.get(a.section) else { continue };
-            let color = area_color(model, id, style.colors).unwrap_or_else(|| shell_color(a.section));
+            let color = style.area_color(model, over, id, a.section);
             let node_index: Vec<u32> = m
                 .nodes
                 .iter()
@@ -844,7 +916,7 @@ pub fn build_scene_meshed(model: &Model, origin: DVec3, style: &SceneStyle, mesh
         if n > 4 || (!model.openings.is_empty() && !model.area_openings(id).is_empty()) {
             // A polygon area or an area with openings: triangles of the area
             // less its openings.
-            let color = area_color(model, id, style.colors).unwrap_or_else(|| shell_color(a.section));
+            let color = style.area_color(model, over, id, a.section);
             let corner_idx: Vec<u32> = a.joints.iter().map(|j| joint_index[j]).collect();
             for t in area_triangles(model, id) {
                 let mut inst = AreaInstance { p: [[0.0; 3]; 4], thickness: section.thickness as f32, color, object: id.0, joint_idx: [0; 4], _pad: 0 };
@@ -865,7 +937,7 @@ pub fn build_scene_meshed(model: &Model, origin: DVec3, style: &SceneStyle, mesh
         let mut inst = AreaInstance {
             p: [[0.0; 3]; 4],
             thickness: section.thickness as f32,
-            color: area_color(model, id, style.colors).unwrap_or_else(|| shell_color(a.section)),
+            color: style.area_color(model, over, id, a.section),
             object: id.0,
             joint_idx: [0; 4],
             _pad: 0,
@@ -1321,5 +1393,51 @@ mod tests {
         let slab = m.areas.first_id().unwrap();
         let conc = m.shell_sections[m.areas[slab].section].material;
         assert_eq!(area_color(&m, slab, ColorMode::Material), Some(material_color(conc)));
+    }
+
+    #[test]
+    fn colour_by_group() {
+        use keystone_core::groups::{ObjectRef as O, ObjectSet};
+        let mut m = keystone_core::templates::slab_building(1, 6.0, 1, 5.0, 1, 3.5, 1);
+        let frames: Vec<FrameId> = m.frames.ids().collect();
+        let slab = m.areas.first_id().unwrap();
+        let a = m.add_group("A", &ObjectSet { frames: [frames[0]].into(), ..Default::default() });
+        let b = m.add_group("B", &ObjectSet { frames: [frames[0], frames[1]].into(), areas: [slab].into(), ..Default::default() });
+        // A member set in group A colours its frames.
+        let set = m.member_sets.insert(keystone_core::MemberSet { name: "MS".into(), frames: vec![frames[2]] });
+        m.add_to_group(a, &ObjectSet { member_sets: [set].into(), ..Default::default() });
+        let (ca, cb) = (group_color(&m, a), group_color(&m, b));
+        assert_ne!(ca, cb);
+        // The first group of the list wins; objects in no group are grey.
+        assert_eq!(group_of(&m, O::Frame(frames[0]), None), Some(a));
+        assert_eq!(frame_color(&m, frames[0], ColorMode::Group), Some(ca));
+        assert_eq!(frame_color(&m, frames[1], ColorMode::Group), Some(cb));
+        assert_eq!(frame_color(&m, frames[2], ColorMode::Group), Some(ca), "through the member set");
+        assert_eq!(frame_color(&m, frames[3], ColorMode::Group), Some(UNGROUPED));
+        assert_eq!(area_color(&m, slab, ColorMode::Group), Some(cb));
+        // Only some groups shown: the next shown group takes over.
+        let only_b = BTreeSet::from([b]);
+        assert_eq!(group_of(&m, O::Frame(frames[0]), Some(&only_b)), Some(b));
+        let o = group_override(&m, Some(&only_b), 7);
+        assert_eq!((o.frames.get(&frames[0]), o.frames.get(&frames[2]), o.area(slab)), (Some(&cb), None, Some(cb)));
+        assert_eq!(o.other, UNGROUPED);
+        // The scene: by group without an override uses every group; with
+        // one, the override (areas included).
+        let style = SceneStyle { colors: ColorMode::Group, ..SceneStyle::default() };
+        let scene = build_scene_styled(&m, DVec3::ZERO, &style);
+        for (inst, f) in scene.frame_instances.iter().zip(instance_frames(&scene)) {
+            assert_eq!(inst.color, frame_color(&m, f, ColorMode::Group).unwrap());
+        }
+        assert!(scene.area_instances.iter().all(|i| i.color == cb));
+        let style = SceneStyle { colors: ColorMode::Group, frame_colors: Some(std::sync::Arc::new(o)), ..SceneStyle::default() };
+        let scene = build_scene_styled(&m, DVec3::ZERO, &style);
+        for (inst, f) in scene.frame_instances.iter().zip(instance_frames(&scene)) {
+            assert_eq!(inst.color, if f == frames[0] || f == frames[1] { cb } else { UNGROUPED });
+        }
+        // A design override (frames only) leaves the areas in their mode colour.
+        let design = ColorOverride { key: 1, frames: HashMap::new(), other: 0, ..Default::default() };
+        let style = SceneStyle { frame_colors: Some(std::sync::Arc::new(design)), ..SceneStyle::default() };
+        let scene = build_scene_styled(&m, DVec3::ZERO, &style);
+        assert!(scene.area_instances.iter().all(|i| i.color == shell_color(m.areas[slab].section)));
     }
 }

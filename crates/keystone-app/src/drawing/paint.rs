@@ -46,7 +46,7 @@ pub fn paint_guides(painter: &Painter, state: &State, rect: Rect) {
         }
     }
     // Points picked so far for a new guide line or work plane.
-    if let Some(p @ (Picking::Guide(_) | Picking::WorkPlane(_))) = &state.aids.picking {
+    if let Some(p @ (Picking::Guide(_) | Picking::WorkPlane(_) | Picking::SelectPlane(_))) = &state.aids.picking {
         let p = p.points();
         for q in p {
             if let Some(s) = state.camera.project_checked(rect, *q) {

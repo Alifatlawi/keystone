@@ -156,7 +156,7 @@ impl ReleasesDialog {
             self.select(state, state.model.release_types.first_id());
         }
         let units = state.units();
-        let frames = state.selection.frames.clone();
+        let frames = state.assign_targets().frames;
         let mut open = true;
         let mut quick = None;
         let mut footer = None;

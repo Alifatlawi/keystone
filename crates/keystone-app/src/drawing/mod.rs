@@ -157,6 +157,8 @@ pub enum Picking {
     Guide(Vec<[f64; 3]>),
     /// The work plane through three points.
     WorkPlane(Vec<[f64; 3]>),
+    /// Select › In plane by three points: the objects in their plane.
+    SelectPlane(Vec<[f64; 3]>),
     /// Tools › Measure.
     Measure(crate::dimensions::MeasureKind, Vec<[f64; 3]>),
     /// Draw › Dimension.
@@ -167,7 +169,7 @@ impl Picking {
     /// The points picked so far.
     pub fn points(&self) -> &[[f64; 3]] {
         match self {
-            Self::Guide(p) | Self::WorkPlane(p) | Self::Measure(_, p) | Self::Dimension(_, p) => p,
+            Self::Guide(p) | Self::WorkPlane(p) | Self::SelectPlane(p) | Self::Measure(_, p) | Self::Dimension(_, p) => p,
         }
     }
 }

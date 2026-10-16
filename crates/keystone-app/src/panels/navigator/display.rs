@@ -47,7 +47,14 @@ pub(crate) fn display_tab(ui: &mut Ui, s: &mut State) {
     ui.radio_value(&mut d.color_mode, ColorMode::Section, "By section");
     ui.radio_value(&mut d.color_mode, ColorMode::Material, "By material");
     ui.radio_value(&mut d.color_mode, ColorMode::ObjectType, "By object type");
+    ui.radio_value(&mut d.color_mode, ColorMode::Group, "By group")
+        .on_hover_text("Each object in the colour of its group (Define › Groups…); objects in several groups take the first ticked group of the list");
     ui.add_space(2.0);
+    if d.color_mode == ColorMode::Group {
+        group_legend(ui, s);
+        return display_rest(ui, s);
+    }
+    let d = &mut s.display;
     let m = &s.session.model;
     match d.color_mode {
         ColorMode::Section => {
@@ -71,8 +78,47 @@ pub(crate) fn display_tab(ui: &mut Ui, s: &mut State) {
                 swatch(ui, unpack(t.color()), t.label());
             }
         }
+        ColorMode::Group => {}
     }
+    display_rest(ui, s);
+}
 
+/// The legend of "colour by group": every group with its colour, a tick to
+/// leave it out, and the colour of the objects in no ticked group.
+pub(crate) fn group_legend(ui: &mut Ui, s: &mut State) {
+    if s.model.groups.is_empty() {
+        ui.label(RichText::new("The model has no groups: every object is grey. Define › Groups… creates them.").weak());
+        return;
+    }
+    let groups: Vec<(GroupId, String, [u8; 3], usize)> = s.model.groups.iter().map(|(id, g)| (id, g.name.clone(), g.color, g.objects.len())).collect();
+    for (id, name, color, n) in groups {
+        ui.horizontal(|ui| {
+            let mut on = !s.display.uncoloured_groups.contains(&id);
+            let c = Color32::from_rgb(color[0], color[1], color[2]);
+            if ui.checkbox(&mut on, "").on_hover_text("Colour the objects of this group").changed() {
+                if on {
+                    s.display.uncoloured_groups.remove(&id);
+                } else {
+                    s.display.uncoloured_groups.insert(id);
+                }
+            }
+            let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+            ui.painter().rect_filled(r, CornerRadius::same(2), if on { c } else { c.gamma_multiply(0.3) });
+            ui.label(RichText::new(format!("{name}  ({n})")).size(11.5));
+        });
+    }
+    swatch(ui, unpack(mesh_builder::UNGROUPED), "In no ticked group");
+    ui.horizontal(|ui| {
+        if ui.small_button("All").clicked() {
+            s.display.uncoloured_groups.clear();
+        }
+        if ui.small_button("None").clicked() {
+            s.display.uncoloured_groups = s.model.groups.ids().collect();
+        }
+    });
+}
+
+fn display_rest(ui: &mut Ui, s: &mut State) {
     heading(ui, "Hidden objects");
     if s.visibility.is_empty() {
         ui.label(RichText::new("Nothing hidden in the active window. Right-click a tree entry to hide objects or show only some.").weak());

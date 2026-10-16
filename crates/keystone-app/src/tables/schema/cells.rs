@@ -662,6 +662,20 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
             c.push(area_load_options(l, u));
             c
         }
+        Obj::Group(g) => {
+            let o = &g.objects;
+            let list = |names: Vec<&str>| names.join(", ");
+            vec![
+                g.name.clone(),
+                group_colour_text(g.color),
+                list(o.joints.iter().map(|&x| m.joints.name_of(x)).collect()),
+                list(o.frames.iter().map(|&x| m.frames.name_of(x)).collect()),
+                list(o.areas.iter().map(|&x| m.areas.name_of(x)).collect()),
+                list(o.load_areas.iter().map(|&x| m.load_areas.name_of(x)).collect()),
+                list(o.member_sets.iter().map(|&x| m.member_sets.name_of(x)).collect()),
+                o.summary(),
+            ]
+        }
         Obj::Case(c) => vec![c.name.clone(), c.type_label().into(), case_details(m, c)],
         Obj::Combo(c) => vec![c.name.clone(), c.kind.label().into(), combo_items(m, c)],
         Obj::Storey(s) => vec![
@@ -686,6 +700,11 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
         Obj::Seismic(s) => generated_cells(ctx, "Seismic", s.code.label(), s.directions, s.base_elevation, &s.patterns, &s.cases),
         Obj::Wind(w) => generated_cells(ctx, "Wind", w.code.label(), w.directions, w.base_elevation, &w.patterns, &w.cases),
     }
+}
+
+/// A group colour as "#RRGGBB".
+pub fn group_colour_text(c: [u8; 3]) -> String {
+    format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
 }
 
 /// Every row of an input table.
@@ -716,6 +735,11 @@ pub fn build_rows(ctx: &Ctx, t: TableId) -> Vec<Row> {
             .member_sets
             .iter()
             .map(|(id, v)| row(RowKey::MemberSet(id), Obj::MemberSet(v.clone())))
+            .collect(),
+        TableId::Groups => m
+            .groups
+            .iter()
+            .map(|(id, v)| row(RowKey::Group(id), Obj::Group(v.clone())))
             .collect(),
         TableId::Materials => m
             .materials

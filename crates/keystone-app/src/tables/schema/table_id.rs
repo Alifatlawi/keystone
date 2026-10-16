@@ -78,6 +78,8 @@ pub enum TableId {
     Areas,
     /// Member sets (frames designed as one member).
     MemberSets,
+    /// Groups: name, colour and members (edits keep the results).
+    Groups,
     Materials,
     FrameSections,
     ShellSections,
@@ -121,7 +123,7 @@ impl Category {
     pub fn tables(self) -> &'static [TableId] {
         use TableId::*;
         match self {
-            Self::Geometry => &[Joints, Frames, Areas, MemberSets, Storeys, SectionCuts],
+            Self::Geometry => &[Joints, Frames, Areas, MemberSets, Groups, Storeys, SectionCuts],
             Self::Properties => &[Materials, FrameSections, ShellSections],
             Self::Loads => &[Patterns, JointLoads, FrameLoads, AreaLoads, Cases, Combos, GeneratedLoads],
             Self::Results => &[],
@@ -136,6 +138,7 @@ impl TableId {
             Self::Frames => "Frames",
             Self::Areas => "Areas",
             Self::MemberSets => "Member sets",
+            Self::Groups => "Groups",
             Self::Materials => "Materials",
             Self::FrameSections => "Frame sections",
             Self::ShellSections => "Shell sections",
@@ -154,7 +157,7 @@ impl TableId {
 
     pub fn category(self) -> Category {
         match self {
-            Self::Joints | Self::Frames | Self::Areas | Self::MemberSets | Self::Storeys | Self::SectionCuts => Category::Geometry,
+            Self::Joints | Self::Frames | Self::Areas | Self::MemberSets | Self::Groups | Self::Storeys | Self::SectionCuts => Category::Geometry,
             Self::Materials | Self::FrameSections | Self::ShellSections => Category::Properties,
             Self::Result(_) => Category::Results,
             _ => Category::Loads,
@@ -193,7 +196,7 @@ impl TableId {
 
     /// Edits change nothing the analysis uses, so the results are kept.
     pub fn keeps_results(self) -> bool {
-        matches!(self, Self::Storeys | Self::SectionCuts)
+        matches!(self, Self::Storeys | Self::SectionCuts | Self::Groups)
     }
 
     /// Load tables are matched by pattern and object rather than by name.

@@ -247,7 +247,7 @@ impl SectionListTools {
 
 /// Sets (or clears) the auto-select list of the selected frames, one undoable edit.
 pub(crate) fn assign_list(state: &mut State, list: Option<SectionListId>) {
-    let frames: Vec<FrameId> = state.selection.frames.iter().copied().collect();
+    let frames: Vec<FrameId> = state.assign_targets().frames.into_iter().collect();
     let what = match list.and_then(|l| state.model.section_lists.get(l)) {
         Some(l) => format!("Assigned auto-select list {} to {} frame(s)", l.name, frames.len()),
         None => format!("Removed the auto-select list of {} frame(s)", frames.len()),

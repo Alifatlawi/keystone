@@ -147,7 +147,7 @@ impl SupportsDialog {
             self.select(state, state.model.support_types.first_id());
         }
         let units = state.units();
-        let joints = state.selection.joints.clone();
+        let joints = state.assign_targets().joints;
         let mut open = true;
         let mut quick: Option<Quick> = None;
         let mut footer = None;

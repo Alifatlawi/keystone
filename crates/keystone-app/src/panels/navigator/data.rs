@@ -351,6 +351,15 @@ fn context_menu(ui: &mut Ui, state: &State, entry: Entry, actions: &mut Vec<Acti
     item(ui, count(&objs) > 0, "Show only these", "Hide every other object in the model windows", MenuCommand::ShowOnly);
     item(ui, count(&objs) > 0, "Hide these", "Hide these objects in the model windows", MenuCommand::Hide);
     item(ui, !state.visibility.is_empty(), "Show all", "Show every hidden object again", MenuCommand::ShowAll);
+    if matches!(entry, Entry::Item(Item::Group(_)) | Entry::Node(Node::Class(Class::Groups))) {
+        ui.separator();
+        item(ui, true, "Groups table", "Edit the names, colours and members of the groups in the table editor", MenuCommand::Table);
+        let by_group = state.display.color_mode == ColorMode::Group;
+        item(ui, !by_group, "Colour by group", "Colour every object in the colour of its group (Display tab: which groups)", MenuCommand::ColourByGroup);
+        if let Entry::Item(Item::Group(_)) = entry {
+            item(ui, true, "Assign by clicking", "Click objects in the model windows to add them to this group (Shift-click removes, Esc ends)", MenuCommand::GroupBrush);
+        }
+    }
     if matches!(entry, Entry::Item(Item::MemberSet(_)) | Entry::Node(Node::Class(Class::MemberSets))) {
         ui.separator();
         let frames = entry_frames(state, entry);

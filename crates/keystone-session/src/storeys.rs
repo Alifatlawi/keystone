@@ -131,7 +131,7 @@ impl Session {
             return Err(CommandError("Choose the storeys to copy to".into()));
         }
         let mut test = self.model.clone();
-        let new = edit::copy_storey(&mut test, from, &targets, &ReplicateOptions { copy_joint_assignments: false, copy_loads: true }).map_err(CommandError)?;
+        let new = edit::copy_storey(&mut test, from, &targets, &ReplicateOptions { copy_joint_assignments: false, copy_loads: true, copy_groups: false }).map_err(CommandError)?;
         if new.is_empty() {
             return Err(CommandError(format!("Nothing to copy: storey {name} has no frames or areas that the chosen storeys lack")));
         }

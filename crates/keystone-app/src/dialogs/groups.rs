@@ -160,6 +160,22 @@ impl GroupsDialog {
                     state.apply(r);
                 }
             });
+            let brushing = state.group_brush == Some(id);
+            let text = if brushing { "Assigning by clicking… (click to end)" } else { "Assign by clicking" };
+            if ui
+                .selectable_label(brushing, text)
+                .on_hover_text("Click objects in the model windows (or drag around them) to add them to this group; Shift-click removes them; Esc ends. With similar or all floors (status bar), their counterparts on those floors too.")
+                .clicked()
+            {
+                if brushing {
+                    state.set_group_brush(None);
+                } else {
+                    state.tool = crate::state::Tool::Select;
+                    state.select_line = false;
+                    state.draw_cut = false;
+                    state.set_group_brush(Some(id));
+                }
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label("Active window:");
                 if ui.button("Show only group").on_hover_text("Hide every object that is not in the group").clicked() {
