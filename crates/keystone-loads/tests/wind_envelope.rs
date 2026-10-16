@@ -127,3 +127,19 @@ fn reactions_balance_and_low_rise_limits() {
     d2.roofs = vec![WindRoof::default()];
     assert!(wind::compute(&m, &d2).unwrap_err().contains("envelope procedure"));
 }
+
+/// Table 26.10-1, note: in Chapter 28 (envelope procedure), exposure B,
+/// Kz = 0.70 below 30 ft — not the lower value of the Kz expression
+/// (0.575 at 15 ft). A 60 × 40 ft building with a flat roof 15 ft high.
+#[test]
+fn exposure_b_below_30_ft_uses_kz_0_70() {
+    let mut m = templates::space_frame(1, 60.0 * FT, 1, 40.0 * FT, 1, 15.0 * FT);
+    let env = Asce7Envelope { roof_angle: 0.0, ridge_along_x: true, torsion: false };
+    let def = WindLoads::new(WindCode::Asce7_22(Asce7Wind { v: 115.0 * MPH, exposure: Exposure::B, ke: Some(1.0), minimum: true, procedure: Asce7Procedure::Envelope(env), ..Default::default() }));
+    let (out, _) = wind::generate(&mut m, &def).unwrap();
+    let lines = out.trace_lines();
+    let kh_line = lines.iter().find(|l| l.contains(": Kh = ")).expect("Kh in the trace");
+    let kh: f64 = kh_line.rsplit(" = ").next().unwrap().split_whitespace().next().unwrap().parse().unwrap();
+    assert!((kh - 0.70).abs() < 1e-9, "Kh {kh}: {kh_line}");
+    assert!(keystone_loads::wind::asce7::tables::kz(Exposure::B, 15.0 * FT) < 0.70, "the expression gives less");
+}

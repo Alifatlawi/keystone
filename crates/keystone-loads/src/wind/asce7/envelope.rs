@@ -144,10 +144,13 @@ pub fn compute(p: &Asce7Wind, env: &Asce7Envelope, storeys: &WindStoreys, direct
         ));
     }
     g.note("28.1.2: the building must be regular-shaped, without across-wind, vortex-shedding, galloping or flutter response or channeling or buffeting at its site, and without an arched, barrel or unusually shaped roof — not checked here; confirm before using the envelope procedure.");
-    let kh = g.value("Table 26.10-1", "Velocity pressure exposure coefficient at h", "Kh", "Kz({h})", &[("h", h, l)], tables::kz(p.exposure, h), n);
-    if p.exposure == keystone_core::wind::Exposure::B && h < 30.0 * tables::FOOT {
-        g.note("Table 26.10-1 footnote: in Chapter 28, exposure B, Kz = 0.70 below 30 ft; the Kz expression is used here (lower). Check.");
-    }
+    // Table 26.10-1, note: in Chapter 28, exposure B, Kz = 0.70 below 30 ft
+    // (the expression gives less there).
+    let kh = if p.exposure == keystone_core::wind::Exposure::B && h < 30.0 * tables::FOOT {
+        g.value("Table 26.10-1, note", "Velocity pressure exposure coefficient at h (Chapter 28, exposure B, h < 30 ft)", "Kh", "0.70", &[], 0.70, n)
+    } else {
+        g.value("Table 26.10-1", "Velocity pressure exposure coefficient at h", "Kh", "Kz({h})", &[("h", h, l)], tables::kz(p.exposure, h), n)
+    };
     let qh = g.value("26.10-1", "Velocity pressure at h", "qh", "0.613·{Kh}·{Kzt}·{Ke}·({V})²", &[("Kh", kh, n), ("Kzt", kzt, n), ("Ke", ke, n), ("V", v, TraceUnit::Velocity)], tables::velocity_pressure(kh, kzt, ke, v), pr);
     let q = g.value("28.3-1", "Pressure per unit GCpf", "qh·Kd", "{qh}·{Kd}", &[("qh", qh, pr), ("Kd", kd, n)], qh * kd, pr);
     let a = g.value("Fig. 28.3-1", "End zone dimension", "a", "min(0.1·{Lmin}, 0.4·{h}) ≥ max(0.04·{Lmin}, 3 ft)", &[("Lmin", least, l), ("h", h, l)], end_zone(least, h, theta), l);
