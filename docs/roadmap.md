@@ -130,7 +130,7 @@ Reorganise the code for growth without changing behaviour; full plan in [`archit
 - **Tables:** named table sets with value filters; full table database export and Excel round-trip; a documented table-based text model format next to `.ksm`.
 - **Exchange:** DXF/DWG and IFC import and export; OBJ; SAP2000 `.s2k` text import for interoperability; links to common BIM tools later.
 - **Automation:** Python API driving the same command layer as the UI; script console (planned command); batch runs of several models.
-- **Workbench:** dock-layout persistence, extra OS windows for multi-monitor work, customisable shortcuts, a view cube, transparent render mode, Model Alive option (re-run linear analysis after every edit), lock model after analysis, autosave.
+- **Workbench:** Set view angles (planned command), dock-layout persistence, extra OS windows for multi-monitor work, customisable shortcuts, a view cube, transparent render mode, Model Alive option (re-run linear analysis after every edit), lock model after analysis, autosave.
 
 ### Phase 10: Stability and nonlinear analysis (SAP2000 "Advanced" scope)
 - **Stability:** linear buckling analysis (planned command), with critical load factors and effective lengths fed into design, shown per member with the derivation and always overridable (engineers dispute automatic effective lengths); imperfection cases (sway and bow) linked into combinations.
@@ -226,6 +226,12 @@ The engine already runs on iPad with results identical to the Mac (`apps/ipad/`,
 - **Transparent pricing:** one clear price page, core design checks included rather than sold as many add-ons (RFEM's add-on creep is its lowest-rated aspect).
 - **Needed before selling:** a company, terms of use and liability wording, licence management, installers and updates, support channel, website and documentation.
 - Never use another product's name, logo or icons in the product or marketing; "SAP2000-class analysis" describes capability only.
+
+## How we work
+- **Testing:** the full local suite (clippy, workspace tests and the GPU screenshot tests) on the development Mac is the gate before every merge; GitHub CI (Linux, Windows, macOS screenshots) runs on every push as a background second check, and its failures are fixed when they appear. Open decision: run the macOS and Windows CI jobs only on `main` and on demand to save free CI minutes (macOS counts 10×, Windows 2×).
+- **Agents:** independent work runs in parallel agents in separate git worktrees, each with its own build directory; merges, conflict resolution and screenshot review stay with the lead.
+- **Branches:** each phase on its own branch (`phase7`, …), merged into `main` only after the phase is verified and approved.
+- **Commits:** only with approval; every phase ends with tests, screenshots and the roadmap updated.
 
 ## Keeping this plan current
 - **After every merge:** tick the finished items in the phase checklist and update "What Keystone has today".
