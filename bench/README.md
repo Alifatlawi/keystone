@@ -13,6 +13,7 @@ cargo run --release -p keystone-bench -- --filter slab --json
 cargo run --release -p keystone-bench -- --large      # also the 500k tall building (see limits)
 cargo run --release -p keystone-bench -- --record     # append the results to bench/history.jsonl
 cargo run --release -p keystone-bench -- --list       # models and their sizes
+cargo run --release -p keystone-bench -- --solver skyline   # force an equation solver (auto, skyline, sparse)
 ```
 
 Always use `--release`; a debug build prints a warning and `--record` refuses to run in one.
@@ -65,19 +66,24 @@ suite analyses the model several times with different case sets and takes differ
 The one-case analysis costs one more factorisation, so it runs by default only for models up
 to 30k equations (`--split` forces it, `--no-split` skips it). Without it the table shows
 `(…)` in `asm+fact`: assembly, factorisation and every static solve together, which for large
-models is almost all factorisation. `profile` is the number of stored skyline entries and
-`sky MB` their memory (8 bytes each).
+models is almost all factorisation. `solver` is the equation solver the analysis used
+(`EquationSolver::Auto` picks the skyline below 1,000 equations, the sparse solver above;
+`--solver` forces one) and `fact MB` the memory of its largest factor (8 bytes per stored
+number). `profile` and `sky MB` are what a skyline of the same equation numbering stores,
+whichever solver ran, for comparison.
 
 The JSON records add `peak_rss_after_mb` (the process peak after each stage: the stage that
 raises it is the one that needed the memory), counts, `frame_elements`, `mean_column_height`
-of the skyline, members designed and the `.ksm` size.
+of the skyline, `solver`, `factor_entries` and `factor_mb`, members designed and the `.ksm`
+size.
 
 **Stages the solver could expose later** (would replace the differences with exact times, and
 also make the eigen time exact): preparation (`Prepared::new`), stiffness assembly, equation
 ordering, factorisation, one solve, stress recovery per case, combination evaluation, mass
 assembly and the eigen iteration. A small `analyze_with_profile(model, &mut dyn FnMut(stage,
-elapsed))` hook in `keystone-solver` would be enough; P2 (sparse solver) is the natural time to
-add it, since it introduces separate symbolic and numeric factorisation steps anyway.
+elapsed))` hook in `keystone-solver` would be enough. P2 did not add it; measured once by hand
+on the sparse solver at 100k equations: pattern and symbolic factorisation (AMD) 70–140 ms,
+assembly 30–120 ms, numeric factorisation 0.25 s (slab building) to 1.65 s (frame).
 
 ## History and comparing
 
@@ -101,10 +107,48 @@ runners are too noisy to gate on timings, so the history is recorded locally.
 
 ## Limits
 
-`tall-500k` is behind `--large`. With the current skyline solver its profile is about five
-times that of `slab-100k` (same floor plate, five times the height), so its matrix needs
-roughly five times the memory and each factorisation roughly five times as long (see the
-baseline below). It is meant for the sparse solver (P2), not for the skyline.
+`tall-500k` is behind `--large`. With the skyline its profile would be about five times that
+of `slab-100k` (same floor plate, five times the height): about 9 GB and 18 minutes per
+factorisation (see the baseline below). With the sparse solver (P2) it runs; see the P2
+results below.
+
+## P2: sparse solver (2026-10-16, commit 20d7b4e, Apple M3 Max; another build was running)
+
+```
+model           eq  profile  sky MB   solver  fact MB   build   check  prepare  asm+fact  solves  static  modal  eigen  design  save  load  peak MB
+---------------------------------------------------------------------------------------------------------------------------------------------------
+frame-1k       960    90264       1  skyline        1  0.49ms  0.06ms      3ms       3ms     4ms     9ms   24ms   18ms    26ms   1ms   1ms       43
+frame-10k     9720     4.0M      31   sparse       19    44ms  0.36ms     21ms      60ms    33ms   114ms  455ms  374ms   276ms  21ms   6ms      425
+slab-10k     10440     5.9M      45   sparse        6    45ms  0.88ms     17ms      40ms    20ms    78ms      -      -   3.86s   5ms   5ms      146
+frame-100k  100572   156.5M    1194   sparse      698   5.16s     4ms    224ms   (2.27s)       -   2.50s  6.96s      -   3.05s  74ms  60ms     5184
+slab-100k   100884   239.1M    1824   sparse       94   4.36s    10ms    158ms   (780ms)       -   938ms      -      -  20.55s  56ms  46ms     1091
+tall-500k   504420  3006.4M   22937   sparse      482    115s    48ms    742ms   (3.91s)       -   4.65s      -      -  58.43s  247ms 228ms     5175
+```
+
+- Static analysis at 100k equations: 88 s to 2.5 s (frame) and 222 s to 0.94 s (slab building);
+  at 10k: 0.54 s to 0.11 s and 1.1 s to 78 ms. The 500k building runs in 4.7 s with a 482 MB
+  factor (its skyline would hold 23 GB).
+- `fact MB` against `sky MB`: AMD fill is low for the slab buildings (94 MB against 1.8 GB) and
+  high for the 3D frame (698 MB against 1.2 GB); nested dissection would help the frames.
+- Peak memory is now set by stored results and design (frame-100k: 2.7 GB after the static
+  stage, 5.2 GB after steel design), not by the factor.
+- Where the automatic choice switches (`AUTO_SPARSE_FROM`, 1,000 equations): all static
+  cases of small generated models with each solver (best of 7, ms):
+
+  | model | equations | skyline | sparse |
+  |---|---|---|---|
+  | frame 2x2x4 | 216 | 2.5 | 2.6 |
+  | frame 3x3x6 | 576 | 5.0 | 5.3 |
+  | frame 3x3x10 | 960 | 7.8 | 7.6 |
+  | frame 4x4x10 | 1,500 | 14.9 | 11.5 |
+  | frame 6x6x12 | 3,528 | 70 | 28 |
+  | slab 2x2x3/4 | 738 | 7.7 | 7.8 |
+  | slab 2x2x5/4 | 1,230 | 13.9 | 10.8 |
+  | slab 3x3x5/4 | 2,550 | 46 | 21 |
+  | slab 4x4x6/4 | 5,220 | 210 | 40 |
+
+  Below about 1,000 equations the factorisation is a millisecond or less and both take the same
+  time; the skyline is kept there as the reference.
 
 ## Baseline (2026-10-16, commit 45685c24b3, Apple M3 Max, 16 cores, 48 GB, macOS 26.6)
 

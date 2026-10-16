@@ -23,7 +23,7 @@ Status below reflects branch `phase7` on 2026-10-16.
 | Solver | Skyline LDLᵀ with reverse Cuthill-McKee ordering; element matrices computed in parallel (assembly is serial); mechanism and ill-conditioning warnings per joint and DOF |
 | Loads | Joint forces; support settlement; frame loads (uniform, trapezoidal over part of the span, point, temperature) in local, global or gravity directions; area loads (uniform, temperature); self-weight; spectrum functions (user, ASCE 7, EN 1998-1); time functions with accelerogram import |
 | Combinations | EN 1990 and ASCE 7-22 generators (combination wizard): design situations, ψ-factors by category, both signs of reversible actions, reviewable before adding |
-| Modelling | Grids (Cartesian); templates (beam, portal, truss, 3D frame, slab building); draw joints, frames, areas; Move, Replicate (linear, radial, mirror), Divide, Join, Merge, Extrude, Remove unused joints; area division that keeps edge beams whole; section lists; CSV section import (no section library ships yet) |
+| Modelling | Grids (Cartesian); templates (beam, portal, truss, 3D frame, slab building); draw joints, frames, areas; Move, Replicate (linear, radial, mirror), Divide, Join, Merge, Extrude, Remove unused joints; area division that keeps edge beams whole; section lists; CSV section import; section library (Define > Frame sections > Add from library…: search, preview, multi-add; Keystone's own solid-bar table built in; producer tables such as the AISC Shapes Database imported by the user, since their licences do not allow shipping them) |
 | Model check | 15 issue kinds (coincident joints, duplicates, overlaps, crossings, unconnected objects, missing supports, unsupported parts, warped / distorted areas, poor aspect ratio, short frames, unused patterns, empty cases); one-click fixes as undoable edits |
 | Design | AISC 360-16 (LRFD/ASD) for I-shapes, channels, HSS, bars, single and double angles and tees; EN 1993-1-1 steel; ACI 318-19 and EN 1992-1-1 rectangular beams (design or check of provided bars) and rectangular/circular columns (biaxial N–M); AISC Direct Analysis Method with notional loads; full calculation traces with formula, substituted values and clause; member sets designed as one member; iterative steel optimisation with an analysis-vs-design loop; member deflection and storey drift checks |
 | Design in the app | Design menu with steel and concrete submenus; preferences, design combinations and per-member overwrites saved in the model file; checks run in the background; members coloured by ratio in solid and wireframe views; ratio labels and legend; design results table; check-sheet window per member with combination and station pickers; deflection and drift windows |
@@ -120,7 +120,8 @@ Reorganise the code for growth without changing behaviour; full plan in [`archit
 - Cylindrical and user coordinate systems; multiple grids; dimensions and a measure tool.
 - Quick draw in grid cells, quick draw of braces and secondary beams, rectangular areas, curved frames.
 - Disconnect / connect joints, add point to area edge, align, trim / extend.
-- Section Designer (arbitrary sections, moment–curvature, P-M-M surfaces); a built-in steel shape library from public dimension data.
+- Section Designer (arbitrary sections, moment–curvature, P-M-M surfaces).
+- ✅ **Section library** (2026-10-16): `keystone-library` table format (`data/sections/`, source/edition/licence header), loader, search, conversion of every family to Keystone shapes, computed against tabulated properties (expected differences per family measured on the AISC Shapes Database v16.0), AISC export converter, the app's Add from library… window. **No producer or standards table ships:** AISC's site terms (personal, internal, noncommercial), CEN copyright on EN 10365/10210/10219 and ArcelorMittal's terms (no redistribution without written consent) do not clearly allow it (`data/SOURCES.md`). Open: written permission from AISC and/or a European producer to embed their tables; corner radii for rectangular hollow sections (computed I up to 26 % high on small HSS).
 - DXF background layers for tracing; parametric blocks.
 - Save views, guide lines and work planes in the model file.
 
@@ -171,12 +172,12 @@ Reorganise the code for growth without changing behaviour; full plan in [`archit
 These run alongside the phases; each item names the phase it should land in.
 
 ### Performance and algorithms
-Rust gives C++-class speed and safe parallelism, but speed comes from algorithms. Today's equation solver (skyline LDLᵀ with reverse Cuthill-McKee ordering) is fast for small and medium models (480 equations in about 21 ms, 1,062 in about 58 ms) but scales poorly to large 3D models with meshed slabs, where SAP2000's sparse solver is faster. Factorisations are already reused across load cases, and element matrices are computed in parallel.
+Rust gives C++-class speed and safe parallelism, but speed comes from algorithms. Since P2 the analysis factorises with a sparse supernodal LDLᵀ (the `faer` crate, AMD ordering, multithreaded) from 1,000 equations and keeps the skyline LDLᵀ (reverse Cuthill-McKee) as the reference and for small models; a 100k-equation static analysis takes 1–2.5 s instead of 1.5–4 minutes. Factorisations are reused across load cases, and element matrices are computed in parallel.
 
 | Step | Work | When |
 |---|---|---|
 | **P1** ✅ | **Benchmark suite:** generated models of about 1k, 10k, 100k and 500k equations (frames, meshed slabs, a tall building); time per stage (assembly, ordering, factorisation, solves, eigen, recovery, design) and peak memory; run on every push and kept as a history | Restructure |
-| **P2** | **Sparse direct solver:** supernodal or multifrontal LDLᵀ (the `faer` crate or our own), fill-reducing ordering (approximate minimum degree / nested dissection) instead of RCM, parallel factorisation; skyline kept as a reference for tests. Same answers to round-off, checked on every verification model | Phase 8, before analysis-time slab meshing multiplies model sizes |
+| **P2** ✅ | **Sparse direct solver:** supernodal LDLᵀ from the `faer` crate (pinned, decision 0007), approximate minimum degree ordering, parallel factorisation, behind a `Factorization` interface used by every analysis; skyline kept as the reference and for systems under 1,000 equations (analysis option to force either). Same answers to round-off, checked by running every solver test and the verification models with both. Open: nested dissection ordering (less fill for large 3D frames), a stage-timing hook for the benchmarks | Phase 8, before analysis-time slab meshing multiplies model sizes |
 | **P3** | **Parallel assembly** into the sparse matrix; parallel stress recovery and output stations; parallel design checks and combinations | Phase 8 |
 | **P4** | **Eigen solver:** shift-invert block Lanczos (or LOBPCG) on the sparse factorisation instead of subspace iteration for many modes; Ritz vectors (Phase 10); static-correction modes | Phase 10 |
 | **P5** | **Nonlinear solution:** Newton-Raphson with line search, arc-length for snap-through, event-to-event for hinges, reuse of the symbolic factorisation between iterations; fast nonlinear analysis (FNA) in modal coordinates | Phase 10 |
@@ -197,6 +198,21 @@ Rust gives C++-class speed and safe parallelism, but speed comes from algorithms
 
 - The skyline factorisation is over 99 % of static time at 100k equations and runs on one core: 10× the equations costs 180–200× the time, and its storage grows about 40× (1.2–1.8 GB). A 500k-equation building would need about 9 GB and 18 minutes per factorisation, so **P2 is needed before Phase 8's slab meshing** makes such models common.
 - Found by P1 and to fix early in Phase 8: model building is quadratic (automatic object naming scans all existing names; 5.2 s to build a 100k model), steel design nearly doubles peak memory on the largest frame (U4/U5), and concrete design runs on one core at about 5 ms per member (P3).
+
+**After P2 (2026-10-16, commit 20d7b4e, same machine; another build was running, so times are a little high):**
+
+| Model | Equations | Solver | Static analysis | Modal (12 modes) | Factor (skyline) | Peak after static |
+|---|---|---|---|---|---|---|
+| frame-1k | 960 | skyline | 9 ms | 24 ms | 1 MB | 17 MB |
+| frame-10k | 9,720 | sparse | 0.11 s (was 0.54 s) | 0.46 s (1.0 s) | 19 MB (31 MB) | 194 MB |
+| slab-10k | 10,440 | sparse | 78 ms (1.1 s) | – | 6 MB (45 MB) | 104 MB |
+| frame-100k | 100,572 | sparse | **2.5 s** (88 s) | 7.0 s (105 s) | 698 MB (1,194 MB) | 2.7 GB (2.9 GB) |
+| slab-100k | 100,884 | sparse | **0.94 s** (222 s) | – | 94 MB (1,824 MB) | 0.94 GB (2.9 GB) |
+| tall-500k | 504,420 | sparse | **4.7 s** (skyline: about 18 min, not run) | – | 482 MB (about 23 GB) | 4.7 GB |
+
+- At 100k equations the static analysis is 35 times faster for the frame and 240 times for the slab building; the numeric factorisation is 1.65 s and 0.25 s of it, the ordering and symbolic analysis 0.1 s, assembly 0.03–0.12 s. The 500k tall building now runs (static in under 5 s); its 2 minutes of model building and 1 minute of concrete design are the remaining slow parts (the quadratic naming and single-threaded design noted above).
+- Fill is low for the slab buildings (diaphragm floors, shells) but high for the 3D frame (AMD gives 87M factor entries against 157M for the skyline); a nested dissection ordering would reduce it, and `faer` accepts one (`SymmetricOrdering::Custom`).
+- Peak memory is now dominated by results (every case and combination stored in full, U4) and steel design, not by the solver.
 
 Targets, to be fixed once P1 gives baselines: a 100k-equation linear static model solved in seconds on a laptop; the interface never blocks during analysis or design; memory within an iPad's limits for typical buildings.
 
@@ -257,7 +273,7 @@ From research on calculation submissions, plan checking and day-to-day practice.
 | **R3** | SBC 304 concrete design (ACI-based with Saudi modifications) including durability and exposure checks (hot climate, sulfates, chlorides, sabkha) | Phase 8–12 |
 | **R4** | ECP 203 concrete and ECP 201 loads/seismic as their own modules (never aliased to BS or ACI: different strain limits and factors) | Phase 12 |
 | **R5** | Flat-slab design and punching (SBC 304 / ECP 203); raft and piled-raft foundations with soil springs (sabkha and weak soils drive Saudi foundation design) | Phases 8–12 |
-| **R6** | Regional libraries: local steel sections, metric rebar sizes and grades | Phase 8 (with the section library) |
+| **R6** | Regional libraries: local steel sections, metric rebar sizes and grades. Status 2026-10-16: the section library and its user import are in place; no Gulf or Saudi section table with a licence allowing redistribution exists (local mills roll EN/BS profiles and publish copyrighted catalogues), so regional sections come by user import or a producer's permission; rebar sizes and grades still to do | Phase 8 (section library done; permission and rebar open) |
 | **R7** | Gulf and Iraq: UAE (ACI/ASCE/IBC with Dubai's wind-factor rules), Qatar QCS 2014 seismic, Iraqi seismic code ISC 2014; later SBC's new steel-seismic and GFRP-bar codes | Phase 12+ |
 | **R8** | Field research: Arabic engineering communities (YouTube, Facebook, Telegram), submission formats (Balady platform, technical inspection companies), pricing | before the regional beta |
 

@@ -6,12 +6,14 @@
 
 use crate::measure::Timings;
 use crate::models::Spec;
+use crate::run::SolverInfo;
 use keystone_core::Model;
 pub use keystone_session::profile::{derived_ms, profile_summary};
 use serde_json::{Map, Value, json};
 
-/// One benchmark result line: the model's name and target plus its profile summary.
-pub fn bench_record(spec: &Spec, model: &Model, timings: &Timings) -> Value {
+/// One benchmark result line: the model's name and target plus its profile
+/// summary, with the equation solver and its factor size added to `analysis`.
+pub fn bench_record(spec: &Spec, model: &Model, timings: &Timings, solver: &SolverInfo) -> Value {
     let mut out = Map::new();
     out.insert("name".into(), json!(spec.name));
     out.insert("description".into(), json!(spec.describe()));
@@ -25,6 +27,12 @@ pub fn bench_record(spec: &Spec, model: &Model, timings: &Timings) -> Value {
                 out.insert(k, v);
             }
         }
+    }
+    if let Some(Value::Object(a)) = out.get_mut("analysis") {
+        a.insert("solver".into(), json!(solver.solver));
+        a.insert("factor_entries".into(), json!(solver.factor_entries));
+        let mb = solver.factor_entries.map(|p| (p as f64 * 8.0 / (1024.0 * 1024.0) * 10.0).round() / 10.0);
+        a.insert("factor_mb".into(), json!(mb));
     }
     out.insert(
         "build".into(),
@@ -60,12 +68,18 @@ type Column = (&'static str, fn(&Value) -> String);
 
 /// Renders benchmark records (as produced by [`bench_record`]) as a text table.
 pub fn table(records: &[Value]) -> String {
-    let columns: [Column; 16] = [
+    let columns: [Column; 18] = [
         ("model", |r| r["name"].as_str().unwrap_or("?").to_string()),
         ("eq", |r| fmt_count(r["analysis"]["equations"].as_f64())),
         ("profile", |r| fmt_count(r["analysis"]["profile"].as_f64())),
         ("sky MB", |r| {
             r["analysis"]["skyline_mb"]
+                .as_f64()
+                .map_or("-".into(), |v| format!("{v:.0}"))
+        }),
+        ("solver", |r| r["analysis"]["solver"].as_str().unwrap_or("-").to_string()),
+        ("fact MB", |r| {
+            r["analysis"]["factor_mb"]
                 .as_f64()
                 .map_or("-".into(), |v| format!("{v:.0}"))
         }),

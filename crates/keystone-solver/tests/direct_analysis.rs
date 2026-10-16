@@ -10,6 +10,9 @@ use keystone_core::*;
 use keystone_loads::notional;
 use keystone_solver::*;
 
+mod parity;
+use parity::analyze;
+
 const E: f64 = 200.0e9;
 
 fn assert_close(actual: f64, expected: f64, rel: f64, what: &str) {
