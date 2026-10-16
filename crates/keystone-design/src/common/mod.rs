@@ -20,6 +20,20 @@ pub mod settings;
 pub mod status;
 pub mod trace;
 
+/// Why a frame with a Section Designer section is not designed, unless the
+/// section is one standard shape ([`keystone_core::SectionShape::design_shape`]):
+/// the code checks classify plates and place bars, which an arbitrary
+/// section (several parts, rotated, with openings or bars) does not have.
+pub fn designed_refusal(check: &str) -> String {
+    format!(
+        "Section Designer sections are not supported by the {check} unless they are one standard shape placed without \
+         rotation or mirror, in the section's material, without openings or bars (they are then checked as that shape). \
+         The code rules need the shape's plates and reinforcement (classification, local and lateral buckling, bar layout), \
+         which an arbitrary section does not have. The analysis uses the section's computed properties; check the member \
+         by hand or with dedicated software"
+    )
+}
+
 /// Why a frame with a tapered (non-prismatic) section is not designed: the
 /// same words for every code. Steel: AISC 360 needs the approach of AISC
 /// Design Guide 25 (elastic buckling analysis of the tapered member, checks

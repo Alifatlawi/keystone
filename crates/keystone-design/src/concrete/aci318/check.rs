@@ -399,7 +399,11 @@ pub(crate) fn beam_geometry(
     shape: &SectionShape,
     params: &ConcreteDesignParams,
 ) -> Result<BeamGeometry, String> {
-    let SectionShape::Rectangle { depth: h, width: b } = *shape else {
+    let standard = shape.design_shape();
+    if matches!(*standard, SectionShape::Designed(_)) {
+        return Err(crate::common::designed_refusal("concrete beam design"));
+    }
+    let SectionShape::Rectangle { depth: h, width: b } = *standard else {
         return Err(format!(
             "beam design supports rectangular sections only (section is {})",
             shape.kind_label()
@@ -919,7 +923,11 @@ pub(crate) fn column_setup(
     length: f64,
 ) -> Result<ColumnSetup, String> {
     let cover = params.cover_side;
-    let col_shape = match *shape {
+    let standard = shape.design_shape();
+    if matches!(*standard, SectionShape::Designed(_)) {
+        return Err(crate::common::designed_refusal("concrete column design"));
+    }
+    let col_shape = match *standard {
         SectionShape::Rectangle { depth, width } => ColumnShape::Rectangle { h: depth, b: width },
         SectionShape::Circle { diameter } => ColumnShape::Circle { d: diameter },
         _ => {

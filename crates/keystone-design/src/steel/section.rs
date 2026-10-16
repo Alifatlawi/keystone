@@ -51,6 +51,13 @@ pub enum SteelShape {
 impl SteelShape {
     pub fn from_shape(shape: &SectionShape) -> Result<Self, String> {
         Ok(match *shape {
+            // One standard shape counts as that shape; anything else is refused.
+            SectionShape::Designed(_) => {
+                return match shape.design_shape() {
+                    std::borrow::Cow::Owned(s) => Self::from_shape(&s),
+                    std::borrow::Cow::Borrowed(_) => Err(crate::common::designed_refusal("steel code checks")),
+                };
+            }
             SectionShape::ISection {
                 depth,
                 flange_width,
@@ -187,6 +194,10 @@ pub struct SteelSection {
 
 impl SteelSection {
     pub fn new(shape: &SectionShape, material: &Material) -> Result<Self, String> {
+        // A Section Designer section that is one standard shape is checked
+        // as that shape, with the shape's own properties.
+        let standard = shape.design_shape();
+        let shape: &SectionShape = &standard;
         shape.validate()?;
         let steel = SteelShape::from_shape(shape)?;
         if !(material.fy > 0.0) {

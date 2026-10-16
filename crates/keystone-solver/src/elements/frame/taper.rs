@@ -85,6 +85,7 @@ pub fn element_props(p: &SectionProperties, mat: &SectionMaterial, m: &PropertyM
         weight_per_length: mat.unit_weight * p.area * m.weight,
         thermal_per_degree: mat.e * area * mat.alpha,
         ea_restrained: mat.e * area,
+        principal_angle: 0.0,
     }
 }
 
@@ -266,6 +267,7 @@ impl VaryingSection {
             weight_per_length: sum.weight_per_length / l,
             thermal_per_degree: if inv_ea.is_finite() && inv_ea > 0.0 { self.material.alpha * l / inv_ea } else { 0.0 },
             ea_restrained: if inv_ea.is_finite() && inv_ea > 0.0 { l / inv_ea } else { 0.0 },
+            principal_angle: 0.0,
         }
     }
 

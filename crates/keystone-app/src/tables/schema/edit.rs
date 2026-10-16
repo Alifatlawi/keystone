@@ -192,6 +192,9 @@ pub fn set_cell(
                 if matches!(s.shape, SectionShape::General(_)) {
                     return Err("a general section has no dimensions (edit its properties in Define > Frame sections)".into());
                 }
+                if matches!(s.shape, SectionShape::Designed(_)) {
+                    return Err("a Section Designer section has no dimensions here (edit it in Define > Section Designer)".into());
+                }
                 let v = number(Q::Length)?;
                 set_dim(&mut s.shape, col - 3, v).map_err(|_| {
                     format!("a {} section has no {}", s.shape.kind_label(), c.title)

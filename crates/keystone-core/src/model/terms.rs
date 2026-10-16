@@ -92,6 +92,15 @@ pub const TERMS: &[Term] = &[
     t(K::Section, "Z22", "Wpl,z"),
     t(K::Section, "r33", "iy"),
     t(K::Section, "r22", "iz"),
+    // Section Designer: product of inertia and principal-axis values
+    // (RFEM: Iyz; u, v the principal axes, u nearer y).
+    t(K::Section, "I23", "Iyz"),
+    t(K::Section, "I33'", "Iu"),
+    t(K::Section, "I22'", "Iv"),
+    t(K::Section, "S33'", "Wel,u"),
+    t(K::Section, "S22'", "Wel,v"),
+    t(K::Section, "Z33'", "Wpl,u"),
+    t(K::Section, "Z22'", "Wpl,v"),
     // Degrees of freedom in joint local axes.
     t(K::LocalDof, "U1", "ux"),
     t(K::LocalDof, "U2", "uy"),

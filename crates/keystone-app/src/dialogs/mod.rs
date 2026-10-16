@@ -44,6 +44,7 @@ mod plots;
 pub(crate) mod project_standards;
 pub(crate) mod recovery;
 pub(crate) mod section_cuts;
+pub(crate) mod section_designer;
 pub(crate) mod section_drawing;
 mod taper_editor;
 pub(crate) mod section_library;
@@ -91,6 +92,8 @@ pub struct Dialogs {
     pub grid: GridDialog,
     pub materials: MaterialsDialog,
     pub sections: SectionsDialog,
+    /// Define › Section Designer… window.
+    pub section_designer: section_designer::SectionDesigner,
     pub shell_sections: ShellSectionsDialog,
     pub diaphragms: DiaphragmsDialog,
     pub patterns: PatternsDialog,
@@ -153,6 +156,21 @@ impl Dialogs {
         self.grid.show(ctx, state);
         self.materials.show(ctx, state);
         self.sections.show(ctx, state);
+        if let Some(target) = self.sections.open_designer.take() {
+            match target {
+                Some(id) => self.section_designer.open_section(id, state),
+                None => self.section_designer.open_new(state),
+            }
+        }
+        if self.section_designer.open {
+            let library = self.sections.library.loaded();
+            self.section_designer.show(ctx, state, library);
+        }
+        if let Some(id) = self.section_designer.created.take() {
+            if self.sections.open {
+                self.sections.request(widgets::Pending::Select(Some(id)), state);
+            }
+        }
         self.shell_sections.show(ctx, state);
         self.diaphragms.show(ctx, state);
         self.patterns.show(ctx, state);

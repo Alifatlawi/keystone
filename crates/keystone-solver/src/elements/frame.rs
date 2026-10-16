@@ -6,6 +6,17 @@
 //! the shear area is non-zero (Timoshenko beam). End releases are condensed out
 //! statically; rigid end zones are handled by a kinematic offset transformation.
 //!
+//! A section whose principal axes are not the local axes (a Section Designer
+//! section with a product of inertia I23) bends about its principal axes:
+//! [`ElementProps::principal_angle`] is the angle from local 2 to principal
+//! 2', and `ei33`, `ei22`, `gas2`, `gas3` are then about the principal axes.
+//! The stiffness is built in the principal axes and turned into the local
+//! axes (K = Rᵀ·K'·R, R turning the 2–3 components of each end's translation
+//! and rotation), span loads are turned into the principal axes for the
+//! fixed-end forces and the curvatures for the deflections, so end forces,
+//! section forces and deflections stay in the local axes. With an angle of
+//! 0 (every other section) nothing changes.
+//!
 //! An eccentric element (insertion point other than the centroid, or joint
 //! offsets) sits away from its joints: `eccentricity` holds the global vectors
 //! from each joint to the element end, and [`FrameElement::transformation`]
@@ -47,6 +58,98 @@ pub struct ElementProps {
     /// Axial force per unit of restrained imposed strain: E·A, or L/∫ds/EA
     /// for a tapered element.
     pub ea_restrained: f64,
+    /// Angle (radians) from local 2 to principal axis 2' (0: the local axes
+    /// are principal); see the module documentation.
+    pub principal_angle: f64,
+}
+
+impl ElementProps {
+    /// Couples the two bending planes by EI23 = E·∫y·z dA (local axes,
+    /// y along 2, z along 3): `ei33` and `ei22` (about the local axes) become
+    /// the principal values with the angle α (tan 2α = 2·EI23/(EI33 − EI22),
+    /// |α| ≤ 45°, so 2' is the principal axis nearer local 2), and the shear
+    /// stiffnesses those along the principal axes,
+    /// 1/GAs(2') = cos²α/GAs2 + sin²α/GAs3 (the cross term of the shear
+    /// flexibility is neglected). EI23 = 0 leaves the properties unchanged.
+    pub fn with_product(mut self, ei23: f64) -> Self {
+        if ei23 == 0.0 {
+            return self;
+        }
+        let (e3, e2) = (self.ei33, self.ei22);
+        let alpha = if (e3 - e2).abs() <= 1e-12 * (e3 + e2) { ei23.signum() * std::f64::consts::FRAC_PI_4 } else { 0.5 * (2.0 * ei23 / (e3 - e2)).atan() };
+        let (s, c) = alpha.sin_cos();
+        self.ei33 = c * c * e3 + 2.0 * s * c * ei23 + s * s * e2;
+        self.ei22 = s * s * e3 - 2.0 * s * c * ei23 + c * c * e2;
+        if self.gas2 > 0.0 && self.gas3 > 0.0 {
+            let (g2, g3) = (self.gas2, self.gas3);
+            self.gas2 = 1.0 / (c * c / g2 + s * s / g3);
+            self.gas3 = 1.0 / (s * s / g2 + c * c / g3);
+        }
+        self.principal_angle = alpha;
+        self
+    }
+
+    /// The bending curvatures [d²u2/ds², d²u3/ds²] in local axes caused by
+    /// the bending moments `m2`, `m3` (local axes).
+    pub fn curvatures(&self, m2: f64, m3: f64) -> (f64, f64) {
+        let bend = |m2: f64, m3: f64| (if self.ei33 > 0.0 { m3 / self.ei33 } else { 0.0 }, if self.ei22 > 0.0 { -m2 / self.ei22 } else { 0.0 });
+        if self.principal_angle == 0.0 {
+            return bend(m2, m3);
+        }
+        let (s, c) = self.principal_angle.sin_cos();
+        let (k2p, k3p) = bend(c * m2 + s * m3, -s * m2 + c * m3);
+        (c * k2p - s * k3p, s * k2p + c * k3p)
+    }
+}
+
+/// The 12 × 12 rotation from local to principal components (2–3 pairs of
+/// both ends' translations and rotations) for the angle with sine `s` and
+/// cosine `c`.
+fn principal_rotation(s: f64, c: f64) -> Mat12 {
+    let mut r = Mat12::identity();
+    for b in [1, 4, 7, 10] {
+        r[(b, b)] = c;
+        r[(b, b + 1)] = s;
+        r[(b + 1, b)] = -s;
+        r[(b + 1, b + 1)] = c;
+    }
+    r
+}
+
+impl ElemLoads {
+    /// The loads with their 2–3 components in the principal axes at angle
+    /// (`s`, `c`) = (sin α, cos α).
+    fn to_principal(&self, s: f64, c: f64) -> ElemLoads {
+        let split = |dir: usize, v: f64| -> [(usize, f64); 2] {
+            match dir {
+                1 => [(1, c * v), (2, -s * v)],
+                2 => [(1, s * v), (2, c * v)],
+                _ => [(dir, v), (dir, 0.0)],
+            }
+        };
+        let mut out = ElemLoads { thermal_force: self.thermal_force, ..Default::default() };
+        for d in &self.dist {
+            let (a, b) = (split(d.dir, d.wa), split(d.dir, d.wb));
+            for k in 0..2 {
+                if a[k].1 != 0.0 || b[k].1 != 0.0 {
+                    out.dist.push(DistLoad { dir: a[k].0, a: d.a, b: d.b, wa: a[k].1, wb: b[k].1 });
+                }
+            }
+        }
+        for (src, dst) in [(&self.point, &mut out.point), (&self.moment, &mut out.moment)] {
+            for p in src {
+                for (dir, v) in split(p.dir, p.p) {
+                    if v != 0.0 {
+                        dst.push(PointLoad { dir, x: p.x, p: v });
+                    }
+                }
+            }
+        }
+        let turn = |k: [f64; 2]| [c * k[0] + s * k[1], -s * k[0] + c * k[1]];
+        out.curvature = turn(self.curvature);
+        out.curvature_strain = turn(self.curvature_strain);
+        out
+    }
 }
 
 /// Linearly varying distributed load along local direction `dir` (0, 1, 2)
@@ -225,6 +328,11 @@ impl FrameElement {
     /// joint i) of the flexible part.
     fn span_stiffness(&self, a: f64, b: f64, axial: f64) -> Mat12 {
         match &self.varying {
+            None if self.props.principal_angle != 0.0 => {
+                let (s, c) = self.props.principal_angle.sin_cos();
+                let r = principal_rotation(s, c);
+                r.transpose() * span_stiffness(&self.props, b - a, axial) * r
+            }
             None => span_stiffness(&self.props, b - a, axial),
             Some(v) => self.varying_span_stiffness(v, a, b, axial),
         }
@@ -233,6 +341,11 @@ impl FrameElement {
     /// Fixed-end forces of the span [a, b]; loads at `b` count when `closed`.
     fn span_fixed_end_forces(&self, loads: &ElemLoads, a: f64, b: f64, closed: bool) -> Vec12 {
         match &self.varying {
+            None if self.props.principal_angle != 0.0 => {
+                let (s, c) = self.props.principal_angle.sin_cos();
+                let f = span_fixed_end_forces(&self.props, &loads.to_principal(s, c), a, b, b - a, closed);
+                principal_rotation(s, c).transpose() * f
+            }
             None => span_fixed_end_forces(&self.props, loads, a, b, b - a, closed),
             Some(v) => self.varying_fixed_end_forces(v, loads, a, b, closed),
         }
@@ -325,9 +438,9 @@ impl FrameElement {
             }
             let s = self.section_forces(end, loads, x);
             // Elastic curvature M/EI plus the free thermal curvature.
-            let p = self.props_at(x);
-            let k3 = if p.ei33 > 0.0 { s[5] / p.ei33 } else { 0.0 } + self.curvature_at(loads.curvature[0], x, 0) + loads.curvature_strain[0];
-            let k2 = if p.ei22 > 0.0 { -s[4] / p.ei22 } else { 0.0 } + self.curvature_at(loads.curvature[1], x, 1) + loads.curvature_strain[1];
+            let (k3, k2) = self.props_at(x).curvatures(s[4], s[5]);
+            let k3 = k3 + self.curvature_at(loads.curvature[0], x, 0) + loads.curvature_strain[0];
+            let k2 = k2 + self.curvature_at(loads.curvature[1], x, 1) + loads.curvature_strain[1];
             (k3, k2)
         };
         // Double integration of curvature with the trapezoidal rule.
