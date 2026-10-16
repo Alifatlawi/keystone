@@ -186,7 +186,8 @@ mod tests {
         assert_eq!(num(0.012345), "0.01235");
         assert_eq!(num(-2.5), "-2.5");
         assert_eq!(num(0.0), "0");
-        assert_eq!(num(1.0e-9), "1.000e-9");
+        assert_eq!(num(1.0e-9), "0.000000001");
+        assert_eq!(num(2.5e9), "2500000000");
         assert_eq!(percent(0.9), "90 %");
     }
 }
