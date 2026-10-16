@@ -90,6 +90,10 @@ pub struct Model {
     /// generated (see [`crate::loads::wind`]). Left out of the file when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wind: Option<crate::loads::wind::WindLoads>,
+    /// Automatic snow loads on roofs: the definition and the patterns and
+    /// cases it generated (see [`crate::loads::snow`]). Left out of the file when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snow: Option<crate::loads::snow::SnowLoads>,
     /// Floor load areas: surface loads distributed to the frames on their
     /// edges (see [`crate::loads::LoadArea`]). Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Arena::is_empty")]
@@ -173,6 +177,7 @@ impl Model {
             member_sets: Arena::new(),
             seismic: None,
             wind: None,
+            snow: None,
             load_areas: Arena::new(),
             groups: Arena::new(),
             selection_rules: Arena::new(),
@@ -299,6 +304,9 @@ impl Model {
             self.frames.remove(*id);
         }
         self.frame_loads.retain(|l| !ids.contains(&l.frame));
+        if let Some(s) = &mut self.snow {
+            s.retain_objects(|_| true, |_| true, |f| !ids.contains(&f));
+        }
         self.prune_member_sets(ids);
         self.prune_groups();
     }
@@ -308,6 +316,9 @@ impl Model {
             self.areas.remove(*id);
         }
         self.area_loads.retain(|l| !ids.contains(&l.area));
+        if let Some(s) = &mut self.snow {
+            s.retain_objects(|a| !ids.contains(&a), |_| true, |_| true);
+        }
         self.prune_groups();
     }
 
@@ -392,6 +403,9 @@ impl Model {
         if let Some(w) = &mut self.wind {
             w.patterns.retain(|&p| p != id);
         }
+        if let Some(s) = &mut self.snow {
+            s.patterns.retain(|&p| p != id);
+        }
         let users: Vec<LoadAreaId> =
             self.load_areas.iter().filter(|(_, a)| a.loads.iter().any(|l| l.pattern == id)).map(|(k, _)| k).collect();
         for k in users {
@@ -435,6 +449,9 @@ impl Model {
         }
         if let Some(w) = &mut self.wind {
             w.cases.retain(|&c| c != id);
+        }
+        if let Some(s) = &mut self.snow {
+            s.cases.retain(|&c| c != id);
         }
         if let Some(s) = &mut self.combination_settings {
             s.remove_case(id);
@@ -569,6 +586,9 @@ impl Model {
         }
         for id in ids {
             self.load_areas.remove(*id);
+        }
+        if let Some(s) = &mut self.snow {
+            s.retain_objects(|_| true, |a| !ids.contains(&a), |_| true);
         }
         self.prune_groups();
         let mine = |g: Option<GeneratedBy>| g.and_then(GeneratedBy::load_area).is_some_and(|a| ids.contains(&a));

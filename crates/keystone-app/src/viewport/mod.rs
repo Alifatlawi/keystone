@@ -10,7 +10,7 @@ use keystone_core::*;
 use crate::util::fmt_num;
 use keystone_solver::elements::frame::{Mat3, local_axes};
 use keystone_solver::elements::shell::{RESULTANT_LABELS, shell_axes};
-use keystone_solver::{FORCE_LABELS, StaticResult};
+use keystone_solver::StaticResult;
 use std::collections::HashMap;
 
 pub mod camera;
@@ -25,14 +25,17 @@ pub(crate) mod mesh;
 pub(crate) mod openings;
 mod overlays;
 pub(crate) mod quick_draw;
+mod result_labels;
 mod results;
 pub(crate) mod section_cuts;
+pub(crate) mod value_labels;
 pub(crate) use colors::*;
 pub(crate) use diagrams::*;
 pub(crate) use grid::*;
 pub(crate) use input::*;
 pub(crate) use labels::*;
 pub(crate) use overlays::*;
+pub(crate) use result_labels::*;
 pub(crate) use results::*;
 
 /// An object under the pointer.
@@ -339,7 +342,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     let is_shown = |id: AreaId| shown_areas.contains(&id);
     let result_mesh = results.as_ref().map(|r| &r.mesh).filter(|m| !m.is_empty() && result_view != ResultView::None);
     let mesh_contours = match (&results, result_view, result_mesh) {
-        (Some(res), ResultView::AreaForces(src, comp), Some(m)) => res.envelope(src).map(|(max, _)| mesh::contour_values(m, max, comp)),
+        (Some(res), ResultView::AreaForces(src, comp), Some(m)) => res.envelope(src).map(|(max, _)| mesh::contour_values(m, max, comp, state.display.smooth_contours)),
         _ => None,
     };
     if let Some(mv) = &mesh_contours {
@@ -611,7 +614,12 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         draw_loads(&painter, state, pattern, &frames, &areas, rect, &pal);
     }
 
+    // Extremes of the result shown (panel rows; a click selects the object).
+    let mut extreme_rows: Vec<(Rect, Picked)> = Vec::new();
     if let Some(res) = &results {
+        let mut extremes: Vec<Extreme> = Vec::new();
+        let mut panel_top = rect.top() + 34.0;
+        let mut title = None;
         match result_view {
             ResultView::None => {}
             ResultView::Deformed(src) => {
@@ -623,6 +631,8 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                     if max != min {
                         draw_deformed(&painter, state, &frames, &areas, min, scale, &cam, rect, Stroke::new(1.5, pal.positive.to_opaque()));
                     }
+                    extremes = deformation_labels(&painter, state, &frames, &areas, max, scale, &cam, rect, &pal, &mut placed_labels);
+                    title = Some(format!("Displacements ({})", state.units().label(Quantity::Displacement)));
                 }
             }
             ResultView::Mode(case, k) => {
@@ -635,20 +645,32 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             }
             ResultView::Forces(src, comp) => {
                 if let Some((max, min)) = res.envelope(src) {
-                    draw_diagrams(&painter, state, &frames, max, min, comp, &cam, rect, &pal);
+                    extremes = draw_diagrams(&painter, state, &frames, max, min, comp, &cam, rect, &pal, &mut placed_labels);
+                    title = Some(format!("{} ({})", force_name(model, comp), state.units().label(if comp < 3 { Quantity::Force } else { Quantity::Moment })));
                 }
             }
             ResultView::Reactions(src) => {
                 if let Some((max, _)) = res.envelope(src) {
-                    draw_reactions(&painter, state, max, &cam, rect, &pal);
+                    extremes = draw_reactions(&painter, state, max, &cam, rect, &pal, &mut placed_labels);
+                    title = Some("Support reactions".to_string());
+                    if let Some(b) = state.post.balance(&state.session).iter().find(|b| b.source == src) {
+                        draw_balance(&painter, state, rect, b, &pal);
+                    }
                 }
             }
             ResultView::AreaForces(..) => {
                 if let Some((comp, (lo, hi))) = legend {
+                    if let Some((values, _)) = &contour_data {
+                        let objects = ContourObjects::new(&areas, values, result_mesh.zip(mesh_contours.as_ref()));
+                        let project_checked = |p: [f64; 3]| in_front(p).then(|| project(p));
+                        extremes = contour_labels(&painter, state, &objects, comp, &project_checked, &pal, &mut placed_labels);
+                    }
                     draw_legend(&painter, state, rect, comp, lo, hi, &pal);
+                    panel_top = rect.top() + 34.0 + 262.0 + 8.0;
                 }
             }
         }
+        extreme_rows = draw_extremes(&painter, rect, panel_top, title.as_deref(), &extremes, &pal);
     }
 
     if state.display.show_mesh && result_view == ResultView::None {
@@ -949,8 +971,21 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         }
     }
 
+    // ---- extremes panel: a click selects the object ---------------------------------
+    let mut over_panel = false;
+    for (k, (r, obj)) in extreme_rows.iter().enumerate() {
+        let resp = ui.interact(*r, ui.scope_id().with(("extreme_row", key, k)), Sense::click());
+        if resp.hovered() {
+            over_panel = true;
+            painter.rect_stroke(*r, 2.0, Stroke::new(1.0, pal.selected), StrokeKind::Inside);
+        }
+        if resp.on_hover_text("Click to select this object").clicked() {
+            select_extreme(state, *obj);
+        }
+    }
+
     // ---- hover tooltip ------------------------------------------------------------------
-    if state.tool == Tool::Select && vp.box_start.is_none() && !flying && state.aids.picking.is_none() {
+    if state.tool == Tool::Select && vp.box_start.is_none() && !flying && state.aids.picking.is_none() && !over_panel {
         let tip = tooltip_text(state, hovered_joint, hovered_frame, hovered_area, None);
         if let Some(text) = tip {
             response.on_hover_ui_at_pointer(|ui| {

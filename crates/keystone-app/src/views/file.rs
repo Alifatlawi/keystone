@@ -14,7 +14,7 @@
 
 use super::{ClipPlane, ClipState, SavedView, SectionBox, Visibility};
 use crate::drawing::{Guide, WorkPlaneMode};
-use crate::state::{ColorMode, DisplayMode, DisplayOptions, ResultView, State, ViewPlane};
+use crate::state::{ColorMode, DeformComponent, DisplayMode, DisplayOptions, ResultView, State, ValueLabels, ViewPlane};
 use crate::viewport::camera::Camera;
 use keystone_core::{AreaId, CaseId, FrameId, JointId, PatternId, ResultSource};
 use serde::{Deserialize, Serialize};
@@ -133,6 +133,11 @@ pub struct DisplayFile {
     pub animate: bool,
     pub fill_diagrams: bool,
     pub show_values: bool,
+    /// Which values are written ([`ValueLabels::key`]); left out when the default.
+    #[serde(skip_serializing_if = "is_default_labels")]
+    pub value_labels: String,
+    #[serde(skip_serializing_if = "is_true")]
+    pub smooth_contours: bool,
     pub show_frames: bool,
     pub show_areas: bool,
     pub show_supports: bool,
@@ -148,6 +153,14 @@ impl Default for DisplayFile {
     fn default() -> Self {
         Self::from(&DisplayOptions::default())
     }
+}
+
+fn is_default_labels(key: &str) -> bool {
+    ValueLabels::from_key(key) == ValueLabels::default()
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 fn color_name(c: ColorMode) -> &'static str {
@@ -179,6 +192,8 @@ impl From<&DisplayOptions> for DisplayFile {
             animate: d.animate,
             fill_diagrams: d.fill_diagrams,
             show_values: d.show_values,
+            value_labels: d.value_labels.key().into(),
+            smooth_contours: d.smooth_contours,
             show_frames: d.show_frames,
             show_areas: d.show_areas,
             show_supports: d.show_supports,
@@ -204,6 +219,9 @@ impl From<&DisplayFile> for DisplayOptions {
             animate: d.animate,
             fill_diagrams: d.fill_diagrams,
             show_values: d.show_values,
+            value_labels: ValueLabels::from_key(&d.value_labels),
+            smooth_contours: d.smooth_contours,
+            deform_component: DeformComponent::default(),
             show_frames: d.show_frames,
             show_areas: d.show_areas,
             show_supports: d.show_supports,

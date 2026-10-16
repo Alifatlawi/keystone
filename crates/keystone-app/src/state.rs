@@ -324,7 +324,14 @@ pub struct DisplayOptions {
     pub scale: f32,
     pub animate: bool,
     pub fill_diagrams: bool,
+    /// Result values are written on diagrams, contours, deformed shapes and reactions.
     pub show_values: bool,
+    /// Which result values are written (with `show_values`).
+    pub value_labels: ValueLabels,
+    /// Shell contours averaged at shared joints (off: each element's own values).
+    pub smooth_contours: bool,
+    /// The displacement component labelled on the deformed shape.
+    pub deform_component: DeformComponent,
     /// Frames are drawn.
     pub show_frames: bool,
     /// Areas are drawn.
@@ -346,6 +353,95 @@ pub struct DisplayOptions {
 /// How frames and areas are coloured in the model windows.
 pub use keystone_render::ColorMode;
 
+/// Which result values are written on the model (RFEM "extreme values only",
+/// SAP2000 "show values on diagram" at the controlling stations).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ValueLabels {
+    /// The largest positive and negative value of each member, area or support.
+    #[default]
+    ObjectExtremes,
+    /// Only the largest positive and negative value of everything shown.
+    GlobalExtremes,
+    /// Every output station, mesh point or support (overlapping labels are left out).
+    All,
+}
+
+impl ValueLabels {
+    pub const ALL: [ValueLabels; 3] = [Self::ObjectExtremes, Self::GlobalExtremes, Self::All];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ObjectExtremes => "Extremes of each object",
+            Self::GlobalExtremes => "Extremes of the model only",
+            Self::All => "All values",
+        }
+    }
+
+    /// Name used in saved views.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::ObjectExtremes => "object_extremes",
+            Self::GlobalExtremes => "global_extremes",
+            Self::All => "all",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        Self::ALL.into_iter().find(|v| v.key() == key).unwrap_or_default()
+    }
+}
+
+/// Displacement component of the deformed shape's labels and extremes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum DeformComponent {
+    /// Total translation |u|.
+    #[default]
+    Total,
+    X,
+    Y,
+    Z,
+}
+
+impl DeformComponent {
+    pub const ALL: [DeformComponent; 4] = [Self::Total, Self::X, Self::Y, Self::Z];
+
+    /// Name in the axis naming of the project (EN: u, ux; SAP: U, U1…).
+    pub fn label(self, naming: keystone_core::AxisNaming) -> &'static str {
+        let sap = naming == keystone_core::AxisNaming::Sap;
+        match (self, sap) {
+            (Self::Total, false) => "|u|",
+            (Self::X, false) => "ux",
+            (Self::Y, false) => "uy",
+            (Self::Z, false) => "uz",
+            (Self::Total, true) => "|U|",
+            (Self::X, true) => "UX",
+            (Self::Y, true) => "UY",
+            (Self::Z, true) => "UZ",
+        }
+    }
+
+    /// The component of a global translation (the length for `Total`).
+    pub fn of(self, d: &[f64]) -> f64 {
+        match self {
+            Self::Total => (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt(),
+            Self::X => d[0],
+            Self::Y => d[1],
+            Self::Z => d[2],
+        }
+    }
+}
+
+/// The project's axis and force naming (SAP names when no standards are set).
+pub fn axis_naming(model: &keystone_core::Model) -> keystone_core::AxisNaming {
+    model.standards.as_ref().map_or(keystone_core::AxisNaming::Sap, |s| s.axis_naming)
+}
+
+/// Name of frame force component `comp` (0..6: P, V2, V3, T, M2, M3) in the
+/// project's naming (EN: N, Vz, Vy, MT, Mz, My).
+pub fn force_name(model: &keystone_core::Model, comp: usize) -> &'static str {
+    axis_naming(model).name(keystone_solver::FORCE_LABELS[comp])
+}
+
 impl Default for DisplayOptions {
     fn default() -> Self {
         Self {
@@ -359,6 +455,9 @@ impl Default for DisplayOptions {
             animate: true,
             fill_diagrams: true,
             show_values: true,
+            value_labels: ValueLabels::default(),
+            smooth_contours: true,
+            deform_component: DeformComponent::default(),
             show_frames: true,
             show_areas: true,
             show_supports: true,

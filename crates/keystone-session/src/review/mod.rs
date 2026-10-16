@@ -38,6 +38,7 @@
 //! message. [`basis`] builds the "Design criteria and assumptions" record
 //! that starts the calculation package (W2).
 
+pub mod balance;
 pub mod basis;
 mod equilibrium;
 mod format;

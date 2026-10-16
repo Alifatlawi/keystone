@@ -2512,6 +2512,7 @@ version = "0.1.0"
 dependencies = [
  "keystone-core",
  "keystone-design",
+ "keystone-loads",
  "keystone-solver",
  "serde",
  "serde_json",

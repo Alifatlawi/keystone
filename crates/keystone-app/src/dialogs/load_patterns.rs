@@ -127,6 +127,8 @@ impl PatternsDialog {
                         ui.label(RichText::new("generated").small().weak()).on_hover_text("Seismic loads: regenerate them in Define › Seismic loads…");
                     } else if id.is_some_and(|id| state.model.wind.as_ref().is_some_and(|w| w.is_generated_pattern(id))) {
                         ui.label(RichText::new("generated").small().weak()).on_hover_text("Wind loads: regenerate them in Define › Wind loads…");
+                    } else if id.is_some_and(|id| state.model.snow.as_ref().is_some_and(|w| w.is_generated_pattern(id))) {
+                        ui.label(RichText::new("generated").small().weak()).on_hover_text("Snow loads: regenerate them in Define › Snow loads…");
                     } else {
                         ui.label("");
                     }
