@@ -277,7 +277,7 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
             let Some(material) = model.materials.get(section.material) else { continue };
             // The section's modifiers times the frame's own, as the analysis takes them.
             let weight = frame.effective_modifiers(&section.modifiers).weight;
-            let w = material.unit_weight * section.properties().area * weight * sw * norm(sub(pj, pi));
+            let w = material.unit_weight * section.shape.weight_area() * weight * sw * norm(sub(pj, pi));
             let mid = [(pi[0] + pj[0]) / 2.0, (pi[1] + pj[1]) / 2.0, (pi[2] + pj[2]) / 2.0];
             r.force_at(mid, [0.0, 0.0, -w]);
         }

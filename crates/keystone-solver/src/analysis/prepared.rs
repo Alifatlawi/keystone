@@ -164,7 +164,16 @@ impl<'a> Prepared<'a> {
                 unit_weight: material.unit_weight,
                 alpha: material.alpha,
             };
-            let props = element_props(&p, &mat, &m);
+            let mut props = element_props(&p, &mat, &m);
+            // A Section Designer section: bending about its principal axes
+            // (the modifiers scale I23 by √(m33·m22), keeping the tensor
+            // positive definite) and the mass and weight of parts of other
+            // densities.
+            if let keystone_core::SectionShape::Designed(d) = &section.shape {
+                props = props.with_product(mat.e * d.computed.i23 * (m.i33 * m.i22).sqrt());
+                props.mass_per_length = mat.unit_mass * d.computed.mass_area * m.mass;
+                props.weight_per_length = mat.unit_weight * d.computed.weight_area * m.weight;
+            }
             let rf = frame.offsets.rigid_factor.clamp(0.0, 1.0);
             // A tapered section is laid out along the clear length (between
             // the end offsets, as SAP2000 does); inside the offsets it keeps

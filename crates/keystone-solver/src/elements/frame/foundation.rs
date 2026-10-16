@@ -312,10 +312,8 @@ impl FrameElement {
         let step = h / N as f64;
         let curvature = |y: f64| -> (f64, f64) {
             let s = forces(y);
-            let p = self.props_at(y);
-            let k3 = if p.ei33 > 0.0 { s[5] / p.ei33 } else { 0.0 } + self.curvature_at(kappa[0], y, 0);
-            let k2 = if p.ei22 > 0.0 { -s[4] / p.ei22 } else { 0.0 } + self.curvature_at(kappa[1], y, 1);
-            (k3, k2)
+            let (k3, k2) = self.props_at(y).curvatures(s[4], s[5]);
+            (k3 + self.curvature_at(kappa[0], y, 0), k2 + self.curvature_at(kappa[1], y, 1))
         };
         let mut dv = [0.0; N + 1];
         let mut dw = [0.0; N + 1];

@@ -186,7 +186,7 @@ impl OptimizeReport {
 pub fn section_weight_per_length(model: &Model, section: SectionId) -> Option<f64> {
     let s = model.sections.get(section)?;
     let m = model.materials.get(s.material)?;
-    Some(s.properties().area * m.unit_weight)
+    Some(s.shape.weight_area() * m.unit_weight)
 }
 
 /// Total weight (N) of every frame whose section material is steel.
