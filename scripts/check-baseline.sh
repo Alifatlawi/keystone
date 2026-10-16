@@ -4,6 +4,9 @@
 #
 #   scripts/check-baseline.sh            tests + CLI outputs
 #   scripts/check-baseline.sh --ui       also renders all screenshots and compares them
+#   scripts/check-baseline.sh --ui ui_walkthrough load_dialogs
+#                                        renders only the screenshots of these test files
+#                                        (crates/keystone-app/tests/<name>.rs) and compares those
 #   scripts/check-baseline.sh --record   (re)records the baseline from the current code
 #
 # Test names may move between modules; the check compares the multiset of test
@@ -73,15 +76,21 @@ python3 scripts/compare-outputs.py "$B/cli" "$W/cli" || fail=1
 if [[ "${1:-}" == "--ui" ]]; then
   echo "== screenshots"
   mkdir -p "$W/shots"
-  KEYSTONE_UI_SHOTS="$W/shots" cargo test -q -p keystone-app --no-fail-fast -- --ignored --test-threads=1 2>&1 | grep -E "FAILED|panicked" && fail=1 || true
-  python3 - "$B/shots" "$W/shots" <<'PY' || fail=1
+  shift
+  only=""; targets=()
+  for t in "$@"; do targets+=(--test "$t"); only=1; done
+  KEYSTONE_UI_SHOTS="$W/shots" cargo test -q -p keystone-app --no-fail-fast ${targets[@]+"${targets[@]}"} -- --ignored --test-threads=1 2>&1 | grep -E "FAILED|panicked" && fail=1 || true
+  python3 - "$B/shots" "$W/shots" "$only" <<'PY' || fail=1
 import sys, os, glob
 from PIL import Image, ImageChops
-base, now = sys.argv[1], sys.argv[2]
-bad = 0
+base, now, only = sys.argv[1], sys.argv[2], sys.argv[3]
+bad = 0; compared = 0
 for f in sorted(glob.glob(os.path.join(base, "*.png"))):
     n = os.path.basename(f); g = os.path.join(now, n)
-    if not os.path.exists(g): print("!! missing screenshot", n); bad += 1; continue
+    if not os.path.exists(g):
+        if not only: print("!! missing screenshot", n); bad += 1
+        continue
+    compared += 1
     a, b = Image.open(f).convert("RGB"), Image.open(g).convert("RGB")
     if a.size != b.size: print("!! size differs:", n); bad += 1; continue
     w, h = a.size
@@ -96,7 +105,9 @@ for f in sorted(glob.glob(os.path.join(base, "*.png"))):
             print("   note: small difference in", n, "region", bb, "(check it is only a timing)", g)
         else:
             print("!! screenshot differs:", n, "region", bb, g); bad += 1
-print("   %d screenshots compared, %d differ" % (len(glob.glob(os.path.join(base, "*.png"))), bad))
+new = sorted(set(os.listdir(now)) - set(os.listdir(base)))
+if new: print("   new screenshots (not in the baseline): %d, in %s" % (len(new), now))
+print("   %d screenshots compared, %d differ" % (compared, bad))
 sys.exit(1 if bad else 0)
 PY
 fi
