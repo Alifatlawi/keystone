@@ -57,7 +57,8 @@ Keystone/
 src/
   lib.rs
   ids.rs, pvec.rs, units.rs
-  model/        mod.rs (Model), joint.rs, frame.rs, area.rs, grid.rs, options.rs
+  model/        mod.rs (Model), joint.rs, frame.rs, area.rs, area_mesh.rs (AreaMesh, MeshMethod:
+                analysis-time meshing settings per area and as the model default), grid.rs, options.rs
   properties/   mod.rs, material.rs, section.rs (shapes, properties, outline), shell.rs
   loads/        mod.rs, patterns.rs, joint.rs, frame.rs, area.rs, cases.rs, combos.rs,
                 spectrum.rs, time_function.rs, seismic.rs and wind.rs (seismic and wind load
@@ -131,12 +132,25 @@ src/
   linalg/       mod.rs, factorization.rs (Factorization trait, SymmetricMatrix, solver choice, pivot checks),
                 skyline.rs (reference solver), sparse.rs (sparse pattern, supernodal LDLᵀ), ordering.rs (RCM),
                 eigen.rs    later lanczos.rs (P4), iterative.rs (P6)
-  analysis/     mod.rs, driver.rs (analyze), prepared.rs, loads.rs, linear_static.rs, pdelta.rs,
-                direct_analysis.rs, modal.rs, spectrum.rs, time_history.rs, frame_mesh.rs, combos.rs
+  analysis/     mod.rs, driver.rs (analyze, analysis_mesh), prepared.rs, loads.rs, linear_static.rs, pdelta.rs,
+                direct_analysis.rs, modal.rs, spectrum.rs, time_history.rs, frame_mesh.rs, combos.rs,
+                area_mesh/ (mod.rs: build, joints and edge constraints; regions.rs: points of
+                interest, lines in areas, cutting into regions; divide.rs: sub-edge divisions,
+                balancing, meshing a region; mapped.rs; unstructured.rs; cdt.rs: constrained
+                Delaunay triangulation; geometry.rs; tests.rs)
                 later buckling.rs, nonlinear/, staged.rs, moving_load.rs
-  results/      mod.rs, static_result.rs, modal.rs, envelopes.rs
+  results/      mod.rs, static_result.rs, modal.rs, envelopes.rs, mesh.rs (AnalysisMesh, MeshedArea,
+                MeshNodeId, ElementQuality, QualityBand, MeshedAreaResult)
 ```
-Public: `elements`, `linalg`, `results` (also glob re-exported at the root) and `analyze`, `gravity_joint_loads`, `pattern_joint_forces`, `AnalysisError`. `analysis` and `assembly` are private. Frame local axes are `keystone_solver::elements::frame::local_axes`; shell axes and resultant labels are in `keystone_solver::elements::shell`.
+Public: `elements`, `linalg`, `results` (also glob re-exported at the root) and `analyze`, `analysis_mesh`, `gravity_joint_loads`, `joint_masses`, `pattern_joint_forces`, `AnalysisError`. `analysis` and `assembly` are private. Frame local axes are `keystone_solver::elements::frame::local_axes`; shell axes and resultant labels are in `keystone_solver::elements::shell`.
+
+**Analysis-time meshing.** Two kinds, both leaving the model's objects whole and reporting results per object. *Frames* (`frame_mesh.rs`): a frame is split into pieces at joints lying on it that something else uses; results are stations along the object. *Areas* (`area_mesh/`): an area whose mesh setting (`Area::mesh`, else `AnalysisOptions::area_mesh`; "none" by default) is not "none" is divided into shell elements:
+1. Points of interest go into one pool merged within the merge tolerance: corners, used joints on edges or inside, the ends and crossings of lines lying in the area (frames, other areas' edges, grid lines for "auto"). Lines crossing from boundary to boundary cut the area into regions; lines ending inside and joints inside stay as constraints of their region.
+2. Each region edge is split at every pool point on it, from any area, into sub-edges. A sub-edge gets one number of segments, the largest any region using it asks for, so neighbouring meshes have the same joints on shared edges (conforming). Convex four-sided regions without constraints are mapped once the counts of opposite sides are balanced (the smaller side is raised, at most to 3 × its wish + 4; otherwise the region is meshed freely). Free regions want even counts.
+3. Mapped regions: node (i, j) where the lines joining the i-th nodes of opposite sides cross, in the bilinear parameters of the corners (with even divisions exactly `edit::divide_area`). Free regions: coarse boundary (every other node) and a square lattice of twice the size, a constrained Delaunay triangulation (Lawson insertion, Sloan constraint recovery, constrained Delaunay flips), greedy pairing into quadrilaterals by shape, every quadrilateral split into four and every triangle into three through the given edge midpoints, Laplacian smoothing that never worsens an element. With an odd count left the split is skipped (quadrilateral-dominant with a few triangles, warned).
+4. Pool points that are model joints stay those joints; the other nodes are *generated joints*, node indices after the model joints in `Prepared` (`positions`, `generated`; `restraint()`, `diaphragm()`, `node_name()` "~n (mesh of area A)"). They get the diaphragm all corners of their area share and, with "restrain edges", the restraints both corners of their edge share. Frames are split at generated joints on them like at any used joint.
+5. A generated joint on an edge of an unmeshed area (one element) gets an edge constraint: its DOF maps are (1 − t)·map(a) + t·map(b) of the edge's joints (`DofMap` combinations of at most three equations; terms of the same equation merge), so it has no equations of its own, its mass goes to a and b, and the sparse pattern and skyline profile follow from the maps as for diaphragms.
+6. Results: `AreaResult::forces` keeps one row per area joint (for a meshed area the mean of the elements meeting there), `AreaResult::mesh` (only for meshed areas, not written otherwise) the node displacements and element corner resultants; `StaticResult::generated_reactions`; `AnalysisResults::mesh` the geometry with element quality (aspect, equiangle skew, warp, Jacobian ratio, `QualityBand`) and a summary; `AnalysisStats::area_elements`, `mesh_joints`. All new fields are skipped when empty, so models without meshed areas give byte-identical results and files. `joint_masses`, `gravity_joint_loads` and `pattern_joint_forces` share generated joints' values to the area's corners by mean value coordinates (totals and first moments kept).
 
 **Equation solvers (`linalg`, roadmap P2).** Every analysis assembles a `SymmetricMatrix` in the storage of the model's solver, factorises it once and solves through the `Factorization` trait (`solve`, `solve_many`, `diagnostics`: ill-conditioning warnings per equation and the pivot `Inertia`). Users: static and P-Delta cases and the direct analysis method (`Prepared::factorize`), modal cases (subspace iteration calls `solve_many` once per iteration; response spectrum and modal time history use its modes), and direct integration time history (its effective stiffness K·(1+α)(1+a₁β) + (a₀ + …)M is built on the same storage and factorised once).
 - **Skyline** (`skyline.rs`): LDLᵀ in the equation order of reverse Cuthill-McKee (`ordering.rs`, also used to number the equations for both solvers), one thread; the reference.
@@ -253,7 +267,7 @@ src/
   screen.rs       toolkit-free screen point and rectangle for box selection
   colormap.rs     result colour maps
 ```
-Depends on `wgpu` (the exact version eframe uses), `glam`, `bytemuck` and keystone-core/solver only; no egui. A front end describes each view with a plain `SceneInput` (model, results, selection, visibility mask, clip planes, camera matrices, colours) and gets a texture back. The desktop registers it with egui and draws labels, joints, loads and diagrams as painter overlays (`keystone-app/src/render_glue.rs` builds the `SceneInput`); the iPad can draw it into a `CAMetalLayer`.
+Depends on `wgpu` (the exact version eframe uses), `glam`, `bytemuck` and keystone-core/solver only; no egui. With `SceneInput::mesh` (the analysis mesh and a key) the scene draws meshed areas as one instance per mesh element; generated joints follow the model joints in the deflection buffer, and `SceneResults::mesh_contour` gives contour values per element corner, so deformed shapes and contours follow the mesh. A front end describes each view with a plain `SceneInput` (model, results, selection, visibility mask, clip planes, camera matrices, colours) and gets a texture back. The desktop registers it with egui and draws labels, joints, loads and diagrams as painter overlays (`keystone-app/src/render_glue.rs` builds the `SceneInput`); the iPad can draw it into a `CAMetalLayer`.
 
 ### 2.8 keystone-app (desktop UI only)
 
@@ -264,7 +278,8 @@ src/
   layout/       mod.rs, commands.rs, menus.rs, toolbars.rs, icons.rs, status_bar.rs, windows.rs,
                 info_popup.rs
   viewport/     mod.rs, camera.rs, input.rs, overlays.rs, labels.rs, colors.rs, diagrams.rs,
-                grid.rs, results.rs, load_areas.rs (floor load areas, tributary map, cell picking)
+                grid.rs, results.rs, load_areas.rs (floor load areas, tributary map, cell picking),
+                mesh.rs (Display › Analysis mesh by quality, contours and deformed shape on the mesh)
   panels/       mod.rs, navigator/ (mod.rs, tree.rs, data.rs, display.rs, objects.rs, views.rs,
                 results.rs, commands.rs), properties.rs, inspector.rs, floor_loads.rs (load area rows)
   dialogs/      mod.rs, one file per dialog: about.rs, grid.rs, materials.rs, frame_sections.rs,
@@ -273,6 +288,7 @@ src/
                 seismic_loads.rs, wind_loads.rs, floor_loads.rs (Define › Floor load areas…),
                 spectra.rs,
                 time_functions.rs, time_history_plot.rs, plots.rs, analysis_options.rs,
+                area_mesh.rs (Assign › Area mesh…),
                 edit_dialogs.rs, model_check.rs, new_model.rs, history.rs, messages.rs,
                 performance.rs (Tools > Performance report…), recovery.rs (restore prompt)
   tables/       mod.rs, editor.rs, editor_ui.rs, parse.rs, paste.rs, results.rs, results_window.rs,
