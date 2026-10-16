@@ -6,7 +6,8 @@ the program.
 
 | File | Content | Source (publisher, document) | Edition / date | Licence or permission | Checked by |
 |---|---|---|---|---|---|
-| *(none yet)* | | | | | |
+| `codes/en1993-1-1/2005/recommended.toml` | EN 1993-1-1 NDPs, recommended values (γM0, γM1, γM2, LTB method, λLT,0, β, f) | CEN, EN 1993-1-1:2005 + AC:2009, NOTEs to 6.1(1), 6.3.2.3(1), (2) | 2005 (data revision 1, 2026-10-16) | parameter values only, entered from the cited clauses; no text reproduced | equal to the former built-in defaults (test `recommended_ndps_equal_the_built_in_defaults`); engineer review pending |
+| `codes/en1992-1-1/2004/recommended.toml` | EN 1992-1-1 NDPs, recommended values (γc, γs, αcc, αct, CRd,c, k1, cot θ, ν, ρw,min, As limits, θ0, λlim) and the xu/d limits of 5.6.3(2) | CEN, EN 1992-1-1:2004 + AC:2010, NOTEs to the clauses cited in the file | 2004 (data revision 1, 2026-10-16) | parameter values only, entered from the cited clauses; no text reproduced | equal to the former built-in defaults (same test); engineer review pending |
 
 ## Notes on sources
 

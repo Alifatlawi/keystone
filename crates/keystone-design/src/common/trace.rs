@@ -6,6 +6,7 @@
 //! generator render the same trace, so what the engineer reads is exactly what
 //! was computed. Values are stored in SI; rendering converts to display units.
 
+use crate::common::edition::{ClauseRef, CodeEdition};
 use serde::Serialize;
 
 /// Physical kind of a traced value (for unit conversion when rendering).
@@ -138,11 +139,39 @@ pub struct CheckTrace {
     /// E.g. "AISC 360-16 LRFD — frame 12 (W-BEAM), combination 1.2D+1.6L, x = 4.0 m".
     pub title: String,
     pub sections: Vec<TraceSection>,
+    /// The code edition the clause tags of the steps belong to
+    /// ([`CheckTrace::clause_refs`]); `None` for records that are not tied to
+    /// a design code (e.g. serviceability checks).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edition: Option<CodeEdition>,
 }
 
 impl CheckTrace {
     pub fn new(title: impl Into<String>) -> Self {
-        Self { title: title.into(), sections: Vec::new() }
+        Self { title: title.into(), sections: Vec::new(), edition: None }
+    }
+
+    /// A trace whose clauses belong to `edition`.
+    pub fn for_edition(edition: CodeEdition, title: impl Into<String>) -> Self {
+        Self { edition: Some(edition), ..Self::new(title) }
+    }
+
+    /// The clause tag of a step qualified by the trace's edition ("AISC 360-16 F2-1").
+    pub fn clause_ref<'a>(&self, clause: &'a str) -> Option<ClauseRef<'a>> {
+        Some(ClauseRef { edition: self.edition?, clause })
+    }
+
+    /// Every non-empty clause tag of the steps, qualified by the trace's
+    /// edition (nothing when the trace has no edition).
+    pub fn clause_refs(&self) -> impl Iterator<Item = ClauseRef<'_>> {
+        let edition = self.edition;
+        self.steps().filter_map(move |s| {
+            let clause = match s {
+                TraceStep::Value { clause, .. } | TraceStep::Check { clause, .. } => clause.as_str(),
+                TraceStep::Note(_) => return None,
+            };
+            (!clause.trim().is_empty()).then_some(ClauseRef { edition: edition?, clause })
+        })
     }
 
     /// Starts a new section and returns it for appending steps.
