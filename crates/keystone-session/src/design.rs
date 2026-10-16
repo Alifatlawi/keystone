@@ -11,7 +11,7 @@ use keystone_design::common::member_rows::{MemberRow, concrete_rows, steel_code_
 use keystone_design::common::serviceability::settings::{DeflectionInputs, DriftInputs, run_deflection_check, run_drift_check};
 use keystone_design::common::serviceability::{DriftCheck, MemberDeflection};
 use keystone_design::common::trace::CheckTrace;
-use keystone_design::{CheckStatus, ConcreteResults, DesignSettings, SteelCheckResults};
+use keystone_design::{CheckStatus, CodeProfile, ConcreteResults, DesignSettings, SteelCheckResults};
 use keystone_solver::AnalysisResults;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -68,6 +68,10 @@ pub struct DesignRun {
     pub sources: Vec<ResultSource>,
     /// Code and basis, e.g. "AISC 360-16 LRFD".
     pub code: String,
+    /// The full standard the run used, as stamped on check sheets and the
+    /// design results table: "AISC 360-16 LRFD",
+    /// "EN 1993-1-1:2005 + NDPs: recommended".
+    pub standard: String,
     pub output: RunOutput,
     pub rows: Vec<MemberRow>,
     index: HashMap<FrameId, usize>,
@@ -88,7 +92,11 @@ impl DesignRun {
         elapsed_ms: f64,
     ) -> Self {
         let index = rows.iter().enumerate().map(|(k, r)| (r.frame, k)).collect();
-        Self { kind, results_rev, settings, sources, code, output, rows, index, elapsed_ms }
+        let standard = match kind {
+            DesignKind::Steel => settings.steel_label(),
+            DesignKind::Concrete => settings.concrete_label(),
+        };
+        Self { kind, results_rev, settings, sources, code, standard, output, rows, index, elapsed_ms }
     }
 
     pub fn row(&self, frame: FrameId) -> Option<&MemberRow> {
@@ -139,7 +147,7 @@ pub fn run_design(kind: DesignKind, model: &Model, results: &AnalysisResults, re
         }
         DesignKind::Concrete => {
             let sources = settings.concrete_sources(model);
-            let designs = keystone_design::design_concrete_model(model, results, &sources, settings.concrete_code, &settings.concrete);
+            let designs = keystone_design::design_concrete_model(model, results, &sources, settings.concrete_edition(), &settings.concrete);
             let rows = concrete_rows(&designs, settings);
             (sources, settings.concrete_code.label().to_string(), RunOutput::Concrete(designs), rows)
         }
@@ -284,6 +292,12 @@ impl DesignSession {
             DesignKind::Steel => steel_code_label(&self.settings),
             DesignKind::Concrete => self.settings.concrete_code.label().to_string(),
         }
+    }
+
+    /// Every selected code and edition (for reports) with notes on
+    /// superseded editions ([`CodeProfile::warnings`]).
+    pub fn code_profile(&self) -> CodeProfile {
+        self.settings.code_profile()
     }
 
     /// The result sources the design of `kind` uses.

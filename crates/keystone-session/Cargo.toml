@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 keystone-core.workspace = true
 keystone-solver.workspace = true
+keystone-loads.workspace = true
 keystone-design.workspace = true
 keystone-io.workspace = true
 thiserror.workspace = true

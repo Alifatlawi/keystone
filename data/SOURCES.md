@@ -7,6 +7,8 @@ the program.
 | File | Content | Source (publisher, document) | Edition / date | Licence or permission | Checked by |
 |---|---|---|---|---|---|
 | [`sections/bars/keystone-bars.csv`](sections/bars/keystone-bars.csv) | 112 solid bars: round (RD 10–100), square (SQ 10–100), flat (FL 20x5–200x25) | Keystone: round-number sizes chosen by Keystone; A, I, S, Z, J from the exact formulas for a rectangle and a circle; mass = A × 7850 kg/m³ | 2026-10 | Keystone's own table, no third-party data | `keystone-library/tests/library.rs` (`built_in_bars_table`: rows by hand, every tabulated value against Keystone's computation) |
+| `codes/en1993-1-1/2005/recommended.toml` | EN 1993-1-1 NDPs, recommended values (γM0, γM1, γM2, LTB method, λLT,0, β, f) | CEN, EN 1993-1-1:2005 + AC:2009, NOTEs to 6.1(1), 6.3.2.3(1), (2) | 2005 (data revision 1, 2026-10-16) | parameter values only, entered from the cited clauses; no text reproduced | equal to the former built-in defaults (test `recommended_ndps_equal_the_built_in_defaults`); engineer review pending |
+| `codes/en1992-1-1/2004/recommended.toml` | EN 1992-1-1 NDPs, recommended values (γc, γs, αcc, αct, CRd,c, k1, cot θ, ν, ρw,min, As limits, θ0, λlim) and the xu/d limits of 5.6.3(2) | CEN, EN 1992-1-1:2004 + AC:2010, NOTEs to the clauses cited in the file | 2004 (data revision 1, 2026-10-16) | parameter values only, entered from the cited clauses; no text reproduced | equal to the former built-in defaults (same test); engineer review pending |
 
 No producer or standards-body section table is built in. Users import tables they are licensed
 to use into their own section library folder (see [`sections/README.md`](sections/README.md)).

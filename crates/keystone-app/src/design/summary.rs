@@ -30,7 +30,7 @@ fn available(method: DesignMethod) -> (&'static str, &'static str) {
 pub fn aisc(model: &Model, c: &MemberCheck) -> Option<CheckTrace> {
     let g = c.governing.as_ref()?;
     let cap = c.capacity.as_ref()?;
-    let mut t = CheckTrace::new(format!(
+    let mut t = CheckTrace::for_edition(keystone_design::steel::aisc360::EDITION, format!(
         "AISC 360-16 {} - frame {} ({}), {}, x = {:.3} m",
         c.method.label(),
         c.frame_name,
@@ -129,7 +129,7 @@ pub fn aisc(model: &Model, c: &MemberCheck) -> Option<CheckTrace> {
 /// EN 1993-1-1 summary of the governing cross-section and member checks.
 pub fn ec3(model: &Model, c: &Ec3MemberCheck) -> Option<CheckTrace> {
     let g = c.governing.as_ref()?;
-    let mut t = CheckTrace::new(format!(
+    let mut t = CheckTrace::for_edition(keystone_design::steel::en1993::EDITION, format!(
         "EN 1993-1-1 - frame {} ({}), {}, x = {:.3} m",
         c.frame_name,
         c.section_name,
@@ -191,7 +191,7 @@ pub fn ec3(model: &Model, c: &Ec3MemberCheck) -> Option<CheckTrace> {
 /// ACI 318-19 summary: required reinforcement of a beam or the capacity of a column.
 pub fn concrete(model: &Model, d: &ConcreteDesign) -> Option<CheckTrace> {
     let g = d.governing.as_ref()?;
-    let mut t = CheckTrace::new(format!("ACI 318-19 - frame {} ({}), {}, x = {:.3} m", d.frame_name, d.section_name, model.source_name(g.source), g.station));
+    let mut t = CheckTrace::for_edition(keystone_design::concrete::aci318::EDITION, format!("ACI 318-19 - frame {} ({}), {}, x = {:.3} m", d.frame_name, d.section_name, model.source_name(g.source), g.station));
     {
         let s = t.section("Governing point");
         s.note(format!("{} governs: combination {} ({} side), x = {:.3} m.", g.item, model.source_name(g.source), side(g.side), g.station));
@@ -244,7 +244,7 @@ pub fn concrete(model: &Model, d: &ConcreteDesign) -> Option<CheckTrace> {
 /// EN 1992-1-1 summary: required reinforcement or utilisation of a beam, the resistance of a column.
 pub fn ec2(model: &Model, d: &Ec2Design) -> Option<CheckTrace> {
     let g = d.governing.as_ref()?;
-    let mut t = CheckTrace::new(format!("EN 1992-1-1 - frame {} ({}), {}, x = {:.3} m", d.frame_name, d.section_name, model.source_name(g.source), g.station));
+    let mut t = CheckTrace::for_edition(keystone_design::concrete::en1992::EDITION, format!("EN 1992-1-1 - frame {} ({}), {}, x = {:.3} m", d.frame_name, d.section_name, model.source_name(g.source), g.station));
     {
         let s = t.section("Governing point");
         s.note(format!("{} governs: combination {} ({} side), x = {:.3} m.", g.item, model.source_name(g.source), side(g.side), g.station));

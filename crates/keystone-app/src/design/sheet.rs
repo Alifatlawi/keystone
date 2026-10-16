@@ -8,7 +8,7 @@ use eframe::egui::{self, Color32, Context, RichText, Ui};
 use keystone_core::*;
 use keystone_design::common::trace::{CheckTrace, TraceStep, TraceUnit, TraceValue, substitute, symbolic};
 use keystone_design::ConcreteResults;
-use keystone_design::{CheckStatus, DesignCode, EnvelopeSide, SteelCheckResults};
+use keystone_design::{CheckStatus, ClauseRef, CodeEdition, EnvelopeSide, SteelCheckResults};
 use keystone_design::common::member_sets;
 use keystone_solver::AnalysisResults;
 
@@ -167,14 +167,11 @@ pub fn plain_text(title: &str, header: &[(String, String)], body: &[Line]) -> St
 pub(crate) fn run_member(kind: DesignKind, model: &Model, results: &AnalysisResults, rev: u64, settings: &keystone_design::DesignSettings, frame: FrameId, source: ResultSource) -> DesignRun {
     let sources = vec![source];
     let output = match kind {
-        DesignKind::Steel => RunOutput::Steel(match settings.steel.code {
-            // A frame of a member set is checked with its whole set.
-            DesignCode::Aisc360_16 => SteelCheckResults::Aisc360_16(vec![member_sets::check_frame_aisc(model, frame, results, &sources, &settings.steel)]),
-            DesignCode::En1993_1_1 => {
-                SteelCheckResults::En1993_1_1(vec![member_sets::check_frame_ec3(model, frame, results, &sources, &settings.steel.ec3)])
-            }
-        }),
-        DesignKind::Concrete => RunOutput::Concrete(keystone_design::design_concrete_frame(model, frame, results, &sources, settings.concrete_code, &settings.concrete)),
+        // A frame of a member set is checked with its whole set.
+        DesignKind::Steel => RunOutput::Steel(keystone_design::check_steel_frame(model, frame, results, &sources, &settings.steel)),
+        DesignKind::Concrete => {
+            RunOutput::Concrete(keystone_design::design_concrete_frame(model, frame, results, &sources, settings.concrete_edition(), &settings.concrete))
+        }
     };
     let rows = match &output {
         RunOutput::Steel(c) => super::steel_rows(c),
@@ -184,6 +181,7 @@ pub(crate) fn run_member(kind: DesignKind, model: &Model, results: &AnalysisResu
         DesignKind::Steel => steel_code_label(settings),
         DesignKind::Concrete => settings.concrete_code.label().to_string(),
     };
+    // (`DesignRun::new` adds the full standard label from the settings.)
     DesignRun::new(kind, rev, settings.clone(), sources, code, output, rows, 0.0)
 }
 
@@ -221,7 +219,7 @@ pub(crate) fn header(state: &State, run: &DesignRun, row: &MemberRow) -> Header 
     }
     rows.extend([
         ("Section".into(), row.section_name.clone()),
-        ("Design code".into(), run.code.clone()),
+        ("Design code".into(), run.standard.clone()),
         ("Status".into(), row.status.label().to_string()),
     ]);
     if let Some(r) = row.ratio {
@@ -283,8 +281,9 @@ fn status_color(ui: &Ui, s: &CheckStatus) -> Color32 {
     }
 }
 
-/// Draws the lines of a record.
-pub fn render(ui: &mut Ui, body: &[Line]) {
+/// Draws the lines of a record. With the `edition` of the record the clause
+/// tags show their full reference on hover ("AISC 360-16 F2-1").
+pub fn render(ui: &mut Ui, body: &[Line], edition: Option<CodeEdition>) {
     let pass = Color32::from_rgb(40, 160, 70);
     let fail = Color32::from_rgb(220, 50, 40);
     for l in body {
@@ -299,7 +298,10 @@ pub fn render(ui: &mut Ui, body: &[Line]) {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(t).strong());
                     if !c.is_empty() {
-                        ui.label(RichText::new(format!("[{c}]")).weak().size(11.5));
+                        let tag = ui.label(RichText::new(format!("[{c}]")).weak().size(11.5));
+                        if let Some(edition) = edition {
+                            tag.on_hover_text(ClauseRef { edition, clause: c }.to_string());
+                        }
                     }
                 });
             }
@@ -502,7 +504,7 @@ fn station_trace(state: &State, kind: DesignKind, frame: FrameId, src: ResultSou
     match kind {
         DesignKind::Steel => member_sets::trace_steel_at(m, frame, res, src, side, k, &run.settings.steel),
         DesignKind::Concrete => {
-            keystone_design::trace_concrete_frame_at(m, frame, res, src, side, k, run.settings.concrete_code, &run.settings.concrete)
+            keystone_design::trace_concrete_frame_at(m, frame, res, src, side, k, run.settings.concrete_edition(), &run.settings.concrete)
         }
     }
 }
@@ -550,7 +552,7 @@ fn draw_sheet(ui: &mut Ui, state: &State, frame: FrameId, rows: &[(String, Strin
     match &trace {
         Some((t, _)) => {
             ui.label(RichText::new(&t.title).strong());
-            egui::ScrollArea::vertical().id_salt("sheet_scroll").auto_shrink([false, false]).show(ui, |ui| render(ui, &body));
+            egui::ScrollArea::vertical().id_salt("sheet_scroll").auto_shrink([false, false]).show(ui, |ui| render(ui, &body, t.edition));
         }
         None => {
             let why = match status {

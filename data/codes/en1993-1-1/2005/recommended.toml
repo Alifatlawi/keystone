@@ -1,0 +1,32 @@
+# Nationally determined parameters (NDPs) of EN 1993-1-1:2005 used by the
+# Keystone steel design: the values recommended in the NOTEs of the Eurocode
+# itself, for use where no National Annex applies.
+#
+# Embedded into keystone-design at build time (crates/keystone-design/src/common/ndp.rs).
+# The test `recommended_ndps_equal_the_built_in_defaults` requires these values
+# to equal the defaults of `Ec3Params` bit for bit. See data/codes/README.md.
+
+[ndp_set]
+edition = "EN 1993-1-1:2005"
+annex = "recommended"
+name = "Recommended values (no National Annex)"
+short = "recommended"
+country = ""
+source = "EN 1993-1-1:2005 (with corrigendum AC:2009): values recommended in the NOTEs to the clauses cited with each value below"
+licence = "Numerical parameter values only, entered by the Keystone project from the cited clauses; no text of the standard is reproduced. The standard is copyright of CEN and its national members."
+revision = 1
+date = "2026-10-16"
+notes = "Only the NDPs the Keystone checks use are listed. ltb_method is the national choice between the general case (6.3.2.2) and the method for rolled sections (6.3.2.3); this set keeps the general case, which applies to every section."
+
+[values]
+# 6.1(1): partial factors γM0 (cross-sections), γM1 (member instability), γM2 (fracture in tension).
+gamma_m0 = 1.0
+gamma_m1 = 1.0
+gamma_m2 = 1.25
+# 6.3.2.2 / 6.3.2.3(1): lateral-torsional buckling method, "General" (6.3.2.2) or "RolledSections" (6.3.2.3).
+ltb_method = "General"
+# 6.3.2.3(1): plateau length λLT,0 (maximum 0.4 recommended) and factor β (minimum 0.75 recommended).
+lambda_lt_0 = 0.4
+beta_lt = 0.75
+# 6.3.2.3(2): use the modification factor f in the recommended form.
+ltb_f_modification = true

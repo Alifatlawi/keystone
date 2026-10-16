@@ -254,6 +254,31 @@ fn asce_seismic_with_sds_rho_and_live_factor() {
 }
 
 #[test]
+fn asce_overstrength_combinations() {
+    // ASCE 7-22 12.4.3: Emh = Ω0·QE replaces ρ·QE; Ev = 0.2·SDS·D stays.
+    let o = Asce7Options { sds: 1.0, rho: 1.3, overstrength: Some(3.0), ..Default::default() };
+    let g = generate_asce7(&asce_actions(), &o);
+    assert_eq!(factors(&g, "LRFD 5Ω: 1.4D + 3.0E + 1.0L + 0.2S"), vec![(0, 1.4), (1, 1.0), (3, 0.2), (5, 3.0)]);
+    assert_eq!(factors(&g, "LRFD 7Ω: 0.7D - 3.0E"), vec![(0, 0.7), (5, -3.0)]);
+    assert_eq!(factors(&g, "ASD 5Ω: 1.14D + 2.1E"), vec![(0, 1.14), (5, 2.1)]);
+    assert_eq!(factors(&g, "ASD 6bΩ: 1.105D + 0.75L + 1.575E + 0.75S"), vec![(0, 1.105), (1, 0.75), (3, 0.75), (5, 1.575)]);
+    assert_eq!(factors(&g, "ASD 8Ω: 0.46D + 2.1E"), vec![(0, 0.46), (5, 2.1)]);
+    assert_eq!(g.count_in("LRFD Ω0"), 2 + 2);
+    assert_eq!(g.count_in("ASD Ω0"), 2 + 2 + 2);
+    // The ordinary seismic combinations keep ρ.
+    assert_eq!(factors(&g, "LRFD 7: 0.7D + 1.3E"), vec![(0, 0.7), (5, 1.3)]);
+    assert!(g.combos.iter().all(|c| is_generated_name(&c.combo.name)));
+    // Envelopes per group are recognised as generated too.
+    let mut m = Model::new("t");
+    let added = add_to_model(&mut m, &Generated { combos: g.combos[..0].to_vec(), warnings: vec![] }, true);
+    assert!(added.is_empty());
+    assert!(is_generated_name("LRFD Ω0 ENVELOPE"));
+    // Without seismic actions nothing is added.
+    let none = generate_asce7(&asce_actions()[..5], &o);
+    assert_eq!(none.count_in("LRFD Ω0"), 0);
+}
+
+#[test]
 fn asce_asd_basic_combinations() {
     let o = Asce7Options { lrfd: false, sds: 0.5, ..Default::default() };
     let g = generate_asce7(&asce_actions(), &o);
