@@ -223,9 +223,11 @@ impl SectionCutsDialog {
             match g {
                 Ok(g) => {
                     let frames = g.contributions.iter().filter(|c| matches!(c, Contribution::Frame { .. })).count();
-                    let areas = g.contributions.len() - frames;
+                    let links = g.contributions.iter().filter(|c| matches!(c, Contribution::Constraint { .. })).count();
+                    let areas = g.contributions.len() - frames - links;
                     let o = g.origin.map(|v| fmt_num(u.to_display(Quantity::Length, v))).join(", ");
-                    ui.label(format!("Cuts {frames} frame(s) and {areas} area part(s); moments about ({o})"));
+                    let links = if links > 0 { format!(", {links} constrained joint(s)") } else { String::new() };
+                    ui.label(format!("Cuts {frames} frame(s) and {areas} area part(s){links}; moments about ({o})"));
                     for n in &g.notes {
                         ui.label(RichText::new(n).weak().small());
                     }

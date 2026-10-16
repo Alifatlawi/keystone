@@ -51,8 +51,13 @@ pub(super) fn check(model: &Model, ctx: &LoadContext, results: Option<&AnalysisR
         };
         let applied = ctx.case(loads);
         let b = r.base_reaction;
-        let reaction_f = [b[0], b[1], b[2]];
-        let reaction_m = [b[3], b[4], b[5]];
+        // Joint constraints act on their joints like supports when their
+        // forces do not balance (Equal, Rod or Local constraints between
+        // joints that are not coincident carry no moment): their net force
+        // and moment count with the reactions.
+        let (cf, cm) = constraint_net(model, r);
+        let reaction_f = [b[0] + cf[0], b[1] + cf[1], b[2] + cf[2]];
+        let reaction_m = [b[3] + cm[0], b[4] + cm[1], b[5] + cm[2]];
         // Moments about the reference point.
         let rm_c = {
             let m = [reaction_m[0], reaction_m[1], reaction_m[2]];
@@ -91,6 +96,12 @@ pub(super) fn check(model: &Model, ctx: &LoadContext, results: Option<&AnalysisR
             Status::Fail
         };
         let pdelta = if *use_pdelta { " (P-Delta case: forces compared; reaction moments include the P-Δ moments)" } else { "" };
+        let unbalanced = norm(cf) > 1e-9 * scale || norm(cm) > 1e-9 * scale * ctx.size;
+        let pdelta = if unbalanced {
+            format!("{pdelta} (reactions include the net force and moment of joint constraints that do not balance)")
+        } else {
+            pdelta.to_string()
+        };
         item.message = format!(
             "Applied {} against reactions {}; relative error {} (forces {}, moments about ({}, {}, {}) {}){pdelta}.",
             fv(applied.force),
@@ -197,4 +208,20 @@ fn constraint_balance(model: &Model, results: &AnalysisResults, opts: &ReviewOpt
 fn ctx_size(model: &Model) -> f64 {
     let (lo, hi) = model.bounds();
     (0..3).map(|k| hi[k] - lo[k]).fold(1.0, f64::max)
+}
+
+/// Net force and moment (about the origin) of the joint constraint forces of
+/// a result: zero for constraints whose forces balance.
+fn constraint_net(model: &Model, r: &keystone_solver::StaticResult) -> ([f64; 3], [f64; 3]) {
+    let (mut f, mut m) = ([0.0; 3], [0.0; 3]);
+    for (j, c) in &r.constraint_forces {
+        let Some(jt) = model.joints.get(*j) else { continue };
+        let p = jt.position;
+        let arm = [p[1] * c[2] - p[2] * c[1], p[2] * c[0] - p[0] * c[2], p[0] * c[1] - p[1] * c[0]];
+        for k in 0..3 {
+            f[k] += c[k];
+            m[k] += c[3 + k] + arm[k];
+        }
+    }
+    (f, m)
 }

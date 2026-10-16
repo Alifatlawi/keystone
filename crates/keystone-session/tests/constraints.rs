@@ -84,6 +84,36 @@ fn model_review_checks_that_constraint_forces_balance() {
 }
 
 #[test]
+fn equilibrium_counts_the_net_force_of_unbalanced_constraints() {
+    // Two cantilevers of different height tied in UX by an Equal constraint:
+    // the pair of constraint forces sits at different heights, so it carries
+    // a moment the reactions balance. The review counts it.
+    let mut m = Model::new("equal");
+    let mat = m.materials.insert(Material::steel("S", 355e6, 490e6));
+    let sec = m.sections.insert(FrameSection::new("C", mat, SectionShape::Rectangle { depth: 0.3, width: 0.3 }));
+    let mut tops = BTreeSet::new();
+    for (x, h) in [(0.0, 3.0), (5.0, 4.5)] {
+        let b = m.add_joint([x, 0.0, 0.0]);
+        m.joints[b].restraint = restraint::FIXED;
+        let t = m.add_joint([x, 0.0, h]);
+        m.add_frame(b, t, sec);
+        tops.insert(t);
+    }
+    let (p, _) = m.add_pattern_with_case("LAT", PatternType::Wind, 0.0);
+    m.add_joint_load(p, *tops.iter().next().unwrap(), [1.0e4, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    let mut s = Session::new(m);
+    let eq = JointConstraint { name: "EQ".into(), kind: ConstraintKind::Equal { dofs: [true, false, false, false, false, false] } };
+    s.set_joint_constraints(&[(None, eq)]).unwrap();
+    let id = s.model.constraints.find("EQ").unwrap();
+    s.assign_joint_constraint(&tops, id, ConstraintAssign::Add).unwrap();
+    s.analyze().unwrap();
+    let review = s.model_review();
+    let item = review.items.iter().find(|i| i.id == "equilibrium.case.LAT").expect("equilibrium item");
+    assert_eq!(item.status, keystone_session::review::Status::Pass, "{}", item.message);
+    assert!(item.message.contains("joint constraints that do not balance"), "{}", item.message);
+}
+
+#[test]
 fn line_and_area_springs_are_assigned_and_removed() {
     let mut s = portal();
     let beams: BTreeSet<FrameId> = s.model.frames.iter().filter(|(_, f)| s.model.sections.name_of(f.section) == "BEAM").map(|(id, _)| id).collect();

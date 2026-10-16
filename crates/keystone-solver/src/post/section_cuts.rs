@@ -24,7 +24,13 @@
 //!   bending moment varying along the cut direction is represented by its
 //!   element mean). Cuts along element edges are exact.
 //!
-//! Joint loads exactly at the cut and diaphragm constraint forces are not
+//! * a joint constraint with joints on both sides of a plane cut (a rigid
+//!   link across it) adds the force it passes from the summed side to the
+//!   rest: minus the sum of its constraint forces on the summed side's
+//!   joints ([`crate::StaticResult::constraint_forces`]; Local constraints,
+//!   whose forces balance only in each joint's own axes, are left out).
+//!
+//! Joint loads exactly at the cut and floor diaphragm forces are not
 //! internal element forces and are not part of a cut.
 //!
 //! [`cut_forces`] evaluates a cut for a load case or combination: static
@@ -81,6 +87,10 @@ pub enum Contribution {
     /// mesh element of a meshed area); `normal` (unit, in the element's
     /// plane) points into the summed side; `corners` are the element's.
     Area { area: AreaId, element: Option<usize>, corners: Vec<V3>, a: V3, b: V3, normal: V3 },
+    /// A joint on the summed side of a joint constraint that crosses the
+    /// cut: minus its constraint force (what the constraint passes on to the
+    /// rest).
+    Constraint { constraint: ConstraintId, joint: JointId, point: V3 },
 }
 
 impl Contribution {
@@ -88,7 +98,7 @@ impl Contribution {
     /// the joint, or the middle of the area segment.
     pub fn point(&self) -> V3 {
         match self {
-            Self::Frame { point, .. } | Self::AreaJoint { point, .. } => *point,
+            Self::Frame { point, .. } | Self::AreaJoint { point, .. } | Self::Constraint { point, .. } => *point,
             Self::Area { a, b, .. } => lerp(*a, *b, 0.5),
         }
     }
@@ -339,6 +349,25 @@ fn by_plane(model: &Model, mesh: &AnalysisMesh, point: V3, normal: V3, negative:
     if crossed {
         notes.push("Area elements crossed between their corners are summed from their stress resultants along the cut (recovered values: close to, not exactly in, equilibrium); elements cut at their corners are exact.".into());
     }
+    // Joint constraints with joints on both sides: the force they pass across.
+    for (cid, c) in model.constraints.iter() {
+        if matches!(c.kind, ConstraintKind::Local { .. }) {
+            continue;
+        }
+        let joints = model.constraint_joints(cid);
+        let summed: Vec<JointId> = joints.iter().copied().filter(|&j| dist(model.joints[j].position) > tol).collect();
+        if summed.is_empty() || summed.len() == joints.len() {
+            continue;
+        }
+        let rest: Vec<V3> = joints.iter().filter(|j| !summed.contains(j)).map(|&j| model.joints[j].position).collect();
+        if !rest.iter().chain(summed.iter().map(|&j| &model.joints[j].position)).any(|&p| within(p)) {
+            continue;
+        }
+        for j in summed {
+            out.push(Contribution::Constraint { constraint: cid, joint: j, point: model.joints[j].position });
+        }
+        notes.push(format!("Joint constraint {} crosses the cut: the force it passes across is included.", c.name));
+    }
     Ok(out)
 }
 
@@ -441,6 +470,10 @@ impl CutGeometry {
                         [v.x * sign, v.y * sign, v.z * sign]
                     };
                     push(*point, to_global(s[0], s[1], s[2]), to_global(s[3], s[4], s[5]));
+                }
+                Contribution::Constraint { joint, point, .. } => {
+                    let Some(f) = r.constraint_forces.get(joint) else { continue };
+                    push(*point, [-f[0], -f[1], -f[2]], [-f[3], -f[4], -f[5]]);
                 }
                 Contribution::AreaJoint { area, slot, reverse, point } => {
                     let Some(f) = r.areas.get(area).and_then(|ar| ar.nodal.get(*slot)) else { continue };

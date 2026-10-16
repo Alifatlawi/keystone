@@ -109,6 +109,34 @@ fn body_constraint_carries_force_and_moment_to_the_column() {
 }
 
 #[test]
+fn section_cut_through_a_body_constraint_takes_its_force() {
+    // The body test's link from the column top A to the loaded joint B, cut
+    // half way between them: the summed side (B) passes P down and, about A,
+    // the moment P·e.
+    let (mut m, sec, pat, case) = setup();
+    let (h, e, p) = (3.0, 0.8, 1.0e4);
+    let a = column(&mut m, sec, [0.0, 0.0, 0.0], h);
+    let b = m.add_joint([e, 0.0, h]);
+    constrain(&mut m, "B1", ConstraintKind::Body { dofs: [true; 6] }, &[a, b]);
+    m.add_joint_load(pat, b, [0.0, 0.0, -p, 0.0, 0.0, 0.0]);
+    let cut = SectionCut {
+        name: "LINK".into(),
+        definition: CutDefinition::Plane { point: [e / 2.0, 0.0, h], normal: [1.0, 0.0, 0.0], negative: false, limit: None },
+        origin: CutOrigin::Point([0.0, 0.0, h]),
+        axes: CutAxes::Global,
+    };
+    let g = post::section_cuts::prepare(&m, &analysis_mesh(&m).unwrap(), &cut).unwrap();
+    assert_eq!(g.contributions.len(), 1);
+    let r = analyze(&m).unwrap();
+    let f = g.evaluate(&m, static_result(&r, case));
+    assert_close(f[2], -p, 1e-9, "F3");
+    assert_close(f[4], p * e, 1e-9, "M2");
+    for k in [0, 1, 3, 5] {
+        assert!(f[k].abs() < 1e-9 * p, "{k}: {f:?}");
+    }
+}
+
+#[test]
 fn equal_constraint_makes_displacements_equal() {
     // Two cantilevers of different height tied in UX at their tops: they
     // share the load in proportion to their stiffness 3EI/h³.
