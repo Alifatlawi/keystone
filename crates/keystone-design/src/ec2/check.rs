@@ -15,6 +15,7 @@ use crate::concrete::check::{
     BeamGeometry, ColumnSetup, ConcreteGoverning, ConcreteMemberKind, Governed, ITEM_FLEX_NEG, ITEM_FLEX_POS,
     ITEM_SHEAR, beam_geometry, column_setup, frame_material, gather, governing_ratio, keep_larger, rec, resolve_kind,
 };
+use crate::concrete::diagram::{ColumnInteraction, DemandPoint};
 use crate::concrete::interaction::{CapacityRatio, ColumnSection, ColumnShape, SectionLaw};
 use crate::concrete::params::{
     BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteDesignSettings, ConcreteMaterial,
@@ -89,6 +90,9 @@ pub struct Ec2ColumnDesign {
     pub shear_2: Option<Governed<Ec2ShearDesign>>,
     pub shear_3: Option<Governed<Ec2ShearDesign>>,
     pub torsion_required: bool,
+    /// Section and design actions for the interaction diagram (not serialised).
+    #[serde(skip)]
+    pub interaction: Option<ColumnInteraction>,
 }
 
 /// EN 1992-1-1 design of one frame.
@@ -766,15 +770,17 @@ fn design_column(
         let demands = demands_for(sec.steel_area());
         let surface = sec.surface();
         let mut best: Option<(f64, usize, CapacityRatio)> = None;
+        let mut ratios = Vec::with_capacity(demands.len());
         for (k, d) in demands.iter().enumerate() {
             let r = surface.ratio(d.design[0], d.design[1], d.design[2]);
+            ratios.push(r.ratio);
             if best.as_ref().is_none_or(|b| r.ratio > b.0) {
                 best = Some((r.ratio, k, r));
             }
         }
-        (best, demands)
+        (best, demands, ratios)
     };
-    let (final_section, (best, demands)) = match params.column_mode {
+    let (final_section, (best, demands, ratios)) = match params.column_mode {
         ColumnMode::Check => {
             let ast = section.steel_area();
             if ast < as_min - 1e-12 {
@@ -869,6 +875,15 @@ fn design_column(
         shear_2,
         shear_3,
         torsion_required,
+        interaction: Some(ColumnInteraction {
+            section: final_section.clone(),
+            demands: demands
+                .iter()
+                .zip(&ratios)
+                .map(|(d, &ratio)| DemandPoint { source: d.source, side: d.side, station: d.station, design: d.design, ratio })
+                .collect(),
+            governing: best.as_ref().map(|b| b.1),
+        }),
     };
     let mut overstressed = false;
     let mut traced: Option<(usize, Option<CapacityRatio>)> = None;

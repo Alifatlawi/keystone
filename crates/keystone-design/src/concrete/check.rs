@@ -8,6 +8,7 @@ use super::beam::{
     torsion_threshold_traced,
 };
 use super::column::{AxisInput, Magnification, magnify_nonsway};
+use super::diagram::{ColumnInteraction, DemandPoint};
 use super::interaction::{CapacityRatio, ColumnSection, ColumnShape};
 use super::params::{
     BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteDesignSettings,
@@ -125,6 +126,9 @@ pub struct ColumnDesign {
     pub shear_2: Option<Governed<ShearDesign>>,
     pub shear_3: Option<Governed<ShearDesign>>,
     pub torsion_required: bool,
+    /// Section and design actions for the interaction diagram (not serialised).
+    #[serde(skip)]
+    pub interaction: Option<ColumnInteraction>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1171,19 +1175,22 @@ fn design_column(
     }
 
     // Capacity ratio for a given bar area.
+    // (governing ratio, demand index, evaluation) and the ratio of every demand.
     let evaluate = |sec: &ColumnSection| {
         let surface = sec.surface();
         let mut best: Option<(f64, usize, CapacityRatio)> = None;
+        let mut ratios = Vec::with_capacity(demands.len());
         for (k, d) in demands.iter().enumerate() {
             let r = surface.ratio(d.design[0], d.design[1], d.design[2]);
+            ratios.push(r.ratio);
             if best.as_ref().is_none_or(|b| r.ratio > b.0) {
                 best = Some((r.ratio, k, r));
             }
         }
-        best
+        (best, ratios)
     };
     let n_bars = section.bars.len();
-    let (final_section, best) = match params.column_mode {
+    let (final_section, (best, ratios)) = match params.column_mode {
         ColumnMode::Check => {
             let rho = section.steel_ratio();
             if !(0.01 - 1e-12..=0.08 + 1e-12).contains(&rho) {
@@ -1199,12 +1206,12 @@ fn design_column(
             let with_rho = |rho: f64| section.with_bar_area(rho * ag / n_bars as f64);
             let lo_sec = with_rho(0.01);
             let lo = evaluate(&lo_sec);
-            if lo.as_ref().is_none_or(|b| b.0 <= 1.0) {
+            if lo.0.as_ref().is_none_or(|b| b.0 <= 1.0) {
                 (lo_sec, lo)
             } else {
                 let hi_sec = with_rho(0.08);
                 let hi = evaluate(&hi_sec);
-                if hi.as_ref().is_some_and(|b| b.0 > 1.0) {
+                if hi.0.as_ref().is_some_and(|b| b.0 > 1.0) {
                     out.notes
                         .push("8 % longitudinal steel (10.6.1.1 maximum) is not sufficient".into());
                     (hi_sec, hi)
@@ -1215,7 +1222,7 @@ fn design_column(
                         let mid = 0.5 * (a + b);
                         let sec = with_rho(mid);
                         let r = evaluate(&sec);
-                        if r.as_ref().is_none_or(|x| x.0 <= 1.0) {
+                        if r.0.as_ref().is_none_or(|x| x.0 <= 1.0) {
                             b = mid;
                             best = (sec, r);
                         } else {
@@ -1319,6 +1326,15 @@ fn design_column(
         shear_2,
         shear_3,
         torsion_required,
+        interaction: Some(ColumnInteraction {
+            section: final_section.clone(),
+            demands: demands
+                .iter()
+                .zip(&ratios)
+                .map(|(d, &ratio)| DemandPoint { source: d.source, side: d.side, station: d.station, design: d.design, ratio })
+                .collect(),
+            governing: best.as_ref().map(|b| b.1),
+        }),
     };
     let mut overstressed = false;
     // Demand index (and its evaluated ratio) traced for the governing item.

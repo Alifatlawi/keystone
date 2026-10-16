@@ -1284,7 +1284,7 @@ fn draw_loads(painter: &egui::Painter, state: &State, pattern: PatternId, frames
                     painter.line_segment([c + vec2(-3.5, -3.5), c + vec2(3.5, 3.5)], stroke);
                     painter.line_segment([c + vec2(-3.5, 3.5), c + vec2(3.5, -3.5)], stroke);
                 }
-                fmt_num(u.to_display(Quantity::Stress, value.abs()))
+                fmt_num(u.to_display(Quantity::Pressure, value.abs()))
             }
             AreaLoadKind::Temperature { delta } => format!("ΔT={}", fmt_num(u.to_display(Quantity::TemperatureChange, delta))),
         };
@@ -1417,7 +1417,7 @@ fn draw_diagrams(painter: &egui::Painter, state: &State, frames: &[FrameGeom], m
             if label_values {
                 if let Some((k, v)) = vals.iter().copied().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())) {
                     if v.abs() > 1e-6 * peak {
-                        text_no_overlap(painter, &mut placed, tip[k], Align2::CENTER_BOTTOM, fmt_num(units.to_display(q, v)), FontId::proportional(10.5), pal.text);
+                        text_no_overlap(painter, &mut placed, tip[k], Align2::CENTER_BOTTOM, keystone_io::tables::fmt_result(units.to_display(q, v), units.to_display(q, peak), q), FontId::proportional(10.5), pal.text);
                     }
                 }
             }
@@ -1461,12 +1461,12 @@ fn draw_reactions(painter: &egui::Painter, state: &State, r: &StaticResult, cam:
                 dir[k] = v[k].signum();
                 let d = screen_dir(cam, rect, j.position, dir);
                 painter.arrow(at - d * 36.0, d * 30.0, Stroke::new(2.0, pal.support));
-                lines.push(format!("{name}={}", fmt_num(units.to_display(Quantity::Force, v[k]))));
+                lines.push(format!("{name}={}", keystone_io::tables::fmt_result(units.to_display(Quantity::Force, v[k]), 0.0, Quantity::Force)));
             }
         }
         for (k, name) in ["Mx", "My", "Mz"].iter().enumerate() {
             if v[3 + k].abs() > 1e-9 {
-                lines.push(format!("{name}={}", fmt_num(units.to_display(Quantity::Moment, v[3 + k]))));
+                lines.push(format!("{name}={}", keystone_io::tables::fmt_result(units.to_display(Quantity::Moment, v[3 + k]), 0.0, Quantity::Moment)));
             }
         }
         if !lines.is_empty() {
@@ -1792,11 +1792,19 @@ pub(crate) fn tooltip_text(state: &State, joint: Option<JointId>, frame: Option<
         if let (Some(res), Some(src)) = (&state.results, src.or(shown)) {
             if let Some((max, _)) = res.envelope(src) {
                 if let Some(d) = max.displacements.get(&j) {
+                    let peak = d[..3].iter().fold(0.0f64, |a, x| a.max(u.to_display(Quantity::Length, *x).abs()));
+                    let len = |v: f64| keystone_io::tables::fmt_result(u.to_display(Quantity::Length, v), peak, Quantity::Length);
+                    let rpeak = d[3..].iter().fold(0.0f64, |a, x| a.max(x.abs()));
+                    let rot = |v: f64| {
+                        let v = keystone_io::tables::denoise(v, rpeak, Quantity::Dimensionless);
+                        if v == 0.0 { "0".to_string() } else { format!("{v:.3e}") }
+                    };
                     s.push_str(&format!("\nU1={} U2={} U3={} {}", len(d[0]), len(d[1]), len(d[2]), u.length.label()));
-                    s.push_str(&format!("\nR1={:.3e} R2={:.3e} R3={:.3e} rad", d[3], d[4], d[5]));
+                    s.push_str(&format!("\nR1={} R2={} R3={} rad", rot(d[3]), rot(d[4]), rot(d[5])));
                 }
                 if let Some(r) = max.reactions.get(&j) {
-                    let f = |v: f64| fmt_num(u.to_display(Quantity::Force, v));
+                    let peak = r[..3].iter().fold(0.0f64, |a, x| a.max(u.to_display(Quantity::Force, *x).abs()));
+                    let f = |v: f64| keystone_io::tables::fmt_result(u.to_display(Quantity::Force, v), peak, Quantity::Force);
                     s.push_str(&format!("\nReaction F=({}, {}, {}) {}", f(r[0]), f(r[1]), f(r[2]), u.force.label()));
                 }
             }
@@ -1819,18 +1827,24 @@ pub(crate) fn tooltip_text(state: &State, joint: Option<JointId>, frame: Option<
     if let (Some(res), Some(src)) = (&state.results, src.or(shown)) {
         if let Some((max, min)) = res.envelope(src) {
             if let (Some(a), Some(b)) = (max.frames.get(&f), min.frames.get(&f)) {
+                // Largest |force| and |moment| of the frame, for rounding off noise.
+                let peak = |range: std::ops::Range<usize>, q: Quantity| {
+                    a.forces.iter().chain(&b.forces).flat_map(|v| v[range.clone()].iter().map(|x| u.to_display(q, *x).abs())).fold(0.0, f64::max)
+                };
+                let peaks = [peak(0..3, Quantity::Force), peak(3..6, Quantity::Moment)];
                 for c in 0..6 {
                     let q = if c < 3 { Quantity::Force } else { Quantity::Moment };
                     let hi = a.forces.iter().map(|v| v[c]).fold(f64::NEG_INFINITY, f64::max);
                     let lo = b.forces.iter().map(|v| v[c]).fold(f64::INFINITY, f64::min);
                     let ends = (a.forces[0][c], a.forces.last().unwrap()[c]);
+                    let fv = |v: f64| keystone_io::tables::fmt_result(u.to_display(q, v), peaks[c / 3], q);
                     s.push_str(&format!(
                         "\n{:<2}  i={:>10}  j={:>10}  max={:>10}  min={:>10}",
                         FORCE_LABELS[c],
-                        fmt_num(u.to_display(q, ends.0)),
-                        fmt_num(u.to_display(q, ends.1)),
-                        fmt_num(u.to_display(q, hi)),
-                        fmt_num(u.to_display(q, lo)),
+                        fv(ends.0),
+                        fv(ends.1),
+                        fv(hi),
+                        fv(lo),
                     ));
                 }
             }

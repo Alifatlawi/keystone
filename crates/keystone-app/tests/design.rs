@@ -731,3 +731,135 @@ fn design_drift_colouring() {
     h.run_steps(3);
     shot(&mut h, "design_18_drift_colouring");
 }
+
+#[test]
+fn concrete_columns_have_interaction_diagrams() {
+    for code in [ConcreteCode::Aci318_19, ConcreteCode::En1992_1_1] {
+        let mut s = State::new(concrete_building());
+        analyse(&mut s);
+        if code == ConcreteCode::En1992_1_1 {
+            use_ec2(&mut s);
+        }
+        let rev = s.results_rev;
+        let res = s.results.clone().unwrap();
+        s.design.concrete = Some(design_ui::run_design(DesignKind::Concrete, &s.model, &res, rev, &s.design.settings));
+        let (beam, column) = governing(&s, DesignKind::Concrete);
+        assert!(!design_ui::interaction::available(&s, beam), "beams have no interaction diagram");
+        assert!(design_ui::interaction::available(&s, column));
+        let d = design_ui::interaction::data(&mut s, column).unwrap();
+        let run = design_ui::valid_run(&s, DesignKind::Concrete).unwrap();
+        let ratio = run.row(column).unwrap().ratio.unwrap();
+        assert!((d.interaction.governing_demand().unwrap().ratio - ratio).abs() < 1e-12, "{code:?}");
+        assert!(!d.curve.is_empty() && !d.contour.is_empty());
+        // The curve reaches the pure axial capacity.
+        let top = d.curve.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+        assert!((top - d.interaction.section.phi_pn_max()).abs() < 1e-9 * top);
+    }
+}
+
+/// The steel building doubled in each direction: many members to label.
+fn dense_steel_building() -> Model {
+    templates::space_frame(6, 5.0, 4, 5.0, 6, 3.5)
+}
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn design_interaction_diagrams() {
+    let mut h = harness(concrete_building());
+    analyse(h.state_mut().state_mut());
+    design(&mut h, DesignKind::Concrete);
+    let (_, column) = governing(h.state().state(), DesignKind::Concrete);
+    {
+        let s = h.state_mut().state_mut();
+        view_3d(s);
+        s.selection.frames = [column].into();
+        design_ui::sheet::open(s, column);
+    }
+    h.run_steps(4);
+    h.get_by_label("Interaction diagram…").click();
+    h.run_steps(4);
+    assert_eq!(h.state().state().design.interaction.frame, Some(column));
+    {
+        // The sheet out of the way so the diagram is fully visible.
+        let s = h.state_mut().state_mut();
+        s.design.sheet.frame = None;
+    }
+    shot(&mut h, "design_30_interaction_diagram");
+    h.state_mut().state_mut().design.interaction.view = design_ui::interaction::DiagramView::MM;
+    shot(&mut h, "design_31_interaction_contour");
+    // EN 1992-1-1 column.
+    {
+        let s = h.state_mut().state_mut();
+        s.design.interaction.view = design_ui::interaction::DiagramView::PM;
+        s.design.interaction.frame = None;
+        use_ec2(s);
+    }
+    design(&mut h, DesignKind::Concrete);
+    let (_, column) = governing(h.state().state(), DesignKind::Concrete);
+    design_ui::interaction::open(h.state_mut().state_mut(), column);
+    shot(&mut h, "design_32_interaction_diagram_ec2");
+}
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn design_mpa_check_sheet() {
+    let mut h = harness(steel_building());
+    analyse(h.state_mut().state_mut());
+    design(&mut h, DesignKind::Steel);
+    let (_, column) = governing(h.state().state(), DesignKind::Steel);
+    {
+        let s = h.state_mut().state_mut();
+        assert_eq!(s.units(), UnitSystem::KN_M_C);
+        view_3d(s);
+        s.selection.frames.insert(column);
+        design_ui::sheet::open(s, column);
+    }
+    h.run_steps(4);
+    let (trace, _) = design_ui::sheet::record(h.state().state(), column).unwrap();
+    let all = format!("{:?}", design_ui::sheet::lines(&trace, &UnitSystem::KN_M_C));
+    assert!(all.contains("MPa") && !all.contains("kN/m²"), "stresses in MPa");
+    shot(&mut h, "design_33_mpa_check_sheet");
+    // Material table: E, Fy, Fu and f'c in MPa as well.
+    {
+        let s = h.state_mut().state_mut();
+        s.design.sheet.frame = None;
+        s.selection.frames.clear();
+    }
+    h.run_steps(2);
+    h.get_by_label("Design").click();
+    h.run_steps(2);
+    h.get_by_label("Design results table").click();
+    h.run_steps(3);
+    h.state_mut().table_editor_mut().0.set_table(TableId::Materials);
+    h.run_steps(4);
+    let headers = h.state().table_editor().headers().join(" | ");
+    assert!(headers.contains("E (MPa)") && headers.contains("Fy (MPa)"), "{headers}");
+    shot(&mut h, "design_34_mpa_materials_table");
+    // EN 1993-1-1 sheets state how C1 was obtained.
+    {
+        let s = h.state_mut().state_mut();
+        s.design.settings.set_steel_choice(SteelCodeChoice::En1993);
+    }
+    design(&mut h, DesignKind::Steel);
+    let (beam, _) = governing(h.state().state(), DesignKind::Steel);
+    let (trace, _) = design_ui::sheet::record(h.state().state(), beam).unwrap();
+    let all = format!("{:?}", design_ui::sheet::lines(&trace, &UnitSystem::KN_M_C));
+    assert!(all.contains("C1 method"), "the sheet states the C1 method");
+}
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn design_ratio_labels_dense_3d() {
+    let mut h = harness(dense_steel_building());
+    {
+        let s = h.state_mut().state_mut();
+        view_3d(s);
+        s.display_mode = DisplayMode::Wireframe;
+    }
+    analyse(h.state_mut().state_mut());
+    design(&mut h, DesignKind::Steel);
+    assert!(h.state().state().design.display.labels);
+    shot(&mut h, "design_35_ratio_labels_dense_3d");
+    h.state_mut().state_mut().display_mode = DisplayMode::Extruded;
+    shot(&mut h, "design_36_ratio_labels_dense_solid");
+}

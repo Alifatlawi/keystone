@@ -55,7 +55,11 @@ pub fn fmt_value(v: f64) -> String {
 /// A value in display units with its unit label.
 pub fn fmt_quantity(v: f64, unit: TraceUnit, units: &UnitSystem) -> String {
     let (f, label) = unit_of(unit, units);
-    let n = fmt_value(v / f);
+    let d = v / f;
+    // Forces, moments and stresses at round-off level read as 0.
+    let force_like = matches!(unit, TraceUnit::Force | TraceUnit::Moment | TraceUnit::Stress | TraceUnit::ForcePerLength);
+    let d = if force_like && d.abs() < keystone_io::tables::FORCE_NOISE_ABS { 0.0 } else { d };
+    let n = fmt_value(d);
     if label.is_empty() { n } else { format!("{n} {label}") }
 }
 
@@ -426,7 +430,9 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
         if let Some(st) = &status {
             rows.push(("Status".into(), format!("{} (at this station)", st.label())));
         }
-        draw_sheet(ui, state, &name_of(state, frame), &rows, status, trace.map(|t| (t, true)), kind);
+        if draw_sheet(ui, state, frame, &rows, status, trace.map(|t| (t, true)), kind) {
+            super::interaction::open(state, frame);
+        }
         return;
     }
     let (rows, status, trace) = match source {
@@ -450,7 +456,9 @@ fn sheet_ui(ui: &mut Ui, state: &mut State, frame: FrameId) {
             (hdr.rows, hdr.status, trace)
         }
     };
-    draw_sheet(ui, state, &name_of(state, frame), &rows, status, trace, kind);
+    if draw_sheet(ui, state, frame, &rows, status, trace, kind) {
+        super::interaction::open(state, frame);
+    }
 }
 
 /// True when the design code's engine can trace any station on demand.
@@ -503,8 +511,11 @@ fn name_of(state: &State, frame: FrameId) -> String {
     state.model.frames.get(frame).map(|f| f.name.clone()).unwrap_or_default()
 }
 
-fn draw_sheet(ui: &mut Ui, state: &State, name: &str, rows: &[(String, String)], status: Option<CheckStatus>, trace: Option<(CheckTrace, bool)>, kind: DesignKind) {
+/// Draws the header, buttons and record; true when the interaction diagram was asked for.
+fn draw_sheet(ui: &mut Ui, state: &State, frame: FrameId, rows: &[(String, String)], status: Option<CheckStatus>, trace: Option<(CheckTrace, bool)>, kind: DesignKind) -> bool {
+    let name = &name_of(state, frame);
     let units = state.units();
+    let mut diagram = false;
     egui::Grid::new("sheet_header").num_columns(2).striped(true).spacing([16.0, 3.0]).show(ui, |ui| {
         for (k, v) in rows {
             ui.label(RichText::new(k).weak());
@@ -522,6 +533,12 @@ fn draw_sheet(ui: &mut Ui, state: &State, name: &str, rows: &[(String, String)],
         let title = trace.as_ref().map(|(t, _)| t.title.clone()).unwrap_or_else(|| format!("{} - frame {name}", kind.title()));
         if ui.button("Copy as text").on_hover_text("Copy the check sheet to the clipboard as plain text").clicked() {
             ui.ctx().copy_text(plain_text(&title, rows, &body));
+        }
+        if kind == DesignKind::Concrete && super::interaction::available(state, frame) {
+            diagram = ui
+                .button("Interaction diagram…")
+                .on_hover_text("Plot the column's P–M design strength curve with the demands of every design combination")
+                .clicked();
         }
         match &trace {
             Some((_, true)) => ui.label(RichText::new("Detailed calculation record").weak()),
@@ -544,6 +561,7 @@ fn draw_sheet(ui: &mut Ui, state: &State, name: &str, rows: &[(String, String)],
             ui.label(RichText::new(why).italics().weak());
         }
     }
+    diagram
 }
 
 #[cfg(test)]
@@ -561,6 +579,11 @@ mod tests {
         assert_eq!(fmt_quantity(345.0e6, TraceUnit::Stress, &mm), "345.0 N/mm²");
         assert_eq!(fmt_quantity(0.5e-3, TraceUnit::AreaPerLength, &mm), "0.5000 mm²/mm");
         assert_eq!(fmt_value(0.0), "0");
+        // Stresses in engineering units; force noise reads as 0.
+        assert_eq!(fmt_quantity(355.0e6, TraceUnit::Stress, &u), "355.0 MPa");
+        assert_eq!(fmt_quantity(210.0e9, TraceUnit::Stress, &u), "210000 MPa");
+        assert_eq!(fmt_quantity(344.737_9e6, TraceUnit::Stress, &UnitSystem::KIP_IN_F), "50.00 ksi");
+        assert_eq!(fmt_quantity(-2.9e-7, TraceUnit::Force, &u), "0 kN");
     }
 
     #[test]
@@ -587,7 +610,7 @@ mod tests {
         let l = lines(&t, &UnitSystem::KN_M_C);
         assert_eq!(l[0], Line::Heading("Flexure".into()));
         assert_eq!(l[2], Line::Formula("Mn = Fy·Zx".into()));
-        assert_eq!(l[3], Line::Formula("   = 345000 kN/m² · 0.001230 m³".into()));
+        assert_eq!(l[3], Line::Formula("   = 345.0 MPa · 0.001230 m³".into()));
         assert_eq!(l[4], Line::Result("   = 424.4 kN-m".into()));
         assert_eq!(l[6], Line::Result("L = 6.000 m".into()));
         assert!(matches!(&l[8], Line::Check { passed: false, text } if text.contains("NOT OK")));

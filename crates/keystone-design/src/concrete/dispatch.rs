@@ -2,6 +2,7 @@
 //! (ACI 318-19 or EN 1992-1-1).
 
 use super::check::{ConcreteDesign, design_frame, design_model};
+use super::diagram::ColumnInteraction;
 use super::params::ConcreteDesignSettings;
 use crate::check::{CheckStatus, EnvelopeSide};
 use crate::design_settings::ConcreteCode;
@@ -42,6 +43,15 @@ impl ConcreteResults {
         match self {
             Self::Aci318_19(v) => v.get(k)?.trace.as_ref(),
             Self::En1992_1_1(v) => v.get(k)?.trace.as_ref(),
+        }
+    }
+
+    /// Section and design actions of the k-th member when it is a column
+    /// (for the interaction diagram).
+    pub fn column_interaction(&self, k: usize) -> Option<&ColumnInteraction> {
+        match self {
+            Self::Aci318_19(v) => v.get(k)?.column.as_ref()?.interaction.as_ref(),
+            Self::En1992_1_1(v) => v.get(k)?.column.as_ref()?.interaction.as_ref(),
         }
     }
 

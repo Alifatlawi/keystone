@@ -89,8 +89,31 @@ pub fn parse_number(
     if q == Quantity::Angle && normalize_unit(suffix) == "rad" {
         return Ok(v.to_degrees());
     }
-    match unit_system_for(q, suffix, units) {
-        Some(u) => Ok(u.from_display(q, v)),
+    let force_per_area = matches!(q, Quantity::Stress | Quantity::Pressure);
+    if force_per_area {
+        let pa = match normalize_unit(suffix).as_str() {
+            "pa" => Some(1.0),
+            "kpa" => Some(1.0e3),
+            "mpa" => Some(1.0e6),
+            "gpa" => Some(1.0e9),
+            _ => None,
+        };
+        if let Some(f) = pa {
+            return Ok(v * f);
+        }
+    }
+    // Stresses and surface loads share a dimension: "5 kN/m²" is accepted for
+    // a stress shown in MPa, and "0.3 ksi" for a load shown in kip/ft².
+    let found = unit_system_for(q, suffix, units).map(|u| u.from_display(q, v)).or_else(|| {
+        let other = match q {
+            Quantity::Stress => Quantity::Pressure,
+            Quantity::Pressure => Quantity::Stress,
+            _ => return None,
+        };
+        unit_system_for(other, suffix, units).map(|u| u.from_display(other, v))
+    });
+    match found {
+        Some(si) => Ok(si),
         None => {
             let expected = q.label(units);
             if expected.is_empty() {
@@ -312,6 +335,15 @@ mod tests {
         assert!(close(
             parse_number("30 N/mm2", Quantity::Stress, &u, None).unwrap(),
             30.0e6
+        ));
+        // Stresses display in MPa in kN-m; plain numbers are MPa there.
+        assert!(close(parse_number("355", Quantity::Stress, &u, None).unwrap(), 355.0e6));
+        assert!(close(parse_number("355 MPa", Quantity::Stress, &u, None).unwrap(), 355.0e6));
+        assert!(close(parse_number("2.5 kPa", Quantity::Pressure, &u, None).unwrap(), 2.5e3));
+        assert!(close(parse_number("5", Quantity::Pressure, &u, None).unwrap(), 5.0e3));
+        assert!(close(
+            parse_number("50 ksi", Quantity::Stress, &u, None).unwrap(),
+            50.0e3 * 6_894.757_293_168_361
         ));
         assert!(close(
             parse_number("1 rad", Quantity::Angle, &u, None).unwrap(),

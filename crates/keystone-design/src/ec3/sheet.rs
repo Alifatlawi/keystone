@@ -18,7 +18,7 @@
 //! * values are SI (N, m, Pa); unbounded quantities (e.g. Mcr of a section
 //!   that cannot buckle laterally) are explained in a note instead.
 
-use crate::ec3::buckling::{BucklingCurve, MomentDiagram, flexural_curves, ltb_curve};
+use crate::ec3::buckling::{BucklingCurve, C1Method, MomentDiagram, flexural_curves, ltb_curve};
 use crate::ec3::check::{Ec3Classes, MemberDetail, span_containing};
 use crate::ec3::classify::{Ec3Classification, PartClass, PartKind, SectionClass};
 use crate::ec3::effective::{EffectiveProperties, k_sigma_outstand_root, k_sigma_outstand_tip};
@@ -54,7 +54,7 @@ pub(crate) struct PointInput<'a> {
 const D: U = U::Dimensionless;
 
 fn clause(c: &str) -> String {
-    if c.is_empty() || c.starts_with("EN ") {
+    if c.is_empty() || c.starts_with("EN ") || c.starts_with("NCCI ") {
         c.to_string()
     } else {
         format!("EN 1993-1-1 {c}")
@@ -706,7 +706,7 @@ fn classification(p: &PointInput) -> TraceSection {
             SectionClass::Class3 => format!("{l2:.2} < {ct_sym} = {r:.2} ≤ {l3:.2}"),
             SectionClass::Class4 => format!("{ct_sym} = {r:.2} > {l3:.2}"),
         };
-        s.note(format!("{el}: {why} → {}.", part.class.label()));
+        s.note(format!("{el}: {why}, so {}.", part.class.label()));
     }
     s.note(format!(
         "Section class at this point: {} (the least favourable compression part, 5.5.2(6)).",
@@ -1738,7 +1738,7 @@ fn flexural_curve_reason(sec: &SteelSection, process: HollowSectionProcess) -> S
         }
     };
     format!(
-        "Table 6.2: {what} → curve {} about y-y and {} about z-z.",
+        "Table 6.2: {what}: curve {} about y-y and {} about z-z.",
         cy.label(),
         cz.label()
     )
@@ -2174,12 +2174,12 @@ fn ltb_curve_reason(sec: &SteelSection, method: LtbMethod, curve: BucklingCurve)
     };
     match sec.shape {
         SteelShape::I { d, bf, .. } => format!(
-            "{table}: rolled I/H section with h/b = {:.2} ({} 2) → curve {}.",
+            "{table}: rolled I/H section with h/b = {:.2} ({} 2): curve {}.",
             d / bf,
             if d / bf <= 2.0 { "≤" } else { ">" },
             curve.label()
         ),
-        _ => format!("{table}: other cross-sections → curve {}.", curve.label()),
+        _ => format!("{table}: other cross-sections: curve {}.", curve.label()),
     }
 }
 
@@ -2251,7 +2251,7 @@ fn lateral_torsional(p: &PointInput) -> TraceSection {
     );
     match pr.c1 {
         Some(c1) => {
-            s.note("C1 is specified in the design parameters; kc = 1/√C1.");
+            s.note("C1 method: specified in the design parameters; kc = 1/√C1.");
             s.given(
                 "6.3.2.2",
                 "Equivalent uniform moment factor (specified)",
@@ -2261,34 +2261,81 @@ fn lateral_torsional(p: &PointInput) -> TraceSection {
             );
         }
         None => {
-            s.note(
-                "C1 is derived from the segment's quarter-point moments with a closed-form \
-                 approximation for ends free to warp and rotate laterally (López, Yong and Serna, \
-                 2006): C1 = 1/√A1, A1 = (Mmax² + 5·M¼² + 10·M½² + 5·M¾²)/(21·Mmax²).",
-            );
-            if diag.m_max > 0.0 {
-                s.val(
-                    "6.3.2.2",
-                    "Equivalent uniform moment factor",
-                    "C1",
-                    "1/√(({Mmax}² + 5·{M¼}² + 10·{M½}² + 5·{M¾}²)/(21·{Mmax}²))",
-                    &[
-                        ("Mmax", diag.m_max, U::Moment),
-                        ("M¼", q1, U::Moment),
-                        ("M½", q2, U::Moment),
-                        ("M¾", q3, U::Moment),
-                    ],
-                    lt.c1,
-                    D,
-                );
-            } else {
-                s.given(
-                    "6.3.2.2",
-                    "Equivalent uniform moment factor (no moment)",
-                    "C1",
-                    lt.c1,
-                    D,
-                );
+            let f = diag.c1_factor();
+            let qp_expr = "1/√(({Mmax}² + 5·{M¼}² + 10·{M½}² + 5·{M¾}²)/(21·{Mmax}²))";
+            let qp_inputs = [
+                ("Mmax", diag.m_max, U::Moment),
+                ("M¼", q1, U::Moment),
+                ("M½", q2, U::Moment),
+                ("M¾", q3, U::Moment),
+            ];
+            match f.method {
+                C1Method::NoMoment | C1Method::Specified => {
+                    s.note("C1 method: no moment in the segment, C1 = 1.");
+                    s.given(
+                        "6.3.2.2",
+                        "Equivalent uniform moment factor (no moment)",
+                        "C1",
+                        lt.c1,
+                        D,
+                    );
+                }
+                C1Method::PublishedLinear => {
+                    s.note(
+                        "C1 method: published values for a linear moment diagram (ends free to \
+                         warp and rotate laterally, k = 1), NCCI SN003b-EN-EU Table 3.1, \
+                         interpolated linearly in ψ.",
+                    );
+                    s.given("6.3.2.2", "End moment ratio", "ψ", f.psi, D);
+                    s.given(
+                        "NCCI SN003b Table 3.1",
+                        "Equivalent uniform moment factor (linear diagram)",
+                        "C1",
+                        lt.c1,
+                        D,
+                    );
+                }
+                C1Method::QuarterPoint | C1Method::QuarterPointCapped => {
+                    s.note(
+                        "C1 method: quarter-point expression for ends free to warp and rotate \
+                         laterally (after López, Yong and Serna, 2006), limited so that it does \
+                         not exceed the published linear value for the same end moments \
+                         (NCCI SN003b-EN-EU Table 3.1).",
+                    );
+                    let qp = s.val(
+                        "6.3.2.2",
+                        "Quarter-point factor",
+                        "C1,qp",
+                        qp_expr,
+                        &qp_inputs,
+                        f.quarter_point,
+                        D,
+                    );
+                    s.given("6.3.2.2", "End moment ratio", "ψ", f.psi, D);
+                    let lin = s.given(
+                        "NCCI SN003b Table 3.1",
+                        "Published C1 of the linear diagram between the end moments",
+                        "C1,lin",
+                        f.published,
+                        D,
+                    );
+                    let chord = s.given(
+                        "6.3.2.2",
+                        "Quarter-point factor of that linear diagram",
+                        "C1,qp,lin",
+                        f.chord_quarter_point,
+                        D,
+                    );
+                    s.val(
+                        "6.3.2.2",
+                        "Equivalent uniform moment factor",
+                        "C1",
+                        "{C1,qp}·min(1, {C1,lin}/{C1,qp,lin})",
+                        &[("C1,qp", qp, D), ("C1,lin", lin, D), ("C1,qp,lin", chord, D)],
+                        lt.c1,
+                        D,
+                    );
+                }
             }
         }
     }

@@ -73,8 +73,70 @@ fn sides(results: &AnalysisResults, src: ResultSource) -> Vec<(&'static str, &St
     }
 }
 
-fn convert(u: &UnitSystem, values: &[f64], quantities: &[Quantity]) -> Vec<String> {
-    values.iter().zip(quantities).map(|(&v, &q)| fmt_num(u.to_display(q, v))).collect()
+/// Results smaller than this fraction of the largest magnitude of the same
+/// quantity in a table or diagram are round-off and shown as 0.
+pub const NOISE_REL: f64 = 1e-9;
+/// Forces, moments and stresses below this value in display units are shown as 0.
+pub const FORCE_NOISE_ABS: f64 = 1e-6;
+
+fn force_like(q: Quantity) -> bool {
+    matches!(q, Quantity::Force | Quantity::Moment | Quantity::ForcePerLength | Quantity::Pressure | Quantity::Stress)
+}
+
+/// A display value with numerical noise set to 0 (and never −0): |v| below
+/// [`NOISE_REL`] × `peak` (the largest |value| of the same quantity in the
+/// table or diagram, display units), or below [`FORCE_NOISE_ABS`] for forces.
+pub fn denoise(v: f64, peak: f64, q: Quantity) -> f64 {
+    let a = v.abs();
+    if a == 0.0 || a < NOISE_REL * peak.abs() || (force_like(q) && a < FORCE_NOISE_ABS) {
+        0.0
+    } else {
+        v
+    }
+}
+
+/// [`fmt_num`] of a display value after [`denoise`].
+pub fn fmt_result(v: f64, peak: f64, q: Quantity) -> String {
+    fmt_num(denoise(v, peak, q))
+}
+
+/// Rows of a result table, formatted once all values are known so that
+/// round-off can be judged against the largest value of each quantity.
+/// Leading text cells and (display value, quantity) cells of one row.
+type NumRow = (Vec<String>, Vec<(f64, Quantity)>);
+
+#[derive(Default)]
+struct NumRows {
+    rows: Vec<NumRow>,
+    peaks: Vec<(Quantity, f64)>,
+}
+
+impl NumRows {
+    fn push(&mut self, u: &UnitSystem, prefix: Vec<String>, values: &[f64], quantities: &[Quantity]) {
+        let vals: Vec<(f64, Quantity)> = values.iter().zip(quantities).map(|(&v, &q)| (u.to_display(q, v), q)).collect();
+        for &(v, q) in &vals {
+            if !v.is_finite() {
+                continue;
+            }
+            match self.peaks.iter_mut().find(|p| p.0 == q) {
+                Some(p) => p.1 = p.1.max(v.abs()),
+                None => self.peaks.push((q, v.abs())),
+            }
+        }
+        self.rows.push((prefix, vals));
+    }
+
+    fn finish(self) -> Vec<Vec<String>> {
+        let peaks = self.peaks;
+        let peak = |q: Quantity| peaks.iter().find(|p| p.0 == q).map_or(0.0, |p| p.1);
+        self.rows
+            .into_iter()
+            .map(|(mut row, vals)| {
+                row.extend(vals.into_iter().map(|(v, q)| fmt_result(v, peak(q), q)));
+                row
+            })
+            .collect()
+    }
 }
 
 const DISP_Q: [Quantity; 6] = [
@@ -93,17 +155,15 @@ pub fn joint_displacements(model: &Model, results: &AnalysisResults, sources: &[
     let mut headers = vec!["Joint".to_string(), "Output case".into(), "Step".into()];
     headers.extend(["U1", "U2", "U3"].map(|h| format!("{h} ({l})")));
     headers.extend(["R1", "R2", "R3"].map(|h| format!("{h} (rad)")));
-    let mut rows = Vec::new();
+    let mut rows = NumRows::default();
     for (src, name) in sources {
         for (step, r) in sides(results, *src) {
             for (jid, d) in &r.displacements {
-                let mut row = vec![model.joints.name_of(*jid).to_string(), name.clone(), step.to_string()];
-                row.extend(convert(u, d, &DISP_Q));
-                rows.push(row);
+                rows.push(u, vec![model.joints.name_of(*jid).to_string(), name.clone(), step.to_string()], d, &DISP_Q);
             }
         }
     }
-    Table { name: "Joint displacements", headers, rows }
+    Table { name: "Joint displacements", headers, rows: rows.finish() }
 }
 
 pub fn joint_reactions(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: &UnitSystem) -> Table {
@@ -112,17 +172,15 @@ pub fn joint_reactions(model: &Model, results: &AnalysisResults, sources: &[(Res
     let mut headers = vec!["Joint".to_string(), "Output case".into(), "Step".into()];
     headers.extend(["F1", "F2", "F3"].map(|h| format!("{h} ({f})")));
     headers.extend(["M1", "M2", "M3"].map(|h| format!("{h} ({m})")));
-    let mut rows = Vec::new();
+    let mut rows = NumRows::default();
     for (src, name) in sources {
         for (step, r) in sides(results, *src) {
             for (jid, v) in &r.reactions {
-                let mut row = vec![model.joints.name_of(*jid).to_string(), name.clone(), step.to_string()];
-                row.extend(convert(u, v, &FORCE_Q));
-                rows.push(row);
+                rows.push(u, vec![model.joints.name_of(*jid).to_string(), name.clone(), step.to_string()], v, &FORCE_Q);
             }
         }
     }
-    Table { name: "Joint reactions", headers, rows }
+    Table { name: "Joint reactions", headers, rows: rows.finish() }
 }
 
 pub fn base_reactions(results: &AnalysisResults, sources: &[(ResultSource, String)], u: &UnitSystem) -> Table {
@@ -131,15 +189,13 @@ pub fn base_reactions(results: &AnalysisResults, sources: &[(ResultSource, Strin
     let mut headers = vec!["Output case".to_string(), "Step".into()];
     headers.extend(["Global FX", "Global FY", "Global FZ"].map(|h| format!("{h} ({f})")));
     headers.extend(["Global MX", "Global MY", "Global MZ"].map(|h| format!("{h} ({m})")));
-    let mut rows = Vec::new();
+    let mut rows = NumRows::default();
     for (src, name) in sources {
         for (step, r) in sides(results, *src) {
-            let mut row = vec![name.clone(), step.to_string()];
-            row.extend(convert(u, &r.base_reaction, &FORCE_Q));
-            rows.push(row);
+            rows.push(u, vec![name.clone(), step.to_string()], &r.base_reaction, &FORCE_Q);
         }
     }
-    Table { name: "Base reactions", headers, rows }
+    Table { name: "Base reactions", headers, rows: rows.finish() }
 }
 
 pub fn frame_forces(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: &UnitSystem) -> Table {
@@ -149,24 +205,23 @@ pub fn frame_forces(model: &Model, results: &AnalysisResults, sources: &[(Result
     let mut headers = vec!["Frame".to_string(), format!("Station ({l})"), "Output case".into(), "Step".into()];
     headers.extend(["P", "V2", "V3"].map(|h| format!("{h} ({f})")));
     headers.extend(["T", "M2", "M3"].map(|h| format!("{h} ({m})")));
-    let mut rows = Vec::new();
+    let mut rows = NumRows::default();
     for (src, name) in sources {
         for (step, r) in sides(results, *src) {
             for (fid, fr) in &r.frames {
                 for (x, forces) in fr.stations.iter().zip(&fr.forces) {
-                    let mut row = vec![
+                    let prefix = vec![
                         model.frames.name_of(*fid).to_string(),
                         fmt_num(u.to_display(Quantity::Length, *x)),
                         name.clone(),
                         step.to_string(),
                     ];
-                    row.extend(convert(u, forces, &FORCE_Q));
-                    rows.push(row);
+                    rows.push(u, prefix, forces, &FORCE_Q);
                 }
             }
         }
     }
-    Table { name: "Frame forces", headers, rows }
+    Table { name: "Frame forces", headers, rows: rows.finish() }
 }
 
 pub fn area_forces(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: &UnitSystem) -> Table {
@@ -186,21 +241,19 @@ pub fn area_forces(model: &Model, results: &AnalysisResults, sources: &[(ResultS
         Quantity::ForcePerLength,
         Quantity::ForcePerLength,
     ];
-    let mut rows = Vec::new();
+    let mut rows = NumRows::default();
     for (src, name) in sources {
         for (step, r) in sides(results, *src) {
             for (aid, ar) in &r.areas {
                 let area = &model.areas[*aid];
                 for (k, f) in ar.forces.iter().enumerate() {
                     let joint = area.joints.get(k).map(|&j| model.joints.name_of(j)).unwrap_or("?");
-                    let mut row = vec![area.name.clone(), joint.to_string(), name.clone(), step.to_string()];
-                    row.extend(convert(u, f, &q));
-                    rows.push(row);
+                    rows.push(u, vec![area.name.clone(), joint.to_string(), name.clone(), step.to_string()], f, &q);
                 }
             }
         }
     }
-    Table { name: "Area forces", headers, rows }
+    Table { name: "Area forces", headers, rows: rows.finish() }
 }
 
 pub fn modal_periods(model: &Model, results: &AnalysisResults) -> Table {
@@ -307,7 +360,7 @@ pub fn joint_time_histories(model: &Model, results: &AnalysisResults, joints: Op
     let mut headers = vec!["Output case".to_string(), "Time (s)".into(), "Joint".into()];
     headers.extend(["U1", "U2", "U3"].map(|h| format!("{h} ({l})")));
     headers.extend(["R1", "R2", "R3"].map(|h| format!("{h} (rad)")));
-    let mut rows = Vec::new();
+    let mut rows = NumRows::default();
     for (id, case) in model.cases.iter() {
         let Some(th) = results.time_history(id) else { continue };
         let chosen = match joints {
@@ -318,13 +371,11 @@ pub fn joint_time_histories(model: &Model, results: &AnalysisResults, joints: Op
             chosen.iter().filter_map(|j| th.joint_histories.get(j).map(|h| (model.joints.name_of(*j), h))).collect();
         for (n, &t) in th.times.iter().enumerate() {
             for (name, h) in &series {
-                let mut row = vec![case.name.clone(), fmt_num(t), name.to_string()];
-                row.extend(convert(u, &h[n], &DISP_Q));
-                rows.push(row);
+                rows.push(u, vec![case.name.clone(), fmt_num(t), name.to_string()], &h[n], &DISP_Q);
             }
         }
     }
-    Table { name: "Joint time histories", headers, rows }
+    Table { name: "Joint time histories", headers, rows: rows.finish() }
 }
 
 pub fn all_tables(model: &Model, results: &AnalysisResults, u: &UnitSystem) -> Vec<Table> {
@@ -368,6 +419,33 @@ mod tests {
         assert_eq!(fmt_num(-0.0012345678), "-0.00123457");
         assert_eq!(fmt_num(1234567.0), "1234567");
         assert!(fmt_num(1.5e-7).contains('e'));
+    }
+
+    #[test]
+    fn noise_is_shown_as_zero() {
+        // Relative to the largest value of the same quantity.
+        assert_eq!(fmt_result(2.9e-7, 1.0e3, Quantity::Length), "0");
+        assert_eq!(fmt_result(-2.9e-7, 1.0e3, Quantity::Length), "0");
+        assert!(fmt_result(2.9e-7, 1.0, Quantity::Length).contains('e'));
+        // Absolute floor for forces in display units.
+        assert_eq!(fmt_result(-4.0e-7, 1.0, Quantity::Force), "0");
+        assert_eq!(fmt_result(-0.0, 0.0, Quantity::Moment), "0");
+        assert_eq!(fmt_result(-12.5, 100.0, Quantity::Moment), "-12.5");
+    }
+
+    #[test]
+    fn reaction_table_has_no_noise() {
+        let m = templates::portal_frame_2d(1, 6.0, 1, 3.5);
+        let r = analyze(&m).unwrap();
+        let t = joint_reactions(&m, &r, &static_sources(&m, &r), &UnitSystem::KN_M_C);
+        assert!(!t.rows.is_empty());
+        for row in &t.rows {
+            for cell in &row[3..] {
+                assert_ne!(cell, "-0");
+                let v: f64 = cell.parse().unwrap();
+                assert!(v == 0.0 || v.abs() >= 1e-6, "noise {cell}");
+            }
+        }
     }
 
     #[test]

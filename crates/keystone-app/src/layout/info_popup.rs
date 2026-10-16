@@ -195,7 +195,7 @@ fn loads(s: &State, p: Picked, pattern: PatternId) -> Vec<(String, String)> {
         Picked::Area(a) => {
             for l in m.area_loads.iter().filter(|l| l.pattern == pattern && l.area == a) {
                 out.push(match l.kind {
-                    AreaLoadKind::Uniform { direction, value } => (format!("Uniform, {}", direction.label()), f(Quantity::Stress, value)),
+                    AreaLoadKind::Uniform { direction, value } => (format!("Uniform, {}", direction.label()), f(Quantity::Pressure, value)),
                     AreaLoadKind::Temperature { delta } => ("Temperature change".into(), f(Quantity::TemperatureChange, delta)),
                 });
             }

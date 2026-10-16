@@ -412,28 +412,28 @@ fn lateral_torsional_buckling_both_methods() {
     assert_close(r.mb_rd, 299_865.7, 1e-5, "Mb,Rd rolled");
 
     // Linear diagram M → 0 (ψ = 0):
-    //   C1 = 1/√A1, A1 = (1 + 5·0.25² + 10·0.5² + 5·0.75²)/21 = 6.625/21 → C1 = 1.780396
+    //   C1 = 1.77 (NCCI SN003b-EN-EU Table 3.1, k = 1)
     //   kc = 1/(1.33 − 0.33·0) = 0.751880 (Table 6.6)
     let d = MomentDiagram::of(&xs, &linear, 0.0, 6.0);
-    assert_close(d.c1(), 1.780_396, 1e-6, "C1 ψ = 0");
+    assert_close(d.c1(), 1.77, 1e-12, "C1 ψ = 0");
     assert_close(d.kc(), 0.751_880, 1e-6, "kc ψ = 0");
-    // Mcr = 1.780396·371 226 = 660 929 N·m; λ̄LT = √(640 338/660 929) = 0.984299
-    // General: Φ = 0.5[1 + 0.34·0.784299 + 0.968845] = 1.117753 → χLT = 0.607016
-    //   Mb,Rd = 0.607016·640 338 = 388 696 N·m
+    // Mcr = 1.77·371 226 = 657 070 N·m; λ̄LT = √(640 338/657 070) = 0.987186
+    // General: Φ = 0.5[1 + 0.34·0.787186 + 0.974535] = 1.121089 → χLT = 0.605175
+    //   Mb,Rd = 0.605175·640 338 = 387 517 N·m
     let g = lateral_torsional(&s, &general, wy, 6.0, d.c1(), d.kc());
-    assert_close(g.mcr, 660_929.4, 1e-5, "Mcr ψ = 0");
-    assert_close(g.lambda_lt, 0.984_299, 1e-5, "λ̄LT ψ = 0");
-    assert_close(g.chi_lt, 0.607_016, 1e-5, "χLT general ψ = 0");
-    assert_close(g.mb_rd, 388_695.8, 1e-5, "Mb,Rd general ψ = 0");
-    // Rolled: Φ = 0.5[1 + 0.49·0.584299 + 0.75·0.968845] = 1.006470 → χLT = 0.648683
-    //   f = 1 − 0.5(1 − 0.751880)[1 − 2(0.984299 − 0.8)²] = 1 − 0.124060·0.932068 = 0.884368
-    //   χLT,mod = 0.648683/0.884368 = 0.733499 (≤ 1, ≤ 1/λ̄² = 1.032)
-    //   Mb,Rd = 0.733499·640 338 = 469 687 N·m
+    assert_close(g.mcr, 657_070.0, 1e-5, "Mcr ψ = 0");
+    assert_close(g.lambda_lt, 0.987_186, 1e-5, "λ̄LT ψ = 0");
+    assert_close(g.chi_lt, 0.605_175, 1e-5, "χLT general ψ = 0");
+    assert_close(g.mb_rd, 387_516.7, 1e-5, "Mb,Rd general ψ = 0");
+    // Rolled: Φ = 0.5[1 + 0.49·0.587186 + 0.75·0.974535] = 1.009311 → χLT = 0.646919
+    //   f = 1 − 0.5(1 − 0.751880)[1 − 2(0.987186 − 0.8)²] = 0.884634
+    //   χLT,mod = 0.646919/0.884634 = 0.731285 (≤ 1, ≤ 1/λ̄² = 1.026)
+    //   Mb,Rd = 0.731285·640 338 = 468 269 N·m
     let r = lateral_torsional(&s, &rolled, wy, 6.0, d.c1(), d.kc());
-    assert_close(r.chi_lt, 0.648_683, 1e-5, "χLT rolled ψ = 0");
-    assert_close(r.f, 0.884_368, 1e-5, "f ψ = 0");
-    assert_close(r.chi_lt_mod, 0.733_499, 1e-5, "χLT,mod ψ = 0");
-    assert_close(r.mb_rd, 469_687.4, 1e-5, "Mb,Rd rolled ψ = 0");
+    assert_close(r.chi_lt, 0.646_919, 1e-5, "χLT rolled ψ = 0");
+    assert_close(r.f, 0.884_634, 1e-5, "f ψ = 0");
+    assert_close(r.chi_lt_mod, 0.731_285, 1e-5, "χLT,mod ψ = 0");
+    assert_close(r.mb_rd, 468_269.4, 1e-5, "Mb,Rd rolled ψ = 0");
 }
 
 #[test]
@@ -448,17 +448,17 @@ fn annex_b_interaction_i_section_beam_column() {
     assert_close(b.chi_y, 0.964_328, 1e-5, "χy");
     assert_close(b.chi_z, 0.411_655, 1e-5, "χz");
     assert_close(b.chi_t.unwrap(), 0.706_388, 1e-5, "χT");
-    // LTB, h/b = 2.0 → general curve a. C1 = 1.780396 (ψ = 0):
-    //   Mcr = 1.780396·(π²E·Iz/16)·√(Iw/Iz + 16·G·It/(π²E·Iz)) = 259 801 N·m
-    //   λ̄LT = √(143 679/259 801) = 0.743663 → χLT = 0.826281
+    // LTB, h/b = 2.0 → general curve a. C1 = 1.77 (ψ = 0, NCCI SN003b Table 3.1):
+    //   Mcr = 1.77·(π²E·Iz/16)·√(Iw/Iz + 16·G·It/(π²E·Iz)) = 258 284 N·m
+    //   λ̄LT = √(143 679/258 284) = 0.745844 → χLT = 0.825158
     let xs: Vec<f64> = (0..=8).map(|k| 0.5 * k as f64).collect();
     let my: Vec<f64> = xs.iter().map(|x| 40.0e3 * (1.0 - x / 4.0)).collect();
     let mz: Vec<f64> = xs.iter().map(|_| 5.0e3).collect();
     let dy = MomentDiagram::of(&xs, &my, 0.0, 4.0);
     let dz = MomentDiagram::of(&xs, &mz, 0.0, 4.0);
     let lt = lateral_torsional(&s, &p, s.props.z33, 4.0, dy.c1(), dy.kc());
-    assert_close(lt.mcr, 259_801.0, 1e-5, "Mcr");
-    assert_close(lt.chi_lt, 0.826_281, 1e-5, "χLT");
+    assert_close(lt.mcr, 258_284.0, 1e-5, "Mcr");
+    assert_close(lt.chi_lt, 0.825_158, 1e-5, "χLT");
     // Cmy = CmLT = 0.6 + 0.4·0 = 0.6, Cmz = 1.0 (Table B.3).
     assert_close(dy.cm(), 0.6, 1e-12, "Cmy");
     assert_close(dz.cm(), 1.0, 1e-12, "Cmz");
@@ -469,9 +469,9 @@ fn annex_b_interaction_i_section_beam_column() {
     //            kyz = 0.6·kzz = 1.071912
     // Table B.2 (λ̄z ≥ 0.4): kzy = max(1 − 0.1·1.332254·0.561799/0.35, 1 − 0.1·0.561799/0.35)
     //            = max(0.786152, 0.839486) = 0.839486
-    // My term = 40e3/(0.826281·143 679) = 0.336929; Mz term = 5e3/27 769.95 = 0.180051
-    // (6.61) = 0.239822 + 0.622270·0.336929 + 1.071912·0.180051 = 0.642482
-    // (6.62) = 0.561799 + 0.839486·0.336929 + 1.786519·0.180051 = 1.166311
+    // My term = 40e3/(0.825158·143 679) = 0.337388; Mz term = 5e3/27 769.95 = 0.180051
+    // (6.61) = 0.239822 + 0.622270·0.337388 + 1.071912·0.180051 = 0.642767
+    // (6.62) = 0.561799 + 0.839486·0.337388 + 1.786519·0.180051 = 1.166695
     let bc = annex_b(&AnnexBInput {
         plastic: true,
         susceptible: true,
@@ -497,8 +497,8 @@ fn annex_b_interaction_i_section_beam_column() {
     assert_close(bc.kzz, 1.786_519, 1e-5, "kzz");
     assert_close(bc.kyz, 1.071_912, 1e-5, "kyz");
     assert_close(bc.kzy, 0.839_486, 1e-5, "kzy");
-    assert_close(bc.eq_6_61, 0.642_482, 1e-5, "(6.61)");
-    assert_close(bc.eq_6_62, 1.166_311, 1e-5, "(6.62)");
+    assert_close(bc.eq_6_61, 0.642_767, 1e-5, "(6.61)");
+    assert_close(bc.eq_6_62, 1.166_695, 1e-5, "(6.62)");
 }
 
 #[test]

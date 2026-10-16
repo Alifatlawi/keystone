@@ -165,6 +165,26 @@ impl UnitSystem {
     pub fn label(&self, q: Quantity) -> String {
         q.label(self)
     }
+
+    /// Display unit of stresses and moduli as (SI per unit, label) when it
+    /// differs from force/length², following engineering convention: SI
+    /// systems with metre lengths show MPa instead of N/m² or kN/m²; US
+    /// systems show ksi (kip) or psi (lb) for inch and foot lengths; the
+    /// metre-based kgf and tonf systems show kgf/cm² and tonf/cm². `None`
+    /// keeps force/length² (N/mm², kN/cm², ...). Storage stays SI (Pa).
+    pub fn stress_unit(&self) -> Option<(f64, &'static str)> {
+        use ForceUnit as F;
+        use LengthUnit as L;
+        const PSI: f64 = 6_894.757_293_168_361;
+        match (self.force, self.length) {
+            (F::N | F::KN, L::M) => Some((1.0e6, "MPa")),
+            (F::Kip, L::In | L::Ft) => Some((1.0e3 * PSI, "ksi")),
+            (F::Lb, L::In | L::Ft) => Some((PSI, "psi")),
+            (F::Kgf, L::M) => Some((9.806_65e4, "kgf/cm²")),
+            (F::Tonf, L::M) => Some((9.806_65e7, "tonf/cm²")),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for UnitSystem {
@@ -179,7 +199,13 @@ pub enum Quantity {
     Length,
     Force,
     Moment,
+    /// Material stresses and moduli (E, G, fy, f'c, design stresses). Shown in
+    /// the engineering stress unit of the force family (see
+    /// [`UnitSystem::stress_unit`]), e.g. MPa rather than kN/m².
     Stress,
+    /// Surface loads and other force per area quantities that stay in the
+    /// system's force/length² (kN/m², kip/ft²).
+    Pressure,
     ForcePerLength,
     Area,
     SectionModulus,
@@ -207,7 +233,8 @@ impl Quantity {
             Self::Length => l,
             Self::Force => f,
             Self::Moment | Self::RotationalStiffness => f * l,
-            Self::Stress => f / (l * l),
+            Self::Stress => u.stress_unit().map_or(f / (l * l), |s| s.0),
+            Self::Pressure => f / (l * l),
             Self::ForcePerLength | Self::TranslationalStiffness | Self::Mass => f / l,
             Self::Area => l * l,
             Self::SectionModulus => l * l * l,
@@ -230,7 +257,10 @@ impl Quantity {
             Self::Force => f.to_string(),
             Self::Moment => format!("{f}-{l}"),
             Self::RotationalStiffness => format!("{f}-{l}/rad"),
-            Self::Stress => format!("{f}/{l}²"),
+            Self::Stress => u
+                .stress_unit()
+                .map_or_else(|| format!("{f}/{l}²"), |s| s.1.to_string()),
+            Self::Pressure => format!("{f}/{l}²"),
             Self::ForcePerLength | Self::TranslationalStiffness => format!("{f}/{l}"),
             Self::Area => format!("{l}²"),
             Self::SectionModulus => format!("{l}³"),
@@ -261,6 +291,30 @@ mod tests {
         assert!((u.from_display(Quantity::Moment, d) - si).abs() < 1e-9);
         // 1 kip-in = 112.98 N-m
         assert!((u.from_display(Quantity::Moment, 1.0) - 112.984_829).abs() < 1e-5);
+    }
+
+    #[test]
+    fn stresses_use_engineering_units() {
+        let si = 355.0e6;
+        let u = UnitSystem::KN_M_C;
+        assert_eq!(u.label(Quantity::Stress), "MPa");
+        assert!((u.to_display(Quantity::Stress, si) - 355.0).abs() < 1e-9);
+        assert!((u.from_display(Quantity::Stress, 355.0) - si).abs() < 1e-6);
+        // Surface loads stay in force/length².
+        assert_eq!(u.label(Quantity::Pressure), "kN/m²");
+        assert!((u.to_display(Quantity::Pressure, 5.0e3) - 5.0).abs() < 1e-12);
+        assert_eq!(UnitSystem::N_M_C.label(Quantity::Stress), "MPa");
+        assert_eq!(UnitSystem::N_MM_C.label(Quantity::Stress), "N/mm²");
+        assert!((UnitSystem::N_MM_C.to_display(Quantity::Stress, si) - 355.0).abs() < 1e-9);
+        for u in [UnitSystem::KIP_IN_F, UnitSystem::KIP_FT_F] {
+            assert_eq!(u.label(Quantity::Stress), "ksi");
+            assert!((u.to_display(Quantity::Stress, 344.737_865e6) - 50.0).abs() < 1e-6);
+        }
+        assert_eq!(UnitSystem::KIP_FT_F.label(Quantity::Pressure), "kip/ft²");
+        assert_eq!(UnitSystem::LB_FT_F.label(Quantity::Stress), "psi");
+        assert_eq!(UnitSystem::KGF_M_C.label(Quantity::Stress), "kgf/cm²");
+        assert!((UnitSystem::TONF_M_C.to_display(Quantity::Stress, 235.36e6) - 2.4).abs() < 1e-4);
+        assert_eq!(UnitSystem::KN_MM_C.label(Quantity::Stress), "kN/mm²");
     }
 
     #[test]

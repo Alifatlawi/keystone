@@ -987,7 +987,7 @@ fn frame_load_quantity(k: &FrameLoadKind) -> Quantity {
 
 fn area_load_quantity(k: &AreaLoadKind) -> Quantity {
     match k {
-        AreaLoadKind::Uniform { .. } => Q::Stress,
+        AreaLoadKind::Uniform { .. } => Q::Pressure,
         AreaLoadKind::Temperature { .. } => Q::TemperatureChange,
     }
 }

@@ -656,7 +656,7 @@ fn area_forms(ui: &mut Ui, state: &mut State, f: &mut Inspector, units: &UnitSys
                     }
                 });
                 ui.end_row();
-                widgets::quantity_row(ui, "Load", &mut f.pressure, Quantity::Stress, units);
+                widgets::quantity_row(ui, "Load", &mut f.pressure, Quantity::Pressure, units);
             }
             AreaLoadForm::Temperature => {
                 widgets::quantity_row(ui, "Temperature change", &mut f.area_delta_t, Quantity::TemperatureChange, units);

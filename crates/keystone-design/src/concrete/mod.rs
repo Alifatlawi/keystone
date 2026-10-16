@@ -52,6 +52,7 @@ macro_rules! aci {
 pub mod beam;
 pub mod check;
 pub mod column;
+pub mod diagram;
 pub mod dispatch;
 pub mod interaction;
 pub mod params;
@@ -71,6 +72,7 @@ pub use column::{
     AxisInput, Magnification, cm_factor, critical_load, end_moment_ratio, magnifier,
     magnify_nonsway, nonsway_limit,
 };
+pub use diagram::{ColumnInteraction, DemandPoint, PmCurve, moment_angle, project, ratio_on_curve};
 pub use interaction::{
     CapacityRatio, ColumnSection, ColumnShape, InteractionPoint, InteractionSurface, SectionLaw,
 };

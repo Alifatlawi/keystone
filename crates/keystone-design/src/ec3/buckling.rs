@@ -5,14 +5,23 @@
 //!
 //! Moment-diagram factors chosen here:
 //!
-//! * C1 for Mcr is computed from the segment's quarter-point moments with
-//!   C1 = 1/√A1, A1 = (Mmax² + 5·M¼² + 10·M½² + 5·M¾²)/(21·Mmax²), a
-//!   quarter-point expression of the type proposed by López, Yong & Serna
-//!   (2006) for beams free to warp and to rotate laterally at the ends (k = 1).
-//!   It returns 1.00 for uniform moment, 1.78 for a linear diagram with
-//!   ψ = 0, 1.12 for a simply supported span under uniform load and 2.45 for
-//!   ψ = −1, close to or below the classical exact values (1.00, 1.77, 1.13,
-//!   2.55).
+//! * C1 for Mcr (ends free to warp and to rotate laterally, k = kw = 1):
+//!   - linear diagrams (end moments M and ψ·M, no load in the span) take the
+//!     published values of NCCI SN003b-EN-EU, Table 3.1, interpolated linearly
+//!     in ψ (1.00, 1.14, 1.31, 1.52, 1.77, 2.05, 2.33, 2.57, 2.55 for
+//!     ψ = +1 … −1 in steps of 0.25;
+//!     <https://www.steelconstruction.info/images/0/0f/SN003b.pdf>). SN003b
+//!     computes them with the torsion parameter set to zero, which it states
+//!     is conservative. Linear interpolation over the 0.25 steps reads at most
+//!     about 0.005 above the smooth curve where it is convex (ψ ≥ −0.25).
+//!   - other diagrams use C1 = 1/√A1, A1 = (Mmax² + 5·M¼² + 10·M½² + 5·M¾²)/(21·Mmax²),
+//!     a quarter-point expression of the type proposed by López, Yong & Serna
+//!     (2006). It gives 1.124 for a simply supported span under uniform load
+//!     (SN003b Table 3.2: 1.127) but reads up to about 3 % above Table 3.1
+//!     for linear diagrams with ψ between −0.25 and −0.75. It is therefore
+//!     multiplied by min(1, C1,SN003(ψ)/C1,qp(chord)), where the chord is the
+//!     linear diagram between the same end moments, so a diagram that is
+//!     nearly linear never gets more than the published linear value.
 //! * kc for 6.3.2.3(2) is taken from Table 6.6 for linear diagrams,
 //!   kc = 1/(1.33 − 0.33ψ), and as kc = 1/√C1 otherwise.
 //! * Cmy, Cmz and CmLT follow Table B.3, using the uniform-load expressions
@@ -340,16 +349,57 @@ impl MomentDiagram {
         }
     }
 
-    /// C1 = 1/√A1 with A1 = (Mmax² + 5M¼² + 10M½² + 5M¾²)/(21Mmax²) (see the
-    /// module notes). 1.0 for a span without moment.
+    /// C1 for Mcr (see the module notes); 1.0 for a span without moment.
     pub fn c1(&self) -> f64 {
+        self.c1_factor().value
+    }
+
+    /// C1 with the method used and the intermediate values, for traces.
+    pub fn c1_factor(&self) -> C1Factor {
+        let (_, psi) = self.end_ratio();
         let m = self.m_max;
         if !(m > 0.0) {
-            return 1.0;
+            return C1Factor {
+                value: 1.0,
+                method: C1Method::NoMoment,
+                psi,
+                quarter_point: 1.0,
+                chord_quarter_point: 1.0,
+                published: 1.0,
+            };
         }
-        let [q1, q2, q3] = self.quarter;
-        let a1 = (m * m + 5.0 * q1 * q1 + 10.0 * q2 * q2 + 5.0 * q3 * q3) / (21.0 * m * m);
-        1.0 / a1.sqrt()
+        let published = c1_linear_published(psi);
+        let chord = [0.25, 0.5, 0.75].map(|f| (self.m_a + (self.m_b - self.m_a) * f).abs());
+        let chord_max = self.m_a.abs().max(self.m_b.abs());
+        let chord_qp = quarter_point_c1(chord_max, chord);
+        if self.m_s.is_none() {
+            return C1Factor {
+                value: published,
+                method: C1Method::PublishedLinear,
+                psi,
+                quarter_point: chord_qp,
+                chord_quarter_point: chord_qp,
+                published,
+            };
+        }
+        let qp = quarter_point_c1(m, self.quarter);
+        let factor = if chord_max > 0.0 {
+            (published / chord_qp).min(1.0)
+        } else {
+            1.0
+        };
+        C1Factor {
+            value: qp * factor,
+            method: if factor < 1.0 {
+                C1Method::QuarterPointCapped
+            } else {
+                C1Method::QuarterPoint
+            },
+            psi,
+            quarter_point: qp,
+            chord_quarter_point: chord_qp,
+            published,
+        }
     }
 
     /// Correction factor kc (6.3.2.3(2)): Table 6.6 for linear diagrams,
@@ -391,6 +441,74 @@ impl MomentDiagram {
         };
         cm.clamp(0.4, 1.0)
     }
+}
+
+/// How C1 was obtained.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum C1Method {
+    /// No moment in the segment: C1 = 1.
+    NoMoment,
+    /// Linear diagram: NCCI SN003b Table 3.1, interpolated in ψ.
+    PublishedLinear,
+    /// Quarter-point expression (not reduced: at or below the linear value).
+    QuarterPoint,
+    /// Quarter-point expression reduced by C1,SN003(ψ)/C1,qp(chord) < 1.
+    QuarterPointCapped,
+    /// Given in the design parameters.
+    Specified,
+}
+
+/// C1 with its method and the values behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct C1Factor {
+    pub value: f64,
+    pub method: C1Method,
+    /// End-moment ratio ψ of the segment.
+    pub psi: f64,
+    /// Quarter-point C1 of the actual diagram.
+    pub quarter_point: f64,
+    /// Quarter-point C1 of the linear diagram between the end moments.
+    pub chord_quarter_point: f64,
+    /// SN003b Table 3.1 value for ψ.
+    pub published: f64,
+}
+
+/// NCCI SN003b-EN-EU "Elastic critical moment for lateral torsional
+/// buckling", Table 3.1: C1 for end moments M and ψ·M, k = 1
+/// (<https://www.steelconstruction.info/images/0/0f/SN003b.pdf>).
+pub const SN003_C1_LINEAR: [(f64, f64); 9] = [
+    (1.00, 1.00),
+    (0.75, 1.14),
+    (0.50, 1.31),
+    (0.25, 1.52),
+    (0.00, 1.77),
+    (-0.25, 2.05),
+    (-0.50, 2.33),
+    (-0.75, 2.57),
+    (-1.00, 2.55),
+];
+
+/// C1 for a linear moment diagram with end-moment ratio ψ (clamped to
+/// [−1, 1]), interpolated linearly in [`SN003_C1_LINEAR`].
+pub fn c1_linear_published(psi: f64) -> f64 {
+    let psi = if psi.is_finite() { psi.clamp(-1.0, 1.0) } else { 1.0 };
+    for w in SN003_C1_LINEAR.windows(2) {
+        let ((p0, c0), (p1, c1)) = (w[0], w[1]);
+        if psi <= p0 && psi >= p1 {
+            return c0 + (c1 - c0) * (p0 - psi) / (p0 - p1);
+        }
+    }
+    1.0
+}
+
+/// C1 = 1/√A1, A1 = (Mmax² + 5M¼² + 10M½² + 5M¾²)/(21Mmax²).
+fn quarter_point_c1(m_max: f64, [q1, q2, q3]: [f64; 3]) -> f64 {
+    if !(m_max > 0.0) {
+        return 1.0;
+    }
+    let m = m_max;
+    let a1 = (m * m + 5.0 * q1 * q1 + 10.0 * q2 * q2 + 5.0 * q3 * q3) / (21.0 * m * m);
+    1.0 / a1.sqrt()
 }
 
 /// Elastic critical moment of a doubly symmetric section loaded through the
@@ -638,34 +756,61 @@ mod tests {
         MomentDiagram::of(&xs, &ms, 0.0, 8.0)
     }
 
-    /// The quarter-point C1 against the published C1 values for k = 1 (NCCI SN003 tables, as
-    /// reproduced by other programs: psi 0.5 -> 1.31, 0 -> 1.77, -0.5 -> 2.33, -1 -> 2.55 to 2.57,
-    /// uniform load 1.13). The expression is an approximation: it stays within 5 % and exceeds it by at most 3.5 %
-    /// (psi between -0.25 and -0.75, where it is highest).
+    /// C1 against NCCI SN003b-EN-EU (k = 1): Table 3.1 for end moments
+    /// (ψ = 1 → 1.00, 0 → 1.77, −0.5 → 2.33, −1 → 2.55) and Table 3.2 for a
+    /// simply supported span under uniform load (1.127).
+    /// <https://www.steelconstruction.info/images/0/0f/SN003b.pdf>
     #[test]
-    fn c1_stays_close_to_published_values() {
-        let cases = [
-            (1.0, 1.0),
-            (0.5, 1.31),
-            (0.0, 1.77),
-            (-0.5, 2.33),
-            (-1.0, 2.55),
-        ];
-        for (psi, reference) in cases {
-            let c1 = linear(10.0, 10.0 * psi).c1();
-            assert!(
-                (c1 - reference).abs() / reference < 0.05,
-                "psi {psi}: C1 {c1} vs {reference}"
-            );
-            assert!(
-                c1 < reference * 1.035,
-                "psi {psi}: C1 {c1} exceeds the published value by more than 3.5 %"
-            );
+    fn c1_matches_sn003_published_values() {
+        for (psi, reference) in [(1.0, 1.00), (0.0, 1.77), (-0.5, 2.33), (-1.0, 2.55)] {
+            let d = linear(10.0, 10.0 * psi);
+            let f = d.c1_factor();
+            assert_eq!(f.method, C1Method::PublishedLinear, "psi {psi}");
+            assert!((f.value - reference).abs() < 1e-9, "psi {psi}: C1 {}", f.value);
         }
+        // Mirrored and scaled diagrams give the same C1.
+        assert!((linear(-4.0, 8.0).c1() - 2.33).abs() < 1e-9);
+        // Interpolation between table rows.
+        assert!((c1_linear_published(-0.125) - 1.91).abs() < 1e-12);
         let xs: Vec<f64> = (0..=16).map(|k| 0.5 * k as f64).collect();
         let ms: Vec<f64> = xs.iter().map(|x| x * (8.0 - x)).collect();
-        let c1 = MomentDiagram::of(&xs, &ms, 0.0, 8.0).c1();
-        assert!((c1 - 1.13).abs() < 0.02, "uniform load C1 {c1}");
+        let f = MomentDiagram::of(&xs, &ms, 0.0, 8.0).c1_factor();
+        assert_eq!(f.method, C1Method::QuarterPoint);
+        assert!(f.value <= 1.127 * 1.005, "uniform load C1 {}", f.value);
+        assert!((f.value - 1.127).abs() < 0.005, "uniform load C1 {}", f.value);
+    }
+
+    /// Linear diagrams never exceed SN003b Table 3.1 (+0.5 %) anywhere in
+    /// ψ ∈ [−1, 1], and a slightly curved diagram with the same end moments
+    /// (quarter-point expression, capped) stays at or below the linear value.
+    #[test]
+    fn c1_stays_close_to_published_values() {
+        for (psi, reference) in SN003_C1_LINEAR {
+            let c1 = linear(10.0, 10.0 * psi).c1();
+            assert!(
+                c1 <= reference * 1.005,
+                "psi {psi}: C1 {c1} exceeds the published value {reference}"
+            );
+            assert!((c1 - reference).abs() / reference < 0.005);
+        }
+        let xs: Vec<f64> = (0..=16).map(|i| 0.5 * i as f64).collect();
+        let curved = |psi: f64, w: f64| {
+            let ms: Vec<f64> = xs
+                .iter()
+                .map(|x| 10.0 + (10.0 * psi - 10.0) * x / 8.0 + w * x * (8.0 - x))
+                .collect();
+            MomentDiagram::of(&xs, &ms, 0.0, 8.0)
+        };
+        for k in 0..=40 {
+            let psi = 1.0 - 0.05 * k as f64;
+            let lin = linear(10.0, 10.0 * psi).c1();
+            assert!(lin <= c1_linear_published(psi) + 1e-12);
+            // A tiny span load must not jump above the linear value.
+            let d = curved(psi, 1e-4);
+            assert!(d.m_s.is_some());
+            let c = d.c1();
+            assert!(c <= lin * 1.001, "psi {psi}: nearly linear {c} vs linear {lin}");
+        }
     }
 
     #[test]
@@ -676,23 +821,36 @@ mod tests {
         assert!((u.c1() - 1.0).abs() < 1e-12);
         assert!((u.kc() - 1.0).abs() < 1e-12);
         assert!((u.cm() - 1.0).abs() < 1e-12);
-        // ψ = 0: A1 = (1 + 5/16 + 10/4 + 5·9/16)/21 = 6.625/21 → C1 = 1.78040;
+        // ψ = 0: C1 = 1.77 (SN003b); the quarter-point value of the chord is
+        // A1 = (1 + 5/16 + 10/4 + 5·9/16)/21 = 6.625/21 → 1.78040;
         // kc = 1/1.33 = 0.75188; Cm = 0.6.
         let t = linear(10.0, 0.0);
-        assert!((t.c1() - (21.0f64 / 6.625).sqrt()).abs() < 1e-12);
+        assert!((t.c1() - 1.77).abs() < 1e-12);
+        assert!((t.c1_factor().chord_quarter_point - (21.0f64 / 6.625).sqrt()).abs() < 1e-12);
         assert!((t.kc() - 1.0 / 1.33).abs() < 1e-12);
         assert!((t.cm() - 0.6).abs() < 1e-12);
-        // ψ = −1: Cm = 0.6 − 0.4 = 0.2 → 0.4 floor; C1 = √(21/3.5) = 2.44949.
+        // ψ = −1: Cm = 0.6 − 0.4 = 0.2 → 0.4 floor; C1 = 2.55 (SN003b).
         let r = linear(10.0, -10.0);
         assert!((r.cm() - 0.4).abs() < 1e-12);
-        assert!((r.c1() - 6f64.sqrt()).abs() < 1e-12);
-        // Simply supported span under uniform load: Cm = 0.95, C1 = √(21/16.625) = 1.12390.
+        assert!((r.c1() - 2.55).abs() < 1e-12);
+        // Simply supported span under uniform load: Cm = 0.95, C1 = √(21/16.625) = 1.12390
+        // (zero end moments: nothing to cap).
         let xs: Vec<f64> = (0..=16).map(|k| 0.5 * k as f64).collect();
         let ms: Vec<f64> = xs.iter().map(|x| x * (8.0 - x)).collect();
         let p = MomentDiagram::of(&xs, &ms, 0.0, 8.0);
         assert!((p.cm() - 0.95).abs() < 1e-12);
         assert!((p.c1() - (21.0f64 / 16.625).sqrt()).abs() < 1e-12);
         assert!((p.kc() - 1.0 / p.c1().sqrt()).abs() < 1e-12);
+        // Propped-cantilever shape (−M at one end, uniform load): the chord's
+        // quarter-point value (1.78040) is above 1.77, so the cap applies.
+        let ms: Vec<f64> = xs
+            .iter()
+            .map(|x| -10.0 * (1.0 - x / 8.0) + 0.625 * x * (8.0 - x))
+            .collect();
+        let f = MomentDiagram::of(&xs, &ms, 0.0, 8.0).c1_factor();
+        assert_eq!(f.method, C1Method::QuarterPointCapped);
+        let cap = 1.77 / (21.0f64 / 6.625).sqrt();
+        assert!((f.value - f.quarter_point * cap).abs() < 1e-12);
     }
 
     #[test]
