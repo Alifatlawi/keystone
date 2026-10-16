@@ -106,6 +106,43 @@ times that of `slab-100k` (same floor plate, five times the height), so its matr
 roughly five times the memory and each factorisation roughly five times as long (see the
 baseline below). It is meant for the sparse solver (P2), not for the skyline.
 
+## Baseline (2026-10-16, commit 45685c24b3, Apple M3 Max, 16 cores, 48 GB, macOS 26.6)
+
+```
+model           eq  profile  sky MB   build   check  prepare  asm+fact  solves  static  modal  eigen  design  save  load  peak MB
+---------------------------------------------------------------------------------------------------------------------------------
+frame-1k       960    90264       1  0.51ms  0.04ms      2ms       3ms     4ms     9ms   26ms   21ms    24ms   1ms   1ms       42
+frame-10k     9720     4.0M      31    47ms  0.37ms     21ms     487ms    32ms   540ms  1.03s  524ms   271ms   7ms   6ms      408
+slab-10k     10440     5.9M      45    43ms  0.88ms     20ms     1.10s    21ms   1.14s      -      -   3.92s   5ms   5ms      194
+frame-100k  100572   156.5M    1194   5.23s     4ms    225ms  (87.80s)       -  88.02s   105s      -   3.02s  80ms  60ms     5421
+slab-100k   100884   239.1M    1824   4.23s    10ms    150ms    (222s)       -    222s      -      -  22.40s  52ms  51ms     3023
+```
+
+What grows fastest (10k to 100k equations, ten times the size):
+- **Skyline factorisation:** 180 times slower for the frames (0.49 s to 88 s) and 200 times for
+  the slab buildings (1.1 s to 222 s). The mean skyline column height grows 3.8 times (414 to
+  1,556) and 4.2 times (562 to 2,370), and the work grows with equations x height², so ten
+  times the equations costs about 150 to 200 times the time. The factorisation runs on one core
+  at about 2.5 to 2.8 GFlop/s; at 100k it is over 99 % of the static analysis. Solves, recovery
+  and combinations stay small (about 30 ms at 10k). This is the case for P2: a sparse
+  factorisation with a fill-reducing ordering, run in parallel.
+- **Skyline memory:** profile 39 to 41 times larger (1.2 GB and 1.8 GB at 100k); the process
+  peak after the static analysis is about 1.6 to 2.4 times the skyline itself (2.9 GB).
+- **Modal:** at 100k the eigen iteration adds about 17 s to a second full factorisation (the
+  modal case factorises again instead of reusing the static factorisation).
+- **Steel design memory:** the design stage raises the frame-100k peak from 2.9 GB to 5.4 GB
+  (and frame-10k from 182 MB to 408 MB), more than the analysis; relevant to U4 and U5.
+- **Concrete design time:** about 5 ms per member (3.9 s for 780 members, 22 s for 3,150),
+  against 0.06 ms per steel member; it runs on one core.
+- **Model build:** 5.2 s for frame-100k against 47 ms for frame-10k (110 times). Adding a joint
+  or frame scans every existing name for the next free number (`Arena::next_numeric_name`), so
+  building or importing a model through the API is quadratic. Easy to fix (keep a counter).
+- Model check, preparation, and `.ksm` save and load (55 MB) stay well under a second.
+
+`tall-500k` was not run: from the numbers above its skyline would hold about 1.2 billion
+entries (about 9 GB, a process peak of about 15 GB) and each factorisation would take about
+18 minutes, over the limits set for this suite (16 GB, a few minutes).
+
 ## Performance report (U6)
 
 `keystone_bench::profile_summary(&Model, &Timings) -> serde_json::Value` produces the
