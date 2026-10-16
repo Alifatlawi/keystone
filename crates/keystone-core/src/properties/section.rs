@@ -121,6 +121,11 @@ pub enum SectionShape {
         root_radius: f64,
     },
     General(SectionProperties),
+    /// Built in the Section Designer: polygons and placed standard shapes,
+    /// openings, several materials, reinforcing bars (see
+    /// [`super::designer`]); its properties are computed when it is applied
+    /// and stored with it.
+    Designed(Box<super::designer::DesignedSection>),
 }
 
 impl SectionShape {
@@ -138,6 +143,7 @@ impl SectionShape {
             Self::AsymmetricI { .. } => "Asymmetric I",
             Self::DoubleChannel { .. } => "Double channel",
             Self::General(_) => "General",
+            Self::Designed(_) => "Section Designer",
         }
     }
 
@@ -158,6 +164,10 @@ impl SectionShape {
             Self::General(p) => {
                 let s = p.area.max(0.0).sqrt();
                 (s, s)
+            }
+            Self::Designed(ref d) => {
+                let (lo, hi) = d.bounds();
+                (hi[0] - lo[0], hi[1] - lo[1])
             }
         }
     }
@@ -278,6 +288,7 @@ impl SectionShape {
                 pos(p.i22, "I22")?;
                 pos(p.torsion, "torsional constant")
             }
+            Self::Designed(ref d) => d.validate(),
         }
     }
 
@@ -307,6 +318,49 @@ impl SectionShape {
         }
     }
 
+    /// Product of inertia I23 = ∫ y·z dA about the centroid in the local
+    /// 2–3 axes: non-zero only for a Section Designer section whose
+    /// principal axes are not the local axes (the frame element then bends
+    /// about its principal axes). The parametric angle keeps its geometric
+    /// axes (0 here), as before Section Designer sections existed.
+    pub fn product_of_inertia(&self) -> f64 {
+        match self {
+            Self::Designed(d) => d.computed.i23,
+            _ => 0.0,
+        }
+    }
+
+    /// The area that gives the mass per length with the section material's
+    /// density: the area, except for a designed section with parts of other
+    /// densities (Σ ρ_part/ρ·A_part).
+    pub fn mass_area(&self) -> f64 {
+        match self {
+            Self::Designed(d) => d.computed.mass_area,
+            _ => self.properties().area,
+        }
+    }
+
+    /// As [`SectionShape::mass_area`] with the unit weights (self weight).
+    pub fn weight_area(&self) -> f64 {
+        match self {
+            Self::Designed(d) => d.computed.weight_area,
+            _ => self.properties().area,
+        }
+    }
+
+    /// The shape design codes see: a Section Designer section that is just
+    /// one standard shape (no rotation, mirror, openings, bars or other
+    /// materials) counts as that shape; every other shape is itself.
+    pub fn design_shape(&self) -> std::borrow::Cow<'_, SectionShape> {
+        match self {
+            Self::Designed(d) => match d.as_standard_shape() {
+                Some(s) => std::borrow::Cow::Owned(s),
+                None => std::borrow::Cow::Borrowed(self),
+            },
+            _ => std::borrow::Cow::Borrowed(self),
+        }
+    }
+
     /// Geometric properties computed from the dimensions.
     ///
     /// Rolled shapes with a root radius include their fillets in A, I, S
@@ -317,6 +371,7 @@ impl SectionShape {
     pub fn properties(&self) -> SectionProperties {
         match *self {
             Self::General(p) => p,
+            Self::Designed(ref d) => d.section_properties(),
             Self::Circle { diameter: d } => {
                 let a = PI * d * d / 4.0;
                 let i = PI * d.powi(4) / 64.0;
@@ -514,7 +569,7 @@ impl SectionShape {
                     Rect::new(d - tf, d, r + tw, r + b),
                 ]
             }
-            Self::Circle { .. } | Self::Pipe { .. } | Self::General(_) => Vec::new(),
+            Self::Circle { .. } | Self::Pipe { .. } | Self::General(_) | Self::Designed(_) => Vec::new(),
         }
     }
 
@@ -930,7 +985,11 @@ impl SectionShape {
     /// with the same area and I33.
     pub fn profile_with_segments(&self, segments: usize) -> SectionProfile {
         let mut profile = self.raw_profile(segments);
-        let c = profile.centroid();
+        // A designed section is centred on its elastic (transformed) centroid.
+        let c = match self {
+            Self::Designed(d) if d.computed.area > 0.0 => d.computed.centroid,
+            _ => profile.centroid(),
+        };
         for p in profile.loops.iter_mut().flatten() {
             p[0] -= c[0];
             p[1] -= c[1];
@@ -967,6 +1026,7 @@ impl SectionShape {
             Self::Tee { depth: d, flange_width: b, flange_thickness: tf, .. } => [d - tf / 2.0, b / 2.0],
             Self::Angle { flange_thickness: tf, web_thickness: tw, .. } => [tf / 2.0, tw / 2.0],
             Self::DoubleAngle { depth: d, width: b, flange_thickness: tf, separation: s, .. } => [d - tf / 2.0, b + s / 2.0],
+            Self::Designed(ref d) => return d.computed.shear_centre,
             _ => return [0.0, 0.0],
         };
         let c = self.raw_profile(PROFILE_SEGMENTS).centroid();
@@ -1017,6 +1077,7 @@ impl SectionShape {
                 };
                 (vec![rect_loop(-d / 2.0, d / 2.0, -b / 2.0, b / 2.0)], false)
             }
+            Self::Designed(ref d) => (d.loops(n), false),
             Self::Rectangle { depth: d, width: b } => (vec![rect_loop(0.0, d, 0.0, b)], false),
             Self::Tube { depth: d, width: b, flange_thickness: tf, web_thickness: tw, corner_radius: ro } => {
                 // Each corner arc gets a quarter of the segments of a circle.
@@ -1456,7 +1517,7 @@ impl crate::model::Model {
     pub fn section_usage(&self, id: crate::ids::SectionId) -> SectionUsage {
         let Some(section) = self.sections.get(id) else { return SectionUsage::default() };
         let density = self.materials.get(section.material).map_or(0.0, |m| m.unit_mass);
-        let area = section.properties().area;
+        let area = section.shape.mass_area();
         let mut usage = SectionUsage::default();
         let mut volume = 0.0;
         for (fid, f) in self.frames.iter() {

@@ -158,6 +158,10 @@ impl Taper {
 
     /// Checks the segments (`shape` is the section's own, the first start).
     pub fn validate(&self, shape: &SectionShape) -> Result<(), String> {
+        let designed = |s: &SectionShape| matches!(s, SectionShape::Designed(_));
+        if designed(shape) || self.segments.iter().any(|s| designed(&s.end) || s.start.as_ref().is_some_and(designed)) {
+            return Err("Section Designer sections cannot be tapered".into());
+        }
         if self.segments.is_empty() {
             return Err("a tapered section needs at least one segment".into());
         }

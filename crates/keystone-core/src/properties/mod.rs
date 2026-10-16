@@ -2,6 +2,7 @@
 //! sections, named support and release (hinge) types, and input presets
 //! (thicknesses, cracked-stiffness factors).
 
+pub mod designer;
 pub mod hinges;
 pub mod material;
 pub mod presets;
@@ -10,6 +11,7 @@ pub mod shell;
 pub mod supports;
 pub mod taper;
 
+pub use designer::{DesignPart, DesignedProperties, DesignedSection, MaterialRatios, PartGeometry, Placement, RebarPoint};
 pub use hinges::{ReleasePreset, ReleaseType, release_messages, releases_summary};
 pub use material::*;
 pub use presets::StiffnessPreset;

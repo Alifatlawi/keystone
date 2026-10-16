@@ -458,7 +458,7 @@ pub fn write(table: &SectionTable) -> String {
             } => [c[8], c[7]] = [len(diameter), len(thickness)],
             SectionShape::Rectangle { depth, width } => [c[3], c[4]] = [len(depth), len(width)],
             SectionShape::Circle { diameter } => c[8] = len(diameter),
-            SectionShape::AsymmetricI { .. } | SectionShape::DoubleChannel { .. } | SectionShape::General(_) => {}
+            SectionShape::AsymmetricI { .. } | SectionShape::DoubleChannel { .. } | SectionShape::General(_) | SectionShape::Designed(_) => {}
         }
         if let Some(r) = e.root_radius {
             c[10] = len(r);

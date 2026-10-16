@@ -116,7 +116,10 @@ impl ShapeKind {
             SectionShape::Pipe { .. } => Self::Pipe,
             SectionShape::Rectangle { .. } => Self::Rectangle,
             SectionShape::Circle { .. } => Self::Circle,
-            SectionShape::AsymmetricI { .. } | SectionShape::DoubleChannel { .. } | SectionShape::General(_) => return None,
+            SectionShape::AsymmetricI { .. }
+            | SectionShape::DoubleChannel { .. }
+            | SectionShape::General(_)
+            | SectionShape::Designed(_) => return None,
         })
     }
 }
