@@ -112,9 +112,9 @@ pub fn national_annex(id: &str) -> Option<&'static NationalAnnex> {
     NATIONAL_ANNEXES.iter().find(|a| a.id == id)
 }
 
-/// How member and section axes and internal forces are named in dialogs,
-/// tables and labels (the full switch of the texts is a later step; the
-/// preference and the mapping are stored now).
+/// How member and section axes, internal forces and objects are named in
+/// dialogs, tables and labels; the names of each convention are in
+/// [`super::terms::TERMS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AxisNaming {
     /// RFEM / Eurocode: y-y major and z-z minor axis; N, Vy, Vz, MT, My, Mz.
@@ -128,50 +128,13 @@ impl AxisNaming {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Eurocode => "EN: y / z (N, Vy, Vz, MT, My, Mz)",
-            Self::Sap => "SAP: 2 / 3 (P, V2, V3, T, M2, M3)",
+            Self::Eurocode => "EN / RFEM: nodes, members; y / z (N, Vy, Vz, MT, My, Mz)",
+            Self::Sap => "SAP2000: joints, frames; 2 / 3 (P, V2, V3, T, M2, M3)",
         }
     }
 
-    /// The name of a quantity in this naming, given its SAP2000 name
-    /// (see [`AXIS_NAMES`]); names without an entry are returned unchanged.
-    pub fn name(self, sap: &'static str) -> &'static str {
-        match self {
-            Self::Sap => sap,
-            Self::Eurocode => AXIS_NAMES.iter().find(|(s, _)| *s == sap).map_or(sap, |(_, en)| en),
-        }
-    }
+    // Names: see `super::terms` (`AxisNaming::term`, `name`, `forces` …).
 }
-
-/// SAP2000 names and their Eurocode / RFEM equivalents. The local 3 axis of
-/// SAP2000 (major-axis bending, M3 about it) is the y axis of EN 1993; the
-/// local 2 axis (minor-axis bending) is z.
-pub const AXIS_NAMES: [(&str, &str); 24] = [
-    ("P", "N"),
-    ("V2", "Vz"),
-    ("V3", "Vy"),
-    ("T", "MT"),
-    ("M2", "Mz"),
-    ("M3", "My"),
-    ("I33", "Iy"),
-    ("I22", "Iz"),
-    ("S33", "Wel,y"),
-    ("S22", "Wel,z"),
-    ("Z33", "Wpl,y"),
-    ("Z22", "Wpl,z"),
-    ("As2", "Az"),
-    ("As3", "Ay"),
-    ("J", "It"),
-    ("r33", "iy"),
-    ("U1", "ux"),
-    ("U2", "uy"),
-    ("U3", "uz"),
-    ("R1", "φx"),
-    ("R2", "φy"),
-    ("R3", "φz"),
-    ("2-2", "z-z"),
-    ("3-3", "y-y"),
-];
 
 /// Display units a standard starts with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -389,11 +352,6 @@ mod tests {
         assert_eq!(AxisNaming::Eurocode.name("I33"), "Iy");
         assert_eq!(AxisNaming::Sap.name("M3"), "M3");
         assert_eq!(AxisNaming::Eurocode.name("unknown"), "unknown");
-        // Every SAP name appears once.
-        let mut names: Vec<&str> = AXIS_NAMES.iter().map(|p| p.0).collect();
-        names.sort();
-        names.dedup();
-        assert_eq!(names.len(), AXIS_NAMES.len());
     }
 
     #[test]

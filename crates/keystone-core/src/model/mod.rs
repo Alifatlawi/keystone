@@ -24,6 +24,7 @@ mod openings;
 pub mod section_cuts;
 pub mod standards;
 pub mod storeys;
+pub mod terms;
 
 pub use area::*;
 pub use axes::{AxesPlane, AxesReference, AxesTarget, CardinalPoint, InsertionPoint, LOCAL_DOF_LABELS};
@@ -37,6 +38,7 @@ pub use openings::{NetArea, Opening};
 pub use section_cuts::{CutAxes, CutDefinition, CutOrigin, SectionCut};
 pub use standards::{AxisNaming, ProjectStandards, Region, SpectrumStandard, UnitTemplate};
 pub use storeys::{Storey, StoreySource};
+pub use terms::{TermKind, sap_name};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Model {

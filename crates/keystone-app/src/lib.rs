@@ -10,6 +10,7 @@ pub mod panels;
 pub mod render_glue;
 pub mod state;
 pub mod tables;
+pub mod terms;
 mod util;
 pub mod viewport;
 pub mod views;
