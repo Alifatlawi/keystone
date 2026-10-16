@@ -86,6 +86,12 @@ pub fn legacy_test_combinations(m: &mut Model) {
     }
 }
 
+/// [`legacy_test_combinations`] on a template model, for test fixtures.
+pub fn with_legacy_test_combinations(mut m: Model) -> Model {
+    legacy_test_combinations(&mut m);
+    m
+}
+
 /// An ASCE 7 design spectrum and response spectrum cases in X and Y using the
 /// model's modal case. The scale is 1/R with R = 8 (special moment frame).
 fn add_spectrum_cases(m: &mut Model) {

@@ -48,7 +48,7 @@ fn click(h: &mut Harness<'_, KeystoneApp>, pos: egui::Pos2) {
 
 /// A two-storey frame, 2 × 2 bays of 6 m × 5 m (beams on every grid line).
 fn model() -> Model {
-    let mut m = templates::space_frame(2, 6.0, 2, 5.0, 2, 3.5);
+    let mut m = keystone_core::templates::with_legacy_test_combinations(templates::space_frame(2, 6.0, 2, 5.0, 2, 3.5));
     m.frame_loads.retain(|_| false);
     m
 }

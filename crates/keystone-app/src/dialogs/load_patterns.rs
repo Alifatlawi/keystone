@@ -96,7 +96,7 @@ impl PatternsDialog {
                 ui.label("");
                 ui.end_row();
                 for (k, (id, p)) in self.draft.iter_mut().enumerate() {
-                    ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(110.0));
+                    ui.add_sized([110.0, 20.0], egui::TextEdit::singleline(&mut p.name));
                     let before = p.kind;
                     egui::ComboBox::from_id_salt(("pat_type", k)).selected_text(p.kind.label()).show_ui(ui, |ui| {
                         for t in PatternType::ALL {

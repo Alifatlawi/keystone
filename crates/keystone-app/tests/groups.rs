@@ -35,7 +35,7 @@ fn shot(h: &mut Harness<'_, KeystoneApp>, name: &str) {
 
 /// Two bays by one, two storeys.
 fn model() -> Model {
-    templates::space_frame(2, 6.0, 1, 5.0, 2, 3.5)
+    keystone_core::templates::with_legacy_test_combinations(templates::space_frame(2, 6.0, 1, 5.0, 2, 3.5))
 }
 
 fn columns(m: &Model) -> BTreeSet<FrameId> {

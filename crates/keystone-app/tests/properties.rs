@@ -46,7 +46,7 @@ fn angles(h: &Harness<'_, KeystoneApp>) -> Vec<f64> {
 #[test]
 #[ignore = "renders with wgpu; run explicitly with --ignored"]
 fn properties_single_frame() {
-    let mut h = harness(templates::portal_frame_2d(2, 6.0, 2, 3.5));
+    let mut h = harness(keystone_core::templates::with_legacy_test_combinations(templates::portal_frame_2d(2, 6.0, 2, 3.5)));
     let ids = frame_ids(&h);
     h.state_mut().state_mut().selection.frames.insert(ids[0]);
     h.run_steps(3);
@@ -58,7 +58,7 @@ fn properties_single_frame() {
 #[test]
 #[ignore = "renders with wgpu; run explicitly with --ignored"]
 fn properties_multi_frame_varies_and_edit() {
-    let mut h = harness(templates::portal_frame_2d(2, 6.0, 2, 3.5));
+    let mut h = harness(keystone_core::templates::with_legacy_test_combinations(templates::portal_frame_2d(2, 6.0, 2, 3.5)));
     let ids = frame_ids(&h);
     {
         let s = h.state_mut().state_mut();
@@ -100,7 +100,7 @@ fn properties_multi_frame_varies_and_edit() {
 #[test]
 #[ignore = "renders with wgpu; run explicitly with --ignored"]
 fn properties_mixed_selection_with_results() {
-    let mut h = harness_sized(templates::slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2), 1500.0);
+    let mut h = harness_sized(keystone_core::templates::with_legacy_test_combinations(templates::slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2)), 1500.0);
     {
         let s = h.state_mut().state_mut();
         let res = keystone_solver::analyze(&s.model).expect("analysis");

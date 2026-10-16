@@ -39,7 +39,7 @@ fn wait_for_results(h: &mut Harness<'_, KeystoneApp>) {
 /// One storey, 2 × 2 bays of 6 m × 5 m, one slab area per bay meshed at
 /// analysis time ("auto", 1 m), and a triangular canopy area beside it.
 fn model() -> Model {
-    let mut m = templates::slab_building(2, 6.0, 2, 5.0, 1, 3.5, 1);
+    let mut m = keystone_core::templates::with_legacy_test_combinations(templates::slab_building(2, 6.0, 2, 5.0, 1, 3.5, 1));
     m.options.area_mesh = AreaMesh::new(MeshMethod::Auto { size: 1.0 });
     let slab = m.shell_sections.first_id().unwrap();
     let tol = m.merge_tolerance();

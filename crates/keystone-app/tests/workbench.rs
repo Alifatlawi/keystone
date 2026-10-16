@@ -34,7 +34,7 @@ fn harness() -> Harness<'static, KeystoneApp> {
 }
 
 fn slab_building() -> Model {
-    templates::slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2)
+    keystone_core::templates::with_legacy_test_combinations(templates::slab_building(2, 6.0, 2, 5.0, 2, 3.5, 2))
 }
 
 fn load(h: &mut Harness<'_, KeystoneApp>, m: Model) {
@@ -215,7 +215,7 @@ fn ui_workbench_replicate() {
 #[ignore = "renders with wgpu; run explicitly with --ignored"]
 fn ui_workbench_info_status_and_fly() {
     let mut h = harness();
-    load(&mut h, templates::space_frame(3, 6.0, 2, 5.0, 3, 3.5));
+    load(&mut h, keystone_core::templates::with_legacy_test_combinations(templates::space_frame(3, 6.0, 2, 5.0, 3, 3.5)));
     h.get_by_label("One window").click();
     h.run_steps(3);
 
