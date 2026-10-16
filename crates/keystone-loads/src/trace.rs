@@ -2,7 +2,8 @@
 //! values substituted into it and the clause it comes from, like the design
 //! check sheets. The dialog shows it and the calculation package prints it.
 //! Values are stored in SI (forces in N, lengths in m, masses in kg, periods
-//! in s, accelerations in g); rendering converts them.
+//! in s, accelerations in g, pressures in Pa, velocities in m/s); rendering
+//! converts them. Shared by the seismic and wind generators.
 
 use serde::Serialize;
 
@@ -18,6 +19,10 @@ pub enum TraceUnit {
     Time,
     /// Acceleration in units of g.
     Acceleration,
+    /// Force per area (Pa).
+    Pressure,
+    /// Velocity (m/s).
+    Velocity,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -154,7 +159,7 @@ pub fn render_lines(sections: &[TraceSection], fmt: &dyn Fn(f64, TraceUnit) -> S
     out
 }
 
-/// SI formatting with unit symbols (kN, m, t, s, g) for logs and tests.
+/// SI formatting with unit symbols (kN, m, t, s, g, kN/m², m/s) for logs and tests.
 pub fn fmt_si(v: f64, unit: TraceUnit) -> String {
     match unit {
         TraceUnit::Dimensionless => fmt_sig(v),
@@ -164,6 +169,8 @@ pub fn fmt_si(v: f64, unit: TraceUnit) -> String {
         TraceUnit::Mass => format!("{} t", fmt_sig(v / 1e3)),
         TraceUnit::Time => format!("{} s", fmt_sig(v)),
         TraceUnit::Acceleration => format!("{} g", fmt_sig(v)),
+        TraceUnit::Pressure => format!("{} kN/m²", fmt_sig(v / 1e3)),
+        TraceUnit::Velocity => format!("{} m/s", fmt_sig(v)),
     }
 }
 
