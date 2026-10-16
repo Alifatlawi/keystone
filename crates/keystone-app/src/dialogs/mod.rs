@@ -34,6 +34,7 @@ mod notional_loads;
 pub(crate) mod openings;
 pub(crate) mod performance;
 mod plots;
+pub(crate) mod project_standards;
 pub(crate) mod recovery;
 pub(crate) mod section_cuts;
 pub(crate) mod section_library;
@@ -47,6 +48,7 @@ pub(crate) mod storeys;
 mod spectra;
 mod time_functions;
 mod time_history_plot;
+pub(crate) mod units;
 mod wind_loads;
 pub(crate) use about::*;
 pub use analysis_options::*;
@@ -113,6 +115,10 @@ pub struct Dialogs {
     pub section_cuts: section_cuts::SectionCutsDialog,
     /// Display › Storey response plot window.
     pub storey_plot: storey_plot::StoreyPlot,
+    /// Define › Project standards… window.
+    pub project_standards: project_standards::ProjectStandardsDialog,
+    /// Options › Units and decimals… window.
+    pub units: units::UnitsDialog,
     pub about: bool,
 }
 
@@ -151,6 +157,8 @@ impl Dialogs {
         self.storeys.show(ctx, state);
         self.section_cuts.show(ctx, state);
         self.storey_plot.show(ctx, state);
+        self.project_standards.show(ctx, state);
+        self.units.show(ctx, state);
         messages_window(ctx, state);
         if self.about {
             about_window(ctx, &mut self.about);

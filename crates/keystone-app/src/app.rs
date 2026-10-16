@@ -268,7 +268,17 @@ impl KeystoneApp {
 
     fn perform(&mut self, p: Pending) {
         match p {
-            Pending::Replace(m, path) => self.state.replace_model(*m, path),
+            Pending::Replace(m, path) => {
+                // A new model of project standards gets their design codes, editions and NDPs.
+                let design = path.is_none().then(|| m.standards.as_ref().map(keystone_design::DesignSettings::for_standards)).flatten();
+                self.state.replace_model(*m, path);
+                if let Some((settings, notes)) = design {
+                    self.state.design.settings = settings;
+                    if !notes.is_empty() {
+                        self.state.status = notes.join("; ");
+                    }
+                }
+            }
             Pending::Open => {
                 if let Some(path) = rfd::FileDialog::new().add_filter("Keystone model", &[keystone_io::EXTENSION]).pick_file() {
                     self.open_path(path);

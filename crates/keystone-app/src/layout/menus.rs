@@ -90,6 +90,8 @@ pub static MENUS: &[(&str, &[Entry])] = &[
     (
         "Define",
         &[
+            C(ProjectStandards),
+            Sep,
             C(Grid),
             C(Materials),
             C(FrameSections),
@@ -228,7 +230,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             Note("Overwrites per member: properties panel, Design group."),
         ],
     ),
-    ("Options", &[C(Colours), Sub("Units", &[Custom(units)])]),
+    ("Options", &[C(Colours), C(UnitsDecimals), Sub("Units", &[Custom(units)])]),
     ("Tools", &[C(CheckModel), C(ModelStatistics), C(PerformanceReport), C(MergeJoints), C(RemoveUnusedJoints), Sep, C(ScriptConsole)]),
     ("Help", &[C(Shortcuts), C(Documentation), Sep, C(About)]),
 ];

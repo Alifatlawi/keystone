@@ -70,7 +70,14 @@ impl ComboWizard {
 
     /// Takes the saved settings (or new ones) and the per-case entries from the model.
     fn load(&mut self, model: &Model) {
-        self.settings = model.combination_settings.clone().unwrap_or_default();
+        // Without saved settings: the combination standard of the project
+        // standards (Define › Project standards…), else EN 1990.
+        self.settings = model.combination_settings.clone().unwrap_or_else(|| {
+            match model.standards.as_ref().and_then(|s| s.combination) {
+                Some(code) => cg::standard_template_settings(model, code),
+                None => Default::default(),
+            }
+        });
         self.rows = cg::case_actions(model, &self.settings);
         // E = ρ·QE ± 0.2·SDS·D: take SDS, ρ and Ω0 from the generated seismic loads.
         self.seismic = keystone_loads::seismic::combination_hint(model);

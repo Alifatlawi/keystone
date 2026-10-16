@@ -80,6 +80,7 @@ pub enum Cmd {
     ShowOnlyPlane,
     GuideLines,
     // Define
+    ProjectStandards,
     Grid,
     Materials,
     FrameSections,
@@ -215,6 +216,7 @@ pub enum Cmd {
     DriftCheck,
     // Options
     Colours,
+    UnitsDecimals,
     // Tools
     ModelStatistics,
     PerformanceReport,
@@ -624,6 +626,7 @@ pub static COMMANDS: &[Command] = &[
     c(ShowOnlyPlane, "Show only this plane in 3D", "Show only the objects of the active plan or elevation, in a 3D view").when(is_2d_view).run(|a, _| show_only_plane(a)),
     c(GuideLines, "Guide lines…", "Construction lines for drawing: add, edit and delete").check(|a| a.aids.guides).run(|a, _| a.aids.guides = !a.aids.guides),
     // ---- Define ----
+    c(ProjectStandards, "Project standards…", "Standards of the project (Eurocode with National Annex, US, Saudi, Egyptian): combination standard, design codes and editions, seismic mass, spectra, axis naming").run(|a, _| a.dialogs.project_standards.open(&a.state)),
     c(Grid, "Grid…", "Edit the grid lines").run(|a, _| a.dialogs.grid.open()),
     c(Materials, "Materials…", "Define materials").short("Materials").icon(Icon::Materials).run(|a, _| a.dialogs.materials.open = true),
     c(FrameSections, "Frame sections…", "Define frame sections").short("Frame sections").icon(Icon::FrameSections).run(|a, _| a.dialogs.sections.open = true),
@@ -861,6 +864,7 @@ pub static COMMANDS: &[Command] = &[
     c(DriftCheck, "Storey drift check…", "Storey drifts against wind (H/n) or seismic (amplified drift Cd x d / Ie) limits, with a results table").run(|a, _| design::service::open_drift(&mut a.state)),
     // ---- Options ----
     c(Colours, "Colours…", "Background colour of the model windows").short("Colour options").icon(Icon::Options).run(|a, _| a.edit.colours = true),
+    c(UnitsDecimals, "Units and decimals…", "Display unit and decimal places of each group of values: lengths, section dimensions and properties, displacements, rotations, forces, moments, stresses").run(|a, _| a.dialogs.units.open(&a.state)),
     // ---- Tools ----
     c(ModelStatistics, "Model statistics", "Counts of objects, loads and cases").run(|a, _| a.model_statistics()),
     c(PerformanceReport, "Performance report…", "Anonymised counts and timings of the last analysis and design (no names or coordinates) to copy or save and send").run(|a, _| a.dialogs.performance.open(&a.state)),

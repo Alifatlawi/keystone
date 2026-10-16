@@ -12,7 +12,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{By, Queryable};
 use keystone_app::KeystoneApp;
 use keystone_app::layout::commands::{Cmd, command};
-use keystone_core::{MaterialKind, UnitSystem};
+use keystone_core::MaterialKind;
 use std::path::PathBuf;
 
 fn out_dir() -> PathBuf {
@@ -217,12 +217,11 @@ fn new_models_start_with_library_grades() {
     let steel = m.materials.find("S355").unwrap();
     assert!(m.sections.iter().all(|(_, s)| s.material == steel), "the template's sections use S355");
 
-    // US customary units choose US grades unless a set was picked.
+    // US standards (with their US customary units) choose US grades unless a set was picked.
     run(&mut h, Cmd::New);
-    let units = UnitSystem::KN_M_C.to_string();
-    h.get_all_by_value(units.as_str()).last().expect("units combo").click();
+    h.get_by_value("Eurocode (EN)").click();
     h.run_steps(2);
-    h.get_by_label(UnitSystem::KIP_IN_F.to_string().as_str()).click();
+    h.get_by_label("United States (ASCE 7 / AISC / ACI)").click();
     h.run_steps(3);
     assert!(h.query_by_value("US (ACI/AISC): 4000 psi, A992, A615 Gr 60").is_some());
     h.get_by_label("Grid only").click();
