@@ -24,6 +24,7 @@ pub(crate) mod find;
 pub(crate) mod disconnect;
 pub(crate) mod floor_loads;
 pub(crate) mod joint_patterns;
+pub(crate) mod live_reduction;
 pub(crate) mod free_loads;
 pub(crate) mod floor_stack;
 mod frame_sections;
@@ -43,6 +44,7 @@ mod new_model;
 pub(crate) mod named_sets;
 mod notional_loads;
 pub(crate) mod openings;
+pub(crate) mod pattern_live;
 pub(crate) mod performance;
 mod plots;
 pub(crate) mod project_standards;
@@ -108,6 +110,10 @@ pub struct Dialogs {
     pub seismic: SeismicDialog,
     pub wind: WindDialog,
     pub snow: SnowDialog,
+    /// Define › Pattern live loads….
+    pub pattern_live: pattern_live::PatternLiveDialog,
+    /// Design › Live load reduction….
+    pub live_reduction: live_reduction::LiveReductionDialog,
     pub floor_loads: FloorLoadsDialog,
     /// Define › Disconnect generated loads….
     pub disconnect: disconnect::DisconnectDialog,
@@ -197,6 +203,8 @@ impl Dialogs {
         self.seismic.show(ctx, state);
         self.wind.show(ctx, state);
         self.snow.show(ctx, state);
+        self.pattern_live.show(ctx, state);
+        self.live_reduction.show(ctx, state);
         self.floor_loads.show(ctx, state);
         self.disconnect.show(ctx, state);
         self.options.show(ctx, state);

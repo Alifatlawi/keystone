@@ -24,6 +24,8 @@ Collected from the agents' reports and reviews (2026-10-16/17). Defaults chosen 
 15. **Combinations:** ASD 9 with 0.1S, default 100/30 for US, design skipping auxiliary SRSS; ASCE 7-22 12.5.4 — 100 % + 30 % for corner columns shared by X and Y braced frames in the demo building?
 16. **Storeys and cuts:** storey stiffness = V / mean drift (ETABS uses the centre of mass); section cuts for time history (not yet); vertical cuts through rigid diaphragms miss constraint forces (as SAP2000).
 17. **Shells:** wall cracked-stiffness presets reduce the membrane terms (also axial stiffness, as RFEM) while ACI keeps 1.0 Ag — OK? EN 0.5 on all terms for slabs and walls — intended reading of EN 1998-1 4.3.1(7)?
+17a. **Live load reduction:** columns reduce the axial force only by default (as ETABS) — or every force? EN columns by αn (EN text) or αA (UK NA allows it for columns, "not both") — which National Annex for the Gulf/Iraq projects? Edge columns count as "with cantilever slabs" (KLL 3/2) when the floor edge passes more than 0.5 m outside them — a sensible threshold?
+17b. **Pattern live loads:** each floor on its own (ACI 6.4.1, more cases) or the same arrangement on every floor by default? EN default load set: alternate + adjacent spans (EN recommended) or all/alternate spans (UK NA set 2, common in the region)? Should the ACI 0.75 two-way factor be offered at all while slabs are not designed?
 
 ## For the engineer — modelling and UI
 

@@ -32,7 +32,7 @@ use keystone_core::{ActionCategory, CaseId, FrameId, ImposedCategory, LoadCaseKi
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub use tributary::{MemberRole, Tributary, tributaries};
+pub use tributary::{MemberRole, Tributary, role, tributaries};
 
 /// The code whose reduction rules apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -355,7 +355,7 @@ pub fn compute(model: &Model, settings: &LiveReduction) -> Reductions {
         if out.members.contains_key(&frame) || input.is_empty() {
             continue;
         }
-        let Some(role) = tributary::role(model, frame) else { continue };
+        let Some(role) = role(model, frame) else { continue };
         let wanted = match role {
             MemberRole::Column => settings.columns,
             MemberRole::Beam => settings.beams,
