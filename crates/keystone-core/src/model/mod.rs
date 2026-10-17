@@ -16,6 +16,7 @@ mod area;
 pub mod axes;
 mod area_mesh;
 pub mod constraints;
+pub mod curve;
 mod frame;
 mod grid;
 mod joint;
@@ -30,6 +31,7 @@ pub use area::*;
 pub use axes::{AxesPlane, AxesReference, AxesTarget, CardinalPoint, InsertionPoint, LOCAL_DOF_LABELS};
 pub use area_mesh::*;
 pub use constraints::{AreaSpring, ConstraintAxis, ConstraintKind, JointConstraint, LineSpring};
+pub use curve::{Arc, CurveSegments, FrameCurve};
 pub use frame::*;
 pub use grid::*;
 pub use joint::*;
@@ -245,9 +247,94 @@ impl Model {
             .map(|(id, _)| id)
     }
 
+    /// Length of frame `id`: between its joints, or along the segments of a
+    /// curved frame (see [`curve`]).
     pub fn frame_length(&self, id: FrameId) -> f64 {
         let f = &self.frames[id];
-        distance(self.joints[f.joint_i].position, self.joints[f.joint_j].position)
+        let (a, b) = (self.joints[f.joint_i].position, self.joints[f.joint_j].position);
+        match &f.curve {
+            Some(c) if c.arc(a, b).is_some() => curve::chain_length(&c.points(a, b)),
+            _ => distance(a, b),
+        }
+    }
+
+    /// The arc of a curved frame (`None` for a straight or flat one).
+    pub fn frame_arc(&self, id: FrameId) -> Option<Arc> {
+        let f = self.frames.get(id)?;
+        let (a, b) = (self.joints.get(f.joint_i)?.position, self.joints.get(f.joint_j)?.position);
+        f.curve.as_ref()?.arc(a, b)
+    }
+
+    /// The frame is curved (has an arc that is not flat).
+    pub fn frame_is_curved(&self, id: FrameId) -> bool {
+        self.frame_arc(id).is_some()
+    }
+
+    /// Points along frame `id`: its joints, with the segment points of a
+    /// curved frame between them.
+    pub fn frame_points(&self, id: FrameId) -> Vec<[f64; 3]> {
+        let f = &self.frames[id];
+        let (a, b) = (self.joints[f.joint_i].position, self.joints[f.joint_j].position);
+        match &f.curve {
+            Some(c) => c.points(a, b),
+            None => vec![a, b],
+        }
+    }
+
+    /// The straight pieces of frame `id` with their rotation about local 1
+    /// (degrees, advanced reference resolved): one piece for a straight
+    /// frame, the segments of a curved one with local axes carried along the
+    /// arc (see [`curve::segment_angles`]).
+    pub fn frame_segments(&self, id: FrameId) -> Vec<([f64; 3], [f64; 3], f64)> {
+        let f = &self.frames[id];
+        let pts = self.frame_points(id);
+        match self.frame_arc(id) {
+            Some(arc) => {
+                let angles = curve::segment_angles(&arc, &pts, f.angle, f.axes_reference.as_ref());
+                pts.windows(2).zip(angles).map(|(w, a)| (w[0], w[1], a)).collect()
+            }
+            None => vec![(pts[0], pts[1], f.local_angle(pts[0], pts[1]))],
+        }
+    }
+
+    /// The point at distance `x` along frame `id` (along its segments when
+    /// curved) and the index of the segment it is on.
+    pub fn frame_point_at(&self, id: FrameId, x: f64) -> ([f64; 3], usize) {
+        let pts = self.frame_points(id);
+        let mut left = x.max(0.0);
+        for (k, w) in pts.windows(2).enumerate() {
+            let len = distance(w[0], w[1]);
+            if left <= len || k + 2 == pts.len() {
+                let t = if len > 0.0 { (left / len).min(1.0) } else { 0.0 };
+                return (std::array::from_fn(|c| w[0][c] + (w[1][c] - w[0][c]) * t), k);
+            }
+            left -= len;
+        }
+        (pts[0], 0)
+    }
+
+    /// Relative position (0..1 of the length) of `p` on frame `id`, when it
+    /// lies on the frame's axis within `tol` strictly between its ends (on
+    /// the arc of a curved frame).
+    pub fn frame_param_of(&self, id: FrameId, p: [f64; 3], tol: f64) -> Option<f64> {
+        let (a, b) = self.frame_endpoints(id);
+        match self.frame_arc(id) {
+            Some(arc) => {
+                let phi = arc.angle_of(p);
+                let on = distance(arc.point(phi), p) <= tol && phi * arc.radius > tol && (arc.angle - phi) * arc.radius > tol;
+                on.then(|| phi / arc.angle)
+            }
+            None => {
+                let len = distance(a, b);
+                if len <= 0.0 {
+                    return None;
+                }
+                let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let t = (0..3).map(|k| ab[k] * (p[k] - a[k])).sum::<f64>() / (len * len);
+                let foot = std::array::from_fn(|k| a[k] + ab[k] * t);
+                (t * len > tol && (1.0 - t) * len > tol && distance(foot, p) <= tol).then_some(t)
+            }
+        }
     }
 
     pub fn frame_endpoints(&self, id: FrameId) -> ([f64; 3], [f64; 3]) {
@@ -767,6 +854,13 @@ impl Model {
             }
             if f.auto_select.is_some_and(|l| !self.section_lists.contains(l)) {
                 err(format!("frame '{}' references a missing section list", f.name));
+            }
+            if let Some(c) = &f.curve {
+                if !c.rise.iter().all(|v| v.is_finite()) {
+                    err(format!("frame '{}': its curve has no valid rise", f.name));
+                } else if let Err(e) = c.segments.validate() {
+                    err(format!("frame '{}': {e}", f.name));
+                }
             }
             let len = distance(ji.position, jj.position);
             if len <= tol {

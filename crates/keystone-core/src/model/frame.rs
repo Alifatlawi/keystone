@@ -223,6 +223,10 @@ pub struct Frame {
     /// analysis uses. Not written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_type: Option<ReleaseTypeId>,
+    /// A circular arc between the joints (see [`super::curve`]); `None` for
+    /// a straight frame. Not written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<super::curve::FrameCurve>,
 }
 
 impl Frame {
@@ -242,6 +246,7 @@ impl Frame {
             axes_reference: None,
             line_spring: None,
             release_type: None,
+            curve: None,
         }
     }
 
@@ -268,6 +273,8 @@ impl Frame {
             && self.insertion.cardinal == other.insertion.cardinal
             && self.insertion.local == other.insertion.local
             && self.insertion.transform_stiffness == other.insertion.transform_stiffness
+            && self.curve.is_none()
+            && other.curve.is_none()
     }
 }
 

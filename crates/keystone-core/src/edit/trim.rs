@@ -39,6 +39,10 @@ fn closest(p: V3, d: V3, q: V3, e: V3) -> Option<(f64, f64, f64)> {
 pub fn trim_extend_frames(model: &mut Model, frames: &BTreeSet<FrameId>, target: FrameId) -> TrimReport {
     let mut report = TrimReport::default();
     let Some(tf) = model.frames.get(target) else { return report };
+    if model.frame_is_curved(target) {
+        report.skipped.extend(frames.iter().filter(|&&f| f != target).map(|&f| (f, "the target is curved (trim and extend work on straight lines)".into())));
+        return report;
+    }
     let (q0, q1) = (model.joints[tf.joint_i].position, model.joints[tf.joint_j].position);
     let tol = model.merge_tolerance();
     let e = sub(q1, q0);
@@ -48,6 +52,10 @@ pub fn trim_extend_frames(model: &mut Model, frames: &BTreeSet<FrameId>, target:
             continue;
         }
         let Some(fr) = model.frames.get(f) else { continue };
+        if fr.curve.is_some() {
+            report.skipped.push((f, "it is curved".into()));
+            continue;
+        }
         let (old_i, old_j) = (fr.joint_i, fr.joint_j);
         let (p0, p1) = (model.joints[old_i].position, model.joints[old_j].position);
         let d = sub(p1, p0);

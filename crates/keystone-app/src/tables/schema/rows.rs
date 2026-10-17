@@ -40,6 +40,7 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
                 axes_reference: None,
                 line_spring: None,
                 release_type: None,
+                curve: None,
             })
         }
         TableId::Areas => {

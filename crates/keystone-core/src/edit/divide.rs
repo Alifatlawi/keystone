@@ -11,8 +11,13 @@ pub fn divide_frame(model: &mut Model, frame: FrameId, parts: usize) -> Vec<Fram
     let tol = model.merge_tolerance();
     let mut out = vec![frame];
     let mut current = frame;
+    let arc = model.frame_arc(frame);
     for k in 1..parts {
-        let p = lerp(a, b, k as f64 / parts as f64);
+        let r = k as f64 / parts as f64;
+        let p = match &arc {
+            Some(arc) => arc.point(arc.angle * r),
+            None => lerp(a, b, r),
+        };
         let j = model.joint_at_or_add(p, tol);
         let t = 1.0 / (parts - k + 1) as f64;
         current = mesh::split_frame(model, current, j, t);
@@ -33,19 +38,22 @@ pub fn divide_frames_at_intersections(model: &mut Model, frames: &BTreeSet<Frame
     let interior = |t: f64, len: f64| t * len > tol && (1.0 - t) * len > tol;
     // Existing joints lying on a frame.
     for &f in &ids {
-        let (a, b) = model.frame_endpoints(f);
-        let len = distance(a, b);
-        let d = sub(b, a);
         for (jid, j) in model.joints.iter() {
-            let t = dot(sub(j.position, a), d) / (len * len);
-            if interior(t, len) && distance(lerp(a, b, t), j.position) <= tol {
+            if let Some(t) = model.frame_param_of(f, j.position, tol) {
                 cuts.entry(f).or_default().push((t, jid));
             }
         }
     }
-    // Crossings between selected frames.
+    // Crossings between selected straight frames (curved frames are split
+    // only at joints lying on them).
     for (n, &f) in ids.iter().enumerate() {
+        if model.frame_is_curved(f) {
+            continue;
+        }
         for &g in &ids[n + 1..] {
+            if model.frame_is_curved(g) {
+                continue;
+            }
             let (p0, p1) = model.frame_endpoints(f);
             let (q0, q1) = model.frame_endpoints(g);
             let (d1, d2, r) = (sub(p1, p0), sub(q1, q0), sub(p0, q0));

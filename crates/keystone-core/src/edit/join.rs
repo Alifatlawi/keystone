@@ -26,7 +26,8 @@ pub fn join_collinear_frames(model: &mut Model, frames: &BTreeSet<FrameId>) -> u
     let mut at_joint: BTreeMap<JointId, Vec<FrameId>> = BTreeMap::new();
     for &f in &ids {
         let fr = &model.frames[f];
-        if fr.joint_i == fr.joint_j {
+        // Curved frames are not joined (they are not collinear with anything).
+        if fr.joint_i == fr.joint_j || fr.curve.is_some() {
             continue;
         }
         at_joint.entry(fr.joint_i).or_default().push(f);

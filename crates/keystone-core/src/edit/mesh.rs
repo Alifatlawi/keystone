@@ -2,7 +2,7 @@
 
 use crate::ids::*;
 use crate::loads::{FrameLoad, FrameLoadKind, FrameStrain};
-use crate::model::{EndOffsets, Model, Releases, distance};
+use crate::model::{EndOffsets, Model, Releases};
 use std::collections::BTreeSet;
 
 fn lerp(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
@@ -87,20 +87,7 @@ pub fn divide_area_with(model: &mut Model, id: AreaId, nx: usize, ny: usize, spl
 pub fn split_frames_at_joint(model: &mut Model, j: JointId) {
     let p = model.joints[j].position;
     let tol = model.merge_tolerance();
-    let hits: Vec<(FrameId, f64)> = model
-        .frames
-        .iter()
-        .filter_map(|(fid, f)| {
-            let a = model.joints[f.joint_i].position;
-            let b = model.joints[f.joint_j].position;
-            let len = distance(a, b);
-            let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-            let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
-            let t = (ab[0] * ap[0] + ab[1] * ap[1] + ab[2] * ap[2]) / (len * len);
-            let foot = lerp(a, b, t);
-            (t * len > tol && (1.0 - t) * len > tol && distance(foot, p) <= tol).then_some((fid, t))
-        })
-        .collect();
+    let hits: Vec<(FrameId, f64)> = model.frames.ids().filter_map(|fid| model.frame_param_of(fid, p, tol).map(|t| (fid, t))).collect();
     for (fid, t) in hits {
         split_frame(model, fid, j, t);
     }
@@ -111,6 +98,12 @@ pub fn split_frames_at_joint(model: &mut Model, j: JointId) {
 pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> FrameId {
     let original = model.frames[fid].clone();
     let len = model.frame_length(fid);
+    // A curved frame: both pieces keep the circle, split at the joint's angle.
+    let curves = original.curve.as_ref().and_then(|c| {
+        let (a, b) = model.frame_endpoints(fid);
+        let arc = c.arc(a, b)?;
+        c.split(a, b, arc.angle_of(model.joints[j].position))
+    });
     {
         let f = &mut model.frames[fid];
         f.joint_j = j;
@@ -122,6 +115,7 @@ pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> Frame
         // Joint offsets vary linearly along the member, so both pieces keep
         // the centroid line where it was.
         f.insertion.offset_j = lerp(original.insertion.offset_i, original.insertion.offset_j, t);
+        f.curve = curves.map(|c| c.0);
     }
     let second = model.add_frame(j, original.joint_j, original.section);
     model.member_sets_after_split(fid, second, original.joint_i, original.joint_j);
@@ -137,6 +131,7 @@ pub fn split_frame(model: &mut Model, fid: FrameId, j: JointId, t: f64) -> Frame
         f.modifiers = original.modifiers;
         f.axes_reference = original.axes_reference;
         f.line_spring = original.line_spring;
+        f.curve = curves.map(|c| c.1);
     }
     // Absolute distances are worked on as fractions of the original length
     // and turned back into lengths on each piece afterwards.
