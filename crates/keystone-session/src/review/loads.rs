@@ -464,9 +464,11 @@ pub(super) fn lost_joint_loads(model: &Model, connected: &HashSet<JointId>) -> V
             continue;
         }
         let supported = j.restraint.iter().any(|&r| r) || j.spring.iter().any(|&k| k > 0.0);
+        // Loads in joint local axes act along their global components.
+        let v = l.global_values(j);
         if !connected.contains(&l.joint) && !supported {
             out.push((l.pattern, l.joint, "the joint is not connected to any element or support"));
-        } else if (0..6).any(|d| !active[d] && l.values[d] != 0.0) {
+        } else if (0..6).any(|d| !active[d] && v[d].abs() > if l.local { 1e-9 * v.iter().fold(0.0f64, |m, x| m.max(x.abs())) } else { 0.0 }) {
             out.push((l.pattern, l.joint, "a component acts in a direction the analysis does not include"));
         }
     }
