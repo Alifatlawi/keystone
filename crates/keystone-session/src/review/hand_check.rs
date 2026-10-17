@@ -26,6 +26,7 @@ fn seismic_check(model: &Model, ctx: &LoadContext, results: Option<&AnalysisResu
     let period = match &def.code {
         keystone_core::seismic::SeismicCode::Asce7_22(p) => p.period,
         keystone_core::seismic::SeismicCode::En1998_1(p) => p.period,
+        _ => keystone_core::seismic::PeriodSource::Approximate,
     };
     if results.is_none() && matches!(period, keystone_core::seismic::PeriodSource::Modal { .. }) {
         out.push(ReviewItem::new(cat, "hand.seismic", Status::Note, "Seismic loads", "Not checked: the base shear uses the modal period; run the analysis."));
@@ -50,13 +51,13 @@ fn seismic_check(model: &Model, ctx: &LoadContext, results: Option<&AnalysisResu
         let tol = opts.seismic_tolerance;
         let close = |a: f64, b: f64| (a - b).abs() <= tol * b.abs().max(1e-9);
         let mut msgs = vec![format!(
-            "{}: V = {} × W = {} × {} = {} (T = {} s)",
+            "{}: V = {} × W = {} × {} = {}{}",
             outcome.code,
             if matches!(def.code, keystone_core::seismic::SeismicCode::Asce7_22(_)) { "Cs" } else { "V/W" },
             num(r.coefficient),
             f(r.weight),
             f(cw),
-            num(r.period)
+            if r.period > 0.0 { format!(" (T = {} s)", num(r.period)) } else { String::new() }
         )];
         let mut status = if close(cw, v) { Status::Pass } else { Status::Warn };
         // Every lateral pattern of this direction applies V.

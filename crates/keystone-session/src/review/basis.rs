@@ -147,6 +147,14 @@ pub(super) fn build(session: &Session) -> DesignBasis {
                 p.spectrum_type,
                 num(p.q)
             ),
+            SeismicCode::UserCoefficient(p) => format!(
+                "Seismic loads: user coefficient V = C·W (C = {} in X, {} in Y; height exponent k = {} / {}), worked out by the engineer",
+                num(p.c[0]),
+                num(p.c[1]),
+                num(p.k[0]),
+                num(p.k[1])
+            ),
+            SeismicCode::UserForces(p) => format!("Seismic loads: storey forces given by the engineer ({} storeys)", p.rows.len()),
         });
     }
     if let Some(def) = &model.wind {
@@ -369,13 +377,18 @@ pub(super) fn build(session: &Session) -> DesignBasis {
                     };
                     format!("{count}{}", if *use_pdelta { " (P-Delta stiffness)" } else { "" })
                 }
-                LoadCaseKind::ResponseSpectrum { modal_case, loads, modal_combination, directional_combination, damping } => format!(
-                    "modes of {}; {} directions; {}, {}; damping {}",
+                LoadCaseKind::ResponseSpectrum { modal_case, loads, modal_combination, directional_combination, damping, rules } => format!(
+                    "modes of {}; {} directions; {}, {}; damping {}{}{}",
                     model.cases.name_of(*modal_case),
                     loads.len(),
                     modal_combination.label(),
                     directional_combination.label(),
-                    percent(*damping)
+                    percent(*damping),
+                    match &rules.scaling {
+                        Some(s) => format!("; scaled to {} of the static base shear where below it", percent(s.ratio)),
+                        None => String::new(),
+                    },
+                    if rules.torsion { "; accidental torsion of the seismic loads added" } else { "" }
                 ),
                 LoadCaseKind::LinearTimeHistory { method, steps, dt, .. } => {
                     let m = match method {

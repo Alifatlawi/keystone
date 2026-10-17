@@ -15,6 +15,10 @@ use keystone_loads::seismic::{self as sz, Direction, Indicators, SeismicOutcome,
 enum Code {
     Asce,
     En,
+    /// V = C·W with a height exponent (any code by hand).
+    UserCoefficient,
+    /// Storey forces typed in (any code by hand).
+    UserForces,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +41,8 @@ pub struct SeismicDialog {
     code: Code,
     asce: Asce7Elf,
     en: En1998Lf,
+    user_c: UserCoefficient,
+    user_forces: UserStoreyForces,
     common: SeismicLoads,
     ie_given: bool,
     period: Period,
@@ -67,6 +73,8 @@ impl Default for SeismicDialog {
             code: Code::Asce,
             asce: Asce7Elf::default(),
             en: En1998Lf::default(),
+            user_c: UserCoefficient::default(),
+            user_forces: UserStoreyForces::default(),
             common: SeismicLoads::new(SeismicCode::Asce7_22(Asce7Elf::default())),
             ie_given: false,
             period: Period::Approximate,
@@ -141,6 +149,16 @@ impl SeismicDialog {
                 }
                 p.period
             }
+            SeismicCode::UserCoefficient(p) => {
+                self.code = Code::UserCoefficient;
+                self.user_c = p.clone();
+                PeriodSource::Approximate
+            }
+            SeismicCode::UserForces(p) => {
+                self.code = Code::UserForces;
+                self.user_forces = p.clone();
+                PeriodSource::Approximate
+            }
         };
         self.period = match period {
             PeriodSource::Approximate => Period::Approximate,
@@ -185,6 +203,8 @@ impl SeismicDialog {
                 },
                 ..self.en.clone()
             }),
+            Code::UserCoefficient => SeismicCode::UserCoefficient(self.user_c.clone()),
+            Code::UserForces => SeismicCode::UserForces(self.user_forces.clone()),
         };
         let levels = match self.levels {
             Levels::Auto => LevelSource::Auto,
@@ -272,8 +292,21 @@ impl SeismicDialog {
             ui.selectable_value(&mut self.code, Code::Asce, "ASCE 7-22");
             ui.selectable_value(&mut self.code, Code::En, "EN 1998-1");
         });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("By hand").strong()).on_hover_text(
+                "For codes that are not built in (SBC 301, ECP 201, UBC 97, …): give the base shear coefficient or the storey forces worked out by hand; storeys, masses, accidental torsion, patterns and cases work as for the codes above.",
+            );
+            ui.selectable_value(&mut self.code, Code::UserCoefficient, "User coefficient");
+            ui.selectable_value(&mut self.code, Code::UserForces, "User storey forces");
+        });
         ui.add_space(4.0);
-        let storey_names: Vec<String> = self.preview.as_ref().and_then(|p| p.3.as_ref().ok()).map(|o| o.storeys.storeys.iter().map(|s| s.name.clone()).collect()).unwrap_or_default();
+        let storeys: Vec<(String, [f64; 2])> = self
+            .preview
+            .as_ref()
+            .and_then(|p| p.3.as_ref().ok())
+            .map(|o| o.storeys.storeys.iter().map(|s| (s.name.clone(), s.centre_of_mass[0])).collect())
+            .unwrap_or_default();
+        let storey_names: Vec<String> = storeys.iter().map(|s| s.0.clone()).collect();
         match self.code {
             Code::Asce => {
                 self.asce_ui(ui);
@@ -281,8 +314,15 @@ impl SeismicDialog {
                 strength_ui(ui, &mut self.asce.strength, &storey_names, u);
             }
             Code::En => self.en_ui(ui),
+            Code::UserCoefficient => user_coefficient_ui(ui, &mut self.user_c),
+            Code::UserForces => user_forces_ui(ui, &mut self.user_forces, &storeys, u),
         }
         ui.add_space(4.0);
+        let user = matches!(self.code, Code::UserCoefficient | Code::UserForces);
+        if user {
+            self.common_ui(ui, state);
+            return;
+        }
         ui.label(RichText::new("Period").strong());
         let modal_cases: Vec<(CaseId, String)> =
             model.cases.iter().filter(|(_, c)| matches!(c.kind, LoadCaseKind::Modal { .. })).map(|(id, c)| (id, c.name.clone())).collect();
@@ -316,6 +356,13 @@ impl SeismicDialog {
             });
         }
         ui.add_space(4.0);
+        self.common_ui(ui, state);
+    }
+
+    /// Directions, accidental torsion, storeys, names and cases (every code).
+    fn common_ui(&mut self, ui: &mut Ui, state: &State) {
+        let model = &state.model;
+        let u = &model.display_units;
         ui.label(RichText::new("Load").strong());
         let c = &mut self.common;
         ui.horizontal(|ui| {
@@ -334,6 +381,15 @@ impl SeismicDialog {
             if c.torsion != TorsionMode::None {
                 ui.label("Eccentricity / plan dimension");
                 ui.add(egui::DragValue::new(&mut c.eccentricity).speed(0.005).range(0.0..=0.5).max_decimals(3));
+                ui.end_row();
+                ui.label("Response spectrum cases");
+                if c.torsion == TorsionMode::InPatterns {
+                    ui.checkbox(&mut c.spectrum_torsion, "Torsion patterns for response spectrum cases").on_hover_text(
+                        "Also write the storey moments Mt = e·Fx of each direction as their own pattern (EQX-T, EQY-T), which response spectrum cases add with either sign (ASCE 7-22 12.9.1.5, EN 1998-1 4.3.3.3.3). No static case uses them.",
+                    );
+                } else {
+                    ui.label(RichText::new("use the torsion patterns").weak());
+                }
                 ui.end_row();
             }
             ui.label("Storey levels");
@@ -627,7 +683,7 @@ impl SeismicDialog {
             ui.end_row();
             for r in &out.directions {
                 ui.label(r.direction.label());
-                ui.label(format!("{} s", sig(r.period)));
+                ui.label(if r.period > 0.0 { format!("{} s", sig(r.period)) } else { "—".into() });
                 ui.label(sig(r.coefficient));
                 ui.label(force(r.weight));
                 ui.label(force(r.base_shear));
@@ -825,5 +881,95 @@ fn walls_table(ui: &mut Ui, id: &str, title: &str, rows: &mut Vec<(f64, f64, usi
     }
     if ui.button("Add wall").clicked() {
         rows.push((1.0, 3.0, 0));
+    }
+}
+
+/// V = C·W and the height exponent k, per direction.
+fn user_coefficient_ui(ui: &mut Ui, p: &mut UserCoefficient) {
+    ui.label(
+        RichText::new("V = C·W, Fx = Cvx·V with Cvx = wx·hx^k / Σ wi·hi^k. W from the mass source. C and k are worked out by hand from the governing code; they are applied as given.")
+            .small()
+            .weak(),
+    );
+    egui::Grid::new("seismic_user_c").num_columns(3).show(ui, |ui| {
+        ui.label("");
+        ui.strong("X");
+        ui.strong("Y");
+        ui.end_row();
+        ui.label("Base shear coefficient C = V/W");
+        for d in 0..2 {
+            ui.add(egui::DragValue::new(&mut p.c[d]).speed(0.001).range(0.0..=5.0).max_decimals(4));
+        }
+        ui.end_row();
+        ui.label("Height exponent k").on_hover_text("1: forces proportional to height (inverted triangle); 2: parabolic; ASCE 7 interpolates 1…2 by the period");
+        for d in 0..2 {
+            ui.add(egui::DragValue::new(&mut p.k[d]).speed(0.01).range(0.0..=4.0).max_decimals(3));
+        }
+        ui.end_row();
+    });
+}
+
+/// Storey forces per storey: Fx and Mz with the X loads, Fy and Mz with the
+/// Y loads, at the centre of mass or a given point. The storeys are the
+/// generator's (from the preview); rows of storeys no longer found are kept
+/// and shown so that they can be removed.
+fn user_forces_ui(ui: &mut Ui, p: &mut UserStoreyForces, storeys: &[(String, [f64; 2])], u: &UnitSystem) {
+    ui.label(
+        RichText::new("Forces worked out by hand from the governing code, applied as given: each storey force is shared by the storey's joints in proportion to their mass (at the centre of mass), or acts at a given point (its moment about the centre of mass is added).")
+            .small()
+            .weak(),
+    );
+    for (name, _) in storeys {
+        if !p.rows.iter().any(|r| r.storey == *name) {
+            p.rows.push(UserStoreyForce { storey: name.clone(), ..Default::default() });
+        }
+    }
+    // Storeys top-down as in the storey table, unknown rows last.
+    let order = |r: &UserStoreyForce| storeys.iter().position(|s| s.0 == r.storey).map_or(usize::MAX, |k| storeys.len() - k);
+    p.rows.sort_by_key(order);
+    let (f, m, l) = (Quantity::Force.label(u), Quantity::Moment.label(u), Quantity::Length.label(u));
+    let mut remove = None;
+    egui::Grid::new("seismic_user_forces").num_columns(7).striped(true).show(ui, |ui| {
+        for h in ["Storey".to_string(), format!("Fx ({f})"), format!("Mz with X ({m})"), format!("Fy ({f})"), format!("Mz with Y ({m})"), format!("At x, y ({l})"), String::new()] {
+            ui.strong(h);
+        }
+        ui.end_row();
+        for (k, r) in p.rows.iter_mut().enumerate() {
+            let known = storeys.iter().any(|s| s.0 == r.storey);
+            if known {
+                ui.label(&r.storey);
+            } else {
+                ui.colored_label(ui.visuals().warn_fg_color, format!("{} (not found)", r.storey));
+            }
+            crate::widgets::quantity(ui, &mut r.force[0], Quantity::Force, u);
+            crate::widgets::quantity(ui, &mut r.moment[0], Quantity::Moment, u);
+            crate::widgets::quantity(ui, &mut r.force[1], Quantity::Force, u);
+            crate::widgets::quantity(ui, &mut r.moment[1], Quantity::Moment, u);
+            ui.horizontal(|ui| {
+                let mut at = r.point.is_some();
+                if ui.checkbox(&mut at, "").on_hover_text("Off: at the centre of mass").changed() {
+                    let cm = storeys.iter().find(|s| s.0 == r.storey).map_or([0.0, 0.0], |s| s.1);
+                    r.point = at.then_some(cm);
+                }
+                if let Some(pt) = &mut r.point {
+                    crate::widgets::quantity(ui, &mut pt[0], Quantity::Length, u);
+                    crate::widgets::quantity(ui, &mut pt[1], Quantity::Length, u);
+                } else {
+                    ui.label(RichText::new("centre of mass").weak());
+                }
+            });
+            if !known && ui.small_button("✕").on_hover_text("Remove this row").clicked() {
+                remove = Some(k);
+            } else if known {
+                ui.label("");
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(k) = remove {
+        p.rows.remove(k);
+    }
+    if storeys.is_empty() {
+        ui.label(RichText::new("The storeys appear here once the preview finds them.").small().weak());
     }
 }

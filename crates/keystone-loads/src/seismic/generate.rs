@@ -15,7 +15,7 @@
 
 use super::SeismicOutcome;
 use super::common::{Direction, Storey};
-use keystone_core::seismic::{SeismicLoads, TorsionMode};
+use keystone_core::seismic::{GeneratedDirection, SeismicLoads, TorsionMode};
 use keystone_core::{CaseId, JointId, JointLoad, LoadCase, LoadCaseKind, LoadPattern, Model, PatternFactor, PatternId, PatternType};
 use std::collections::BTreeMap;
 
@@ -39,6 +39,10 @@ pub fn pattern_slots(def: &SeismicLoads, directions: &[Direction]) -> Vec<(Strin
             TorsionMode::InPatterns => {
                 out.push((format!("{base}+e"), PatternSlot::Lateral { direction: d, sign: 1 }));
                 out.push((format!("{base}-e"), PatternSlot::Lateral { direction: d, sign: -1 }));
+                if def.spectrum_torsion {
+                    // The torsion alone, for response spectrum cases (no static case uses it).
+                    out.push((format!("{base}-T"), PatternSlot::Torsion { direction: d }));
+                }
             }
             TorsionMode::SeparatePatterns => {
                 out.push((base.clone(), PatternSlot::Lateral { direction: d, sign: 0 }));
@@ -221,6 +225,9 @@ pub fn slot_loads(model: &Model, outcome: &SeismicOutcome, slot: PatternSlot, no
                 }
             }
         }
+        if lateral && f.moment != 0.0 && !add_moment(model, st, f.moment, &mut acc) {
+            notes.push(format!("Storey {}: the storey moment could not be applied (no rotation or plan spread).", st.name));
+        }
         if sign != 0.0 && !add_moment(model, st, torsion_moment(d, f.torsion, sign), &mut acc) {
             notes.push(format!("Storey {}: accidental torsion could not be applied (no rotation or plan spread).", st.name));
         }
@@ -242,7 +249,12 @@ pub fn apply(model: &mut Model, def: &SeismicLoads, outcome: &SeismicOutcome) ->
     // The same layout as before: generated items are matched by position
     // too, so renamed ones (or ones that got a unique suffix) are reused.
     let same_layout = previous.as_ref().is_some_and(|p| {
-        p.torsion == def.torsion && p.prefix == def.prefix && p.directions == def.directions && p.create_cases == def.create_cases && p.orthogonal == def.orthogonal
+        p.torsion == def.torsion
+            && p.prefix == def.prefix
+            && p.directions == def.directions
+            && p.create_cases == def.create_cases
+            && p.orthogonal == def.orthogonal
+            && p.spectrum_torsion == def.spectrum_torsion
     });
     let slots = pattern_slots(def, &directions);
     let positional = |old: &[PatternId], k: usize| if same_layout && old.len() == slots.len() { old.get(k).copied() } else { None };
@@ -321,7 +333,24 @@ pub fn apply(model: &mut Model, def: &SeismicLoads, outcome: &SeismicOutcome) ->
         }
     }
     out.notes.dedup();
-    let mut stored = SeismicLoads { patterns: out.patterns.clone(), cases: out.cases.clone(), ..def.clone() };
+    // Base shear and torsion pattern per direction, for response spectrum
+    // cases scaled to V (ASCE 7-22 12.9.1.4) or adding the accidental torsion.
+    let generated = outcome
+        .directions
+        .iter()
+        .map(|r| GeneratedDirection {
+            direction: r.direction.index(),
+            base_shear: r.base_shear,
+            weight: r.weight,
+            governing: r.governing.to_string(),
+            minimum: r.minimum,
+            torsion: slots
+                .iter()
+                .position(|(_, s)| *s == PatternSlot::Torsion { direction: r.direction })
+                .map(|k| out.patterns[k]),
+        })
+        .collect();
+    let mut stored = SeismicLoads { patterns: out.patterns.clone(), cases: out.cases.clone(), generated, ..def.clone() };
     if let keystone_core::seismic::SeismicCode::Asce7_22(p) = &mut stored.code {
         // The Ax the loads were made with (12.8.4.3); empty for Ax = 1.
         p.ax = if p.amplify_torsion { outcome.ax.clone() } else { Vec::new() };

@@ -440,7 +440,15 @@ pub fn case_details(m: &Model, c: &LoadCase) -> String {
             modal_combination,
             directional_combination,
             damping,
+            rules,
         } => {
+            let mut extra = String::new();
+            if let Some(s) = &rules.scaling {
+                extra.push_str(&format!("; scaled to {} % of V", n(100.0 * s.ratio)));
+            }
+            if rules.torsion {
+                extra.push_str("; accidental torsion");
+            }
             let l: Vec<String> = loads
                 .iter()
                 .map(|l| {
@@ -453,7 +461,7 @@ pub fn case_details(m: &Model, c: &LoadCase) -> String {
                 })
                 .collect();
             format!(
-                "Modes of {}; {}; {}, {}; damping {}",
+                "Modes of {}; {}; {}, {}; damping {}{extra}",
                 m.cases.name_of(*modal_case),
                 l.join(", "),
                 modal_combination.label(),

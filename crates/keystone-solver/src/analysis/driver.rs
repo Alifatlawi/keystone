@@ -118,10 +118,32 @@ pub fn analyze_with(model: &Model, inputs: &AnalysisInputs) -> Result<AnalysisRe
 
     // Response spectrum cases use the modal results computed above.
     for (id, case) in cases_iter() {
-        if let LoadCaseKind::ResponseSpectrum { modal_case, loads, modal_combination, directional_combination, damping } = &case.kind {
+        if let LoadCaseKind::ResponseSpectrum { modal_case, loads, modal_combination, directional_combination, damping, rules } = &case.kind {
             let Some(CaseResult::Modal(modal)) = cases.get(modal_case) else {
                 return Err(AnalysisError::Spectrum(format!("case '{}': its modal case has no results", case.name)));
             };
+            // Accidental torsion: the seismic definition's torsion pattern of
+            // each horizontal direction the case loads, solved statically
+            // with the stiffness of the modal case.
+            let mut torsion = Vec::new();
+            if rules.torsion {
+                let modal_pdelta = model.cases.get(*modal_case).is_some_and(|c| c.uses_pdelta());
+                let state = if modal_pdelta { pdelta_for_modal } else { base.as_ref() };
+                for dir in 0..2 {
+                    if !loads.iter().any(|l| l.direction == dir && l.scale != 0.0) {
+                        continue;
+                    }
+                    let pattern = model.seismic.as_ref().and_then(|s| s.generated_direction(dir)).and_then(|g| g.torsion).filter(|&p| model.patterns.contains(p));
+                    if let (Some(p), Some(state)) = (pattern, state) {
+                        let case_loads = prepared.case_loads(&[PatternFactor { pattern: p, factor: 1.0 }], &mut warnings, &case.name);
+                        torsion.push(crate::analysis::spectrum::TorsionStatic {
+                            direction: dir,
+                            pattern: model.patterns[p].name.clone(),
+                            result: prepared.solve_static(state, &case_loads),
+                        });
+                    }
+                }
+            }
             let r = crate::analysis::spectrum::response_spectrum(
                 model,
                 &case.name,
@@ -130,7 +152,32 @@ pub fn analyze_with(model: &Model, inputs: &AnalysisInputs) -> Result<AnalysisRe
                 *modal_combination,
                 *directional_combination,
                 *damping,
+                rules,
+                torsion,
             )?;
+            if let Some(applied) = &r.rules {
+                for d in &applied.directions {
+                    let dl = ["X", "Y", "Z"][d.direction.min(2)];
+                    let mut parts = Vec::new();
+                    if let Some(v) = d.static_base_shear {
+                        parts.push(format!(
+                            "Vt = {:.1} kN, V = {:.1} kN: forces × {:.3}, displacements × {:.3}",
+                            d.spectrum_base_shear / 1e3,
+                            v / 1e3,
+                            d.force_factor,
+                            d.displacement_factor
+                        ));
+                    }
+                    if let Some(p) = &d.torsion {
+                        parts.push(format!("accidental torsion of {p} added (±)"));
+                    }
+                    warnings.push(
+                        Message::info(format!("Response spectrum case '{}', {dl}: {}.", case.name, parts.join("; ")))
+                            .help("The calculation is in the case's trace (Define › Load cases…).")
+                            .open(Topic::LoadCases),
+                    );
+                }
+            }
             cases.insert(id, CaseResult::Spectrum(r));
         }
     }

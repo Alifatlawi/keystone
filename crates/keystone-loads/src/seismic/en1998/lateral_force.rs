@@ -227,7 +227,7 @@ pub fn compute(
         if ratio > 0.0 {
             tr.note(format!("Accidental eccentricity eai = ±{:.2}·Li (4.3); torsional moments Mai = eai·Fi about the vertical axis (4.3.3.3.3).", ratio));
         }
-        out.push(DirectionResult { direction: d, period: t1, coefficient: sd * lambda, weight: w, base_shear: fb, exponent: None, forces, overturning, trace: tr });
+        out.push(DirectionResult { direction: d, period: t1, coefficient: sd * lambda, weight: w, base_shear: fb, exponent: None, forces, overturning, trace: tr, governing: "", minimum: false });
     }
     Ok((g, out))
 }

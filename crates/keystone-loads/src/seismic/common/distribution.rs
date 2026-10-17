@@ -33,6 +33,10 @@ pub struct StoreyForce {
     pub torsion: f64,
     /// Amplification Ax of the accidental torsion (ASCE 7-22 12.8.4.3), 1 otherwise.
     pub amplification: f64,
+    /// Moment about Z applied with the lateral force (N·m): user storey
+    /// moments and the offset of a given point from the centre of mass; 0
+    /// for the code generators.
+    pub moment: f64,
 }
 
 /// Distributes `base_shear` over storeys with weights `w` and shape values

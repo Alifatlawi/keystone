@@ -552,6 +552,11 @@ impl Model {
         }
         if let Some(s) = &mut self.seismic {
             s.patterns.retain(|&p| p != id);
+            for g in &mut s.generated {
+                if g.torsion == Some(id) {
+                    g.torsion = None;
+                }
+            }
         }
         if let Some(w) = &mut self.wind {
             w.patterns.retain(|&p| p != id);
@@ -1133,7 +1138,15 @@ impl Model {
                         err(format!("modal case '{}' uses P-Delta stiffness but P-Delta is not defined", c.name));
                     }
                 }
-                LoadCaseKind::ResponseSpectrum { modal_case, loads, damping, .. } => {
+                LoadCaseKind::ResponseSpectrum { modal_case, loads, damping, rules, .. } => {
+                    if let Some(s) = &rules.scaling {
+                        if !(s.ratio > 0.0 && s.ratio.is_finite()) {
+                            err(format!("response spectrum case '{}': the share of the static base shear must be positive", c.name));
+                        }
+                        if s.base_shear.iter().flatten().any(|v| !(*v > 0.0 && v.is_finite())) {
+                            err(format!("response spectrum case '{}': a given static base shear must be positive", c.name));
+                        }
+                    }
                     if !self.cases.get(*modal_case).is_some_and(|m| matches!(m.kind, LoadCaseKind::Modal { .. })) {
                         err(format!("response spectrum case '{}' must refer to a modal case", c.name));
                     }

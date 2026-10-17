@@ -379,6 +379,14 @@ fn capped_sds_traced(p: &Asce7Elf, storeys: &Storeys, irregular: bool, g: &mut T
 /// What 12.8.1.3 requires, for the trace.
 const CAP_NOTE: &str = "12.8.1.3: Cs may use SDS = 1.0, but not less than 70 % of SDS, where all of these hold: no irregularity (12.3.2); at most five storeys above the lower of the base or grade plane (mezzanines count); T ≤ 0.5 s; ρ may be taken as 1.0 (12.3.4.2); site class not E or F; risk category I or II; R ≥ 3. Storeys, ρ = 1.0, risk category, R and T are checked; regularity, the grade plane, the 12.3.4.2 conditions and the site class are the user's statement.";
 
+/// Whether the governing equation of Cs is the minimum to which ASCE 7-22
+/// 12.9.1.4.2 ties the scaling of drifts of a modal response spectrum
+/// analysis ("where Cs is determined in accordance with Eq. 12.8-7", the
+/// 0.5·S1/(R/Ie) bound where S1 ≥ 0.6 g; Eq. 12.8-6 in ASCE 7-16).
+pub fn is_minimum(governing: &str) -> bool {
+    governing == "12.8-7"
+}
+
 /// What 12.8.4.2.1 and 12.5 ask of a structure in seismic design category `sdc`.
 pub fn torsion_rule(sdc: char) -> String {
     let design = match sdc {
@@ -549,7 +557,7 @@ pub fn compute(
         if ratio > 0.0 {
             tr.note(format!("Accidental torsion: centre of mass displaced ±{:.0} % of the plan dimension perpendicular to {dl} (12.8.4.2).", ratio * 100.0));
         }
-        out.push(DirectionResult { direction: d, period: t, coefficient: cs, weight: w, base_shear: v, exponent: Some(k), forces, overturning, trace: tr });
+        out.push(DirectionResult { direction: d, period: t, coefficient: cs, weight: w, base_shear: v, exponent: Some(k), forces, overturning, trace: tr, governing: c.governing, minimum: is_minimum(c.governing) });
     }
     Ok((g, out))
 }

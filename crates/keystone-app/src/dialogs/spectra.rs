@@ -249,7 +249,7 @@ fn asce7_editor(ui: &mut Ui, a: &mut Asce7Spectrum, seismic: Option<&keystone_co
     });
     let note = match (a.reduction, a.displacement_factor()) {
         (Some(r), Some(cd_ie)) => format!(
-            "Sa is multiplied by Ie/R = {}: keep the load case scale at 1. Displacements and drifts of the response spectrum case must be multiplied by Cd/Ie = {} (12.9.1.2); Keystone does not apply this factor. Scale the results to the ELF base shear by 12.9.1.4.",
+            "Sa is multiplied by Ie/R = {}: keep the load case scale at 1. Displacements of the response spectrum case stay elastic; the storey drift check multiplies them by Cd/Ie = {} (12.9.1.2, 12.8.6). Scaling to the ELF base shear (12.9.1.4) and accidental torsion (12.9.1.5) are options of the response spectrum case (Define › Load cases…).",
             fmt_num(r.ie / r.r),
             fmt_num(cd_ie)
         ),

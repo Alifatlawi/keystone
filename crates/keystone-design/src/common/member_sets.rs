@@ -292,6 +292,7 @@ impl SetMember {
                             max: mx,
                             min: mn,
                             modes: Vec::new(),
+                            rules: None,
                         }),
                     );
                 }
