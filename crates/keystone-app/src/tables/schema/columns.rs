@@ -182,6 +182,7 @@ const SECTION_COLS: &[Col] = &[
     fixed("Area", Some(Q::Area)),
     fixed("I33", Some(Q::Inertia)),
     fixed("I22", Some(Q::Inertia)),
+    fixed("Along the member", None),
 ];
 const SHELL_COLS: &[Col] = &[
     name(),

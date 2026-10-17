@@ -176,7 +176,7 @@ impl SectionListTools {
                     if r.changed() {
                         toggled = Some((s.id, on));
                     }
-                    ui.label(if s.steel { RichText::new(s.shape) } else { RichText::new(format!("{} (not steel)", s.shape)).weak() });
+                    ui.label(if s.steel { RichText::new(&s.shape) } else { RichText::new(format!("{} (not steel)", s.shape)).weak() });
                     ui.label(format!("{:.3}", units.to_display(wq, s.weight)));
                     ui.end_row();
                 }
@@ -264,7 +264,7 @@ pub(crate) fn assign_list(state: &mut State, list: Option<SectionListId>) {
 struct SectionRow {
     id: SectionId,
     name: String,
-    shape: &'static str,
+    shape: String,
     weight: f64,
     steel: bool,
 }
@@ -277,7 +277,16 @@ fn sections_by_weight(model: &Model) -> Vec<SectionRow> {
         .map(|(id, s)| SectionRow {
             id,
             name: s.name.clone(),
-            shape: s.shape.kind_label(),
+            // A tapered section is listed with its end shape too.
+            shape: match &s.taper {
+                None => s.shape.kind_label().to_string(),
+                Some(t) => {
+                    let (d0, _) = s.shape.outline();
+                    let (d1, _) = t.end_shape(&s.shape).outline();
+                    let (u, q) = (model.display_units, Quantity::SectionDimension);
+                    format!("{} tapered, depth {} to {} {}", s.shape.kind_label(), u.format(q, d0), u.format(q, d1), u.label(q))
+                }
+            },
             weight: section_weight_per_length(model, id).unwrap_or(0.0),
             steel: model.materials.get(s.material).is_some_and(|m| m.kind == MaterialKind::Steel),
         })

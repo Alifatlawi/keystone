@@ -558,6 +558,31 @@ mod tests {
         assert!(m.load_areas.is_empty());
     }
 
+    /// A tapered section lists its properties at both ends and its shapes
+    /// at joint i and j; a uniform one says so.
+    #[test]
+    fn tapered_sections_show_both_ends() {
+        let mut m = Model::new("t");
+        let mat = m.materials.insert(Material::steel("S355", 355e6, 490e6));
+        let mut s = FrameSection::new("HAUNCH", mat, SectionShape::Rectangle { depth: 0.6, width: 0.3 });
+        s.taper = Some(keystone_core::properties::taper::Taper::linear(SectionShape::Rectangle { depth: 0.3, width: 0.3 }));
+        let tapered = m.sections.insert(s);
+        let plain = m.sections.insert(FrameSection::new("R", mat, SectionShape::Rectangle { depth: 0.5, width: 0.3 }));
+        let ctx = Ctx::new(&m);
+        let cell = |id: SectionId| cells(&ctx, &get(&m, RowKey::Section(id)).unwrap());
+        let (t, p) = (cell(tapered), cell(plain));
+        assert_eq!(t.len(), columns(TableId::FrameSections).len());
+        let u = m.display_units;
+        // A = 0.18 m² at joint i, 0.09 m² at joint j.
+        let area = |v: f64| fmt_quantity(v, Q::Area, &u);
+        assert_eq!(t[8], format!("{} … {}", area(0.18), area(0.09)));
+        let dim = |v: f64| u.format(Q::SectionDimension, v);
+        let lbl = u.label(Q::SectionDimension);
+        assert_eq!(t[11], format!("Tapered: {} × {} to {} × {} {lbl} (1 segment)", dim(0.6), dim(0.3), dim(0.3), dim(0.3)));
+        assert_eq!(p[11], "Uniform");
+        assert!(!p[8].contains('…'));
+    }
+
     #[test]
     fn openings_table_and_group_column() {
         // The 6 × 5 m bay with a slab, and four joints of a 1 × 2 m hole in it.

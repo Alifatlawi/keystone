@@ -603,6 +603,12 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
         ],
         Obj::Section(s) => {
             let p = s.properties();
+            // A tapered section: start … end values (joint i … joint j).
+            let end = s.taper.as_ref().map(|t| t.end_shape(&s.shape).properties());
+            let both = |q: Quantity, a: f64, b: Option<f64>| match b {
+                Some(b) if fmt_quantity(a, q, u) != fmt_quantity(b, q, u) => format!("{} … {}", fmt_quantity(a, q, u), fmt_quantity(b, q, u)),
+                _ => fmt_quantity(a, q, u),
+            };
             let mut c = vec![
                 s.name.clone(),
                 m.materials.name_of(s.material).to_string(),
@@ -614,9 +620,10 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                     .map(|d| d.map(|v| f(v, Q::Length)).unwrap_or_default()),
             );
             c.extend([
-                f(p.area, Q::Area),
-                f(p.i33, Q::Inertia),
-                f(p.i22, Q::Inertia),
+                both(Q::Area, p.area, end.map(|e| e.area)),
+                both(Q::Inertia, p.i33, end.map(|e| e.i33)),
+                both(Q::Inertia, p.i22, end.map(|e| e.i22)),
+                taper_text(s, u),
             ]);
             c
         }
@@ -853,6 +860,28 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
         Obj::Seismic(s) => generated_cells(ctx, "Seismic", s.code.label(), s.directions, s.base_elevation, &s.patterns, &s.cases),
         Obj::Wind(w) => generated_cells(ctx, "Wind", w.code.label(), w.directions, w.base_elevation, &w.patterns, &w.cases),
     }
+}
+
+/// How a frame section varies along the member: "Uniform", or for a
+/// tapered section its shape at joint i and at joint j by their outline
+/// (depth × width) and the number of segments: "Tapered: 600 × 300 to 300 ×
+/// 300 mm (1 segment)" (the dimension columns show the shape at joint i).
+pub fn taper_text(s: &FrameSection, u: &UnitSystem) -> String {
+    let Some(t) = &s.taper else { return "Uniform".into() };
+    let q = Q::SectionDimension;
+    let dims = |shape: &SectionShape| {
+        let (d, w) = shape.outline();
+        format!("{} × {}", u.format(q, d), u.format(q, w))
+    };
+    let n = t.segments.len();
+    format!(
+        "Tapered: {} to {} {} ({} segment{})",
+        dims(&s.shape),
+        dims(t.end_shape(&s.shape)),
+        u.label(q),
+        n,
+        if n == 1 { "" } else { "s" }
+    )
 }
 
 /// How an opening's corners read: "Rectangle 1.200 × 0.800 m" for four
