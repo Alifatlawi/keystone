@@ -389,6 +389,19 @@ impl StoreysDialog {
                     }
                 }
             }
+            if !state.model.storeys.is_empty()
+                && ui
+                    .add_enabled(!dirty, egui::Button::new("Name the Z grid lines"))
+                    .on_hover_text("Label the Z grid line of every floor level with its storey's name; the labels then move with the levels and follow renamed storeys")
+                    .on_disabled_hover_text("Apply or reset the table first")
+                    .clicked()
+            {
+                let r = state.session.label_level_lines();
+                if matches!(r, Ok(None)) {
+                    state.status = "The Z grid lines carry the storey names already".into();
+                }
+                state.apply(r);
+            }
             if !state.model.storeys.is_empty() && ui.button("Delete all").on_hover_text("Remove the storeys (the objects stay)").clicked() {
                 let r = state.session.set_storeys(Vec::new());
                 state.apply(r);

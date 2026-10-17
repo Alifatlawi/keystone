@@ -93,11 +93,29 @@ impl Session {
         if moved {
             edit::move_floor_levels(&mut test, &levels, inner, move_model).map_err(CommandError)?;
         }
+        let renames: Vec<(String, String)> =
+            self.model.storeys_bottom_up().into_iter().zip(&rows).map(|((_, s), r)| (s.name.clone(), r.name.clone())).collect();
         if test.storeys_bottom_up().into_iter().map(|(_, s)| s.clone()).collect::<Vec<_>>() != rows {
             test.set_storeys(rows);
         }
+        // Grid storey ranges and Z labels that name a renamed storey follow it.
+        test.follow_storey_renames(&renames);
         edit::ensure_level_lines(&mut test);
         Ok(self.edit_keeping_results(description, |m| *m = test))
+    }
+
+    /// Labels the Z grid line of every floor level with its storey's name
+    /// (they then move with the levels and follow renamed storeys). One undo
+    /// step that keeps the results.
+    pub fn label_level_lines(&mut self) -> CommandResult {
+        if self.model.storeys.is_empty() {
+            return Err(CommandError("The model has no storeys".into()));
+        }
+        let mut test = self.model.clone();
+        if test.label_level_lines_with_storeys() == 0 {
+            return Ok(None);
+        }
+        Ok(self.edit_keeping_results("Labelled the Z grid lines with the storey names", |m| *m = test))
     }
 
     /// Inserts storeys above floor level `level` (0 = the base); see

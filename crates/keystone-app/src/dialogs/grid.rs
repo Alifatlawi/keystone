@@ -8,7 +8,7 @@
 //! to grid lines" (moved lines carry their joints, one undo step).
 
 use super::*;
-use keystone_core::{BubbleEnd, GridDef, GridKind, PatternMode, auto_label};
+use keystone_core::{BubbleEnd, GridDef, GridKind, PatternMode, StoreyRange, auto_label};
 
 /// One grid line being edited.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +42,8 @@ pub struct Draft {
     pub rotation: f64,
     pub visible: bool,
     pub dimensions: bool,
+    /// The storeys the system applies to (all when `None`).
+    pub storeys: Option<StoreyRange>,
     pub rows: [Vec<Row>; 3],
     /// The system as loaded (joints glued to its lines move in its axes);
     /// `None` for a system added in this window.
@@ -57,7 +59,17 @@ impl Draft {
                 .map(|(k, l)| Row { label: l.label.clone(), auto: !own(axis, k), ordinate: l.ordinate, visible: l.visible, bubble: l.bubble, orig: Some(l.ordinate) })
                 .collect()
         });
-        Self { name: def.name.clone(), kind: def.kind, origin: def.origin, rotation: def.rotation, visible: def.visible, dimensions: def.dimensions, rows, loaded: Some(def.clone()) }
+        Self {
+            name: def.name.clone(),
+            kind: def.kind,
+            origin: def.origin,
+            rotation: def.rotation,
+            visible: def.visible,
+            dimensions: def.dimensions,
+            storeys: def.storeys.clone(),
+            rows,
+            loaded: Some(def.clone()),
+        }
     }
 
     fn new_system(name: String, kind: GridKind) -> Self {
@@ -72,6 +84,7 @@ impl Draft {
             rotation: 0.0,
             visible: true,
             dimensions: false,
+            storeys: None,
             rows: [a.into_iter().map(Row::new).collect(), b.into_iter().map(Row::new).collect(), Vec::new()],
             loaded: None,
         };
@@ -110,7 +123,16 @@ impl Draft {
                 })
                 .collect()
         });
-        GridDef { name: self.name.trim().to_string(), kind: self.kind, origin: self.origin, rotation: self.rotation, lines, visible: self.visible, dimensions: self.dimensions }
+        GridDef {
+            name: self.name.trim().to_string(),
+            kind: self.kind,
+            origin: self.origin,
+            rotation: self.rotation,
+            lines,
+            visible: self.visible,
+            dimensions: self.dimensions,
+            storeys: self.storeys.clone(),
+        }
     }
 
     /// Spacing to the previous row (`None` for the first).
@@ -385,6 +407,7 @@ impl GridDialog {
             self.load(state);
         }
         let u = state.units();
+        let storeys: Vec<String> = state.model.storeys_bottom_up().into_iter().map(|(_, s)| s.name.clone()).collect();
         let mut open = true;
         let mut action: Option<bool> = None; // Some(close)
         let mut cancel = false;
@@ -398,7 +421,7 @@ impl GridDialog {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(560.0);
-                        self.systems_ui(ui, &u);
+                        self.systems_ui(ui, &u, &storeys);
                         ui.separator();
                         self.lines_ui(ui, &u);
                     });
@@ -467,7 +490,7 @@ impl GridDialog {
     }
 
     /// The list of grid systems and the properties of the one shown.
-    fn systems_ui(&mut self, ui: &mut Ui, u: &UnitSystem) {
+    fn systems_ui(&mut self, ui: &mut Ui, u: &UnitSystem, storeys: &[String]) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Grid system").strong());
             let names: Vec<String> = self.drafts.iter().map(|d| d.name.clone()).collect();
@@ -529,6 +552,9 @@ impl GridDialog {
                 ui.checkbox(&mut d.visible, "Lines").on_hover_text("Show the grid in the model windows; hidden grids are not snapped to");
                 ui.checkbox(&mut d.dimensions, "Dimensions").on_hover_text("Dimension strings between the grid lines in plans and elevations");
             });
+            ui.end_row();
+            ui.label("Storeys");
+            storey_range_ui(ui, &mut d.storeys, storeys);
             ui.end_row();
         });
     }
@@ -695,6 +721,51 @@ impl GridDialog {
             ui.label(RichText::new("No Z lines: the grid is drawn and snapped to on every plan.").small().weak());
         }
     }
+}
+
+/// The storey range of a grid system: all storeys, or from one storey up to
+/// another (ETABS: a grid system's story range).
+fn storey_range_ui(ui: &mut Ui, range: &mut Option<StoreyRange>, storeys: &[String]) {
+    ui.horizontal(|ui| {
+        if storeys.is_empty() {
+            ui.label(RichText::new("All (the model has no storeys)").weak());
+            return;
+        }
+        let mut limited = range.is_some();
+        if ui.radio(!limited, "All").on_hover_text("The grid shows on every floor and over the full height").clicked() {
+            limited = false;
+        }
+        if ui.radio(limited, "From").on_hover_text("The grid shows only in plans of these storeys' floors and between their levels in elevations").clicked() {
+            limited = true;
+        }
+        if !limited {
+            *range = None;
+            return;
+        }
+        let r = range.get_or_insert_with(|| StoreyRange { bottom: storeys[0].clone(), top: storeys[storeys.len() - 1].clone() });
+        for (k, name) in [(0, "bottom"), (1, "top")] {
+            if k == 1 {
+                ui.label("to");
+            }
+            let value = if k == 0 { &mut r.bottom } else { &mut r.top };
+            let missing = !storeys.contains(value);
+            let text = if missing { format!("{value} (deleted)") } else { value.clone() };
+            egui::ComboBox::from_id_salt(("grid_storeys", name)).selected_text(text).width(110.0).show_ui(ui, |ui| {
+                for s in storeys {
+                    if ui.selectable_label(value == s, s).clicked() {
+                        *value = s.clone();
+                    }
+                }
+            });
+        }
+        // Keep bottom ≤ top.
+        let (b, t) = (storeys.iter().position(|s| *s == r.bottom), storeys.iter().position(|s| *s == r.top));
+        if let (Some(b), Some(t)) = (b, t) {
+            if b > t {
+                std::mem::swap(&mut r.bottom, &mut r.top);
+            }
+        }
+    });
 }
 
 /// What the preview shows, in words.

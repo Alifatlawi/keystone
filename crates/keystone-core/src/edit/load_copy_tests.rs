@@ -180,3 +180,36 @@ fn z_line_labels_follow_moved_levels() {
     let k = m.grid.z.iter().position(|&z| close(z, 11.0)).unwrap();
     assert_eq!(m.grid.label(2, k), "Level 2");
 }
+
+#[test]
+fn grid_storey_ranges_and_storey_names_on_z_lines() {
+    use crate::{GridDef, GridSystem, StoreyRange};
+    let mut m = building(3);
+    let names: Vec<String> = m.storeys_bottom_up().into_iter().map(|(_, s)| s.name.clone()).collect();
+    // From storey 2 (3.5 → 7.0) to storey 3 (7.0 → 10.5), either way round.
+    let r = StoreyRange { bottom: names[1].clone(), top: names[2].clone() };
+    assert_eq!(m.storey_range_z(&r), Some((3.5, 10.5)));
+    let rev = StoreyRange { bottom: names[2].clone(), top: names[1].clone() };
+    assert_eq!(m.storey_range_z(&rev), Some((3.5, 10.5)));
+    assert_eq!(m.storey_range_z(&StoreyRange { bottom: "NOPE".into(), top: names[2].clone() }), None, "a deleted storey lifts the limit");
+    // Ranges are kept by the file and left out when unset.
+    let plain = serde_json::to_string(&m.grid).unwrap();
+    assert!(!plain.contains("storeys"));
+    m.grid.storeys = Some(r.clone());
+    let mut wing = GridDef::cartesian("Wing", &[0.0, 4.0], &[0.0, 3.0], &[]);
+    wing.storeys = Some(r.clone());
+    m.grid.systems.push(wing);
+    let text = serde_json::to_string(&m.grid).unwrap();
+    assert_eq!(serde_json::from_str::<GridSystem>(&text).unwrap(), m.grid);
+    assert_eq!(m.grid.global().storeys, Some(r.clone()), "the global grid's range goes through the grid window");
+    // Z lines labelled with the storey names (base keeps its label) …
+    assert_eq!(m.label_level_lines_with_storeys(), 3);
+    assert_eq!(m.grid.label(2, 0), "Z1");
+    assert_eq!(m.grid.label(2, 2), names[1]);
+    assert_eq!(m.label_level_lines_with_storeys(), 0, "already labelled");
+    // … follow a renamed storey, as do the grid storey ranges and masters.
+    m.follow_storey_renames(&[(names[1].clone(), "Level 2".into())]);
+    assert_eq!(m.grid.label(2, 2), "Level 2");
+    assert_eq!(m.grid.storeys.as_ref().unwrap().bottom, "Level 2");
+    assert_eq!(m.grid.systems[0].storeys.as_ref().unwrap().bottom, "Level 2");
+}

@@ -248,6 +248,77 @@ impl Model {
     pub fn storey_diaphragm(&self, id: StoreyId) -> Option<DiaphragmId> {
         self.storeys.get(id)?.diaphragm.filter(|&d| self.diaphragms.contains(d))
     }
+
+    /// The elevations a grid's storey range covers: from the bottom of its
+    /// bottom storey to the top (floor) of its top storey. `None` when the
+    /// range names a storey that does not exist (the grid is then not
+    /// limited).
+    pub fn storey_range_z(&self, r: &crate::model::grid::StoreyRange) -> Option<(f64, f64)> {
+        let find = |n: &str| self.storeys.values().find(|s| s.name == n);
+        let (b, t) = (find(&r.bottom)?, find(&r.top)?);
+        let (lo, hi) = (b.bottom().min(t.bottom()), b.elevation.max(t.elevation));
+        Some((lo, hi))
+    }
+
+    /// Renames storeys from `old` to `new` names (pairs by position) in the
+    /// places that refer to storeys by name: "similar to" masters, grid storey
+    /// ranges, and Z grid line labels that carry the old name.
+    pub fn follow_storey_renames(&mut self, renames: &[(String, String)]) {
+        let renames: Vec<&(String, String)> = renames.iter().filter(|(a, b)| a != b).collect();
+        if renames.is_empty() {
+            return;
+        }
+        let to = |n: &str| renames.iter().find(|(a, _)| a == n).map(|(_, b)| b.clone());
+        let ids: Vec<StoreyId> = self.storeys.ids().collect();
+        for id in ids {
+            if let Some(new) = self.storeys[id].similar_to.as_deref().and_then(to) {
+                self.storeys[id].similar_to = Some(new);
+            }
+        }
+        let mut grid = self.grid.clone();
+        let fix = |r: &mut Option<crate::model::grid::StoreyRange>| {
+            if let Some(r) = r {
+                for n in [&mut r.bottom, &mut r.top] {
+                    if let Some(new) = to(n) {
+                        *n = new;
+                    }
+                }
+            }
+        };
+        fix(&mut grid.storeys);
+        for d in grid.systems.iter_mut() {
+            fix(&mut d.storeys);
+        }
+        for s in grid.styles.iter_mut().filter(|s| s.axis == 2) {
+            if let Some(new) = s.label.as_deref().and_then(to) {
+                s.label = Some(new);
+            }
+        }
+        if grid != self.grid {
+            self.grid = grid;
+        }
+    }
+
+    /// Gives the Z grid line on every floor level the storey's name (the
+    /// base level keeps its label); returns how many lines were labelled.
+    /// The labels then move with the levels and follow renamed storeys.
+    pub fn label_level_lines_with_storeys(&mut self) -> usize {
+        let tol = self.merge_tolerance().max(1e-4);
+        let mut def = self.grid.global();
+        let mut n = 0;
+        for (_, s) in self.storeys_bottom_up() {
+            if let Some(line) = def.lines[2].iter_mut().find(|l| (l.ordinate - s.elevation).abs() <= tol) {
+                if line.label != s.name {
+                    line.label = s.name.clone();
+                    n += 1;
+                }
+            }
+        }
+        if n > 0 {
+            self.grid.set_global(&def);
+        }
+        n
+    }
 }
 
 #[cfg(test)]

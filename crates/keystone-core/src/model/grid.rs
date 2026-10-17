@@ -127,6 +127,20 @@ pub struct GridDef {
     /// Dimension strings between the lines in plans and elevations.
     #[serde(default, skip_serializing_if = "is_false")]
     pub dimensions: bool,
+    /// The storeys the system applies to (ETABS: a grid system's story
+    /// range); all storeys when unset. Left out of the file when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storeys: Option<StoreyRange>,
+}
+
+/// A range of storeys by name, from `bottom` up to `top` (both included):
+/// the grid shows in plans of their floors and in elevations between the
+/// bottom of `bottom` and the top of `top`. A name that no longer exists
+/// lifts the limit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreyRange {
+    pub bottom: String,
+    pub top: String,
 }
 
 /// Settings of a global grid line that differ from the defaults (label,
@@ -167,6 +181,10 @@ pub struct GridSystem {
     /// the file when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub systems: Vec<GridDef>,
+    /// The storeys the global grid applies to (all when unset; left out of
+    /// the file then).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storeys: Option<StoreyRange>,
 }
 
 fn yes() -> bool {
@@ -454,7 +472,7 @@ impl GridDef {
     /// A Cartesian system with the given X, Y, Z ordinates and automatic labels.
     pub fn cartesian(name: impl Into<String>, x: &[f64], y: &[f64], z: &[f64]) -> Self {
         let lines = [x, y, z].map(|v| v.iter().enumerate().map(|(k, &o)| GridLine::new(o, auto_label(0, k))).collect::<Vec<_>>());
-        let mut d = Self { name: name.into(), kind: GridKind::Cartesian, origin: [0.0; 3], rotation: 0.0, lines, visible: true, dimensions: false };
+        let mut d = Self { name: name.into(), kind: GridKind::Cartesian, origin: [0.0; 3], rotation: 0.0, lines, visible: true, dimensions: false, storeys: None };
         d.relabel_all();
         d
     }
@@ -776,7 +794,16 @@ impl GridSystem {
                 })
                 .collect()
         });
-        GridDef { name: GLOBAL_GRID.into(), kind: GridKind::Cartesian, origin: [0.0; 3], rotation: 0.0, lines, visible: !self.hidden, dimensions: self.dimensions }
+        GridDef {
+            name: GLOBAL_GRID.into(),
+            kind: GridKind::Cartesian,
+            origin: [0.0; 3],
+            rotation: 0.0,
+            lines,
+            visible: !self.hidden,
+            dimensions: self.dimensions,
+            storeys: self.storeys.clone(),
+        }
     }
 
     /// Writes the global grid from a grid system (its origin, rotation and
@@ -799,6 +826,7 @@ impl GridSystem {
         self.z = def.ordinates(2);
         self.hidden = !def.visible;
         self.dimensions = def.dimensions;
+        self.storeys = def.storeys.clone();
     }
 
     /// All grid systems: the global grid first, then [`GridSystem::systems`].

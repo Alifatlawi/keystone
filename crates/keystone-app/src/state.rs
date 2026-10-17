@@ -697,10 +697,18 @@ impl State {
     pub fn edit_table(&mut self, t: crate::tables::schema::TableId, description: &str, f: impl FnOnce(&mut Model)) {
         // Floor load area edits distribute the areas again in the same step.
         let regenerate = t == crate::tables::schema::TableId::LoadAreas;
+        let storeys = t == crate::tables::schema::TableId::Storeys;
         let f = |m: &mut Model| {
+            let names: Vec<(keystone_core::StoreyId, String)> = if storeys { m.storeys.iter().map(|(id, s)| (id, s.name.clone())).collect() } else { Vec::new() };
             f(m);
             if regenerate {
                 keystone_loads::area_to_frame::update(m);
+            }
+            // Grid storey ranges and Z labels follow a renamed storey.
+            let renames: Vec<(String, String)> =
+                names.into_iter().filter_map(|(id, old)| m.storeys.get(id).filter(|s| s.name != old).map(|s| (old, s.name.clone()))).collect();
+            if !renames.is_empty() {
+                m.follow_storey_renames(&renames);
             }
         };
         let changed = if t.keeps_results() { self.session.edit_keeping_results(description, f) } else { self.session.edit(description, f) };
