@@ -39,6 +39,33 @@ pub struct CompressionStrength {
     pub available: f64,
     /// Buckling mode and equation, e.g. "E3 flexural buckling (E3-2)".
     pub equation: String,
+    /// Double angles with connectors: the E6 modification of the slenderness
+    /// about axis 2 (`slenderness_22` is then the modified value).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub built_up: Option<BuiltUp>,
+}
+
+/// E6 of a double angle with intermediate connectors.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct BuiltUp {
+    /// (Lc/r)o about axis 2, the angles acting as a unit.
+    pub slenderness_o: f64,
+    /// Minimum radius of gyration of one angle, ri.
+    pub ri: f64,
+    /// a/ri.
+    pub a_ri: f64,
+    /// (Lc/r)m.
+    pub slenderness_m: f64,
+    pub equation: &'static str,
+    /// E6.2(a) limit 3/4 of the governing slenderness of the member.
+    pub a_ri_limit: f64,
+}
+
+impl BuiltUp {
+    /// E6.2(a) is met.
+    pub fn spacing_ok(&self) -> bool {
+        self.a_ri <= self.a_ri_limit
+    }
 }
 
 /// Lateral bracing of a doubly symmetric I-member that is attached away from
@@ -350,7 +377,7 @@ pub(crate) fn compression_with(
         lc33 / r33,
         U::Dimensionless,
     );
-    let slenderness_22 = tr.value(
+    let mut slenderness_22 = tr.value(
         "E2",
         "Slenderness for buckling about axis 2",
         "Lc22/r22",
@@ -359,6 +386,42 @@ pub(crate) fn compression_with(
         lc22 / r22,
         U::Dimensionless,
     );
+    // E6: a double angle with intermediate connectors. Buckling about the
+    // axis of symmetry (local 2) shears the connectors, so Lc22/r22 becomes
+    // the modified slenderness (Lc/r)m.
+    let connectors = member.and_then(|m| m.connectors).filter(|_| matches!(sec.shape, SteelShape::DoubleAngle { .. }));
+    let built_up = match connectors {
+        Some(c) => {
+            let ri = crate::steel::aisc360::angles::double_angle_ri(sec).expect("double angle");
+            tr.note(|| {
+                "Double angle with intermediate connectors (E6.1): buckling about axis 2 (the axis of \
+                 symmetry) produces shear in the connectors, so Lc22/r22 is replaced by the modified \
+                 slenderness; buckling about axis 3 is unchanged. ri is the minor principal radius of \
+                 gyration of one angle (two-plate model)."
+                    .into()
+            });
+            let o = slenderness_22;
+            let a = tr.given("Distance between connectors", "a", c.spacing, U::Length);
+            let ri = tr.given("Minimum radius of gyration of one angle", "ri", ri, U::Length);
+            let (m, equation) = crate::steel::aisc360::angles::modified_slenderness_with(o, a, ri, c.kind, 0.50, tr);
+            let a_ri = a / ri;
+            let governing = slenderness_33.max(o);
+            let a_ri_limit = tr.value(
+                "E6.2(a)",
+                "Largest a/ri: 3/4 of the governing slenderness of the built-up member",
+                "(a/ri)max",
+                "0.75·max({Lc33/r33}, {Lc22/r22})",
+                &[("Lc33/r33", slenderness_33, U::Dimensionless), ("Lc22/r22", o, U::Dimensionless)],
+                0.75 * governing,
+                U::Dimensionless,
+            );
+            tr.check("E6.2(a)", "Connector spacing of the built-up member", "a/ri", a_ri, a_ri_limit);
+            slenderness_22 = m;
+            Some(BuiltUp { slenderness_o: o, ri, a_ri, slenderness_m: m, equation, a_ri_limit })
+        }
+        None => None,
+    };
+    let s22_symbol = if built_up.is_some() { "(Lc/r)m" } else { "Lc22/r22" };
     let fe_33 = tr.value(
         "E3-4",
         "Elastic flexural buckling stress about axis 3",
@@ -375,10 +438,10 @@ pub(crate) fn compression_with(
         "E3-4",
         "Elastic flexural buckling stress about axis 2",
         "Fe22",
-        "π²·{E}/({Lc22/r22})²",
+        &format!("π²·{{E}}/({{{s22_symbol}}})²"),
         &[
             ("E", e, U::Stress),
-            ("Lc22/r22", slenderness_22, U::Dimensionless),
+            (s22_symbol, slenderness_22, U::Dimensionless),
         ],
         euler_stress(e, slenderness_22),
         U::Stress,
@@ -609,6 +672,7 @@ pub(crate) fn compression_with(
         omega: 1.67,
         available,
         equation: format!("{mode} ({branch}{slender_note})"),
+        built_up,
     })
 }
 

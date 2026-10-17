@@ -10,7 +10,12 @@ use crate::steel::aisc360::interaction::{
     Interaction, cb_for_segment, cb_for_segment_with, h1_interaction, h1_interaction_with,
 };
 use crate::common::settings::SteelDesignSettings;
-use crate::steel::aisc360::params::{DesignMethod, SteelDesignParams};
+use crate::steel::aisc360::params::{DesignMethod, InteractionMethod, SteelDesignParams};
+use crate::steel::aisc360::torsion::{
+    OpenSection, TorsionAtPoint, TorsionalStrength, TwistAt, h3_interaction_with, hss_torsional_strength_with, is_hss,
+    open_section, open_torsion_check_with, twist_derivatives,
+};
+use crate::steel::aisc360::h2::h2_general_with;
 use crate::steel::aisc360::classify::Classification;
 use crate::steel::section::{SteelSection, SteelShape};
 use crate::steel::segments_at;
@@ -47,6 +52,9 @@ pub struct GoverningPoint {
     /// Vr2 / Vc2 and Vr3 / Vc3.
     pub shear_2: f64,
     pub shear_3: f64,
+    /// Torsion at the point (only when the torsion check is on, H3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub torsion: Option<TorsionAtPoint>,
 }
 
 /// Strengths at the governing point.
@@ -58,6 +66,9 @@ pub struct MemberCapacity {
     pub flexure_22: FlexureStrength,
     pub shear_2: ShearStrength,
     pub shear_3: ShearStrength,
+    /// HSS torsional strength (H3.1), when torsion is checked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub torsion: Option<TorsionalStrength>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -74,6 +85,9 @@ pub struct MemberCheck {
     pub max_interaction: f64,
     pub max_shear_2: f64,
     pub max_shear_3: f64,
+    /// Largest torsion ratio over all stations (H3; 0 when torsion is not checked).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub max_torsion: f64,
     pub governing: Option<GoverningPoint>,
     pub classification: Option<Classification>,
     pub capacity: Option<MemberCapacity>,
@@ -104,6 +118,7 @@ impl MemberCheck {
             max_interaction: 0.0,
             max_shear_2: 0.0,
             max_shear_3: 0.0,
+            max_torsion: 0.0,
             governing: None,
             classification: None,
             capacity: None,
@@ -120,6 +135,46 @@ impl MemberCheck {
     pub fn passes(&self) -> bool {
         self.status == CheckStatus::Pass
     }
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// Stations of `fr` that lie at a point load or point moment of the frame,
+/// where the torque diagram may jump (the analysis reports the value just
+/// past the load there).
+fn point_load_stations(model: &Model, frame: FrameId, stations: &[f64], length: f64) -> Vec<bool> {
+    use keystone_core::FrameLoadKind;
+    let pos: Vec<f64> = model
+        .frame_loads
+        .iter()
+        .filter(|l| l.frame == frame)
+        .filter_map(|l| {
+            let kind = if l.absolute { l.relative_kind(length) } else { l.kind.clone() };
+            match kind {
+                FrameLoadKind::Point { at, .. } | FrameLoadKind::PointMoment { at, .. } => Some(at.clamp(0.0, 1.0) * length),
+                _ => None,
+            }
+        })
+        .collect();
+    let tol = 1e-9 * length.max(1.0);
+    stations.iter().map(|&x| x > tol && pos.iter().any(|&p| (p - x).abs() <= tol)).collect()
+}
+
+/// Twist derivatives along `fr` for the open-section torsion check.
+fn twist_along(model: &Model, frame: FrameId, sec: &SteelSection, os: &OpenSection, params: &SteelDesignParams, fr: &FrameResult, length: f64) -> Vec<TwistAt> {
+    let torques: Vec<f64> = fr.forces.iter().map(|f| f[3]).collect();
+    let jumps = point_load_stations(model, frame, &fr.stations, length);
+    let ecw = if os.warping { sec.e * sec.cw } else { 0.0 };
+    twist_derivatives(&fr.stations, &torques, &jumps, length, sec.g * sec.props.torsion, ecw, params.warping)
+}
+
+/// Whether the member carries torsion in `fr` (the open-section H3.3
+/// stresses are checked only then).
+fn has_torque(sec: &SteelSection, fr: &FrameResult) -> bool {
+    let scale = sec.fy * sec.props.s33.max(sec.props.s22);
+    fr.forces.iter().any(|f| f[3].abs() > 1e-9 * scale)
 }
 
 /// Smallest flexural strength about `axis` over the bracing segments
@@ -198,7 +253,7 @@ fn effective_lengths(model: &Model, params: &SteelDesignParams, length: f64) -> 
 
 /// The E5 description of a single angle member.
 fn angle_member(params: &SteelDesignParams, length: f64) -> AngleMember {
-    AngleMember { length, mode: params.angle_compression, leg: params.angle_connected_leg }
+    AngleMember { length, mode: params.angle_compression, leg: params.angle_connected_leg, connectors: params.connectors }
 }
 
 /// The lateral bracing offset of E4(d)/(e) (AISC 360-22).
@@ -345,6 +400,23 @@ pub(crate) fn check_frame_with(
     let single_angle = matches!(sec.shape, SteelShape::Angle { .. });
     let shear_2 = shear_with(&sec, BendingAxis::Axis33, length, method, &mut off());
     let shear_3 = shear_with(&sec, BendingAxis::Axis22, length, method, &mut off());
+    if let Some(b) = comp.built_up.filter(|b| !b.spacing_ok()) {
+        out.notes.push(format!(
+            "E6.2(a): a/ri = {:.1} of each angle between connectors exceeds 3/4 of the governing slenderness ({:.1})",
+            b.a_ri, b.a_ri_limit
+        ));
+    }
+    // Torsion (H3): the HSS strength of H3.1, or the open-section data of H3.3.
+    let torsion_hss = if params.torsion && is_hss(&sec) {
+        match hss_torsional_strength_with(&sec, length, method, &mut off()) {
+            Ok(t) => Some(t),
+            Err(e) => return out.unsupported(e),
+        }
+    } else {
+        None
+    };
+    let open = (params.torsion && !is_hss(&sec)).then(|| open_section(&sec));
+    let use_h2 = !single_angle && params.interaction == InteractionMethod::H2;
 
     let mut any_compression = false;
     let mut best: Option<(f64, GoverningPoint, FlexureStrength, FlexureStrength)> = None;
@@ -369,6 +441,7 @@ pub(crate) fn check_frame_with(
         };
         for (side, fr) in sides {
             let (m3, m2) = design_moments(&sec, fr);
+            let twist = open.as_ref().filter(|_| has_torque(&sec, fr)).map(|os| twist_along(model, frame_id, &sec, os, params, fr, length));
             for (index, (&x, forces)) in fr.stations.iter().zip(&fr.forces).enumerate() {
                 let segs = segments_at(x, length, lb);
                 let (f33, _) = flexure_at(
@@ -400,23 +473,53 @@ pub(crate) fn check_frame_with(
                 } else {
                     tens.available
                 };
-                let inter = if single_angle {
+                let mut inter = if single_angle {
                     h2_interaction(&sec, p, pc, m3[index], f33.available, m2[index], f22.available)
+                } else if use_h2 {
+                    h2_general_with(&sec, p, pc, forces[5], f33.available, forces[4], f22.available, &mut off())
                 } else {
                     h1_interaction(p, pc, forces[5], f33.available, forces[4], f22.available)
                 };
                 let v2 = forces[1].abs() / shear_2.available;
                 let v3 = forces[2].abs() / shear_3.available;
+                let mut torsion = None;
+                let mut open_ratio = None;
+                if let Some(ts) = &torsion_hss {
+                    let t_abs = forces[3].abs();
+                    let h3 = h3_interaction_with(inter.axial, inter.flexure_33, inter.flexure_22, v2, v3, t_abs, ts.available, &mut off());
+                    let t_ratio = t_abs / ts.available;
+                    out.max_torsion = out.max_torsion.max(t_ratio);
+                    torsion = Some(TorsionAtPoint {
+                        tr: t_abs,
+                        normal: t_ratio,
+                        shear: 0.0,
+                        ratio: h3.map_or(0.0, |h| h.ratio),
+                        equation: if h3.is_some() { "H3-6" } else { "H3.2" },
+                    });
+                    if let Some(h3) = h3 {
+                        inter = h3;
+                    }
+                }
+                if let (Some(os), Some(tw)) = (&open, &twist) {
+                    let oc = open_torsion_check_with(&sec, os, *forces, tw[index], f33.nominal, method, &mut off());
+                    out.max_torsion = out.max_torsion.max(oc.ratio);
+                    torsion = Some(TorsionAtPoint { tr: forces[3].abs(), normal: oc.normal_ratio, shear: oc.shear_ratio, ratio: oc.ratio, equation: oc.equation });
+                    open_ratio = Some((oc.ratio, oc.equation));
+                }
                 out.max_interaction = out.max_interaction.max(inter.ratio);
                 out.max_shear_2 = out.max_shear_2.max(v2);
                 out.max_shear_3 = out.max_shear_3.max(v3);
-                let (ratio, equation) = if inter.ratio >= v2 && inter.ratio >= v3 {
+                let (mut ratio, mut equation) = if inter.ratio >= v2 && inter.ratio >= v3 {
                     (inter.ratio, inter.equation.to_string())
                 } else if v2 >= v3 {
                     (v2, shear_2.equation.to_string())
                 } else {
                     (v3, shear_3.equation.to_string())
                 };
+                if let Some((r, eq)) = open_ratio.filter(|o| o.0 > ratio) {
+                    ratio = r;
+                    equation = format!("{eq} torsion (H3.3)");
+                }
                 if best.as_ref().is_none_or(|b| ratio > b.0) {
                     let point = GoverningPoint {
                         source,
@@ -428,6 +531,7 @@ pub(crate) fn check_frame_with(
                         interaction: inter,
                         shear_2: v2,
                         shear_3: v3,
+                        torsion,
                     };
                     best = Some((ratio, point, f33, f22));
                 }
@@ -474,6 +578,7 @@ pub(crate) fn check_frame_with(
         flexure_22: f22,
         shear_2,
         shear_3,
+        torsion: torsion_hss,
     });
     out
 }
@@ -622,7 +727,11 @@ fn trace_point(
     tr.given("Shear along axis 2", "Vr2", forces[1], U::Force);
     tr.given("Shear along axis 3", "Vr3", forces[2], U::Force);
     tr.given("Torsional moment", "Tr", forces[3], U::Moment);
-    tr.note(|| format!("Torsion is not part of the {} member check in Keystone.", spec.label()));
+    if params.torsion {
+        tr.note(|| "Torsion is checked to Section H3 (see the torsion section below).".into());
+    } else {
+        tr.note(|| format!("Torsion is not part of the {} member check in Keystone (switch the torsion check on in the design parameters).", spec.label()));
+    }
 
     // Lengths, as in check_frame.
     let (lc33, lc22, lb, lcz) = effective_lengths(model, params, length);
@@ -726,6 +835,7 @@ fn trace_point(
 
     // Flexure about both axes, for the bracing segment that governs at x.
     let mut mc = [0.0; 2];
+    let mut mn = [0.0; 2];
     let headings = if principal.is_some() {
         ["Flexure about the major principal axis w (F10)", "Flexure about the minor principal axis z (F10)"]
     } else {
@@ -781,9 +891,9 @@ fn trace_point(
             None => cb_for_segment_with(&fr.stations, moments, a, b, &mut tr),
         };
         let sense = MomentSense::of_segment(&fr.stations, moments, a, b, moments[index]);
-        mc[k] = flexure_with(sec, &class, axis, b - a, cb, method, sense, &mut tr)
-            .ok()?
-            .available;
+        let f = flexure_with(sec, &class, axis, b - a, cb, method, sense, &mut tr).ok()?;
+        mc[k] = f.available;
+        mn[k] = f.nominal;
     }
 
     // Shear.
@@ -832,43 +942,108 @@ fn trace_point(
         shear_ratio[k] = v;
     }
 
+    // Torsion (H3), when checked.
+    let (v2, v3) = (shear_ratio[0], shear_ratio[1]);
+    let mut torsion_hss = None;
+    let mut open_ratio: Option<(f64, &'static str)> = None;
+    if params.torsion {
+        if is_hss(sec) {
+            let mut tr = Tr::on_in(t.section("Torsional strength of the HSS (H3.1)"), spec);
+            torsion_hss = Some(hss_torsional_strength_with(sec, length, method, &mut tr).ok()?);
+        } else {
+            let mut tr = Tr::on_in(t.section("Torsion and combined stress (H3.3)"), spec);
+            let os = open_section(sec);
+            if has_torque(sec, fr) {
+                if os.warping {
+                    tr.note(|| {
+                        format!(
+                            "Warping torsion (AISC Design Guide 9): {}. The analysis carries St Venant \
+                             torsion only, so its torque diagram is taken as the total torque T(x) and \
+                             GJ·φ' − ECw·φ''' = T(x) is solved along the member (twist restrained at both \
+                             ends; exact for statically determinate torsion). At point loads the torque \
+                             jumps; elsewhere it varies linearly between output stations.",
+                            params.warping.label()
+                        )
+                    });
+                    tr.value(
+                        "DG9 3.6",
+                        "Torsional property of the section",
+                        "a",
+                        "√({E}·{Cw}/({G}·{J}))",
+                        &[("E", sec.e, U::Stress), ("Cw", sec.cw, U::Warping), ("G", sec.g, U::Stress), ("J", sec.props.torsion, U::Inertia)],
+                        os.a,
+                        U::Length,
+                    );
+                    tr.given("Normalised warping function at the flange tip", "Wno", os.wno, U::Area);
+                    tr.given("Warping statical moment in the flange", "Sw,f", os.sw_flange, U::Inertia);
+                    if os.sw_web > 0.0 {
+                        tr.given("Warping statical moment at mid-web", "Sw,w", os.sw_web, U::Inertia);
+                    }
+                }
+                let twist = twist_along(model, frame_id, sec, &os, params, fr, length);
+                let oc = open_torsion_check_with(sec, &os, forces, twist[index], mn[0], method, &mut tr);
+                open_ratio = Some((oc.ratio, oc.equation));
+            } else {
+                tr.note(|| "The member carries no torque in this result: the stresses of H3.3 do not arise.".into());
+            }
+        }
+    }
+
     // Combined forces.
-    let inter = if principal.is_some() {
+    let mut inter = if principal.is_some() {
         let mut tr = Tr::on_in(t.section("Combined axial force and flexure (H2)"), spec);
         h2_interaction_with(sec, p, pc, m_a[index], mc[0], m_b[index], mc[1], &mut tr)
+    } else if params.interaction == InteractionMethod::H2 {
+        let mut tr = Tr::on_in(t.section("Combined axial force and flexure (H2)"), spec);
+        h2_general_with(sec, p, pc, forces[5], mc[0], forces[4], mc[1], &mut tr)
     } else {
         let mut tr = Tr::on_in(t.section("Combined axial force and flexure (H1.1)"), spec);
         h1_interaction_with(p, pc, forces[5], mc[0], forces[4], mc[1], &mut tr)
     };
+    if let Some(ts) = &torsion_hss {
+        let mut tr = Tr::on(t.sections.last_mut().expect("interaction section"));
+        if let Some(h3) = h3_interaction_with(inter.axial, inter.flexure_33, inter.flexure_22, v2, v3, forces[3].abs(), ts.available, &mut tr) {
+            inter = h3;
+        }
+    }
+    let inter_symbol = match inter.equation {
+        "H2-1" => "ratio(H2)",
+        "H3-6" => "ratio(H3)",
+        _ => "ratio(H1)",
+    };
     let mut tr = Tr::on(t.sections.last_mut().expect("interaction section"));
     tr.check(
         inter.equation,
-        "Interaction of axial force and flexure within 1.0",
-        if principal.is_some() { "ratio(H2)" } else { "ratio(H1)" },
+        if inter.equation == "H3-6" { "Interaction of axial force, flexure, shear and torsion within 1.0" } else { "Interaction of axial force and flexure within 1.0" },
+        inter_symbol,
         inter.ratio,
         1.0,
     );
 
     // Governing ratio, chosen as in check_frame.
-    let (v2, v3) = (shear_ratio[0], shear_ratio[1]);
-    let (ratio, equation) = if inter.ratio >= v2 && inter.ratio >= v3 {
-        (inter.ratio, inter.equation)
+    let (mut ratio, mut equation) = if inter.ratio >= v2 && inter.ratio >= v3 {
+        (inter.ratio, inter.equation.to_string())
     } else if v2 >= v3 {
-        (v2, "shear along axis 2")
+        (v2, "shear along axis 2".to_string())
     } else {
-        (v3, "shear along axis 3")
+        (v3, "shear along axis 3".to_string())
     };
+    if let Some((r, eq)) = open_ratio.filter(|o| o.0 > ratio) {
+        ratio = r;
+        equation = format!("{eq} torsion (H3.3)");
+    }
     let mut tr = Tr::on(t.section("Governing ratio"));
+    let mut inputs = vec![(inter_symbol, inter.ratio, U::Dimensionless), ("Vr2/Vc2", v2, U::Dimensionless), ("Vr3/Vc3", v3, U::Dimensionless)];
+    if let Some((r, _)) = open_ratio {
+        inputs.push(("ratio(H3.3)", r, U::Dimensionless));
+    }
+    let expression = format!("max({})", inputs.iter().map(|i| format!("{{{}}}", i.0)).collect::<Vec<_>>().join(", "));
     tr.value(
         "",
         "Largest demand-to-capacity ratio at the point",
         "ratio",
-        if principal.is_some() { "max({ratio(H2)}, {Vr2/Vc2}, {Vr3/Vc3})" } else { "max({ratio(H1)}, {Vr2/Vc2}, {Vr3/Vc3})" },
-        &[
-            (if principal.is_some() { "ratio(H2)" } else { "ratio(H1)" }, inter.ratio, U::Dimensionless),
-            ("Vr2/Vc2", v2, U::Dimensionless),
-            ("Vr3/Vc3", v3, U::Dimensionless),
-        ],
+        &expression,
+        &inputs,
         ratio,
         U::Dimensionless,
     );

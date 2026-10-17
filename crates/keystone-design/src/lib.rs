@@ -45,7 +45,10 @@ pub use common::optimize::{
 };
 pub use common::settings::{ConcreteCode, DesignCode, DesignSettings, SteelCodeChoice, SteelDesignSettings};
 pub use common::status::{CheckStatus, EnvelopeSide};
-pub use steel::aisc360::angles::{AngleAxes, AngleMember, angle_axes, h2_interaction, h2_interaction_traced};
+pub use steel::aisc360::angles::{
+    AngleAxes, AngleMember, angle_axes, double_angle_ri, e6_spacing_limit, h2_interaction, h2_interaction_traced, modified_slenderness,
+};
+pub use steel::aisc360::compression::BuiltUp;
 pub use steel::aisc360::check::{
     GoverningPoint, MemberCapacity, MemberCheck, check_frame, check_model, trace_frame_at,
 };
@@ -54,7 +57,14 @@ pub use steel::aisc360::interaction::{
     Interaction, cb_for_segment, cb_for_segment_traced, cb_from_moments, h1_interaction,
     h1_interaction_traced,
 };
-pub use steel::aisc360::params::{AngleCompression, AngleLeg, DesignMethod, SteelDesignParams};
+pub use steel::aisc360::params::{
+    AngleCompression, AngleLeg, ConnectorKind, Connectors, DesignMethod, InteractionMethod, SteelDesignParams, WarpingRestraint,
+};
+pub use steel::aisc360::torsion::{
+    OpenSection, OpenTorsionCheck, TorsionAtPoint, TorsionalStrength, TwistAt, h3_interaction, hss_torsional_strength,
+    hss_torsional_strength_traced, open_section, open_torsion_check, twist_derivatives, warping_properties,
+};
+pub use steel::aisc360::h2::{h2_general, h2_general_traced};
 pub use steel::aisc360::{
     BendingAxis, CompressionStrength, FlexureStrength, MomentSense, ShearStrength, TensionStrength,
     compression, compression_of_member, compression_traced, flexure, flexure_for, flexure_traced,

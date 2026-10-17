@@ -36,13 +36,18 @@
 //! Tees and double angles have the flange (outstanding legs) at the +2 end:
 //! positive M3 compresses the flange and puts the stem (web legs) in tension.
 //!
-//! Not covered: E6 built-up member requirements of double angles (modified
-//! slenderness for the connector spacing, assumed adequate), the geometric-axis
-//! simplification of F10.2, single-angle torsion, and tees or double angles
-//! with unequal legs in the plane of the flange.
+//! E6 built-up double angles: with intermediate connectors given
+//! ([`AngleMember::connectors`]) the slenderness about axis 2 becomes the
+//! modified slenderness of E6-1 / E6-2 (Ki = 0.50, ri the minor principal
+//! radius of one angle) and E6.2(a) is checked; without them the angles are
+//! taken to act as a unit, as before.
+//!
+//! Not covered: the geometric-axis simplification of F10.2, and tees or
+//! double angles with unequal legs in the plane of the flange. Torsion is in
+//! [`crate::steel::aisc360::torsion`].
 
 use crate::steel::aisc360::interaction::Interaction;
-use crate::steel::aisc360::params::{AngleCompression, AngleLeg, DesignMethod};
+use crate::steel::aisc360::params::{AngleCompression, AngleLeg, ConnectorKind, Connectors, DesignMethod};
 use crate::steel::aisc360::classify::{Classification, ElementClass, ElementSlenderness};
 use crate::steel::section::{SteelSection, SteelShape};
 use crate::steel::aisc360::{
@@ -57,13 +62,86 @@ use std::f64::consts::PI;
 use TraceUnit as U;
 
 /// A single angle as a compression member (E5): its joint-to-joint length,
-/// how it is connected and through which leg.
+/// how it is connected and through which leg; for double angles the
+/// intermediate connectors of E6.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct AngleMember {
     /// Length between work points, L of E5.
     pub length: f64,
     pub mode: AngleCompression,
     pub leg: AngleLeg,
+    /// Double angles: connectors between the two angles (E6); `None` takes
+    /// the angles as acting as a unit.
+    pub connectors: Option<Connectors>,
+}
+
+impl AngleMember {
+    /// A single angle member without E6 connectors.
+    pub fn new(length: f64, mode: AngleCompression, leg: AngleLeg) -> Self {
+        Self { length, mode, leg, connectors: None }
+    }
+}
+
+/// Minimum radius of gyration ri of one angle of a double angle (its minor
+/// principal axis, two-plate model without fillets), for E6.
+pub fn double_angle_ri(sec: &SteelSection) -> Option<f64> {
+    let SteelShape::DoubleAngle { d, b, tf, tw, .. } = sec.shape else { return None };
+    let mut one = sec.clone();
+    one.shape = SteelShape::Angle { d, b, tv: tw, th: tf };
+    let ax = angle_axes(&one)?;
+    let area = d * tw + (b - tw) * tf;
+    Some((ax.iz / area).sqrt())
+}
+
+/// E6.1 modified slenderness (Lc/r)m of a built-up member of two shapes
+/// with intermediate connectors a apart: E6-1 for snug-tight bolts, E6-2a/b
+/// for welded or pretensioned connectors (Ki = 0.50 for angles back to back).
+/// Returns ((Lc/r)m, equation).
+pub fn modified_slenderness(lc_r_o: f64, a: f64, ri: f64, kind: ConnectorKind, ki: f64) -> (f64, &'static str) {
+    modified_slenderness_with(lc_r_o, a, ri, kind, ki, &mut Tr::off())
+}
+
+pub(crate) fn modified_slenderness_with(lc_r_o: f64, a: f64, ri: f64, kind: ConnectorKind, ki: f64, tr: &mut Tr) -> (f64, &'static str) {
+    let a_ri = tr.value("E6.1", "Slenderness of one component between connectors", "a/ri", "{a}/{ri}", &[("a", a, U::Length), ("ri", ri, U::Length)], a / ri, U::Dimensionless);
+    match kind {
+        ConnectorKind::SnugTight => {
+            tr.note(|| "Intermediate connectors bolted snug-tight: E6-1.".into());
+            let v = tr.value(
+                "E6-1",
+                "Modified slenderness of the built-up member",
+                "(Lc/r)m",
+                "√({(Lc/r)o}² + {a/ri}²)",
+                &[("(Lc/r)o", lc_r_o, U::Dimensionless), ("a/ri", a_ri, U::Dimensionless)],
+                (lc_r_o * lc_r_o + a_ri * a_ri).sqrt(),
+                U::Dimensionless,
+            );
+            (v, "E6-1")
+        }
+        ConnectorKind::WeldedOrPretensioned if a_ri <= 40.0 => {
+            tr.note(|| "Welded or pretensioned connectors with a/ri ≤ 40: the slenderness is not modified (E6-2a).".into());
+            let v = tr.value("E6-2a", "Modified slenderness of the built-up member", "(Lc/r)m", "{(Lc/r)o}", &[("(Lc/r)o", lc_r_o, U::Dimensionless)], lc_r_o, U::Dimensionless);
+            (v, "E6-2a")
+        }
+        ConnectorKind::WeldedOrPretensioned => {
+            tr.note(|| "Welded or pretensioned connectors with a/ri > 40: E6-2b.".into());
+            let v = tr.value(
+                "E6-2b",
+                "Modified slenderness of the built-up member",
+                "(Lc/r)m",
+                &format!("√({{(Lc/r)o}}² + ({ki}·{{a/ri}})²)"),
+                &[("(Lc/r)o", lc_r_o, U::Dimensionless), ("a/ri", a_ri, U::Dimensionless)],
+                (lc_r_o * lc_r_o + (ki * a_ri).powi(2)).sqrt(),
+                U::Dimensionless,
+            );
+            (v, "E6-2b")
+        }
+    }
+}
+
+/// E6.2(a): a/ri of each component may not exceed 3/4 of the governing
+/// slenderness of the built-up member. Returns (a/ri, limit).
+pub fn e6_spacing_limit(a: f64, ri: f64, governing: f64) -> (f64, f64) {
+    (a / ri, 0.75 * governing)
 }
 
 // ---------------------------------------------------------------------------
@@ -762,6 +840,7 @@ pub(crate) fn angle_compression(
         omega: 1.67,
         available,
         equation: format!("{mode} ({branch}{})", if slender { ", E7 slender elements" } else { "" }),
+        built_up: None,
     })
 }
 

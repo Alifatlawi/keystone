@@ -78,6 +78,98 @@ impl AngleLeg {
     }
 }
 
+/// Warping restraint at the ends of an open-section member, for the warping
+/// torsion of AISC Design Guide 9 (H3.3). Twist is restrained at the
+/// supports in every case (the analysis carries the torque to them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum WarpingRestraint {
+    /// Warping free at both ends (DG9 "pinned": simple framing connections), φ'' = 0.
+    #[default]
+    Free,
+    /// Warping prevented at both ends (DG9 "fixed": e.g. welded end plates and
+    /// continuity), φ' = 0.
+    Fixed,
+    /// Warping prevented at joint i only (e.g. a cantilever fixed at i).
+    FixedAtI,
+    /// Warping prevented at joint j only.
+    FixedAtJ,
+}
+
+impl WarpingRestraint {
+    pub const ALL: [WarpingRestraint; 4] = [Self::Free, Self::Fixed, Self::FixedAtI, Self::FixedAtJ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Free => "Warping free at both ends",
+            Self::Fixed => "Warping fixed at both ends",
+            Self::FixedAtI => "Warping fixed at joint i",
+            Self::FixedAtJ => "Warping fixed at joint j",
+        }
+    }
+
+    /// Whether warping is prevented at joint i and at joint j.
+    pub fn fixed_ends(self) -> (bool, bool) {
+        match self {
+            Self::Free => (false, false),
+            Self::Fixed => (true, true),
+            Self::FixedAtI => (true, false),
+            Self::FixedAtJ => (false, true),
+        }
+    }
+}
+
+/// Interaction of axial force and flexure (AISC 360 H1 or H2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum InteractionMethod {
+    /// H1.1 for doubly and singly symmetric members (H2 for single angles,
+    /// which H1 does not cover).
+    #[default]
+    H1,
+    /// H2-1 at the critical points of the section with the signs of the
+    /// stresses, permitted for any shape in lieu of H1.
+    H2,
+}
+
+impl InteractionMethod {
+    pub const ALL: [InteractionMethod; 2] = [Self::H1, Self::H2];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::H1 => "H1 (H2 for single angles)",
+            Self::H2 => "H2 stresses at the section corners",
+        }
+    }
+}
+
+/// Intermediate connectors of a built-up member (AISC 360 E6.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ConnectorKind {
+    /// Bolted snug-tight (E6-1).
+    SnugTight,
+    /// Welded or pretensioned bolts with Class A or B faying surfaces (E6-2a/b).
+    #[default]
+    WeldedOrPretensioned,
+}
+
+impl ConnectorKind {
+    pub const ALL: [ConnectorKind; 2] = [Self::WeldedOrPretensioned, Self::SnugTight];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SnugTight => "Bolted snug-tight (E6-1)",
+            Self::WeldedOrPretensioned => "Welded or pretensioned (E6-2)",
+        }
+    }
+}
+
+/// Connectors between the two angles of a double angle (E6).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Connectors {
+    /// Distance between connectors a, m.
+    pub spacing: f64,
+    pub kind: ConnectorKind,
+}
+
 /// Per-member steel design parameters.
 ///
 /// "Major" and "minor" refer to the section's local axes: *major* is buckling
@@ -124,10 +216,38 @@ pub struct SteelDesignParams {
     /// of lateral bracing that restrains major-axis buckling. Not written when 0.
     #[serde(skip_serializing_if = "is_zero")]
     pub bracing_offset_major: f64,
+    /// Check torsion (H3): H3.1/H3.2 for HSS, H3.3 with the stresses of AISC
+    /// Design Guide 9 for other shapes. Off by default (torsion is not part
+    /// of the check). Not written when off.
+    #[serde(skip_serializing_if = "is_false")]
+    pub torsion: bool,
+    /// End warping restraint of open sections for the torsion check.
+    #[serde(skip_serializing_if = "is_default_warping")]
+    pub warping: WarpingRestraint,
+    /// H1 (default) or H2 for the interaction of axial force and flexure.
+    #[serde(skip_serializing_if = "is_h1")]
+    pub interaction: InteractionMethod,
+    /// Double angles: intermediate connectors for the modified slenderness of
+    /// E6; `None` takes the angles as acting as a unit (connectors assumed
+    /// adequate). Not written when `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connectors: Option<Connectors>,
 }
 
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn is_default_warping(v: &WarpingRestraint) -> bool {
+    *v == WarpingRestraint::Free
+}
+
+fn is_h1(v: &InteractionMethod) -> bool {
+    *v == InteractionMethod::H1
 }
 
 impl Default for SteelDesignParams {
@@ -147,6 +267,10 @@ impl Default for SteelDesignParams {
             angle_connected_leg: AngleLeg::Vertical,
             bracing_offset_minor: 0.0,
             bracing_offset_major: 0.0,
+            torsion: false,
+            warping: WarpingRestraint::Free,
+            interaction: InteractionMethod::H1,
+            connectors: None,
         }
     }
 }
@@ -184,6 +308,11 @@ impl SteelDesignParams {
         }
         if !(self.shear_lag_factor > 0.0 && self.shear_lag_factor <= 1.0) {
             return Err("shear lag factor U must be in (0, 1]".into());
+        }
+        if let Some(c) = self.connectors {
+            if !(c.spacing > 0.0 && c.spacing.is_finite()) {
+                return Err("the connector spacing a must be positive".into());
+            }
         }
         Ok(())
     }

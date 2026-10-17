@@ -92,7 +92,7 @@ fn angle_compression_e5_planar_truss() {
     // φPn = 166.028 kN. b/t = 10 ≤ 0.71·24.0772 = 17.09: no FTB (E4/E5).
     let s = l100();
     let class = s.classify();
-    let member = AngleMember { length: 2.5, mode: AngleCompression::PlanarTruss, leg: AngleLeg::Vertical };
+    let member = AngleMember { length: 2.5, mode: AngleCompression::PlanarTruss, leg: AngleLeg::Vertical, connectors: None };
     let c = compression_of_member(&s, &class, 2.5, 2.5, 2.5, LRFD, member).unwrap();
     assert_close(c.slenderness_22, 133.528, 1e-5, "E5-2 Lc/r");
     assert_close(c.fe, 110.7098e6, 1e-5, "Fe");
