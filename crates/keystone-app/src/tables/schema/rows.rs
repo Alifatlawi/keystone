@@ -135,6 +135,9 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
         TableId::GeneratedLoads => {
             return Err("seismic and wind loads are generated in Define › Seismic loads… and Wind loads…".into());
         }
+        TableId::FreeLoads => {
+            return Err("free loads are added in Assign › Free loads…".into());
+        }
         TableId::Cases | TableId::Result(_) => {
             return Err("rows cannot be added to this table".into());
         }
@@ -336,7 +339,7 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
     let mut joints = BTreeSet::new();
     let mut frames = BTreeSet::new();
     let mut areas = BTreeSet::new();
-    let mut loads: [Vec<usize>; 3] = Default::default();
+    let mut loads: [Vec<usize>; 4] = Default::default();
     for &k in keys {
         match k {
             RowKey::Joint(id) => {
@@ -355,6 +358,7 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
                 None => loads[1].push(i),
             },
             RowKey::AreaLoad(i) => loads[2].push(i),
+            RowKey::FreeLoad(i) => loads[3].push(i),
             _ => {}
         }
     }
@@ -367,10 +371,11 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
             !drop.contains(&(k - 1))
         });
     }
-    let [jl, fl, al] = &mut loads;
+    let [jl, fl, al, fr] = &mut loads;
     remove(&mut m.joint_loads, jl);
     remove(&mut m.frame_loads, fl);
     remove(&mut m.area_loads, al);
+    remove(&mut m.free_loads, fr);
     m.delete_areas(&areas);
     m.delete_frames(&frames);
     m.delete_joints(&joints);

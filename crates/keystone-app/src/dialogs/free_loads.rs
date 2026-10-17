@@ -9,6 +9,11 @@
 //! surface's true area or length. The window lists the pattern's free loads
 //! with a delete button each; "Apply & Next" adds the load and keeps the
 //! window open; every change is one undo step.
+//!
+//! A rectangle can be turned in its plane (about its centre, right-hand
+//! rule about the projection axis); a concentrated load can be a moment
+//! about a global axis or the surface normal; the selected floor load
+//! areas can take the load too (carried to their beams).
 
 use super::*;
 use eframe::egui::{Align2, Color32, FontId, Pos2, Stroke, pos2, vec2};
@@ -67,6 +72,11 @@ pub(crate) struct FreeForm {
     pub(crate) variation: Variation,
     /// Load only the selected areas (else every area the projection hits).
     pub(crate) selected_only: bool,
+    /// Rectangles: rotation in the plane (degrees).
+    pub(crate) rotation: f64,
+    /// Concentrated loads: a moment about `moment_axis` instead of a force.
+    pub(crate) moment: bool,
+    pub(crate) moment_axis: LoadDirection,
     pub(crate) limit: bool,
     pub(crate) range: [f64; 2],
     pub(crate) comment: String,
@@ -89,7 +99,10 @@ impl FreeForm {
             force: 10.0e3,
             values: [5.0e3, 5.0e3],
             variation: Variation::Uniform,
-            selected_only: !state.selection.areas.is_empty(),
+            selected_only: !state.selection.areas.is_empty() || !state.selection.load_areas.is_empty(),
+            rotation: 0.0,
+            moment: false,
+            moment_axis: LoadDirection::GlobalX,
             limit: false,
             range: [0.0, 0.0],
             comment: String::new(),
@@ -144,6 +157,16 @@ impl FreeForm {
     /// The free load to add (pattern and areas set from the form and the
     /// selection), or why it cannot be made.
     pub(crate) fn load(&self, selected: &std::collections::BTreeSet<AreaId>, units: &UnitSystem) -> Result<FreeLoad, String> {
+        self.load_on(selected, &std::collections::BTreeSet::new(), units)
+    }
+
+    /// [`FreeForm::load`] with the selected floor load areas as targets too.
+    pub(crate) fn load_on(
+        &self,
+        selected: &std::collections::BTreeSet<AreaId>,
+        load_areas: &std::collections::BTreeSet<LoadAreaId>,
+        units: &UnitSystem,
+    ) -> Result<FreeLoad, String> {
         let pattern = self.pattern.ok_or("choose a load pattern")?;
         let shape = match self.tab {
             FreeTab::Point => FreeShape::Point { at: self.a },
@@ -158,7 +181,12 @@ impl FreeForm {
             _ if self.variation == Variation::Uniform => [self.values[0], self.values[0]],
             _ => self.values,
         };
-        let mut l = FreeLoad::new(pattern, self.plane, shape, values, self.direction);
+        let moment = self.moment && self.tab == FreeTab::Point;
+        let mut l = FreeLoad::new(pattern, self.plane, shape, values, if moment { self.moment_axis } else { self.direction });
+        l.moment = moment;
+        if self.tab == FreeTab::Rectangle {
+            l.rotation = self.rotation;
+        }
         if self.tab != FreeTab::Point && self.tab != FreeTab::Line {
             let (lo, hi) = l.bounds();
             l.variation = match self.variation {
@@ -170,10 +198,11 @@ impl FreeForm {
         }
         l.projected = self.projected && self.tab != FreeTab::Point;
         if self.selected_only {
-            if selected.is_empty() {
-                return Err("select the areas to load, or load every area the projection hits".into());
+            if selected.is_empty() && load_areas.is_empty() {
+                return Err("select the areas or floor load areas to load, or load every area the projection hits".into());
             }
             l.areas = selected.iter().copied().collect();
+            l.load_areas = load_areas.iter().copied().collect();
         }
         if self.limit {
             l.range = Some([self.range[0].min(self.range[1]), self.range[0].max(self.range[1])]);
@@ -189,6 +218,7 @@ impl FreeForm {
 /// One line describing a free load (type, value, plane), for lists.
 pub(crate) fn summary(l: &FreeLoad, u: &UnitSystem) -> String {
     let q = match l.shape {
+        FreeShape::Point { .. } if l.is_moment() => Quantity::Moment,
         FreeShape::Point { .. } => Quantity::Force,
         FreeShape::Line { .. } => Quantity::ForcePerLength,
         _ => Quantity::Pressure,
@@ -201,8 +231,14 @@ pub(crate) fn summary(l: &FreeLoad, u: &UnitSystem) -> String {
         }
         _ => fmt(l.values[0]),
     };
-    let on = if l.areas.is_empty() { "all areas hit".to_string() } else { format!("{} area(s)", l.areas.len()) };
+    let on = match (l.areas.len(), l.load_areas.len()) {
+        (0, 0) => "all areas hit".to_string(),
+        (a, 0) => format!("{a} area(s)"),
+        (0, b) => format!("{b} floor load area(s)"),
+        (a, b) => format!("{a} area(s), {b} floor load area(s)"),
+    };
     let proj = if l.projected { ", projected" } else { "" };
+    let proj = if l.rotation != 0.0 { format!("{proj}, turned {}°", crate::util::fmt_num(l.rotation)) } else { proj.to_string() };
     let note = if l.comment.is_empty() { String::new() } else { format!(" — {}", l.comment) };
     format!("{}: {value}, {}, plane {}{proj}, {on}{note}", l.type_label(), l.direction.label(), ["XY", "YZ", "XZ"][FreePlane::ALL.iter().position(|&p| p == l.plane).unwrap_or(0)])
 }
@@ -222,7 +258,8 @@ fn coordinate_row(ui: &mut Ui, label: &str, p: &mut [f64; 2], names: [&str; 3], 
 pub(crate) fn show(form: &mut FreeForm, ctx: &Context, state: &mut State) -> bool {
     let units = state.units();
     let selected = state.selection.areas.clone();
-    let load = form.load(&selected, &units);
+    let selected_load_areas = state.selection.load_areas.clone();
+    let load = form.load_on(&selected, &selected_load_areas, &units);
     let mut open = true;
     let (mut apply, mut close) = (false, false);
     let mut delete: Option<usize> = None;
@@ -247,14 +284,32 @@ pub(crate) fn show(form: &mut FreeForm, ctx: &Context, state: &mut State) -> boo
                 }
             });
             ui.end_row();
-            ui.label("Direction");
             let naming = crate::terms::naming(&state.model);
-            egui::ComboBox::from_id_salt("free_dir").selected_text(direction_label(naming, form.direction)).show_ui(ui, |ui| {
-                for d in FREE_DIRECTIONS {
-                    ui.selectable_value(&mut form.direction, d, direction_label(naming, d));
-                }
-            });
-            ui.end_row();
+            if form.tab == FreeTab::Point {
+                ui.label("Load type");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut form.moment, false, "force");
+                    ui.radio_value(&mut form.moment, true, "moment");
+                });
+                ui.end_row();
+            }
+            if form.tab == FreeTab::Point && form.moment {
+                ui.label("About axis");
+                egui::ComboBox::from_id_salt("free_moment_axis").selected_text(direction_label(naming, form.moment_axis)).show_ui(ui, |ui| {
+                    for d in FREE_MOMENT_AXES {
+                        ui.selectable_value(&mut form.moment_axis, d, direction_label(naming, d));
+                    }
+                });
+                ui.end_row();
+            } else {
+                ui.label("Direction");
+                egui::ComboBox::from_id_salt("free_dir").selected_text(direction_label(naming, form.direction)).show_ui(ui, |ui| {
+                    for d in FREE_DIRECTIONS {
+                        ui.selectable_value(&mut form.direction, d, direction_label(naming, d));
+                    }
+                });
+                ui.end_row();
+            }
             match form.tab {
                 FreeTab::Point => coordinate_row(ui, "Point", &mut form.a, names, &units),
                 FreeTab::Line => {
@@ -264,6 +319,10 @@ pub(crate) fn show(form: &mut FreeForm, ctx: &Context, state: &mut State) -> boo
                 FreeTab::Rectangle => {
                     coordinate_row(ui, "Corner 1", &mut form.a, names, &units);
                     coordinate_row(ui, "Corner 2", &mut form.b, names, &units);
+                    ui.label(format!("Rotation about {}", names[2]));
+                    ui.add(egui::DragValue::new(&mut form.rotation).speed(1.0).range(-360.0..=360.0).suffix("°"))
+                        .on_hover_text(format!("Turns the rectangle in its plane about its centre; positive by the right-hand rule about +{}", names[2]));
+                    ui.end_row();
                 }
                 FreeTab::Circle => {
                     coordinate_row(ui, "Centre", &mut form.a, names, &units);
@@ -277,6 +336,9 @@ pub(crate) fn show(form: &mut FreeForm, ctx: &Context, state: &mut State) -> boo
                 }
             }
             match form.tab {
+                FreeTab::Point if form.moment => {
+                    widgets::quantity_row(ui, "Moment M", &mut form.force, Quantity::Moment, &units);
+                }
                 FreeTab::Point => {
                     widgets::quantity_row(ui, "Force P", &mut form.force, Quantity::Force, &units);
                 }
@@ -322,7 +384,13 @@ pub(crate) fn show(form: &mut FreeForm, ctx: &Context, state: &mut State) -> boo
             }
             ui.label("Acts on");
             ui.vertical(|ui| {
-                ui.radio_value(&mut form.selected_only, true, format!("the selected areas ({})", selected.len()));
+                let text = if selected_load_areas.is_empty() {
+                    format!("the selected areas ({})", selected.len())
+                } else {
+                    format!("the selected areas ({}) and floor load areas ({})", selected.len(), selected_load_areas.len())
+                };
+                ui.radio_value(&mut form.selected_only, true, text)
+                    .on_hover_text("Floor load areas carry the load to their beams by their own distribution (one-way, two-way or tributary); a moment cannot act on them");
                 ui.radio_value(&mut form.selected_only, false, "every area the projection hits");
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut form.limit, format!("only between {} =", names[2]));
@@ -446,6 +514,12 @@ fn sketch(ui: &mut Ui, f: &FreeForm, units: &UnitSystem) {
     let to = |q: [f64; 2]| inner.center() + vec2(((q[0] - centre[0]) as f32) * scale, -((q[1] - centre[1]) as f32) * scale);
     let stroke = Stroke::new(1.6, col);
     match &l.shape {
+        FreeShape::Point { at } if l.is_moment() => {
+            let c = to(*at);
+            p.circle_filled(c, 3.0, col);
+            super::loads::moment_arrow(&p, c, 14.0, l.values[0] >= 0.0, stroke);
+            p.text(c + vec2(18.0, 4.0), Align2::LEFT_TOP, format!("M = {} {}", units.format(Quantity::Moment, l.values[0]), Quantity::Moment.label(units)), font, col);
+        }
         FreeShape::Point { at } => {
             let c = to(*at);
             p.circle_filled(c, 3.0, col);
@@ -506,6 +580,9 @@ mod tests {
             values: [2.0e3, 4.0e3],
             variation: Variation::AlongU,
             selected_only: true,
+            rotation: 0.0,
+            moment: false,
+            moment_axis: LoadDirection::GlobalX,
             limit: false,
             range: [0.0, 0.0],
             comment: "drift".into(),
@@ -548,6 +625,18 @@ mod tests {
         let l = f.load(&sel, &u).unwrap();
         assert!(!l.projected && l.values[0] == 10.0e3);
         assert!(summary(&l, &u).starts_with("Free concentrated"), "{}", summary(&l, &u));
+        // A moment about global Z; a turned rectangle; a load on floor load areas only.
+        f.moment = true;
+        f.moment_axis = LoadDirection::GlobalZ;
+        let l = f.load(&sel, &u).unwrap();
+        assert!(l.is_moment() && l.direction == LoadDirection::GlobalZ);
+        assert!(summary(&l, &u).starts_with("Free concentrated moment"), "{}", summary(&l, &u));
+        let mut f = form();
+        f.rotation = 30.0;
+        let las = BTreeSet::from([LoadAreaId(2)]);
+        let l = f.load_on(&BTreeSet::new(), &las, &u).unwrap();
+        assert!(l.rotation == 30.0 && l.areas.is_empty() && l.load_areas == vec![LoadAreaId(2)] && !l.acts_on_areas());
+        assert!(summary(&l, &u).contains("1 floor load area(s)") && summary(&l, &u).contains("turned 30°"), "{}", summary(&l, &u));
     }
 
     /// Adding through the window's edit path and analysing: Σ reactions =

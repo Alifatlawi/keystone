@@ -287,7 +287,7 @@ pub fn set_cell(
                 }
             }
             4..=7 => {
-                let q = frame_load_quantity(&l.kind);
+                let q = if l.joint_pattern.is_some() && l.kind.takes_joint_pattern() { Q::Dimensionless } else { frame_load_quantity(&l.kind) };
                 // The table shows relative distances: edit them relative and
                 // keep the load's own way of storing them.
                 let absolute = l.absolute;
@@ -367,7 +367,7 @@ pub fn set_cell(
                 }
             }
             4 => {
-                let q = area_load_quantity(&l.kind);
+                let q = if l.joint_pattern.is_some() && l.kind.takes_joint_pattern() { Q::Dimensionless } else { area_load_quantity(&l.kind) };
                 match &mut l.kind {
                     AreaLoadKind::Uniform { value, .. } => *value = number(q)?,
                     AreaLoadKind::Temperature { delta } | AreaLoadKind::TemperatureGradient { delta } => *delta = number(q)?,
@@ -378,6 +378,39 @@ pub fn set_cell(
                     }
                 }
             }
+            _ => {}
+        },
+        Obj::FreeLoad(l) => match col {
+            0 => l.pattern = pick(&m.patterns, text)?,
+            4 => l.values[0] = number(free_load_quantity(l))?,
+            5 => {
+                let second = matches!(l.shape, FreeShape::Line { .. }) || (l.shape.is_surface() && !l.variation.is_uniform());
+                if second {
+                    l.values[1] = number(free_load_quantity(l))?;
+                } else {
+                    not_used(text, "a uniform or concentrated free load")?;
+                }
+            }
+            6 => {
+                let to = LoadDirection::ALL[parse_choice(text, &options())?];
+                let allowed: &[LoadDirection] = if l.is_moment() { &FREE_MOMENT_AXES } else { &FREE_DIRECTIONS };
+                if !allowed.contains(&to) {
+                    return Err(if l.is_moment() {
+                        "a free moment turns about global X, Y, Z or the surface normal (local 3)".into()
+                    } else {
+                        "a free load acts in a global direction or normal to the surface (local 3)".into()
+                    });
+                }
+                l.direction = to;
+            }
+            7 => {
+                if matches!(l.shape, FreeShape::Rectangle { .. }) {
+                    l.rotation = number(Q::Angle)?;
+                } else {
+                    not_used(text, "a load that is not rectangular")?;
+                }
+            }
+            10 => l.comment = text.trim().to_string(),
             _ => {}
         },
         Obj::MemberSet(set) => {
@@ -529,6 +562,11 @@ fn set_cut_cell(
 pub fn validate(ctx: &Ctx, obj: &Obj) -> Result<(), String> {
     let m = ctx.model;
     match obj {
+        Obj::FreeLoad(l) => {
+            if let Some(p) = l.problem() {
+                return Err(p);
+            }
+        }
         Obj::Storey(s) => {
             if !(s.height > 0.0) {
                 return Err("the storey height must be positive".into());

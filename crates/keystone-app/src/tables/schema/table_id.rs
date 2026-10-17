@@ -87,6 +87,9 @@ pub enum TableId {
     JointLoads,
     FrameLoads,
     AreaLoads,
+    /// Free loads (added in Assign › Free loads…; values, pattern, direction,
+    /// rotation and comment are edited here).
+    FreeLoads,
     Cases,
     Combos,
     /// Storeys (shown when the model has any; edits keep the results).
@@ -125,7 +128,7 @@ impl Category {
         match self {
             Self::Geometry => &[Joints, Frames, Areas, MemberSets, Groups, Storeys, SectionCuts],
             Self::Properties => &[Materials, FrameSections, ShellSections],
-            Self::Loads => &[Patterns, JointLoads, FrameLoads, AreaLoads, Cases, Combos, GeneratedLoads],
+            Self::Loads => &[Patterns, JointLoads, FrameLoads, AreaLoads, FreeLoads, Cases, Combos, GeneratedLoads],
             Self::Results => &[],
         }
     }
@@ -146,6 +149,7 @@ impl TableId {
             Self::JointLoads => "Joint loads",
             Self::FrameLoads => "Frame loads",
             Self::AreaLoads => "Area loads",
+            Self::FreeLoads => "Free loads",
             Self::Cases => "Load cases",
             Self::Combos => "Combinations",
             Self::Storeys => "Storeys",
@@ -176,7 +180,7 @@ impl TableId {
 
     /// Rows can be added (button, or pasting unknown names).
     pub fn can_add(self) -> bool {
-        !matches!(self, Self::Cases | Self::GeneratedLoads | Self::Result(_))
+        !matches!(self, Self::Cases | Self::GeneratedLoads | Self::FreeLoads | Self::Result(_))
     }
 
     pub fn can_delete(self) -> bool {
@@ -190,6 +194,7 @@ impl TableId {
             Self::Storeys => !m.storeys.is_empty(),
             Self::SectionCuts => !m.section_cuts.is_empty(),
             Self::GeneratedLoads => m.seismic.is_some() || m.wind.is_some(),
+            Self::FreeLoads => !m.free_loads.is_empty(),
             _ => true,
         }
     }

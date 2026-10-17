@@ -43,7 +43,17 @@ impl Category {
         match self {
             Category::Structure => &[Class::Joints, Class::Frames, Class::Areas, Class::Supports, Class::Releases],
             Category::Properties => &[Class::Materials, Class::Sections, Class::ShellSections, Class::SupportTypes, Class::ReleaseTypes, Class::Diaphragms],
-            Category::Loading => &[Class::Patterns, Class::Loads, Class::Cases, Class::Combos, Class::LoadAreas, Class::SeismicLoads, Class::WindLoads],
+            Category::Loading => &[
+                Class::Patterns,
+                Class::Loads,
+                Class::Cases,
+                Class::Combos,
+                Class::LoadAreas,
+                Class::FreeLoads,
+                Class::JointPatterns,
+                Class::SeismicLoads,
+                Class::WindLoads,
+            ],
             Category::Building => &[Class::Storeys, Class::SectionCuts],
             Category::Functions => &[Class::Spectra, Class::TimeFunctions],
             Category::Design => &[Class::SteelDesign, Class::ConcreteDesign, Class::MemberSets, Class::DesignOverwrites, Class::DesignUnsupported],
@@ -95,6 +105,10 @@ pub enum Class {
     SavedSelections,
     /// Floor load areas (shown when the model has any).
     LoadAreas,
+    /// Free loads (shown when the model has any).
+    FreeLoads,
+    /// Joint patterns (shown when the model has any).
+    JointPatterns,
     /// The seismic load definition (shown when defined).
     SeismicLoads,
     /// The wind load definition (shown when defined).
@@ -134,6 +148,8 @@ impl Class {
             Class::Groups => "Groups",
             Class::SavedSelections => "Saved selections",
             Class::LoadAreas => "Floor load areas",
+            Class::FreeLoads => "Free loads",
+            Class::JointPatterns => "Joint patterns",
             Class::SeismicLoads => "Seismic loads",
             Class::WindLoads => "Wind loads",
             Class::Storeys => "Storeys",
@@ -173,6 +189,8 @@ impl Class {
             Class::Groups => Icon::SelectAll,
             Class::SavedSelections => Icon::Select,
             Class::LoadAreas => Icon::DrawLoadArea,
+            Class::FreeLoads => Icon::ForceDiagram,
+            Class::JointPatterns => Icon::LoadPatterns,
             Class::SeismicLoads => Icon::Spectrum,
             Class::WindLoads => Icon::LoadPatterns,
             Class::Storeys => Icon::GridUp,
@@ -191,6 +209,8 @@ impl Class {
             Class::Releases => m.frames.values().any(|f| release_key(f) != 0),
             Class::Loads => !m.joint_loads.is_empty() || !m.joint_displacements.is_empty() || !m.frame_loads.is_empty() || !m.area_loads.is_empty(),
             Class::LoadAreas => !m.load_areas.is_empty(),
+            Class::FreeLoads => !m.free_loads.is_empty(),
+            Class::JointPatterns => !m.joint_patterns.is_empty(),
             Class::SeismicLoads => m.seismic.is_some(),
             Class::WindLoads => m.wind.is_some(),
             Class::SupportTypes => !m.support_types.is_empty(),
@@ -236,6 +256,8 @@ impl Class {
             Class::Groups => m.groups.len(),
             Class::SavedSelections => m.selection_rules.len(),
             Class::LoadAreas => m.load_areas.len(),
+            Class::FreeLoads => m.free_loads.len(),
+            Class::JointPatterns => m.joint_patterns.len(),
             Class::SeismicLoads => usize::from(m.seismic.is_some()),
             Class::WindLoads => usize::from(m.wind.is_some()),
             Class::Storeys => m.storeys.len(),
@@ -289,6 +311,9 @@ pub enum Item {
     Group(GroupId),
     SavedSelection(SelectionRuleId),
     LoadArea(LoadAreaId),
+    /// A free load (its position in `Model::free_loads`).
+    FreeLoad(usize),
+    JointPattern(JointPatternId),
     /// The seismic load definition.
     Seismic,
     /// The wind load definition.
@@ -318,6 +343,8 @@ impl Item {
             Item::Group(_) => Class::Groups,
             Item::SavedSelection(_) => Class::SavedSelections,
             Item::LoadArea(_) => Class::LoadAreas,
+            Item::FreeLoad(_) => Class::FreeLoads,
+            Item::JointPattern(_) => Class::JointPatterns,
             Item::Seismic => Class::SeismicLoads,
             Item::Wind => Class::WindLoads,
             Item::Storey(_) => Class::Storeys,
@@ -346,6 +373,12 @@ impl Item {
             Item::Group(id) => &m.groups.get(id)?.name,
             Item::SavedSelection(id) => &m.selection_rules.get(id)?.name,
             Item::LoadArea(id) => &m.load_areas.get(id)?.name,
+            // A free load is named by its comment, or its shape.
+            Item::FreeLoad(k) => {
+                let l = m.free_loads.get(k)?;
+                if l.comment.is_empty() { l.shape.label() } else { &l.comment }
+            }
+            Item::JointPattern(id) => &m.joint_patterns.get(id)?.name,
             Item::Seismic => m.seismic.as_ref()?.code.label(),
             Item::Wind => m.wind.as_ref()?.code.label(),
             Item::Storey(id) => &m.storeys.get(id)?.name,
@@ -375,6 +408,8 @@ impl Item {
             Item::Group(_) => "Group",
             Item::SavedSelection(_) => "Saved selection",
             Item::LoadArea(_) => "Floor load area",
+            Item::FreeLoad(_) => "Free load",
+            Item::JointPattern(_) => "Joint pattern",
             Item::Seismic => "Seismic loads",
             Item::Wind => "Wind loads",
             Item::Storey(_) => "Storey",
@@ -402,6 +437,8 @@ impl Item {
             | Item::Group(_)
             | Item::SavedSelection(_)
             | Item::LoadArea(_)
+            | Item::FreeLoad(_)
+            | Item::JointPattern(_)
             | Item::Seismic
             | Item::Wind
             | Item::Storey(_)
@@ -541,6 +578,15 @@ pub(crate) fn class_groups(m: &Model, class: Class, needle: &str) -> Groups {
         Class::Groups => flat(m.groups.iter().filter(|(_, x)| hit(&x.name)).map(|(id, x)| (Item::Group(id), x.objects.len() as u32)).collect()),
         Class::SavedSelections => flat(m.selection_rules.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::SavedSelection(id), 0)).collect()),
         Class::LoadAreas => flat(m.load_areas.iter().filter(|(_, x)| hit(&x.name)).map(|(id, x)| (Item::LoadArea(id), x.loads.len() as u32)).collect()),
+        Class::FreeLoads => flat(
+            m.free_loads
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| hit(&l.comment) || hit(m.patterns.name_of(l.pattern)) || hit(&l.type_label()))
+                .map(|(k, l)| (Item::FreeLoad(k), (l.areas.len() + l.load_areas.len()) as u32))
+                .collect(),
+        ),
+        Class::JointPatterns => flat(m.joint_patterns.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::JointPattern(id), m.joint_pattern_users(id) as u32)).collect()),
         Class::SeismicLoads => flat(m.seismic.iter().filter(|s| hit(s.code.label())).map(|s| (Item::Seismic, s.patterns.len() as u32)).collect()),
         Class::WindLoads => flat(m.wind.iter().filter(|w| hit(w.code.label())).map(|w| (Item::Wind, w.patterns.len() as u32)).collect()),
         // Storeys from the bottom up.

@@ -210,6 +210,19 @@ const AREA_LOAD_COLS: &[Col] = &[
     fixed("Unit", None),
     fixed("Options", None),
 ];
+const FREE_LOAD_COLS: &[Col] = &[
+    choice("Pattern"),
+    fixed("Type", None),
+    fixed("Plane", None),
+    fixed("Position", None),
+    value("Value 1"),
+    value("Value 2"),
+    choice("Direction"),
+    num("Rotation", Q::Angle),
+    fixed("Acts on", None),
+    fixed("Unit", None),
+    text("Comment"),
+];
 const CASE_COLS: &[Col] = &[name(), fixed("Type", None), fixed("Details", None)];
 const COMBO_COLS: &[Col] = &[name(), choice("Type"), text("Items")];
 const STOREY_COLS: &[Col] = &[name(), num("Elevation", Q::Length), num("Height", Q::Length), choice("Diaphragm")];
@@ -249,6 +262,7 @@ pub fn columns(t: TableId) -> &'static [Col] {
         TableId::JointLoads => JOINT_LOAD_COLS,
         TableId::FrameLoads => FRAME_LOAD_COLS,
         TableId::AreaLoads => AREA_LOAD_COLS,
+        TableId::FreeLoads => FREE_LOAD_COLS,
         TableId::Cases => CASE_COLS,
         TableId::Combos => COMBO_COLS,
         TableId::Storeys => STOREY_COLS,
@@ -313,7 +327,8 @@ pub fn choices(m: &Model, t: TableId, col: usize) -> Vec<String> {
         (TableId::FrameSections, 2) => SHAPES.map(String::from).to_vec(),
         (TableId::ShellSections, 2) => labels(&ShellKind::ALL, ShellKind::label),
         (TableId::Patterns, 1) => labels(&PatternType::ALL, PatternType::label),
-        (TableId::JointLoads | TableId::FrameLoads | TableId::AreaLoads, 0) => names(&m.patterns),
+        (TableId::JointLoads | TableId::FrameLoads | TableId::AreaLoads | TableId::FreeLoads, 0) => names(&m.patterns),
+        (TableId::FreeLoads, 6) => labels(&LoadDirection::ALL, LoadDirection::label),
         (TableId::FrameLoads, 2) => FRAME_LOAD_TYPES.map(String::from).to_vec(),
         (TableId::AreaLoads, 2) => AREA_LOAD_TYPES.map(String::from).to_vec(),
         (TableId::FrameLoads | TableId::AreaLoads, 3) => {

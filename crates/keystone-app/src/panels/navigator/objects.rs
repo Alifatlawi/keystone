@@ -91,6 +91,19 @@ pub fn objects(m: &Model, entry: Entry) -> Selection {
                     s.joints = a.joints.iter().copied().collect();
                 }
             }
+            // The areas and floor load areas the free load acts on.
+            Item::FreeLoad(k) => {
+                if let Some(l) = m.free_loads.get(k) {
+                    s.areas = l.targets(m).into_iter().map(|t| t.area).collect();
+                    s.load_areas = l.load_areas.iter().copied().filter(|&a| m.load_areas.contains(a)).collect();
+                }
+            }
+            // The joints with their own value.
+            Item::JointPattern(id) => {
+                if let Some(p) = m.joint_patterns.get(id) {
+                    s.joints = p.values.keys().copied().filter(|&j| m.joints.contains(j)).collect();
+                }
+            }
             Item::Storey(id) => {
                 if let Some(k) = m.storeys_bottom_up().iter().position(|(sid, _)| *sid == id) {
                     let o = crate::views::storey_objects(m, k + 1);
@@ -273,6 +286,11 @@ pub(crate) fn delete(state: &mut State, entry: Entry) {
             }
         }
         Entry::Item(item @ (Item::LoadArea(_) | Item::Seismic | Item::Wind | Item::Storey(_) | Item::SectionCut(_))) => delete_definition(state, item),
+        Entry::Item(Item::FreeLoad(k)) => state.edit(&format!("Deleted free load {}", k + 1), |m| {
+            if k < m.free_loads.len() {
+                m.free_loads.remove(k);
+            }
+        }),
         Entry::Item(item) => {
             let name = item.name(m).unwrap_or_default().to_string();
             if in_use(m, item) {
@@ -293,6 +311,9 @@ pub(crate) fn in_use(m: &Model, item: Item) -> bool {
         Item::ShellSection(id) => m.shell_section_in_use(id),
         Item::Spectrum(id) => m.spectrum_in_use(id),
         Item::TimeFunction(id) => m.time_function_in_use(id),
+        Item::JointPattern(id) => m.joint_pattern_users(id) > 0,
+        // Free loads are deleted one at a time (their positions shift).
+        Item::FreeLoad(_) => true,
         _ => false,
     }
 }
@@ -325,7 +346,8 @@ fn remove(m: &mut Model, item: Item) {
             m.selection_rules.remove(id);
         }
         // Deleted through their session commands (see `delete`).
-        Item::LoadArea(_) | Item::Seismic | Item::Wind | Item::Storey(_) | Item::SectionCut(_) => {}
+        Item::LoadArea(_) | Item::Seismic | Item::Wind | Item::Storey(_) | Item::SectionCut(_) | Item::FreeLoad(_) => {}
+        Item::JointPattern(id) => m.delete_joint_pattern(id),
         Item::Pattern(id) => m.delete_pattern(id),
         Item::Case(id) => m.delete_case(id),
         Item::Combo(id) => m.delete_combo(id),

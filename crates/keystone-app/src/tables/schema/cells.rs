@@ -304,6 +304,16 @@ pub(crate) fn area_load_quantity(k: &AreaLoadKind) -> Quantity {
     }
 }
 
+/// The unit of a free load's values: a force, moment, line load or pressure.
+pub(crate) fn free_load_quantity(l: &FreeLoad) -> Quantity {
+    match l.shape {
+        FreeShape::Point { .. } if l.is_moment() => Q::Moment,
+        FreeShape::Point { .. } => Q::Force,
+        FreeShape::Line { .. } => Q::ForcePerLength,
+        _ => Q::Pressure,
+    }
+}
+
 /// The type cell of an area load (an index into `AREA_LOAD_TYPES`).
 pub(crate) fn area_load_type_index(k: &AreaLoadKind) -> usize {
     match k {
@@ -577,7 +587,7 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
             c
         }
         Obj::FrameLoad(l) => {
-            let q = frame_load_quantity(&l.kind);
+            let q = if l.joint_pattern.is_some() && l.kind.takes_joint_pattern() { Q::Dimensionless } else { frame_load_quantity(&l.kind) };
             let frames = ctx.load_frames(l);
             let mut c = vec![
                 m.patterns.name_of(l.pattern).to_string(),
@@ -653,8 +663,50 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
             c.push(frame_load_options(l, m));
             c
         }
+        Obj::FreeLoad(l) => {
+            let q = free_load_quantity(l);
+            let names = l.plane.axis_names();
+            let pt = |p: [f64; 2]| format!("({}, {})", f(p[0], Q::Length), f(p[1], Q::Length));
+            let position = match &l.shape {
+                FreeShape::Point { at } => format!("{} {}", names[0..2].join(","), pt(*at)),
+                FreeShape::Line { from, to } | FreeShape::Rectangle { from, to } => format!("{} to {}", pt(*from), pt(*to)),
+                FreeShape::Circle { centre, radius } => format!("{}, r = {}", pt(*centre), f(*radius, Q::Length)),
+                FreeShape::Polygon { points } => points.iter().map(|p| pt(*p)).collect::<Vec<_>>().join(" "),
+            };
+            let second = matches!(l.shape, FreeShape::Line { .. }) || (l.shape.is_surface() && !l.variation.is_uniform());
+            let on = match (l.areas.len(), l.load_areas.len()) {
+                (0, 0) => "every area hit".to_string(),
+                _ => {
+                    let mut parts: Vec<String> = Vec::new();
+                    if !l.areas.is_empty() {
+                        parts.push(format!("areas {}", l.areas.iter().map(|&a| m.areas.name_of(a)).collect::<Vec<_>>().join(", ")));
+                    }
+                    if !l.load_areas.is_empty() {
+                        parts.push(format!("floor load areas {}", l.load_areas.iter().map(|&a| m.load_areas.name_of(a)).collect::<Vec<_>>().join(", ")));
+                    }
+                    parts.join("; ")
+                }
+            };
+            let mut type_label = l.type_label();
+            if l.projected && !matches!(l.shape, FreeShape::Point { .. }) {
+                type_label.push_str(" (projected)");
+            }
+            vec![
+                m.patterns.name_of(l.pattern).to_string(),
+                type_label,
+                ["XY", "YZ", "XZ"][FreePlane::ALL.iter().position(|&p| p == l.plane).unwrap_or(0)].to_string(),
+                position,
+                f(l.values[0], q),
+                if second { f(l.values[1], q) } else { String::new() },
+                l.direction.label().into(),
+                if matches!(l.shape, FreeShape::Rectangle { .. }) { f(l.rotation, Q::Angle) } else { String::new() },
+                on,
+                q.label(u),
+                l.comment.clone(),
+            ]
+        }
         Obj::AreaLoad(l) => {
-            let q = area_load_quantity(&l.kind);
+            let q = if l.joint_pattern.is_some() && l.kind.takes_joint_pattern() { Q::Dimensionless } else { area_load_quantity(&l.kind) };
             let mut c = vec![
                 m.patterns.name_of(l.pattern).to_string(),
                 m.areas.name_of(l.area).to_string(),
@@ -799,6 +851,12 @@ pub fn build_rows(ctx: &Ctx, t: TableId) -> Vec<Row> {
             .frame_load_entries()
             .into_iter()
             .map(|e| row(RowKey::FrameLoad(e.first()), Obj::FrameLoad(m.frame_loads[e.first()].clone())))
+            .collect(),
+        TableId::FreeLoads => m
+            .free_loads
+            .iter()
+            .enumerate()
+            .map(|(k, v)| row(RowKey::FreeLoad(k), Obj::FreeLoad(v.clone())))
             .collect(),
         TableId::AreaLoads => m
             .area_loads

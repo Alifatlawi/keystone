@@ -251,6 +251,18 @@ pub fn run(app: &mut KeystoneApp, nav: &mut Navigator, cmd: MenuCommand, entry: 
                 app.dialogs.floor_loads.open();
                 nav.current = Some(item);
             }
+            // A free load: its pattern shown and the free load window open on it.
+            Entry::Item(item @ Item::FreeLoad(k)) => {
+                if let Some(p) = app.state.model.free_loads.get(k).map(|l| l.pattern) {
+                    app.state.display.loads = Some(p);
+                }
+                app.dialogs.loads.open_free(&app.state);
+                nav.current = Some(item);
+            }
+            Entry::Item(item @ Item::JointPattern(_)) => {
+                app.dialogs.joint_patterns.open();
+                nav.current = Some(item);
+            }
             Entry::Item(item @ (Item::Seismic | Item::Wind | Item::Storey(_) | Item::SectionCut(_))) => {
                 match item {
                     Item::Seismic => app.dialogs.seismic.open(),
@@ -352,6 +364,8 @@ fn new_object(app: &mut KeystoneApp, entry: Entry) {
             Some(Class::Groups) => app.dialogs.groups.open_at(None),
             Some(Class::SavedSelections) => app.dialogs.rules.open_new(&app.state),
             Some(Class::LoadAreas) => app.set_tool(Tool::DrawLoadArea),
+            Some(Class::FreeLoads) => app.dialogs.loads.open_free(&app.state),
+            Some(Class::JointPatterns) => d.joint_patterns.open(),
             Some(Class::SeismicLoads) => app.dialogs.seismic.open(),
             Some(Class::WindLoads) => app.dialogs.wind.open(),
             Some(Class::Storeys) => app.dialogs.storeys.open(),
