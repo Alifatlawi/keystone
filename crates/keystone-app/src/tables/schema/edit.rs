@@ -396,6 +396,9 @@ pub fn set_cell(
                     },
                     (4, k) if !matches!(k, AreaLoadKind::TemperatureGradient { .. }) => AreaLoadKind::TemperatureGradient { delta: 0.0 },
                     (5..=10, k) if area_load_type_index(k) != to => AreaLoadKind::Strain { strain: ShellStrain::ALL[to - 5], value: 0.0 },
+                    (11, k) if !matches!(k, AreaLoadKind::ZProfile { .. }) => {
+                        return Err("a profile in Z is written by Define › Earth and water pressure…".into());
+                    }
                     (_, k) => k.clone(),
                 };
             }
@@ -404,7 +407,8 @@ pub fn set_cell(
                 match &mut l.kind {
                     AreaLoadKind::Uniform { direction, .. }
                     | AreaLoadKind::Linear { direction, .. }
-                    | AreaLoadKind::Hydrostatic { direction, .. } => *direction = to,
+                    | AreaLoadKind::Hydrostatic { direction, .. }
+                    | AreaLoadKind::ZProfile { direction, .. } => *direction = to,
                     AreaLoadKind::Temperature { .. } | AreaLoadKind::TemperatureGradient { .. } => not_used(text, "a temperature load")?,
                     AreaLoadKind::Strain { .. } => not_used(text, "a strain load")?,
                 }
@@ -418,6 +422,9 @@ pub fn set_cell(
                     AreaLoadKind::Hydrostatic { unit_weight, .. } => *unit_weight = number(q)?,
                     AreaLoadKind::Linear { .. } => {
                         return Err("a linear load has three values: edit it in Assign › Area loads…".into());
+                    }
+                    AreaLoadKind::ZProfile { .. } => {
+                        return Err("a profile in Z has a value at each height: it is written by Define › Earth and water pressure…".into());
                     }
                 }
             }

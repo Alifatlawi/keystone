@@ -296,7 +296,7 @@ pub(crate) fn strain_quantity(s: FrameStrain) -> Quantity {
 
 pub(crate) fn area_load_quantity(k: &AreaLoadKind) -> Quantity {
     match k {
-        AreaLoadKind::Uniform { .. } | AreaLoadKind::Linear { .. } => Q::Pressure,
+        AreaLoadKind::Uniform { .. } | AreaLoadKind::Linear { .. } | AreaLoadKind::ZProfile { .. } => Q::Pressure,
         AreaLoadKind::Temperature { .. } | AreaLoadKind::TemperatureGradient { .. } => Q::TemperatureChange,
         AreaLoadKind::Hydrostatic { .. } => Q::UnitWeight,
         AreaLoadKind::Strain { strain, .. } if strain.is_curvature() => Q::Curvature,
@@ -323,6 +323,7 @@ pub(crate) fn area_load_type_index(k: &AreaLoadKind) -> usize {
         AreaLoadKind::Hydrostatic { .. } => 3,
         AreaLoadKind::TemperatureGradient { .. } => 4,
         AreaLoadKind::Strain { strain, .. } => 5 + strain.index(),
+        AreaLoadKind::ZProfile { .. } => 11,
     }
 }
 
@@ -380,6 +381,9 @@ pub(crate) fn area_load_options(l: &AreaLoad, u: &UnitSystem, m: &Model) -> Stri
     let mut o = Vec::new();
     if let AreaLoadKind::Hydrostatic { level, .. } = l.kind {
         o.push(format!("level Z = {}", fmt_quantity(level, Q::Length, u)));
+    }
+    if let AreaLoadKind::ZProfile { points, .. } = &l.kind {
+        o.push(format!("at Z = {}", points.iter().map(|p| fmt_quantity(p[0], Q::Length, u)).collect::<Vec<_>>().join(" / ")));
     }
     if l.projected && l.kind.direction().is_some_and(|d| d.is_global()) {
         o.push("per projected area".into());
@@ -802,6 +806,12 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                     AREA_LOAD_TYPES[3].into(),
                     direction.label().into(),
                     f(unit_weight, q),
+                ]),
+                // The values from the top down; their heights are in the options.
+                AreaLoadKind::ZProfile { direction, ref points } => c.extend([
+                    AREA_LOAD_TYPES[11].into(),
+                    direction.label().into(),
+                    points.iter().map(|p| f(p[1], q)).collect::<Vec<_>>().join(" / "),
                 ]),
                 AreaLoadKind::TemperatureGradient { delta } | AreaLoadKind::Strain { value: delta, .. } => c.extend([
                     AREA_LOAD_TYPES[area_load_type_index(&l.kind)].into(),

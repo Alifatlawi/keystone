@@ -1295,6 +1295,10 @@ pub(crate) fn area_load_summary(l: &AreaLoad, u: &UnitSystem, naming: AxisNaming
             format!("Hydrostatic, {}{projected}", dir(*direction)),
             format!("γ = {} below Z = {}", fmt_q(u, Quantity::UnitWeight, *unit_weight), fmt_q(u, Quantity::Length, *level)),
         ),
+        AreaLoadKind::ZProfile { direction, points } => (
+            format!("Profile in Z, {}", dir(*direction)),
+            points.iter().map(|p| format!("{} at Z = {}", fmt_q(u, Quantity::Pressure, p[1]), fmt_q(u, Quantity::Length, p[0]))).collect::<Vec<_>>().join(", "),
+        ),
         AreaLoadKind::TemperatureGradient { delta } => ("Temperature gradient through the thickness".into(), fmt_q(u, Quantity::TemperatureChange, *delta)),
         AreaLoadKind::Strain { strain, value } => {
             let q = if strain.is_curvature() { Quantity::Curvature } else { Quantity::Dimensionless };

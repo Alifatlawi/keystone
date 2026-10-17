@@ -32,6 +32,53 @@ pub enum AreaLoadKind {
     /// deforms without forces; a restrained one gets the stresses of the
     /// opposite sign (σ = −E·ε/(1 − ν) under equal strains both ways).
     Strain { strain: ShellStrain, value: f64 },
+    /// Load per unit area varying with the global Z coordinate along a
+    /// piecewise linear profile: `points` are (Z, value) pairs from the top
+    /// down (Z never increasing). Between two points the value is linear in
+    /// Z; above the first point and below the last it keeps the end value.
+    /// Two points at the same Z make a step (a point exactly at the step
+    /// takes the lower part's value). Earth pressure on a basement wall: a
+    /// kink at the water table and the surcharge starting at ground level.
+    ZProfile { direction: LoadDirection, points: Vec<[f64; 2]> },
+}
+
+/// The value of a [`AreaLoadKind::ZProfile`] profile at height `z` (at a
+/// step: the value just below it).
+pub fn z_profile_value(points: &[[f64; 2]], z: f64) -> f64 {
+    let Some(first) = points.first() else { return 0.0 };
+    if z > first[0] {
+        return first[1];
+    }
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if z > b[0] && z <= a[0] {
+            return a[1] + (b[1] - a[1]) * (a[0] - z) / (a[0] - b[0]);
+        }
+    }
+    points.last().map_or(0.0, |p| p[1])
+}
+
+/// The value of a profile just above height `z` (equal to
+/// [`z_profile_value`] except at a step). The analysis takes it at the
+/// corners of elements that lie above the corner, so a step at a mesh line
+/// is loaded exactly.
+pub fn z_profile_value_above(points: &[[f64; 2]], z: f64) -> f64 {
+    let Some(first) = points.first() else { return 0.0 };
+    if z >= first[0] {
+        return first[1];
+    }
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if z >= b[0] && z < a[0] {
+            return a[1] + (b[1] - a[1]) * (a[0] - z) / (a[0] - b[0]);
+        }
+    }
+    points.last().map_or(0.0, |p| p[1])
+}
+
+/// True when the profile's heights are finite and never increase.
+pub fn z_profile_is_valid(points: &[[f64; 2]]) -> bool {
+    !points.is_empty() && points.iter().all(|p| p[0].is_finite() && p[1].is_finite()) && points.windows(2).all(|w| w[1][0] <= w[0][0])
 }
 
 /// The components of an imposed strain on an area (local axes 1, 2 in the
@@ -106,6 +153,7 @@ impl AreaLoadKind {
             Self::Temperature { .. } => "Temperature",
             Self::Linear { .. } => "Linear",
             Self::Hydrostatic { .. } => "Hydrostatic",
+            Self::ZProfile { .. } => "Profile in Z",
             Self::TemperatureGradient { .. } => "Temperature gradient",
             Self::Strain { strain, .. } => {
                 if strain.is_curvature() {
@@ -126,7 +174,9 @@ impl AreaLoadKind {
     /// The direction of a force load (`None` for temperature).
     pub fn direction(&self) -> Option<LoadDirection> {
         match self {
-            Self::Uniform { direction, .. } | Self::Linear { direction, .. } | Self::Hydrostatic { direction, .. } => Some(*direction),
+            Self::Uniform { direction, .. } | Self::Linear { direction, .. } | Self::Hydrostatic { direction, .. } | Self::ZProfile { direction, .. } => {
+                Some(*direction)
+            }
             Self::Temperature { .. } | Self::TemperatureGradient { .. } | Self::Strain { .. } => None,
         }
     }
@@ -143,6 +193,7 @@ impl AreaLoadKind {
                 Some(values[0] + g[0] * d[0] + g[1] * d[1] + g[2] * d[2])
             }
             Self::Hydrostatic { level, unit_weight, .. } => Some(unit_weight * (level - p[2]).max(0.0)),
+            Self::ZProfile { points, .. } => Some(z_profile_value(points, p[2])),
         }
     }
 }
@@ -217,5 +268,27 @@ mod tests {
         let h = AreaLoadKind::Hydrostatic { direction: LoadDirection::Local3, level: 3.0, unit_weight: 10.0e3 };
         assert!((h.value_at([0.0, 0.0, 1.0]).unwrap() - 20.0e3).abs() < 1e-9);
         assert_eq!(h.value_at([0.0, 0.0, 4.0]), Some(0.0));
+    }
+
+    #[test]
+    fn z_profile_values() {
+        // Ground at 3 with a 10 kPa step, a kink at 2, the base at 0.
+        let pts = vec![[3.0, 0.0], [3.0, 10.0], [2.0, 16.0], [0.0, 30.0]];
+        assert!(z_profile_is_valid(&pts));
+        let k = AreaLoadKind::ZProfile { direction: LoadDirection::Local3, points: pts.clone() };
+        let at = |z: f64| k.value_at([5.0, -1.0, z]).unwrap();
+        assert_eq!(at(4.0), 0.0, "above the ground");
+        assert_eq!(at(3.0), 10.0, "the step takes the lower value");
+        assert!((at(2.5) - 13.0).abs() < 1e-12);
+        assert!((at(1.0) - 23.0).abs() < 1e-12);
+        assert_eq!(at(-2.0), 30.0, "held below the last point");
+        assert_eq!(k.type_label(), "Profile in Z");
+        assert!(!z_profile_is_valid(&[[0.0, 1.0], [1.0, 2.0]]) && !z_profile_is_valid(&[]));
+        assert_eq!(z_profile_value(&[], 1.0), 0.0);
+        assert_eq!(z_profile_value_above(&pts, 3.0), 0.0, "just above the step");
+        assert_eq!(z_profile_value_above(&pts, 2.0), 16.0, "a kink is continuous");
+        for z in [-1.0, 0.0, 0.5, 2.5, 3.5] {
+            assert_eq!(z_profile_value_above(&pts, z), z_profile_value(&pts, z), "z = {z}");
+        }
     }
 }

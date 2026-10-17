@@ -292,7 +292,10 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
                     format!("{}={}{pattern_name}", strain.symbol(), crate::util::fmt_num(value))
                 }
             }
-            AreaLoadKind::Uniform { direction, .. } | AreaLoadKind::Linear { direction, .. } | AreaLoadKind::Hydrostatic { direction, .. } => {
+            AreaLoadKind::Uniform { direction, .. }
+            | AreaLoadKind::Linear { direction, .. }
+            | AreaLoadKind::Hydrostatic { direction, .. }
+            | AreaLoadKind::ZProfile { direction, .. } => {
                 // The pressure diagram: arrows at the corners and edge
                 // midpoints, as long as the load there, joined at their tails.
                 let rot = shell_axes(&a.pts);
@@ -316,7 +319,11 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
                     painter.add(Shape::line(tails, Stroke::new(1.0, pal.load)));
                 }
                 let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
-                format!("{}…{} {}", u.format(Quantity::Pressure, lo), u.format(Quantity::Pressure, peak), u.label(Quantity::Pressure))
+                let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                // One sign: the magnitudes (the arrows show the direction), as
+                // for uniform loads; both signs: the signed range.
+                let (lo, hi) = if hi <= 0.0 { (-hi, -lo) } else { (lo, hi) };
+                format!("{}…{} {}", u.format(Quantity::Pressure, lo), u.format(Quantity::Pressure, hi), u.label(Quantity::Pressure))
             }
         };
         let text = if l.projected && l.kind.direction().is_some_and(|d| d.is_global()) { format!("{text} (proj.)") } else { text };
