@@ -550,6 +550,10 @@ impl InteractionSurface {
 
     /// Capacity ratio of the demand (Pu compression positive, Mu2, Mu3).
     pub fn ratio(&self, pu: f64, mu2: f64, mu3: f64) -> CapacityRatio {
+        // A demand without a finite value (an unstable slender column) has no capacity.
+        if !(pu.is_finite() && mu2.is_finite() && mu3.is_finite()) {
+            return CapacityRatio { ratio: f64::INFINITY, capacity: [0.0; 3], point: None, axial_limit: false };
+        }
         let demand = self.normalise([pu, mu2, mu3]);
         let len = norm(demand);
         let axial_cap = if pu > 0.0 { pu / self.phi_pn_max } else { 0.0 };

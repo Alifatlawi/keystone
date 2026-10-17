@@ -6,7 +6,7 @@
 use super::check::{
     Ec2ColumnDemand, Ec2ColumnSetup, beam_sample, column_shear, ec2_column_setup, ec2_material, source_demands,
 };
-use super::column::nominal_curvature_traced;
+use super::column::second_order_traced;
 use super::params::{ES, Ec2Material, Ec2Ndp};
 use crate::common::status::EnvelopeSide;
 use crate::concrete::aci318::check::{BeamGeometry, ConcreteMemberKind, beam_geometry_in, resolve_kind};
@@ -285,7 +285,7 @@ pub(super) fn column_trace(
             U::Length,
         );
         r.given(ec2!("5.8.8.3(2)"), "Radius of gyration of the reinforcement", "is", input.i_s, U::Length);
-        nominal_curvature_traced(
+        second_order_traced(
             input,
             demand.n_member,
             demand.ends[k][0],
@@ -297,6 +297,7 @@ pub(super) fn column_trace(
             params.creep_ratio,
             mat,
             ndp,
+            params.second_order,
             &mut r,
         );
     }

@@ -8,7 +8,7 @@ use super::beam::{
     design_flexure_tee_traced, design_shear, design_shear_traced, design_torsion, design_torsion_traced,
     tension_zone_width, thin_wall, torsion_cot_theta,
 };
-use super::column::{Ec2AxisInput, Ec2Slenderness, nominal_curvature};
+use super::column::{Ec2AxisInput, Ec2Slenderness, second_order_traced};
 use super::params::{Ec2Material, Ec2Ndp};
 use super::trace::{beam_trace, column_trace};
 use crate::common::dispatch::Traces;
@@ -718,7 +718,7 @@ pub(crate) fn source_demands(
     let mut out = Vec::with_capacity(2 * n);
     for case in 0..2 {
         let mag = |input: &Ec2AxisInput, k: usize| {
-            nominal_curvature(input, n_member, ends[k][0], ends[k][1], flags[k], params.sway, case == k, as_total, params.creep_ratio, mat, ndp)
+            second_order_traced(input, n_member, ends[k][0], ends[k][1], flags[k], params.sway, case == k, as_total, params.creep_ratio, mat, ndp, params.second_order, &mut crate::concrete::aci318::trace::Rec::off())
         };
         let mags = [mag(&setup.axis3, 0), mag(&setup.axis2, 1)];
         for (&x, f) in fr.stations.iter().zip(&fr.forces) {
@@ -963,11 +963,25 @@ fn design_column(
     let lambda_max = setup.axis3.l0 / (setup.axis3.ig / ac).sqrt();
     let lambda_max = lambda_max.max(setup.axis2.l0 / (setup.axis2.ig / ac).sqrt());
     if demands.iter().any(|d| d.slenderness.iter().any(|m| m.slender)) {
-        out.notes.push(
-            "slender column (λ > λlim, 5.8.3.1): second-order moments by nominal curvature (5.8.8); both axes are \
-             checked together on the N–M2–M3 surface"
-                .into(),
-        );
+        if params.second_order == super::params::SecondOrderMethod::NominalStiffness {
+            out.notes.push(
+                "slender column (λ > λlim, 5.8.3.1): second-order moments by the nominal-stiffness method (5.8.7); both \
+                 axes are checked together on the N–M2–M3 surface"
+                    .into(),
+            );
+            if demands.iter().any(|d| d.slenderness.iter().any(|m| m.slender && m.stiffness.is_none())) {
+                out.notes.push("ρ < 0.002 for some steel areas: nominal curvature (5.8.8) was used there (5.8.7.2(2))".into());
+            }
+            if demands.iter().any(|d| d.slenderness.iter().any(|m| !m.m_ed.is_finite())) {
+                out.notes.push("NEd ≥ NB (5.8.7.3): the column is unstable with the nominal stiffness of the bars checked".into());
+            }
+        } else {
+            out.notes.push(
+                "slender column (λ > λlim, 5.8.3.1): second-order moments by nominal curvature (5.8.8); both axes are \
+                 checked together on the N–M2–M3 surface"
+                    .into(),
+            );
+        }
     }
     if params.sway {
         out.notes.push("unbraced (sway) column: rm = 1 and no equivalent moment; l0 must be the sway effective length (5.8.3.2(3))".into());

@@ -83,6 +83,6 @@ pub use beam::{
     design_shear, design_torsion, rect_moment_resistance,
 };
 pub use check::{Ec2BeamDesign, Ec2BeamStation, Ec2ColumnDesign, Ec2Design, design_frame, design_model};
-pub use column::{Ec2AxisInput, Ec2Slenderness, nominal_curvature};
+pub use column::{Ec2AxisInput, Ec2Slenderness, NominalStiffness, nominal_curvature, nominal_stiffness};
 pub use params::{Ec2Material, Ec2Ndp};
 pub use trace::trace_frame_at;

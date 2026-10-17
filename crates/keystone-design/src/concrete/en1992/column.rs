@@ -7,7 +7,7 @@
 //! 5.8.3.1(1). With the analysis sign convention (internal moment diagram),
 //! single curvature means both end moments have the same sign.
 
-use super::params::{Ec2Material, Ec2Ndp};
+use super::params::{Ec2Material, Ec2Ndp, SecondOrderMethod};
 use crate::concrete::aci318::trace::Rec;
 use crate::common::trace::{Comparison, TraceUnit as U};
 use serde::Serialize;
@@ -76,6 +76,35 @@ pub struct Ec2Slenderness {
     pub m_ed: f64,
     /// NEd of the result, N.
     pub n_ed: f64,
+    /// Nominal-stiffness terms (slender columns designed by 5.8.7).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stiffness: Option<NominalStiffness>,
+}
+
+/// Terms of the nominal-stiffness method (EN 1992-1-1 5.8.7).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NominalStiffness {
+    /// Geometric reinforcement ratio rho = As/Ac.
+    pub rho: f64,
+    /// k1 = sqrt(fck/20), k2 = n*lambda/170 <= 0.20 (5.23, 5.24), Kc (5.22) and Ks.
+    pub k1: f64,
+    pub k2: f64,
+    pub kc: f64,
+    pub ks: f64,
+    /// Ecd = Ecm/gamma_cE (5.20), Pa.
+    pub ecd: f64,
+    /// Second moments of area of the concrete and of the reinforcement about the centroid, m^4.
+    pub ic: f64,
+    pub is: f64,
+    /// Nominal stiffness EI (5.21), N m2, and the buckling load NB = pi^2 EI/l0^2, N.
+    pub ei: f64,
+    pub nb: f64,
+    /// beta = pi^2/c0 (5.29) with c0, or 1 (5.30).
+    pub beta: f64,
+    pub c0: Option<f64>,
+    /// First-order moment M0Ed that is magnified and the magnified moment (5.28), N m.
+    pub m0ed: f64,
+    pub magnified: f64,
 }
 
 /// Slenderness and moments about one axis.
@@ -121,6 +150,55 @@ pub(crate) fn nominal_curvature_traced(
     creep: f64,
     mat: &Ec2Material,
     ndp: &Ec2Ndp,
+    tr: &mut Rec,
+) -> Ec2Slenderness {
+    second_order_traced(input, n_ed, m_i, m_j, transverse, sway, imperfection, as_total, creep, mat, ndp, SecondOrderMethod::NominalCurvature, tr)
+}
+
+/// Slenderness and moments about one axis with the second-order moments of
+/// the nominal-stiffness method (5.8.7) instead of nominal curvature:
+///
+/// * EI = Kc·Ecd·Ic + Ks·Es·Is (5.21), Ecd = Ecm/γcE (5.20), Ks = 1 and
+///   Kc = k1·k2/(1 + φef) (5.22) with k1 = √(fck/20) (5.23) and
+///   k2 = n·λ/170 ≤ 0.20 (5.24), for ρ = As/Ac ≥ 0.002 (5.8.7.2(2));
+///   below that the method does not apply and nominal curvature is used;
+/// * NB = π²·EI/l0²; MEd = M0Ed·(1 + β/(NB/NEd − 1)) (5.28) with
+///   β = π²/c0 (5.29), c0 = 8 for the equivalent constant moment M0e of
+///   braced members without transverse load (5.8.7.3(2), 5.8.8.2(2));
+///   otherwise β = 1 and M0Ed = M02, i.e. MEd = M02/(1 − NEd/NB) (5.30);
+/// * the member moment is max(M02, MEd, NEd·e0); NEd ≥ NB is unstable.
+#[allow(clippy::too_many_arguments)]
+pub fn nominal_stiffness(
+    input: &Ec2AxisInput,
+    n_ed: f64,
+    m_i: f64,
+    m_j: f64,
+    transverse: bool,
+    sway: bool,
+    imperfection: bool,
+    as_total: f64,
+    creep: f64,
+    mat: &Ec2Material,
+    ndp: &Ec2Ndp,
+) -> Ec2Slenderness {
+    second_order_traced(input, n_ed, m_i, m_j, transverse, sway, imperfection, as_total, creep, mat, ndp, SecondOrderMethod::NominalStiffness, &mut Rec::off())
+}
+
+/// [`nominal_curvature`] or [`nominal_stiffness`], recording the steps in `tr`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn second_order_traced(
+    input: &Ec2AxisInput,
+    n_ed: f64,
+    m_i: f64,
+    m_j: f64,
+    transverse: bool,
+    sway: bool,
+    imperfection: bool,
+    as_total: f64,
+    creep: f64,
+    mat: &Ec2Material,
+    ndp: &Ec2Ndp,
+    method: SecondOrderMethod,
     tr: &mut Rec,
 ) -> Ec2Slenderness {
     let ac = input.ac;
@@ -289,9 +367,22 @@ pub(crate) fn nominal_curvature_traced(
         m2: 0.0,
         m_ed: m_min,
         n_ed: ned,
+        stiffness: None,
     };
     if !slender {
         return out;
+    }
+    if method == SecondOrderMethod::NominalStiffness {
+        let rho = as_total / ac;
+        if rho >= 0.002 {
+            return nominal_stiffness_moments(out, input, rho, as_total, creep, transverse, sway, mat, ndp, tr);
+        }
+        tr.note(|| {
+            format!(
+                "ρ = As/Ac = {rho:.4} is below 0.002: expression (5.22) of the nominal-stiffness method does not apply \
+                 (5.8.7.2(2)); the second-order moment is taken from the nominal-curvature method (5.8.8)"
+            )
+        });
     }
     let nu = tr.value(ec2!("5.8.8.3(3)"), "Relative axial resistance", "nu", "1 + {ω}", &[("ω", omega, U::Dimensionless)], 1.0 + omega, U::Dimensionless);
     out.kr = tr.value(
@@ -373,5 +464,131 @@ pub(crate) fn nominal_curvature_traced(
         m02.max(out.m0e + out.m2).max(m_min),
         U::Moment,
     );
+    out
+}
+
+/// The nominal-stiffness part of [`second_order_traced`] for a slender column.
+#[allow(clippy::too_many_arguments)]
+fn nominal_stiffness_moments(
+    mut out: Ec2Slenderness,
+    input: &Ec2AxisInput,
+    rho: f64,
+    as_total: f64,
+    creep: f64,
+    transverse: bool,
+    sway: bool,
+    mat: &Ec2Material,
+    ndp: &Ec2Ndp,
+    tr: &mut Rec,
+) -> Ec2Slenderness {
+    use std::f64::consts::PI;
+    let (lambda, n, l0, ned) = (out.lambda, out.n, out.l0, out.n_ed);
+    tr.note(|| "second-order moments by the nominal-stiffness method (5.8.7)".into());
+    let rho = tr.value(ec2!("5.8.7.2(2)"), "Geometric reinforcement ratio, at least 0.002", "ρ", "{As}/{Ac}", &[("As", as_total, U::Area), ("Ac", input.ac, U::Area)], rho, U::Dimensionless);
+    let k1 = tr.value(ec2!("5.8.7.2(2) (5.23)"), "Factor for the concrete strength (fck in MPa)", "k1", "√({fck}/20)", &[("fck", mat.fck, U::Stress)], (mat.fck_mpa() / 20.0).sqrt(), U::Dimensionless);
+    let k2 = tr.value(
+        ec2!("5.8.7.2(2) (5.24)"),
+        "Factor for the axial force and slenderness, at most 0.20",
+        "k2",
+        "min({n}·{λ}/170, 0.20)",
+        &[("n", n, U::Dimensionless), ("λ", lambda, U::Dimensionless)],
+        (n * lambda / 170.0).min(0.20),
+        U::Dimensionless,
+    );
+    let kc = tr.value(
+        ec2!("5.8.7.2(2) (5.22)"),
+        "Factor for the effects of cracking and creep",
+        "Kc",
+        "{k1}·{k2}/(1 + {φef})",
+        &[("k1", k1, U::Dimensionless), ("k2", k2, U::Dimensionless), ("φef", creep, U::Dimensionless)],
+        k1 * k2 / (1.0 + creep),
+        U::Dimensionless,
+    );
+    let ks = tr.given(ec2!("5.8.7.2(2) (5.22)"), "Factor for the contribution of the reinforcement", "Ks", 1.0, U::Dimensionless);
+    let ecd = tr.value(ec2!("5.8.6(3) (5.20)"), "Design modulus of the concrete", "Ecd", "{Ecm}/{γcE}", &[("Ecm", mat.ecm, U::Stress), ("γcE", ndp.gamma_ce, U::Dimensionless)], mat.ecm / ndp.gamma_ce, U::Stress);
+    let ic = tr.given(ec2!("5.8.7.2(1)"), "Second moment of area of the concrete section", "Ic", input.ig, U::Inertia);
+    let is = tr.value(
+        ec2!("5.8.7.2(1)"),
+        "Second moment of area of the reinforcement about the centroid",
+        "Is",
+        "{As}·{is}²",
+        &[("As", as_total, U::Area), ("is", input.i_s, U::Length)],
+        as_total * input.i_s * input.i_s,
+        U::Inertia,
+    );
+    let ei = kc * ecd * ic + ks * super::params::ES * is;
+    let ieq = tr.value(
+        ec2!("5.8.7.2(1) (5.21)"),
+        "Nominal stiffness EI = Kc·Ecd·Ic + Ks·Es·Is, as Ecd·Ieq",
+        "Ieq",
+        "{Kc}·{Ic} + {Ks}·{Es}/{Ecd}·{Is}",
+        &[("Kc", kc, U::Dimensionless), ("Ic", ic, U::Inertia), ("Ks", ks, U::Dimensionless), ("Es", super::params::ES, U::Stress), ("Ecd", ecd, U::Stress), ("Is", is, U::Inertia)],
+        ei / ecd,
+        U::Inertia,
+    );
+    let nb = tr.value(
+        ec2!("5.8.7.3(1)"),
+        "Buckling load based on the nominal stiffness",
+        "NB",
+        "π²·{Ecd}·{Ieq}/{l0}²",
+        &[("Ecd", ecd, U::Stress), ("Ieq", ieq, U::Inertia), ("l0", l0, U::Length)],
+        PI * PI * ei / (l0 * l0),
+        U::Force,
+    );
+    let (beta, c0, m0ed) = if sway || transverse {
+        tr.note(|| {
+            if sway {
+                "unbraced (sway) member: no equivalent constant moment; β = 1 (5.30) with M0Ed = M02".into()
+            } else {
+                "first-order moments mainly from transverse load: β = 1 (5.30) with M0Ed = M02".into()
+            }
+        });
+        (1.0, None, tr.given(ec2!("5.8.7.3"), "First-order moment to magnify", "M0Ed", out.m02, U::Moment))
+    } else {
+        let m0e = tr.value(
+            ec2!("5.8.7.3(2), 5.8.8.2(2)"),
+            "Equivalent constant first-order moment",
+            "M0e",
+            "max(0.6·{M02} + 0.4·{M01}, 0.4·{M02})",
+            &[("M02", out.m02, U::Moment), ("M01", out.m01, U::Moment)],
+            (0.6 * out.m02 + 0.4 * out.m01).max(0.4 * out.m02),
+            U::Moment,
+        );
+        out.m0e = m0e;
+        let c0 = tr.given(ec2!("5.8.7.3(2)"), "Moment-distribution coefficient for a constant first-order moment", "c0", 8.0, U::Dimensionless);
+        let beta = tr.value(ec2!("5.8.7.3(1) (5.29)"), "Factor for the moment distributions", "β", "π²/{c0}", &[("c0", c0, U::Dimensionless)], PI * PI / c0, U::Dimensionless);
+        (beta, Some(c0), m0e)
+    };
+    let n_pos = ned.max(0.0);
+    let stable = tr.check(ec2!("5.8.7.3(1)"), "Axial force below the buckling load of the nominal stiffness", "NEd", n_pos, Comparison::Less, nb);
+    let magnified = if stable {
+        tr.value(
+            ec2!("5.8.7.3(1) (5.28)"),
+            "Design moment with second-order effects",
+            "MEd,2",
+            "{M0Ed}·(1 + {β}/({NB}/{NEd} − 1))",
+            &[("M0Ed", m0ed, U::Moment), ("β", beta, U::Dimensionless), ("NB", nb, U::Force), ("NEd", n_pos, U::Force)],
+            m0ed * (1.0 + beta / (nb / n_pos - 1.0)),
+            U::Moment,
+        )
+    } else {
+        tr.note(|| "NEd ≥ NB: the column is unstable with the nominal stiffness".into());
+        f64::INFINITY
+    };
+    out.m2 = magnified - m0ed;
+    out.m_ed = if magnified.is_finite() {
+        tr.value(
+            ec2!("5.8.7.3, 6.1(4)"),
+            "Design moment of the member",
+            "MEd",
+            "max({M02}, {MEd,2}, {NEd·e0})",
+            &[("M02", out.m02, U::Moment), ("MEd,2", magnified, U::Moment), ("NEd·e0", out.m_min, U::Moment)],
+            out.m02.max(magnified).max(out.m_min),
+            U::Moment,
+        )
+    } else {
+        f64::INFINITY
+    };
+    out.stiffness = Some(NominalStiffness { rho, k1, k2, kc, ks, ecd, ic, is, ei, nb, beta, c0, m0ed, magnified });
     out
 }
