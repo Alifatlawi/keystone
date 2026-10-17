@@ -178,3 +178,113 @@ fn ui_snow_loads() {
     click(&mut h, "ASCE 7-22");
     shot(&mut h, "snow_04_asce7_surcharge_inside_area");
 }
+
+/// A dome of 24 × 3 shell facets (sphere R = 10 m, eaves r = 6 m at z = 4 m
+/// round (5, 5)), the eave ring fixed; all facets selected.
+fn dome_model() -> Model {
+    let mut m = templates::blank(1, 1.0, 1, 1.0, 1, 1.0);
+    let mat = m.materials.find("CONC").unwrap();
+    let shell = m.shell_sections.insert(ShellSection::new("DOME", mat, ShellKind::Shell, 0.1));
+    let (r, rb, segs, rings) = (10.0f64, 6.0f64, 24usize, 3usize);
+    let te = (rb / r).asin();
+    let zc = 4.0 - r * te.cos();
+    let p = |i: usize, k: usize| {
+        let (t, f) = (te * i as f64 / rings as f64, std::f64::consts::TAU * k as f64 / segs as f64);
+        [5.0 + r * t.sin() * f.cos(), 5.0 + r * t.sin() * f.sin(), zc + r * t.cos()]
+    };
+    let crown = m.add_joint(p(0, 0));
+    let mut ring = vec![vec![crown; segs]];
+    for i in 1..=rings {
+        ring.push((0..segs).map(|k| m.add_joint(p(i, k))).collect());
+    }
+    for &j in &ring[rings] {
+        m.joints[j].restraint = restraint::FIXED;
+    }
+    for i in 0..rings {
+        for k in 0..segs {
+            let k1 = (k + 1) % segs;
+            let mut js = vec![ring[i + 1][k], ring[i + 1][k1]];
+            if i == 0 {
+                js.push(crown);
+            } else {
+                js.extend([ring[i][k1], ring[i][k]]);
+            }
+            m.add_area(js, shell);
+        }
+    }
+    m
+}
+
+/// EN 1991-1-3 overhang and snow guards from the roof options: the −Y eave
+/// overhangs and a guard at that eave; Generate writes them as free line
+/// loads on the −Y area (one undo step) and the definition keeps them.
+#[test]
+fn snow_window_overhang_and_guards() {
+    let mut h = harness(roof_model(), false);
+    select_roof(&mut h);
+    execute(&mut h, Cmd::SnowLoads);
+    click(&mut h, "−Y edge");
+    click(&mut h, "Add snow guard");
+    assert!(h.get_all_by_label_contains("snow guard").count() >= 1);
+    let steps = h.state().state().history().descriptions.len();
+    click(&mut h, "Generate");
+    assert_eq!(h.state().state().history().descriptions.len(), steps + 1, "one undo step");
+    let m = &h.state().state().model;
+    let s = m.patterns.find("S").unwrap();
+    let lines: Vec<&FreeLoad> = m.free_loads.iter().filter(|l| l.pattern == s && matches!(l.shape, FreeShape::Line { .. })).collect();
+    assert_eq!(lines.len(), 3, "overhang (down), guard (down and towards −Y): {lines:#?}");
+    let r = &m.snow.as_ref().unwrap().roofs[0];
+    assert_eq!(r.overhang, vec![keystone_core::snow::RoofEdge::MinY]);
+    assert_eq!(r.guards.len(), 1);
+}
+
+/// ASCE 7-22 on a dome: the window shows the dome, the wind directions and
+/// generates the balanced and four unbalanced arrangements.
+#[test]
+fn snow_window_dome() {
+    let mut h = harness(dome_model(), false);
+    select_roof(&mut h);
+    execute(&mut h, Cmd::SnowLoads);
+    click(&mut h, "ASCE 7-22");
+    assert!(h.get_all_by_label("Dome").count() >= 2, "the shape in the summary and the dome's option");
+    h.get_by_label("wind directions");
+    click(&mut h, "Generate");
+    assert_eq!(snow_patterns(&h), ["S", "S-UB1", "S-UB2", "S-UB3", "S-UB4"]);
+    // EN 1991-1-3 refuses domes with the reason.
+    click(&mut h, "EN 1991-1-3");
+    h.get_by_label_contains("no shape coefficients for domes");
+}
+
+/// The EN overhang and guard options with their results rows, and the
+/// unbalanced load on a dome in the sketch.
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn ui_snow_extras() {
+    let mut h = harness(roof_model(), true);
+    {
+        let s = h.state_mut().state_mut();
+        s.view = ViewPlane::ThreeD;
+        s.camera.set_view(-60.0, 25.0);
+        s.fit_requested = true;
+    }
+    select_roof(&mut h);
+    execute(&mut h, Cmd::SnowLoads);
+    click(&mut h, "−Y edge");
+    click(&mut h, "+Y edge");
+    click(&mut h, "Add snow guard");
+    shot(&mut h, "snow_06_en1991_overhang_guards");
+
+    let mut h = harness(dome_model(), true);
+    {
+        let s = h.state_mut().state_mut();
+        s.view = ViewPlane::ThreeD;
+        s.camera.set_view(-60.0, 30.0);
+        s.fit_requested = true;
+    }
+    select_roof(&mut h);
+    execute(&mut h, Cmd::SnowLoads);
+    click(&mut h, "ASCE 7-22");
+    h.get_all_by_label("S-UB1").last().unwrap().click();
+    h.run_steps(3);
+    shot(&mut h, "snow_07_asce7_dome_unbalanced");
+}

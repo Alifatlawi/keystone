@@ -202,7 +202,7 @@ impl SnowDialog {
         ui.checkbox(&mut c.create_cases, "Create a linear static case per pattern");
         ui.label(
             RichText::new(
-                "Snow acts per horizontal projection. Areas and floor load areas get uniform or linear loads (free loads where the load changes inside them; \
+                "Snow acts per horizontal projection (EN: overhanging snow and snow guards as line loads; ASCE: domes from facets on one sphere). Areas and floor load areas get uniform or linear loads (free loads where the load changes inside them; \
                  load areas carry theirs to their beams), rafters and purlins a line load of their tributary width.",
             )
             .small()
@@ -235,7 +235,23 @@ impl SnowDialog {
             ui.label("μ4,max").on_hover_text("Upper value of μ4 for cylindrical roofs (5.3.5(1) NOTE 1 as amended by A1:2015): nationally determined, recommended 2.0");
             ui.add(egui::DragValue::new(&mut p.mu4_max).speed(0.01).range(0.2..=5.0).max_decimals(2));
             ui.end_row();
-            ui.label("Site altitude A").on_hover_text("For the snow combination factors of EN 1990 Table A1.1: above 1000 m the higher ψ apply");
+            ui.label("Overhang k").on_hover_text("Coefficient k of snow overhanging the edge of a roof (6.3(2) NOTE): from the National Annex, or the recommended k = 3/d ≤ d·γ");
+            ui.horizontal(|ui| {
+                let mut na = p.overhang_k.is_some();
+                if ui.checkbox(&mut na, "National Annex value").changed() {
+                    p.overhang_k = na.then_some(1.0);
+                }
+                match &mut p.overhang_k {
+                    Some(k) => {
+                        ui.add(egui::DragValue::new(k).speed(0.01).range(0.0..=10.0).max_decimals(3));
+                    }
+                    None => {
+                        ui.label(RichText::new("3/d ≤ d·γ").weak());
+                    }
+                }
+            });
+            ui.end_row();
+            ui.label("Site altitude A").on_hover_text("For the snow combination factors of EN 1990 Table A1.1: above 1000 m the higher ψ apply; overhanging snow (6.3) is recommended above 800 m");
             widgets::quantity(ui, &mut p.altitude, Quantity::Length, u);
             ui.end_row();
             ui.label("");
@@ -365,6 +381,12 @@ impl SnowDialog {
         });
         let asce = self.code == Code::Asce;
         let others: Vec<String> = self.common.roofs.iter().enumerate().filter(|(k, _)| *k != self.roof).map(|(_, r)| r.name.clone()).collect();
+        let is_dome = self
+            .preview
+            .as_ref()
+            .and_then(|p| p.2.as_ref().ok())
+            .and_then(|o| o.roofs.get(self.roof))
+            .is_some_and(|r| r.geometry.shape == Shape::Dome);
         let r = &mut self.common.roofs[self.roof];
         egui::Grid::new("snow_roof").num_columns(2).show(ui, |ui| {
             ui.label("Name");
@@ -493,6 +515,56 @@ impl SnowDialog {
                 });
             });
             ui.end_row();
+            if !asce {
+                ui.label("Snow overhang").on_hover_text("6.3: snow overhanging the eaves of a roof cantilevered beyond the walls, se = k·s²/γ per metre at the edge (undrifted arrangement)");
+                ui.horizontal_wrapped(|ui| {
+                    for e in RoofEdge::ALL {
+                        let mut on = r.overhang.contains(&e);
+                        if ui.checkbox(&mut on, e.label()).changed() {
+                            if on {
+                                r.overhang.push(e);
+                            } else {
+                                r.overhang.retain(|x| *x != e);
+                            }
+                        }
+                    }
+                });
+                ui.end_row();
+                ui.label("Snow guards").on_hover_text("6.4: guards, fences or other obstacles parallel to an eave hold sliding snow: Fs = s·b·sin α per metre along the slope (undrifted arrangement); the slope keeps μ ≥ 0.8");
+                ui.vertical(|ui| {
+                    let mut remove = None;
+                    for (k, gd) in r.guards.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label("Parallel to");
+                            egui::ComboBox::from_id_salt(("snow_guard_edge", k)).selected_text(gd.edge.label()).show_ui(ui, |ui| {
+                                for e in RoofEdge::ALL {
+                                    ui.selectable_value(&mut gd.edge, e, e.label());
+                                }
+                            });
+                            ui.label("at").on_hover_text("Plan distance from that edge (0: at the eave)");
+                            widgets::quantity(ui, &mut gd.offset, Quantity::Length, u);
+                            if ui.small_button("Remove").clicked() {
+                                remove = Some(k);
+                            }
+                        });
+                    }
+                    if let Some(k) = remove {
+                        r.guards.remove(k);
+                    }
+                    if ui.button("Add snow guard").clicked() {
+                        r.guards.push(SnowGuard::default());
+                    }
+                });
+                ui.end_row();
+            }
+            if asce && is_dome {
+                ui.label("Dome").on_hover_text("7.6.4: the unbalanced load on the downwind 90° sector for each wind direction, evenly spaced from +X");
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut r.dome_directions).range(1..=16));
+                    ui.label("wind directions");
+                });
+                ui.end_row();
+            }
             if asce {
                 ui.label("Partial loads").on_hover_text("7.5: continuous members (purlins, beams, slabs over supports) with the balanced load on some spans and half on the others (Cases 1–3)");
                 ui.vertical(|ui| {
@@ -546,9 +618,16 @@ impl SnowDialog {
                 let g = &r.geometry;
                 ui.label(&r.name);
                 ui.label(g.shape.label());
-                ui.label(if g.shape == Shape::Flat { "-".to_string() } else { format!("along {}", ["X", "Y"][g.axis.along()]) });
-                let slopes: Vec<String> = g.sides.iter().map(|s| format!("{}: α = {}°, {} wide", s.name, sig(s.pitch), len(s.width()))).collect();
-                ui.label(slopes.join("; "));
+                ui.label(if matches!(g.shape, Shape::Flat | Shape::Dome) { "-".to_string() } else { format!("along {}", ["X", "Y"][g.axis.along()]) });
+                match &g.dome {
+                    Some(d) => {
+                        ui.label(format!("sphere R = {}, eaves r = {} at {}°", len(d.sphere), len(d.radius), sig(d.slope_at(d.radius))));
+                    }
+                    None => {
+                        let slopes: Vec<String> = g.sides.iter().map(|s| format!("{}: α = {}°, {} wide", s.name, sig(s.pitch), len(s.width()))).collect();
+                        ui.label(slopes.join("; "));
+                    }
+                }
                 ui.end_row();
             }
         });
@@ -566,12 +645,32 @@ impl SnowDialog {
             for (k, p) in out.patterns.iter().enumerate() {
                 for (r, profile) in out.roofs.iter().zip(&p.profiles) {
                     for piece in &profile.pieces {
+                        // A dome's load: the radii from the axis, once.
+                        let radial = profile.radial.as_ref().map(|rad| rad.u0);
+                        if radial.is_some_and(|u0| piece.u[0] < u0 - 1e-9) {
+                            continue;
+                        }
                         ui.label(format!("{}{}", def.prefix, p.suffix)).on_hover_text(&p.title);
                         ui.label(&r.name);
-                        ui.label(range_label(&r.geometry, piece.u, &len));
+                        match radial {
+                            Some(u0) => ui.label(format!("r = {} … {}", len(piece.u[0] - u0), len(piece.u[1] - u0))),
+                            None => ui.label(range_label(&r.geometry, piece.u, &len)),
+                        };
                         ui.label(pair(piece.coef, &|v| sig(v))).on_hover_text(&piece.what);
                         ui.label(pair(piece.q, &press));
                         ui.label(&piece.clause);
+                        ui.end_row();
+                    }
+                    for line in &profile.lines {
+                        let g = &r.geometry;
+                        let (run, at) = if line.axis() == 0 { (g.axis.u_name(), (g.axis.v_name(), line.from[1])) } else { (g.axis.v_name(), (g.axis.u_name(), line.from[0])) };
+                        let (a, b) = if line.axis() == 0 { (line.from[0], line.to[0]) } else { (line.from[1], line.to[1]) };
+                        ui.label(format!("{}{}", def.prefix, p.suffix)).on_hover_text(&p.title);
+                        ui.label(&r.name);
+                        ui.label(format!("line {} = {}, {} {} … {}", at.0, len(at.1), run, len(a.min(b)), len(a.max(b))));
+                        ui.label("-");
+                        ui.label(format!("{} {}", sig(u.to_display(Quantity::ForcePerLength, line.value)), Quantity::ForcePerLength.label(u))).on_hover_text(&line.what);
+                        ui.label(&line.clause);
                         ui.end_row();
                     }
                     for patch in &profile.patches {
@@ -671,13 +770,28 @@ fn sketch(ui: &mut Ui, g: &keystone_loads::snow::RoofGeometry, profile: &keyston
     let x0 = rect.center().x as f64 - 0.5 * span * scale;
     let base = rect.bottom() as f64 - 18.0;
     let to = |u: f64, z: f64| pos2((x0 + (u - g.u[0]) * scale) as f32, (base - (z - z_lo) * scale) as f32);
-    // Roof line.
+    // Roof line (a dome: its meridian through the axis).
     let mut pts: Vec<Pos2> = Vec::new();
-    for s in &g.sides {
-        pts.push(to(s.u[0], s.z_at(s.u[0])));
-        pts.push(to(s.u[1], s.z_at(s.u[1])));
+    match &g.dome {
+        Some(d) => {
+            let c = 0.5 * (g.u[0] + g.u[1]);
+            for k in 0..=48 {
+                let x = -d.radius + 2.0 * d.radius * k as f64 / 48.0;
+                pts.push(to(c + x, d.z_at(x.abs())));
+            }
+        }
+        None => {
+            for s in &g.sides {
+                pts.push(to(s.u[0], s.z_at(s.u[0])));
+                pts.push(to(s.u[1], s.z_at(s.u[1])));
+            }
+        }
     }
     painter.add(EShape::line(pts, Stroke::new(2.0, roof_color)));
+    let z_roof = |u: f64| match &g.dome {
+        Some(d) => d.z_at((u - 0.5 * (g.u[0] + g.u[1])).abs()),
+        None => g.z_at(u),
+    };
     let qmax = profile.max();
     if qmax <= 0.0 {
         let text = if profile.patches.is_empty() { "no snow load" } else { "loads on parts of the roof in plan: see the results table" };
@@ -689,8 +803,8 @@ fn sketch(ui: &mut Ui, g: &keystone_loads::snow::RoofGeometry, profile: &keyston
     let gap = 6.0;
     for piece in &profile.pieces {
         let (a, b) = (piece.u[0], piece.u[1]);
-        let ya = to(a, g.z_at(a)).y as f64 - gap;
-        let yb = to(b, g.z_at(b)).y as f64 - gap;
+        let ya = to(a, z_roof(a)).y as f64 - gap;
+        let yb = to(b, z_roof(b)).y as f64 - gap;
         let xa = to(a, 0.0).x;
         let xb = to(b, 0.0).x;
         let poly = vec![
@@ -709,7 +823,7 @@ fn sketch(ui: &mut Ui, g: &keystone_loads::snow::RoofGeometry, profile: &keyston
             if q <= 0.0 {
                 continue;
             }
-            let y_roof = to(u, g.z_at(u)).y as f64 - gap;
+            let y_roof = to(u, z_roof(u)).y as f64 - gap;
             let x = to(u, 0.0).x;
             let tip = pos2(x, y_roof as f32);
             painter.line_segment([pos2(x, (y_roof - q * hq) as f32), tip], Stroke::new(1.0, load_color));
@@ -717,14 +831,19 @@ fn sketch(ui: &mut Ui, g: &keystone_loads::snow::RoofGeometry, profile: &keyston
             painter.line_segment([tip, tip + vec2(3.0, -5.0)], Stroke::new(1.0, load_color));
         }
         let mid = 0.5 * (a + b);
-        let ymid = to(mid, g.z_at(mid)).y as f64 - gap - piece.at(mid) * hq - 3.0;
+        let ymid = to(mid, z_roof(mid)).y as f64 - gap - piece.at(mid) * hq - 3.0;
         let text = format!("{}  ({})", label(0.5 * (piece.q[0] + piece.q[1])), pair(piece.coef, &|v| keystone_loads::trace::fmt_sig(v)));
         painter.text(pos2(to(mid, 0.0).x, ymid as f32), egui::Align2::CENTER_BOTTOM, text, egui::FontId::proportional(11.0), roof_color);
     }
     painter.text(
         pos2(rect.left(), rect.bottom()),
         egui::Align2::LEFT_BOTTOM,
-        format!("{} (across the ridge)", g.axis.u_name()),
+        match &profile.radial {
+            Some(rad) if rad.downwind.is_some() => "section through the axis along the wind, downwind to the right (load on the 90° sector, tapering over 22.5° each side)".to_string(),
+            Some(_) => "section through the axis (the same all round)".to_string(),
+            None if !profile.lines.is_empty() => format!("{} (across the ridge); line loads at edges and guards: see the results table", g.axis.u_name()),
+            None => format!("{} (across the ridge)", g.axis.u_name()),
+        },
         egui::FontId::proportional(11.0),
         visuals.weak_text_color(),
     );
