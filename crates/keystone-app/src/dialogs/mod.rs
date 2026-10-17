@@ -60,6 +60,7 @@ pub(crate) mod selection_rules;
 mod seismic_loads;
 mod shell_sections;
 mod snow_loads;
+mod earth_pressure;
 pub(crate) mod storey_plot;
 pub(crate) mod storeys;
 mod spectra;
@@ -86,6 +87,7 @@ pub use notional_loads::*;
 pub(crate) use plots::*;
 pub use seismic_loads::*;
 pub use snow_loads::*;
+pub use earth_pressure::*;
 pub use wind_loads::*;
 pub use shell_sections::*;
 pub use spectra::*;
@@ -110,6 +112,7 @@ pub struct Dialogs {
     pub seismic: SeismicDialog,
     pub wind: WindDialog,
     pub snow: SnowDialog,
+    pub earth: EarthDialog,
     pub floor_loads: FloorLoadsDialog,
     /// Define › Disconnect generated loads….
     pub disconnect: disconnect::DisconnectDialog,
@@ -204,6 +207,7 @@ impl Dialogs {
         self.seismic.show(ctx, state);
         self.wind.show(ctx, state);
         self.snow.show(ctx, state);
+        self.earth.show(ctx, state);
         self.floor_loads.show(ctx, state);
         self.disconnect.show(ctx, state);
         self.options.show(ctx, state);
