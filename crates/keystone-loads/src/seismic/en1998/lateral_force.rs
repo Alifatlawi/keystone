@@ -39,7 +39,28 @@ pub fn rayleigh_period(masses: &[f64], forces: &[f64], displacements: &[f64]) ->
     2.0 * std::f64::consts::PI * (num / den).sqrt()
 }
 
-pub fn compute(p: &En1998Lf, storeys: &Storeys, directions: &[Direction], ratio: f64, results: Option<&AnalysisResults>) -> Result<(TraceSection, Vec<DirectionResult>), String> {
+/// Expression 4.9 of EN 1998-1 4.3.3.2.2(5): T1 = 2·√d, d in metres.
+pub fn top_displacement_period(d: f64) -> f64 {
+    2.0 * d.sqrt()
+}
+
+/// The top displacement d of 4.3.3.2.2(5) per direction [X, Y] (m), and
+/// whether it was found by the static analysis (else given by the user).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TopDisplacement {
+    pub d: [f64; 2],
+    pub analysed: bool,
+}
+
+/// `top`: the top displacements for [`En1998PeriodSystem::TopDisplacement`].
+pub fn compute(
+    p: &En1998Lf,
+    storeys: &Storeys,
+    directions: &[Direction],
+    ratio: f64,
+    results: Option<&AnalysisResults>,
+    top: Option<TopDisplacement>,
+) -> Result<(TraceSection, Vec<DirectionResult>), String> {
     let mut g = TraceSection::new("EN 1998-1 lateral force method: parameters");
     let a = TraceUnit::Acceleration;
     let n = TraceUnit::Dimensionless;
@@ -55,15 +76,24 @@ pub fn compute(p: &En1998Lf, storeys: &Storeys, directions: &[Direction], ratio:
     g.input("3.2.2.5", "Behaviour factor", "q", p.q, n);
     let h = g.input("4.3.3.2.2", "Height of the building above the base", "H", storeys.height(), TraceUnit::Length);
     let walls = p.system == En1998PeriodSystem::ShearWalls;
+    let by_top = matches!(p.system, En1998PeriodSystem::TopDisplacement { .. });
     let t_common = if walls {
         g.note("4.3.3.2.2(4): concrete or masonry shear walls, Ct = 0.075/√Ac (4.7) with Ac = Σ Ai·(0.2 + (lwi/H)²) (4.8, AC:2009), lwi/H ≤ 0.9, per direction from the walls of the first storey.");
+        None
+    } else if by_top {
+        let how = match top {
+            Some(t) if t.analysed => "found by a linear static analysis of the model with the storey weights (mass source × g, the masses of the seismic action) applied horizontally at the storey joints in the direction considered; d is the mass-weighted mean displacement of the top storey's joints",
+            Some(_) => "given by the user",
+            None => "not available",
+        };
+        g.note(format!("4.3.3.2.2(5): T1 = 2·√d (4.9), d = lateral elastic displacement of the top of the building (m) due to the gravity loads applied in the horizontal direction; d {how}."));
         None
     } else {
         let ct = tables::period_coefficient(p.system);
         g.note(format!("4.3.3.2.2(3), {}: Ct = {ct}.", tables::system_label(p.system)));
         Some(g.value("4.6", "Approximate fundamental period", "T1,approx", "{Ct}·{H}^(3/4)", &[("Ct", ct, n), ("H", h, TraceUnit::Length)], approximate_period(p.system, h), TraceUnit::Time))
     };
-    if h > 40.0 {
+    if h > 40.0 && !by_top {
         g.note("Expression 4.6 is meant for buildings up to 40 m high: use a period from modal analysis.");
     }
     let n_storeys = storeys.storeys.len();
@@ -83,6 +113,14 @@ pub fn compute(p: &En1998Lf, storeys: &Storeys, directions: &[Direction], ratio:
         let mut tr = TraceSection::new(format!("EN 1998-1 lateral forces, direction {dl}"));
         let t_approx = match t_common {
             Some(t) => t,
+            None if by_top => {
+                let dt = top.map(|t| t.d[d.index()]).ok_or_else(|| format!("Direction {dl}: T1 = 2·√d (4.9) needs the top displacement d."))?;
+                if !(dt > 0.0) {
+                    return Err(format!("Direction {dl}: the top displacement d of 4.3.3.2.2(5) must be positive (got {dt} m)."));
+                }
+                let dt = tr.input("4.3.3.2.2(5)", "Lateral elastic displacement of the top under the gravity loads applied horizontally", "d", dt, TraceUnit::Length);
+                tr.value("4.9", "Approximate fundamental period", "T1,approx", "2·√{d}", &[("d", dt, TraceUnit::Length)], top_displacement_period(dt), TraceUnit::Time)
+            }
             None => {
                 let mine: Vec<(f64, f64)> = p.walls.iter().filter(|w| w.direction == d.index()).map(|w| (w.area, w.length)).collect();
                 if mine.is_empty() || mine.iter().any(|w| !(w.0 > 0.0 && w.1 > 0.0)) {
@@ -99,8 +137,9 @@ pub fn compute(p: &En1998Lf, storeys: &Storeys, directions: &[Direction], ratio:
             }
         };
         let mut governing = None;
+        let approx_clause = if by_top { "4.9" } else { "4.6" };
         let t1 = match p.period {
-            PeriodSource::Approximate => tr.input("4.6", "Fundamental period (approximate)", "T1", t_approx, TraceUnit::Time),
+            PeriodSource::Approximate => tr.input(approx_clause, "Fundamental period (approximate)", "T1", t_approx, TraceUnit::Time),
             PeriodSource::User { tx, ty } => tr.input("4.3.3.2.2(2)", "Fundamental period (given)", "T1", if d == Direction::X { tx } else { ty }, TraceUnit::Time),
             PeriodSource::Modal { case } => match results.and_then(|r| governing_mode(r, case, d)) {
                 Some(m) => {
@@ -110,7 +149,7 @@ pub fn compute(p: &En1998Lf, storeys: &Storeys, directions: &[Direction], ratio:
                 }
                 None => {
                     tr.note("No modal results for the chosen modal case: run the analysis first. The approximate period is used.");
-                    tr.input("4.6", "Fundamental period (approximate)", "T1", t_approx, TraceUnit::Time)
+                    tr.input(approx_clause, "Fundamental period (approximate)", "T1", t_approx, TraceUnit::Time)
                 }
             },
         };
@@ -211,6 +250,16 @@ mod tests {
         // 0.68 s (the modal period of Table 2.5.1); the table is reproduced here.
         let sy = [0.0076, 0.0164, 0.0268, 0.0380, 0.0491, 0.0599];
         assert!((rayleigh_period(&m, &f, &sy) - 0.676).abs() < 0.005);
+    }
+
+    #[test]
+    fn top_displacement_expression_4_9() {
+        // 4.9 is the one-degree-of-freedom period 2π·√(m/k) = 2π·√(d/g)
+        // with d = m·g/k, rounded: 2π/√9.81 = 2.006.
+        let d = 0.0625;
+        assert!((top_displacement_period(d) - 0.5).abs() < 1e-12);
+        let exact = 2.0 * std::f64::consts::PI * (d / keystone_core::GRAVITY).sqrt();
+        assert!((exact / top_displacement_period(d) - 1.003).abs() < 1e-3);
     }
 
     #[test]

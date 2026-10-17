@@ -25,6 +25,8 @@ pub struct ComboWizard {
     /// SDS, ρ and Ω0 of the model's ASCE 7 seismic loads, taken over when the
     /// wizard opens (Define › Seismic loads…).
     seismic: Option<(f64, f64, f64)>,
+    /// Why the SDS of Ev differs from the definition's SDS (ASCE 7-22 12.8.1.3).
+    ev_note: Option<String>,
     loaded: bool,
 }
 
@@ -81,6 +83,7 @@ impl ComboWizard {
         self.rows = cg::case_actions(model, &self.settings);
         // E = ρ·QE ± 0.2·SDS·D: take SDS, ρ and Ω0 from the generated seismic loads.
         self.seismic = keystone_loads::seismic::combination_hint(model);
+        self.ev_note = keystone_loads::seismic::vertical_sds_note(model);
         if let Some((sds, rho, _)) = self.seismic {
             self.settings.asce7.sds = sds;
             self.settings.asce7.rho = rho;
@@ -333,7 +336,10 @@ impl ComboWizard {
         ui.add_space(4.0);
         egui::Grid::new("asce_params").num_columns(2).show(ui, |ui| {
             ui.label("SDS (vertical seismic 0.2 SDS D)");
-            ui.add(egui::DragValue::new(&mut o.sds).speed(0.01).range(0.0..=3.0));
+            let r = ui.add(egui::DragValue::new(&mut o.sds).speed(0.01).range(0.0..=3.0));
+            if let Some(n) = &self.ev_note {
+                r.on_hover_text(n.as_str());
+            }
             ui.end_row();
             ui.label("Redundancy factor \u{3c1}");
             ui.add(egui::DragValue::new(&mut o.rho).speed(0.01).range(1.0..=1.5));

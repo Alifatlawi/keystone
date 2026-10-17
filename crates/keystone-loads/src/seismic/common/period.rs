@@ -29,6 +29,54 @@ pub fn governing_mode(results: &AnalysisResults, case: CaseId, d: Direction) -> 
         .map(|(i, m)| ModalPeriod { mode: i + 1, period: m.period, mass_ratio: m.mass_ratio[d.index()] })
 }
 
+/// The lateral elastic displacement of the top storey in each direction of
+/// `directions` (m) under the storey weights applied horizontally (EN
+/// 1998-1 4.3.3.2.2(5), d of T1 = 2·√d): a linear static analysis of a
+/// copy of the model with one case per direction whose joint loads are
+/// mass × g of every storey joint, in that direction; d is the
+/// mass-weighted mean displacement of the top storey's joints. The model's
+/// own cases and combinations are left out of that analysis. Directions not
+/// asked for give 0.
+pub fn gravity_as_lateral(model: &keystone_core::Model, storeys: &Storeys, directions: &[Direction]) -> Result<[f64; 2], String> {
+    use keystone_core::{JointLoad, LoadCase, LoadCaseKind, LoadPattern, PatternFactor, PatternType};
+    let top = storeys.storeys.last().ok_or("No storey above the base.")?;
+    let mut m = model.clone();
+    m.combos.retain(|_, _| false);
+    for (_, c) in m.cases.iter_mut() {
+        c.solve = false;
+    }
+    let mut cases = Vec::new();
+    for &d in directions {
+        let i = d.index();
+        let pattern = m.patterns.insert(LoadPattern { name: m.patterns.unique_name(&format!("__d{}", d.label())), kind: PatternType::Quake, self_weight: 0.0, notional: None, action: None });
+        for st in &storeys.storeys {
+            for j in &st.joints {
+                if j.mass[i] > 0.0 {
+                    let mut v = [0.0; 6];
+                    v[i] = j.mass[i] * keystone_core::GRAVITY;
+                    m.joint_loads.push(JointLoad::new(pattern, j.joint, v));
+                }
+            }
+        }
+        let case = m.cases.insert(LoadCase::new(m.cases.unique_name(&format!("__d{}", d.label())), LoadCaseKind::LinearStatic { loads: vec![PatternFactor { pattern, factor: 1.0 }], use_pdelta: false }));
+        cases.push((d, case));
+    }
+    let results = keystone_solver::analyze(&m).map_err(|e| format!("The static analysis for d (T1 = 2·√d) failed: {e}"))?;
+    let mut out = [0.0; 2];
+    for (d, case) in cases {
+        let i = d.index();
+        let Some(keystone_solver::CaseResult::Static(s)) = results.cases.get(&case) else {
+            return Err("The static analysis for d (T1 = 2·√d) gave no results.".into());
+        };
+        let (num, den) = top.joints.iter().fold((0.0, 0.0), |(n, w), j| (n + j.mass[i] * s.displacements.get(&j.joint).map_or(0.0, |u| u[i]), w + j.mass[i]));
+        if !(den > 0.0) {
+            return Err("The top storey carries no mass in the direction considered.".into());
+        }
+        out[i] = (num / den).abs();
+    }
+    Ok(out)
+}
+
 /// Displacement of each storey in `d` in mode `mode` (1-based): the
 /// mass-weighted mean of its joints, scaled so the largest magnitude is 1
 /// and the top storey moves in the positive direction.

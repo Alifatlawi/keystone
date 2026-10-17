@@ -53,6 +53,10 @@ pub struct SeismicDialog {
     preview: Option<(SeismicLoads, u64, u64, Result<SeismicOutcome, String>)>,
     /// Indicators of the generated loads for (model, results) revisions.
     indicators: Option<(u64, u64, Result<Indicators, String>)>,
+    /// The multi-period spectrum of Method 1 as text ("T Sa" per line) and
+    /// the reading error of the last edit.
+    sa_text: String,
+    sa_error: Option<String>,
 }
 
 impl Default for SeismicDialog {
@@ -76,6 +80,8 @@ impl Default for SeismicDialog {
             shown: Direction::X,
             preview: None,
             indicators: None,
+            sa_text: String::new(),
+            sa_error: None,
         }
     }
 }
@@ -119,6 +125,11 @@ impl SeismicDialog {
                 self.code = Code::Asce;
                 self.asce = p.clone();
                 self.ie_given = p.ie.is_some();
+                self.sa_text = match &p.cs_method {
+                    CsMethod::MultiPeriod(s) => s.points.iter().map(|q| format!("{}\t{}", fmt_num(q[0]), fmt_num(q[1]))).collect::<Vec<_>>().join("\n"),
+                    CsMethod::TwoPeriod => String::new(),
+                };
+                self.sa_error = None;
                 p.period
             }
             SeismicCode::En1998_1(p) => {
@@ -262,8 +273,13 @@ impl SeismicDialog {
             ui.selectable_value(&mut self.code, Code::En, "EN 1998-1");
         });
         ui.add_space(4.0);
+        let storey_names: Vec<String> = self.preview.as_ref().and_then(|p| p.3.as_ref().ok()).map(|o| o.storeys.storeys.iter().map(|s| s.name.clone()).collect()).unwrap_or_default();
         match self.code {
-            Code::Asce => self.asce_ui(ui),
+            Code::Asce => {
+                self.asce_ui(ui);
+                self.cs_method_ui(ui);
+                strength_ui(ui, &mut self.asce.strength, &storey_names, u);
+            }
             Code::En => self.en_ui(ui),
         }
         ui.add_space(4.0);
@@ -476,6 +492,7 @@ impl SeismicDialog {
                 En1998PeriodSystem::Other,
                 En1998PeriodSystem::ShearWalls,
                 En1998PeriodSystem::User { ct: 0.05 },
+                En1998PeriodSystem::TopDisplacement { d: None },
             ];
             egui::ComboBox::from_id_salt("seismic_en_system").selected_text(sz::en1998::tables::system_label(p.system)).width(230.0).show_ui(ui, |ui| {
                 for s in systems {
@@ -490,6 +507,28 @@ impl SeismicDialog {
                 ui.label("Ct (H in m)");
                 ui.add(egui::DragValue::new(ct).speed(0.001).range(0.001..=1.0).max_decimals(4));
                 ui.end_row();
+            }
+            if let En1998PeriodSystem::TopDisplacement { d } = &mut p.system {
+                ui.label("Top displacement d").on_hover_text(
+                    "4.3.3.2.2(5): d is the lateral elastic displacement of the top of the building due to the gravity loads applied in the horizontal direction. From the analysis: a linear static run of the model with the storey weights (mass source × g) applied horizontally; or give d for X and Y.",
+                );
+                ui.horizontal(|ui| {
+                    let mut given = d.is_some();
+                    ui.radio_value(&mut given, false, "From a static analysis");
+                    ui.radio_value(&mut given, true, "Given");
+                    if given != d.is_some() {
+                        *d = given.then_some([0.05, 0.05]);
+                    }
+                });
+                ui.end_row();
+                if let Some(v) = d {
+                    ui.label("d  X, Y (m)");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut v[0]).speed(0.001).range(0.0..=10.0).max_decimals(4));
+                        ui.add(egui::DragValue::new(&mut v[1]).speed(0.001).range(0.0..=10.0).max_decimals(4));
+                    });
+                    ui.end_row();
+                }
             }
             ui.label("Distribution over the height");
             ui.horizontal(|ui| {
@@ -530,6 +569,41 @@ impl SeismicDialog {
             let mut rows: Vec<(f64, f64, usize)> = p.walls.iter().map(|w| (w.area, w.length, w.direction)).collect();
             walls_table(ui, "seismic_en_walls", "Shear walls of the first storey (area Ai, length lwi; 4.8)", &mut rows);
             p.walls = rows.into_iter().map(|(area, length, direction)| En1998Wall { area, length, direction }).collect();
+        }
+    }
+
+    /// 12.8.1.1: Method 2 (SDS, SD1) or Method 1 (the multi-period spectrum).
+    fn cs_method_ui(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Cs from").on_hover_text(
+                "ASCE 7-22 12.8.1.1. Method 2: Cs = SDS/(R/Ie) (12.8-3), not more than 12.8-4/12.8-5. Method 1: Cs = Sa/(R/Ie) (12.8-2) with Sa of the multi-period design spectrum (11.4.5.1) or a site-specific one (Chapter 21) at T, the largest Sa where T is below its period; no upper limit. The lower bounds 12.8-6 and 12.8-7 apply to both. Method 1 is not permitted where the multi-period values are not available (11.4.5 Exception 2).",
+            );
+            let mut multi = !self.asce.cs_method.is_two_period();
+            ui.radio_value(&mut multi, false, "SDS, SD1 (Method 2)");
+            ui.radio_value(&mut multi, true, "Spectrum Sa(T) (Method 1)");
+            if multi == self.asce.cs_method.is_two_period() {
+                self.asce.cs_method = if multi { CsMethod::MultiPeriod(MultiPeriodSpectrum::default()) } else { CsMethod::TwoPeriod };
+                self.sa_text.clear();
+                self.sa_error = None;
+            }
+        });
+        let CsMethod::MultiPeriod(spec) = &mut self.asce.cs_method else { return };
+        ui.checkbox(&mut spec.mcer, "Values are the MCER spectrum (Sa = 2/3 of them)");
+        ui.label(RichText::new("Multi-period spectrum: one \"T (s)  Sa (g)\" pair per line, from the hazard tool (paste the table)").small());
+        let edit = ui.add(egui::TextEdit::multiline(&mut self.sa_text).desired_rows(5).desired_width(260.0).hint_text("0\t0.40\n0.1\t1.00\n0.2\t0.80\n…\n10\t0.014"));
+        if edit.changed() {
+            match parse_pairs(&self.sa_text) {
+                Ok(points) => {
+                    spec.points = points;
+                    self.sa_error = None;
+                }
+                Err(e) => self.sa_error = Some(e),
+            }
+        }
+        if let Some(e) = &self.sa_error {
+            ui.colored_label(ui.visuals().error_fg_color, e);
+        } else {
+            ui.label(RichText::new(format!("{} point(s)", spec.points.len())).small().weak());
         }
     }
 
@@ -660,7 +734,69 @@ impl SeismicDialog {
 }
 
 /// What 12.8.1.3 asks for, as a tooltip.
-const CAP_HOVER: &str = "ASCE 7-22 12.8.1.3: Cs from SDS = 1.0, but not less than 70 % of SDS, for structures with no irregularity, at most five storeys above the lower of the base or grade plane, T ≤ 0.5 s, ρ = 1.0 permitted by 12.3.4.2, site class not E or F, risk category I or II and R ≥ 3. The storeys, ρ, risk category, R and T are checked; you confirm regularity and site class.";
+const CAP_HOVER: &str = "ASCE 7-22 12.8.1.3: Cs and Ev (0.2·SDS·D, offered to the combination wizard) from SDS = 1.0, but not less than 70 % of SDS, for structures with no irregularity, at most five storeys above the lower of the base or grade plane, T ≤ 0.5 s, ρ = 1.0 permitted by 12.3.4.2, site class not E or F, risk category I or II and R ≥ 3. The storeys, ρ, risk category, R and T are checked; you confirm regularity and site class.";
+
+/// "T Sa" pairs, one per line (tabs, spaces, commas or semicolons between them).
+fn parse_pairs(text: &str) -> Result<Vec<[f64; 2]>, String> {
+    let mut out = Vec::new();
+    for (k, line) in text.lines().enumerate() {
+        let parts: Vec<&str> = line.split(|c: char| c.is_whitespace() || c == ',' || c == ';').filter(|p| !p.is_empty()).collect();
+        if parts.is_empty() {
+            continue;
+        }
+        let nums: Result<Vec<f64>, _> = parts.iter().map(|p| p.parse::<f64>()).collect();
+        match nums {
+            Ok(v) if v.len() == 2 => out.push([v[0], v[1]]),
+            _ if out.is_empty() && k == 0 => continue, // a header line
+            _ => return Err(format!("Line {}: give a period and an acceleration.", k + 1)),
+        }
+    }
+    Ok(out)
+}
+
+/// The lateral strength of the seismic force-resisting elements for the
+/// 75 % strength criterion of Table 12.3-1 Type 1.
+fn strength_ui(ui: &mut Ui, rows: &mut Vec<LateralStrength>, storeys: &[String], u: &UnitSystem) {
+    egui::CollapsingHeader::new(format!("Lateral strength of the elements ({})", rows.len())).id_salt("seismic_strength").show(ui, |ui| {
+        ui.label(
+            RichText::new("Table 12.3-1 Type 1: more than 75 % of a storey's lateral strength at or on one side of the centre of mass is a torsional irregularity. Give each frame or wall line: the direction it resists, its plan position across that direction (y for X, x for Y) and its lateral strength. Without rows the criterion is not checked.")
+                .small()
+                .weak(),
+        );
+        let mut remove = None;
+        egui::Grid::new("seismic_strength_rows").num_columns(5).striped(true).show(ui, |ui| {
+            for h in ["Direction".to_string(), format!("Position ({})", Quantity::Length.label(u)), format!("Strength ({})", Quantity::Force.label(u)), "Storey".into(), String::new()] {
+                ui.strong(h);
+            }
+            ui.end_row();
+            for (k, r) in rows.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut r.direction, 0, "X");
+                    ui.radio_value(&mut r.direction, 1, "Y");
+                });
+                crate::widgets::quantity(ui, &mut r.position, Quantity::Length, u);
+                crate::widgets::quantity(ui, &mut r.strength, Quantity::Force, u);
+                let shown = r.storey.clone().unwrap_or_else(|| "All".into());
+                egui::ComboBox::from_id_salt(("seismic_strength_storey", k)).selected_text(shown).width(70.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut r.storey, None, "All");
+                    for n in storeys {
+                        ui.selectable_value(&mut r.storey, Some(n.clone()), n);
+                    }
+                });
+                if ui.small_button("✕").on_hover_text("Remove this element").clicked() {
+                    remove = Some(k);
+                }
+                ui.end_row();
+            }
+        });
+        if let Some(k) = remove {
+            rows.remove(k);
+        }
+        if ui.button("Add element").clicked() {
+            rows.push(LateralStrength { direction: 0, position: 0.0, strength: 1.0e6, storey: None });
+        }
+    });
+}
 
 /// An editable list of walls (area, length, direction X = 0 / Y = 1).
 fn walls_table(ui: &mut Ui, id: &str, title: &str, rows: &mut Vec<(f64, f64, usize)>) {
