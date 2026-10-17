@@ -82,8 +82,8 @@ src/
                 and joint/area local axes, bending axes, member planes, object names; unique in both
                 directions within a kind; AxisNaming::term / name / forces / local_dofs /
                 global_dofs / local_loads / member_axis / local_axis / object, sap_name),
-                openings.rs (Opening; area_openings, opening_areas, area_net, area_size; the
-                model check's opening problems)
+                openings.rs (Opening; area_openings, opening_areas, area_net, area_size,
+                opening_overlaps, mesh_cut_areas, auto_mesh; the model check's opening problems)
   polygon.rs    plane polygons: PolygonPlane (Newell plane, 2D axes), area and centroid,
                 point in polygon, is_simple, overlap_moments (exact overlap of two polygons)
                 constraints.rs (JointConstraint, ConstraintKind: body, diaphragm, plate, rod,
@@ -100,6 +100,8 @@ src/
                 action category a pattern stores, `LoadPattern::action`), combination_settings.rs
                 (CombinationSettings: the combination wizard's saved state), joint.rs, frame.rs,
                 free.rs (FreeLoad: free loads and their projection, clipping and quadrature),
+                opening.rs (OpeningLoad, OpeningDistribution, edge_loads: a pressure over an
+                opening as line loads on its edges, bisector split or constant),
                 assign.rs (Model::assign_joint_loads / _displacements / _frame_loads /
                 _area_loads with AssignMode add, replace, delete),
                 area.rs, cases.rs (LoadCase with description and "to solve"; MassTarget of modal
@@ -181,6 +183,8 @@ src/
 **Support and release types (T-G).** `Model::support_types` (`SupportType`: per DOF `DofSupport::{Free, Fixed, Spring(k)}` and optional support axes A, B, C) and `Model::release_types` (`ReleaseType`: `Releases` for both ends) are named type objects as in RFEM. Assigning one writes its values into the joint's `restraint`, `spring` and `local_axes` (or the frame's `releases`), which stay what the analysis reads, and tags the object (`Joint::support`, `Frame::release_type`). A tag counts only while the values still equal the type's (`Model::support_type_of`, `release_type_of`): a hand edit leaves the type and a later type edit leaves that object alone. Presets (`SupportPreset`, `ReleasePreset`) become model types the first time they are assigned; `types_from_existing_supports` / `_releases` give untyped objects types without changing a value. `Releases` carries partial-fixity springs `spring_i` / `spring_j` (used only on released components) and `instabilities()` (P, V2, V3 or T free at both ends; M3 free at both ends with V2 free at one; M2 with V3), turned into `Message`s by `release_messages`. Everything is left out of files while unset. `StiffnessPreset` maps ACI 318-19 Table 6.6.3.1.1(a) and EN 1998-1 4.3.1(7) onto `PropertyModifiers` (I22, I33; EN also As2, As3), `ShellModifiers` (slabs m11 m22 m12; walls f11 f22 f12, the in-plane terms) and shell-section membrane / bending factors.
 
 Paths: `keystone_core::check::check`, `keystone_core::edit::{divide_frame, mesh::divide_area, …}`, `keystone_core::groups::member_set::create_member_set`, `keystone_core::groups::{Group, ObjectSet, SelectionRule, Condition}`, `keystone_core::properties::shell::ShellSection` (the common types are also re-exported at the crate root). The combination generators and notional loads live in `keystone-loads` (they apply codes, not model structure).
+
+**Openings in groups, tables and copies; opening loads; curved area edges (batch 9).** `ObjectRef::Opening` / `ObjectSet::openings` (left out of files when empty) make openings group members: `group_objects`, locks (`lock_violation` compares them and their corner joints), rules (`points`, `name`), `delete_openings` prunes groups and drops the opening loads. `edit::Selection::openings` (with `all_joints` taking their corners) and `Selection::with_area_openings(model, any)`: replicate (all three kinds, copy storey, copy to floors) copies the openings cutting any selected area (`copy_opening`: no repeat, must cut an area, no overlap, unmeshed cut areas get `auto_mesh`), with their opening loads under `copy_loads` (global directions transformed as area loads) and their groups under `copy_groups`; `move_objects` moves the openings that cut only selected areas. `Model::opening_loads` (`PVec<OpeningLoad>`, left out of files when empty): `edge_loads` gives `EdgeLoad` pieces (piecewise linear N/m along each edge, unit direction) — the tributary depth of a convex polygon is the lower envelope min over j of dⱼ/(1 − nⱼ·nₖ), evaluated at its kinks; the solver (`analysis/opening_loads.rs`) finds the analysis nodes of the cut areas' shells on each edge and adds ∫w·N (Simpson on each linear part) to `CaseLoads::joint`, warning when an edge has no nodes; the review sums the pieces as line loads. `Area::curves: Vec<Option<FrameCurve>>` (empty and unwritten while straight; `curve(k)`, `is_curved`, `set_curve`); `Model::area_outline_points` / `area_outline` (corners with the arc points between them, `arc_divisions`: the arc's segments or arc length / element size), `area_is_polygon` (more than four corners, curved, or cut: drawn and picked by triangles), `area_net` and `area_size` by the outline; the model check requires curved areas to be meshed; divide-area leaves them alone, add-point-to-edge only splits straight edges (inserting a straight entry), merge drops the arcs when corners merge away, mirror maps edge k to n − 1 − k. The mesher (`area_mesh/mod.rs`) builds each area's boundary from the outline (arc points are pool points without joints, `AreaWork::edge_ends` / `arc_chord` keep the corner joints of each boundary edge for "restrain edges" and give arc chords one segment), and `arc_counts` takes the finest division over the areas sharing an edge.
 
 **Openings.** `Model::openings` (left out of files when empty) holds `Opening`s: closed plane polygons of joints. An opening is not a property of an area: it subtracts from every area in its plane that it overlaps (RFEM's approach, so one opening may cut several panels and areas keep their corners). The areas it cuts are derived from the geometry every time (`Model::area_openings`, `opening_areas`; coplanar within the merge tolerance or 10⁻⁶ of the size, overlap by `polygon::overlap_moments`, Green's theorem over the parts of each outline inside the other, shared edges in the same direction once). `Model::area_net` gives gross area, opening area and the centroid of what remains (the review's load resultants, the panels' net area). The model check requires areas cut by openings to be meshed and reports overlapping openings (an error), openings covering an area, and openings cutting nothing (a warning). Deleting a corner joint deletes the opening; merging joints remaps it.
 
@@ -309,6 +313,7 @@ src/
   analysis/     mod.rs, driver.rs (analyze, analysis_mesh), prepared.rs, loads.rs, linear_static.rs, pdelta.rs,
                 direct_analysis.rs, modal.rs, spectrum.rs, time_history.rs, frame_mesh.rs, combos.rs,
                 free_loads.rs (free loads integrated over the analysis mesh),
+                opening_loads.rs (opening loads as forces on the mesh nodes along the opening edges),
                 area_mesh/ (mod.rs: build, joints and edge constraints; regions.rs: points of
                 interest, lines in areas, cutting into regions; divide.rs: sub-edge divisions,
                 balancing, meshing a region; mapped.rs; unstructured.rs (also faces with holes);
@@ -455,7 +460,8 @@ src/
                 assign_frame_axes, assign_joint_axes; disconnect_joints, connect_joints,
                 add_points_to_area_edges, align_joints, trim_extend_frames, change_labels
                 (LabelTargets); quick_draw_frame / _braces / _secondary_beams / _area
-  openings.rs   polygon_problem (plane, simple, distinct corners), add_area (any simple polygon;
+  openings.rs   EdgeShape, edge_arc, set_area_edges (curved edges by radius), add_circular_area,
+                polygon_problem (plane, simple, distinct corners), add_area (any simple polygon;
                 the automatic mesh above 4 corners), add_opening, add_opening_in_areas
                 (OpeningShape: rectangle or circle at the centroid), delete_openings, auto_mesh
   constraints.rs set_joint_constraints, assign_joint_constraint (ConstraintAssign: Add,
@@ -603,8 +609,9 @@ src/
                 find marker arrows, the colour-by-group legend), section_cuts.rs (cuts on the view
                 with their forces; Draw › Section cut),
                 mesh.rs (Display › Analysis mesh by quality, contours and deformed shape on the mesh),
-                openings.rs (openings hatched, hover and box selection; fill triangles of polygon
-                areas and areas with openings per model revision),
+                openings.rs (openings hatched and coloured by group, hover and box selection; fill
+                triangles of polygon areas, curved areas and areas with openings per model
+                revision; opening loads drawn along the edges),
                 value_labels.rs (which result values get a label: extremes of each object, of the
                 model, or all; placing without overlap), result_labels.rs (labels on deformed shapes
                 and contours, the extremes panel whose rows select their object, the Σ loads box)
@@ -628,7 +635,8 @@ src/
                 spectra.rs,
                 time_functions.rs, time_history_plot.rs, plots.rs, analysis_options.rs,
                 area_mesh.rs (Assign › Area mesh…), openings.rs (Edit › Edit areas › Add opening to
-                selected areas…), modelling.rs (Assign › Insertion point,
+                selected areas…; Assign › Opening loads…), curved_areas.rs (Edit › Edit areas ›
+                Curved edges…, Draw › Circular area…), modelling.rs (Assign › Insertion point,
                 area_mesh.rs (Assign › Area mesh…), constraints.rs (Define › Joint constraints…,
                 Assign › Joint › Constraints…, Frame › Line springs…, Area › Area springs…),
                 supports.rs (Assign › Supports…: quick types with drawn symbols, type list,
