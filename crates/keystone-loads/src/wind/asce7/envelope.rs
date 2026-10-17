@@ -28,10 +28,16 @@
 //! vertical projection) is its own case. For a flat roof the wall values of
 //! both cases are equal and Case 1 (end zones 2a) governs; it is used for
 //! both directions.
+//!
+//! With roof objects the roof zones go onto them as pressures ([`roof_zones`],
+//! placed as in 28.3.2.1 and the figures), and the storey forces leave out
+//! the roof's horizontal part.
 
 use super::tables;
 use crate::seismic::Direction;
 use crate::trace::{TraceSection, TraceUnit};
+use crate::snow::roof::{RoofGeometry, Shape};
+use crate::wind::common::roof::Zone;
 use crate::wind::common::{WindDirectionResult, WindStoreyForce, WindStoreys, shears};
 use keystone_core::wind::{Asce7Envelope, Asce7Wind};
 
@@ -104,8 +110,38 @@ struct Strip {
     roof: [f64; 2],
 }
 
+/// The values of the procedure the roof pressures need.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EnvelopeParams {
+    /// Roof angle θ (degrees) and mean roof height h (m).
+    pub theta: f64,
+    pub h: f64,
+    /// Eave height he (m).
+    pub he: f64,
+    /// Velocity pressure at h, qh, and qh·Kd (Pa).
+    pub qh: f64,
+    pub q: f64,
+    /// End zone dimension a (m).
+    pub a: f64,
+    /// Internal pressure coefficient magnitude GCpi.
+    pub gcpi: f64,
+    pub ridge_along_x: bool,
+    pub torsion: bool,
+}
+
 /// The low-rise conditions, parameters and storey forces per direction.
-pub fn compute(p: &Asce7Wind, env: &Asce7Envelope, storeys: &WindStoreys, directions: &[Direction], parapet: f64) -> Result<(TraceSection, Vec<WindDirectionResult>), String> {
+/// With `roof_objects` the roof's pressures are put on roof objects
+/// ([`roof_zones`]), so the storey forces leave out the roof's horizontal
+/// part (the roof loads carry it); where 28.3.3 governs, the top storey
+/// carries minus that part, so the total equals the walls alone.
+pub fn compute(
+    p: &Asce7Wind,
+    env: &Asce7Envelope,
+    storeys: &WindStoreys,
+    directions: &[Direction],
+    parapet: f64,
+    roof_objects: bool,
+) -> Result<(TraceSection, Vec<WindDirectionResult>, EnvelopeParams), String> {
     let n = TraceUnit::Dimensionless;
     let l = TraceUnit::Length;
     let pr = TraceUnit::Pressure;
@@ -308,6 +344,28 @@ pub fn compute(p: &Asce7Wind, env: &Asce7Envelope, storeys: &WindStoreys, direct
                 t.envelope_torsion = q * mtw * scale;
             }
         }
+        if roof_objects && case1 && theta > 0.0 {
+            // The roof objects carry the roof's pressures and so its horizontal part.
+            if let Some(t) = forces.last_mut() {
+                let st = &storeys.storeys[top];
+                let scale = if b > 0.0 { st.width[d.index()] / b } else { 0.0 };
+                let roof = |strips: &[Strip]| strips.iter().fold((0.0, 0.0), |(f, m), s| {
+                    let x = roof_term(s);
+                    (f + x, m + x * s.centre)
+                });
+                let (fr, mr) = roof(&basic);
+                let (ftr, mtr) = roof(&torsional);
+                t.force -= q * fr * scale;
+                t.torsion -= q * mr * scale;
+                t.torsional_force -= q * ftr * scale;
+                t.envelope_torsion -= q * mtr * scale;
+            }
+            tr.note(if roof_sum < 0.0 {
+                "Roof pressures act on the roof objects: their horizontal part (opposite to the wind here) is subtracted from the top storey force as well, so that with the roof loads the total equals the walls alone (28.3.3)."
+            } else {
+                "Roof pressures act on the roof objects: the roof's horizontal part is left out of the top storey force (the roof loads carry it)."
+            });
+        }
         if parapet > 0.0 {
             if let Some(t) = forces.last_mut() {
                 let zp = he + parapet;
@@ -330,7 +388,128 @@ pub fn compute(p: &Asce7Wind, env: &Asce7Envelope, storeys: &WindStoreys, direct
         tr.note("Every corner is the windward corner in turn (28.3.2.1): the patterns take the wind in both senses with the end zones at either end (moment ±).");
         out.push(WindDirectionResult { direction: d, crosswind: b, alongwind: len, forces, base_shear: total, overturning, below: 0.0, factor: 1.0, trace: tr });
     }
-    Ok((g, out))
+    Ok((g, out, EnvelopeParams { theta, h, he, qh, q, a, gcpi, ridge_along_x: env.ridge_along_x, torsion: env.torsion }))
+}
+
+/// Checks that a roof's geometry fits the envelope procedure's roof: flat
+/// (θ = 0, 28.3.2.1) or a gable with equal slopes (the figures draw
+/// gables), with the roof angle and ridge direction of the definition.
+pub fn check_roof(par: &EnvelopeParams, g: &RoofGeometry) -> Result<(), String> {
+    let pitch = match g.shape {
+        Shape::Flat => 0.0,
+        Shape::Duopitch => {
+            let (s0, s1) = (&g.sides[0], &g.sides[1]);
+            if !s0.high_at_end || s1.high_at_end {
+                return Err("a troughed (valley) roof: Figures 28.3-1 and 28.3-2 draw gable roofs; use the directional procedure".into());
+            }
+            if (s0.pitch - s1.pitch).abs() > 0.5 {
+                return Err(format!(
+                    "the slopes have different pitches ({:.2}° and {:.2}°): Figures 28.3-1 and 28.3-2 draw gable roofs with one roof angle θ; use the directional procedure",
+                    s0.pitch, s1.pitch
+                ));
+            }
+            let along_x = g.axis.along() == 0;
+            if along_x != par.ridge_along_x {
+                return Err(format!("its ridge runs along {}, the envelope procedure's ridge along {}: set the ridge direction to match", ["X", "Y"][g.axis.along()], if par.ridge_along_x { "X" } else { "Y" }));
+            }
+            0.5 * (s0.pitch + s1.pitch)
+        }
+        other => {
+            return Err(format!(
+                "{} roof: Figures 28.3-1 and 28.3-2 cover gable roofs and, by 28.3.2.1, flat roofs; use the directional procedure (Chapter 27)",
+                other.label().to_lowercase()
+            ));
+        }
+    };
+    if (pitch - par.theta).abs() > 0.5 {
+        return Err(format!("its pitch is {pitch:.2}°, the roof angle θ of the envelope procedure {:.2}°: give the roof's θ", par.theta));
+    }
+    Ok(())
+}
+
+/// The roof zones of Figures 28.3-1 / 28.3-2 for wind along `d` blowing
+/// towards `sign` (±1), with the windward corner at the + or − end
+/// (`corner`, the sign of the end zones' torsional moment relative to the
+/// wind, as in the storey forces) and for the basic (Load Case 1 or 2) or
+/// the torsional (Load Case 3 or 4) case; external pressures qh·Kd·GCpf.
+///
+/// Load Case 1 (wind across the ridge; flat roofs in both directions, the
+/// zone 2/3 boundary at mid-width, 28.3.2.1): zone 2 on the windward slope,
+/// 3 on the leeward one, 2E/3E along the roof edge perpendicular to the
+/// ridge nearest the windward corner, 2a wide; where (GCpf) of zone 2, 2E
+/// (or 2T) is negative it applies over min(0.5·L, 2.5·he) from the
+/// windward edge and zone 3/3E (3T) beyond, to the ridge (28.3.2.1). Load
+/// Case 3: zones 2T/3T on the half away from the windward corner (Figure
+/// 28.3-2; 28.3.2.2). Load Case 2 (wind along the ridge): zone 2 on the
+/// slope on the windward corner's side, 3 on the other, 2E/3E at the
+/// windward gable edge, 2a wide; Load Case 4 has no roof T zones (Figure
+/// 28.3-2). The 2.5·he reduction is not applied in Load Case 2 (from
+/// which edge it is measured there is not stated; zone 2 is kept, the more
+/// negative value).
+pub fn roof_zones(par: &EnvelopeParams, g: &RoofGeometry, storeys: &WindStoreys, d: Direction, sign: f64, corner: f64, torsional: bool) -> Vec<Zone> {
+    let i = d.index();
+    let c = 1 - i;
+    let mut ext = [[0.0; 2]; 2];
+    ext[g.axis.across()] = g.u;
+    ext[g.axis.along()] = g.along;
+    let (wl, wh) = (ext[i][0], ext[i][1]);
+    let (cl, ch) = (ext[c][0], ext[c][1]);
+    let (len, width) = (wh - wl, ch - cl);
+    let q = par.q;
+    // Ranges from distances: along the wind from the windward edge, across from the corner's end.
+    let along = |x0: f64, x1: f64| -> [f64; 2] { if sign > 0.0 { [wl + x0, wl + x1] } else { [wh - x1, wh - x0] } };
+    // The windward corner's side across the wind (the storey forces' sign convention).
+    let sc = if d == Direction::X { -corner } else { corner };
+    let across = |y0: f64, y1: f64| -> [f64; 2] { if sc > 0.0 { [ch - y1, ch - y0] } else { [cl + y0, cl + y1] } };
+    let rect = |name: String, ra: [f64; 2], rc: [f64; 2], cp: f64| -> Option<Zone> {
+        if ra[1] - ra[0] <= 1e-9 || rc[1] - rc[0] <= 1e-9 {
+            return None;
+        }
+        let mut r = [[0.0; 2]; 2];
+        r[i] = ra;
+        r[c] = rc;
+        Some(Zone::rect(name, r[g.axis.across()], r[g.axis.along()], cp, q * cp))
+    };
+    let e = (2.0 * par.a).min(width);
+    let mut out = Vec::new();
+    let case1 = g.shape == Shape::Flat || i == g.axis.across();
+    if case1 {
+        let c1 = lc1(par.theta);
+        let t = lc3(par.theta);
+        // Distance from the windward edge to the ridge (flat: mid-width).
+        let xr = match g.ridge() {
+            Some(r) if g.shape == Shape::Duopitch => if sign > 0.0 { r - wl } else { wh - r },
+            _ => 0.5 * len,
+        };
+        let x2 = (0.5 * storeys.alongwind(d)).min(2.5 * par.he).min(xr);
+        // (cross range, windward, leeward, labels)
+        let mut strips: Vec<([f64; 2], f64, f64, &str)> = vec![(across(0.0, e), c1[5], c1[6], "E")];
+        if torsional {
+            strips.push((across(e, 0.5 * width), c1[1], c1[2], ""));
+            strips.push((across((0.5 * width).max(e), width), t[1], t[2], "T"));
+        } else {
+            strips.push((across(e, width), c1[1], c1[2], ""));
+        }
+        for (rc, cw, cl3, tag) in strips {
+            if cw < 0.0 {
+                out.extend(rect(format!("2{tag} (windward, to {x2:.2} m)"), along(0.0, x2), rc, cw));
+                out.extend(rect(format!("3{tag} (windward slope beyond 2.5·he / 0.5·L)"), along(x2, xr), rc, cl3));
+            } else {
+                out.extend(rect(format!("2{tag} (windward)"), along(0.0, xr), rc, cw));
+            }
+            out.extend(rect(format!("3{tag} (leeward)"), along(xr, len), rc, cl3));
+        }
+    } else {
+        // Load Case 2/4: the slopes across the wind.
+        let r = g.ridge().unwrap_or(0.5 * (cl + ch));
+        let (near, far) = if sc > 0.0 { ([r, ch], [cl, r]) } else { ([cl, r], [r, ch]) };
+        let ee = (2.0 * par.a).min(len);
+        for (ra, z2, z3, tag) in [(along(0.0, ee), LC2[7], LC2[8], "E"), (along(ee, len), LC2[1], LC2[2], "")] {
+            out.extend(rect(format!("2{tag} (slope on the windward corner's side)"), ra, near, z2));
+            out.extend(rect(format!("3{tag} (other slope)"), ra, far, z3));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

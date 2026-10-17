@@ -113,7 +113,14 @@ pub fn compute(model: &Model, def: &SeismicLoads, results: Option<&AnalysisResul
             if p.delta.is_some() && def.torsion != TorsionMode::None {
                 return Err("The δ factor (4.3.3.2.4) replaces the accidental torsional moments: set accidental torsion to None.".into());
             }
-            en1998::lateral_force::compute(p, &storeys, &dirs, ratio, results)?
+            let top = match p.system {
+                En1998PeriodSystem::TopDisplacement { d: Some(d) } => Some(en1998::lateral_force::TopDisplacement { d, analysed: false }),
+                En1998PeriodSystem::TopDisplacement { d: None } => {
+                    Some(en1998::lateral_force::TopDisplacement { d: common::period::gravity_as_lateral(model, &storeys, &dirs)?, analysed: true })
+                }
+                _ => None,
+            };
+            en1998::lateral_force::compute(p, &storeys, &dirs, ratio, results, top)?
         }
     };
     let mut st = TraceSection::new("Storeys and seismic mass (mass source)");
@@ -179,11 +186,33 @@ pub fn generate(model: &mut Model, def: &SeismicLoads, results: Option<&Analysis
     Ok((outcome, applied))
 }
 
-/// Seismic parameters the ASCE 7 combination generator needs: (SDS, ρ, Ω0)
-/// from an ASCE 7 definition of the model.
+/// Seismic parameters the ASCE 7 combination generator needs: (SDS of the
+/// vertical seismic load effect Ev = 0.2·SDS·D, ρ, Ω0) from an ASCE 7
+/// definition of the model. With the capped SDS of 12.8.1.3 the SDS for Ev
+/// is the capped one too: "the values of Cs and Ev are permitted to be
+/// calculated using a value of SDS equal to 1.0, but not less than 70 % of
+/// SDS" (the generator checked the conditions when it made the loads).
 pub fn combination_hint(model: &Model) -> Option<(f64, f64, f64)> {
     match &model.seismic.as_ref()?.code {
-        SeismicCode::Asce7_22(p) => Some((p.sds, p.rho, p.omega0)),
+        SeismicCode::Asce7_22(p) => Some((vertical_sds(p), p.rho, p.omega0)),
         SeismicCode::En1998_1(_) => None,
+    }
+}
+
+/// SDS for Ev = 0.2·SDS·D (12.4.2.2): capped by 12.8.1.3 when the
+/// definition uses the capped SDS.
+pub fn vertical_sds(p: &Asce7Elf) -> f64 {
+    if p.sds_cap { asce7::elf::capped_sds(p.sds) } else { p.sds }
+}
+
+/// A note on the SDS of Ev for the combination wizard, when it is capped.
+pub fn vertical_sds_note(model: &Model) -> Option<String> {
+    match &model.seismic.as_ref()?.code {
+        SeismicCode::Asce7_22(p) if p.sds_cap && vertical_sds(p) < p.sds => Some(format!(
+            "Ev = 0.2·SDS·D with SDS = {:.3} g capped by ASCE 7-22 12.8.1.3 (SDS = {:.3} g; 1.0 but not less than 70 %), as the seismic loads use.",
+            vertical_sds(p),
+            p.sds
+        )),
+        _ => None,
     }
 }

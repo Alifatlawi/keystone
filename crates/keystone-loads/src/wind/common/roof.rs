@@ -20,6 +20,11 @@
 //!   with the tributary width measured in plan and converted to the true
 //!   width of each slope (÷ cos α).
 //!
+//! Friction zones (EN 1991-1-4 7.5) give a force per unit of true surface
+//! area in the wind direction: global area loads on shell areas, global
+//! loads on load areas (carried to their beams), and on rafters and purlins
+//! the force over their tributary width (true width), as line loads.
+//!
 //! An area or a load area carries one uniform pressure. Where a zone edge
 //! with a change of pressure crosses it, [`ZoneFit`] decides: refuse with
 //! the coordinate where to divide it (default), take the pressure of largest
@@ -119,17 +124,21 @@ pub struct RoofLoads {
     pub areas: Vec<(AreaId, AreaLoadKind)>,
     pub load_areas: Vec<(LoadAreaId, f64)>,
     pub frames: Vec<(FrameId, FrameLoadKind)>,
+    /// Loads on load areas in a global direction per true area (friction,
+    /// EN 1991-1-4 7.5), carried to the beams like the normal pressures.
+    pub load_areas_global: Vec<(LoadAreaId, LoadDirection, f64)>,
 }
 
 impl RoofLoads {
     pub fn is_empty(&self) -> bool {
-        self.areas.is_empty() && self.load_areas.is_empty() && self.frames.is_empty()
+        self.areas.is_empty() && self.load_areas.is_empty() && self.frames.is_empty() && self.load_areas_global.is_empty()
     }
 
     pub fn extend(&mut self, other: RoofLoads) {
         self.areas.extend(other.areas);
         self.load_areas.extend(other.load_areas);
         self.frames.extend(other.frames);
+        self.load_areas_global.extend(other.load_areas_global);
     }
 }
 
@@ -247,9 +256,9 @@ pub fn place(model: &Model, roof: &WindRoof, g: &RoofGeometry, zones: &[Zone], f
     if zones.iter().any(|z| z.poly.is_some()) && !roof.frames.is_empty() {
         return Err("the zones of a hipped roof are not strips across or along the ridge: model the roof with areas or floor load areas, not frames".into());
     }
-    if !friction.is_empty() && !(roof.frames.is_empty() && roof.load_areas.is_empty()) {
-        return Err("friction (EN 1991-1-4 7.5) is applied to shell areas only: model the roof with areas, or switch friction off".into());
-    }
+    // Friction (EN 1991-1-4 7.5): a force per unit of the true surface area
+    // in the wind direction; one zone (one value) per pattern.
+    let fwind = friction.first().map_or([0.0; 3], |z| z.wind);
     for &a in &roof.areas {
         if friction.is_empty() {
             break;
@@ -312,6 +321,16 @@ pub fn place(model: &Model, roof: &WindRoof, g: &RoofGeometry, zones: &[Zone], f
             // Local 3 of a load area is its upward normal: −p along it.
             out.load_areas.push((a, -p));
         }
+        if !friction.is_empty() {
+            let t = fit_value(&friction, &poly, fit, tol, &|z: &Zone| z.friction).map_err(|(c, _, _)| {
+                format!("the friction zone (7.5) begins inside load area '{}' at {} m from its edge; divide it there, or choose another option for zones inside an object", la.name, fmt_m(c))
+            })?;
+            for (d, f) in COMPONENTS.iter().zip(fwind.map(|c| t * c)) {
+                if t != 0.0 && f.abs() > 1e-12 * t.abs() {
+                    out.load_areas_global.push((a, *d, f));
+                }
+            }
+        }
     }
     let width = roof.frame_width;
     for &f in &roof.frames {
@@ -329,7 +348,7 @@ pub fn place(model: &Model, roof: &WindRoof, g: &RoofGeometry, zones: &[Zone], f
             // Rafter across the ridge: piecewise along u, the strip across v.
             let strip = [(vi - 0.5 * width).max(g.along[0]), (vi + 0.5 * width).min(g.along[1])];
             let mut cuts: Vec<f64> = vec![ui.min(uj), ui.max(uj)];
-            for z in zones {
+            for z in zones.iter().chain(&friction) {
                 cuts.extend(z.u);
             }
             cuts.extend(g.ridge());
@@ -339,18 +358,24 @@ pub fn place(model: &Model, roof: &WindRoof, g: &RoofGeometry, zones: &[Zone], f
             for w in cuts.windows(2) {
                 let um = 0.5 * (w[0] + w[1]);
                 let q: f64 = zones.iter().filter(|z| um >= z.u[0] - tol && um <= z.u[1] + tol).map(|z| z.p * overlap(strip, z.v)).sum();
-                if q == 0.0 {
+                // Friction per unit length of the rafter: the strip is its true width.
+                let qf: f64 = friction.iter().filter(|z| um >= z.u[0] - tol && um <= z.u[1] + tol).map(|z| z.friction * overlap(strip, z.v)).sum();
+                if q == 0.0 && qf == 0.0 {
                     continue;
                 }
                 let n = side_normal(g.axis, side_at(g, um));
                 let (ta, tb) = ((w[0] - ui) / du, (w[1] - ui) / du);
-                pieces.push((ta.min(tb), ta.max(tb), force(q, n)));
+                let mut fv = force(q, n);
+                for c in 0..3 {
+                    fv[c] += qf * fwind[c];
+                }
+                pieces.push((ta.min(tb), ta.max(tb), fv));
             }
         } else if du.abs() <= 1e-3 * dv.abs() {
             // Purlin along the ridge: piecewise along v, the strip across u on each slope.
             let strip = [(ui - 0.5 * width).max(g.u[0]), (ui + 0.5 * width).min(g.u[1])];
             let mut cuts: Vec<f64> = vec![vi.min(vj), vi.max(vj)];
-            for z in zones {
+            for z in zones.iter().chain(&friction) {
                 cuts.extend(z.v);
             }
             cuts.retain(|&c| c >= vi.min(vj) - tol && c <= vi.max(vj) + tol);
@@ -365,10 +390,12 @@ pub fn place(model: &Model, roof: &WindRoof, g: &RoofGeometry, zones: &[Zone], f
                         continue;
                     }
                     let q: f64 = zones.iter().filter(|z| vm >= z.v[0] - tol && vm <= z.v[1] + tol).map(|z| z.p * overlap(part, z.u)).sum();
+                    let qf: f64 = friction.iter().filter(|z| vm >= z.v[0] - tol && vm <= z.v[1] + tol).map(|z| z.friction * overlap(part, z.u)).sum();
                     let cos = side.pitch.to_radians().cos();
                     let fv = force(q / cos, side_normal(g.axis, side));
                     for c in 0..3 {
-                        total[c] += fv[c];
+                        // Plan width / cos α is the true width of the slope.
+                        total[c] += fv[c] + qf / cos * fwind[c];
                     }
                 }
                 if total.iter().all(|c| *c == 0.0) {

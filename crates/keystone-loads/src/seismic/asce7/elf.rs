@@ -9,11 +9,20 @@
 //! over the height with Cvx = wx·hx^k / Σ wi·hi^k (12.8-12, 12.8-13), k from
 //! the period, and accidental torsion displaces the centre of mass by 5 % of
 //! the plan dimension perpendicular to the forces (12.8.4.2).
+//!
+//! 12.8.1.1 offers two methods: the above is Method 2; Method 1 takes
+//! Cs = Sa/(R/Ie) (12.8-2) from the multi-period design spectrum at T (the
+//! largest Sa where T is below its period), without the 12.8-4/12.8-5
+//! limits but with the same lower bounds (text read on ASCE AMPLIFY,
+//! 12.8.1.1 and 11.4.5.1). 12.8.1.3 caps SDS for Cs and Ev; Eq. 12.8-2 has no
+//! SDS, so with Method 1 the cap reaches only 12.8-6. The 75 % strength
+//! criterion of Table 12.3-1 Type 1 is checked where the elements' lateral
+//! strengths are given.
 
 use super::tables;
 use crate::seismic::common::period::governing_mode;
 use crate::seismic::common::{Direction, DirectionResult, Storeys, TraceSection, TraceUnit, distribution, storey_forces};
-use keystone_core::seismic::{Asce7Elf, Asce7PeriodSystem, PeriodSource, RiskCategory};
+use keystone_core::seismic::{Asce7Elf, Asce7PeriodSystem, CsMethod, MultiPeriodSpectrum, PeriodSource, RiskCategory};
 use keystone_solver::AnalysisResults;
 use serde::Serialize;
 
@@ -71,6 +80,190 @@ pub fn response_coefficient(sds: f64, sd1: f64, s1: f64, tl: f64, r: f64, ie: f6
         "12.8-3"
     };
     ResponseCoefficient { short_period, upper, lower, lower_s1, cs, governing }
+}
+
+/// Method 1 of 12.8.1.1: Cs = Sa/(R/Ie) (12.8-2), no upper limit (12.8-4
+/// and 12.8-5 limit Eq. 12.8-3 only), bounded below by 12.8-6 and, where
+/// S1 ≥ 0.6 g, 12.8-7 (both methods). `sa` is the Sa used (the largest Sa
+/// below its period, see [`multi_period_sa`]); `sds` the SDS of 12.8-6.
+pub fn response_coefficient_method1(sa: f64, sds: f64, s1: f64, r: f64, ie: f64) -> ResponseCoefficient {
+    let ri = r / ie;
+    let short_period = sa / ri;
+    let lower = (0.044 * sds * ie).max(0.01);
+    let lower_s1 = if s1 >= 0.6 { 0.5 * s1 / ri } else { 0.0 };
+    let cs = short_period.max(lower).max(lower_s1);
+    let governing = if cs == lower_s1 && lower_s1 > short_period.max(lower) {
+        "12.8-7"
+    } else if cs == lower && lower > short_period {
+        "12.8-6"
+    } else {
+        "12.8-2"
+    };
+    ResponseCoefficient { short_period, upper: short_period, lower, lower_s1, cs, governing }
+}
+
+/// Sa of a multi-period spectrum at the period T.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct MultiPeriodSa {
+    /// Sa at T by 11.4.5.1 items 2 and 3 (g).
+    pub at_t: f64,
+    /// The largest Sa of the spectrum and its (first) period.
+    pub peak: f64,
+    pub t_peak: f64,
+    /// The Sa used in 12.8-2: the largest Sa where T is below its period (12.8.1.1).
+    pub used: f64,
+}
+
+/// Checks a multi-period spectrum: at least two points, periods strictly
+/// increasing and not negative, accelerations not negative.
+pub fn check_spectrum(s: &MultiPeriodSpectrum) -> Result<(), String> {
+    if s.points.len() < 2 {
+        return Err("Method 1 (12.8-2) needs the multi-period spectrum: give at least two (T, Sa) points (11.4.5.1 lists T = 0 to 10 s).".into());
+    }
+    if s.points.windows(2).any(|w| !(w[1][0] > w[0][0])) {
+        return Err("The periods of the multi-period spectrum must increase.".into());
+    }
+    if s.points.iter().any(|p| !(p[0] >= 0.0 && p[1] >= 0.0 && p[0].is_finite() && p[1].is_finite())) {
+        return Err("The periods and accelerations of the multi-period spectrum must not be negative.".into());
+    }
+    Ok(())
+}
+
+/// Sa(T) of a multi-period spectrum (design values; MCER values × 2/3,
+/// 11.4.5.1 item 1): linear interpolation between the points (item 2);
+/// beyond the last point only when it is at 10 s, Sa(10)·10/T for T ≤ TL
+/// and Sa(10)·10·TL/T² for T > TL (item 3). `Err` for T beyond a spectrum
+/// that ends before 10 s.
+pub fn multi_period_sa(s: &MultiPeriodSpectrum, t: f64, tl: f64) -> Result<MultiPeriodSa, String> {
+    check_spectrum(s)?;
+    let f = if s.mcer { 2.0 / 3.0 } else { 1.0 };
+    let pts: Vec<[f64; 2]> = s.points.iter().map(|p| [p[0], f * p[1]]).collect();
+    let (mut peak, mut t_peak) = (pts[0][1], pts[0][0]);
+    for p in &pts {
+        if p[1] > peak {
+            (peak, t_peak) = (p[1], p[0]);
+        }
+    }
+    let last = pts[pts.len() - 1];
+    let at_t = if t <= pts[0][0] {
+        pts[0][1]
+    } else if t <= last[0] {
+        let k = pts.windows(2).position(|w| t <= w[1][0]).unwrap_or(pts.len() - 2);
+        let (a, b) = (pts[k], pts[k + 1]);
+        a[1] + (b[1] - a[1]) * (t - a[0]) / (b[0] - a[0])
+    } else if (last[0] - 10.0).abs() < 1e-9 {
+        if t <= tl { last[1] * 10.0 / t } else { last[1] * 10.0 * tl / (t * t) }
+    } else {
+        return Err(format!(
+            "T = {t:.3} s is beyond the multi-period spectrum, which ends at {:.3} s: give its values up to 10 s (11.4.5.1 extends it beyond 10 s from Sa at 10 s).",
+            last[0]
+        ));
+    };
+    let used = if t < t_peak { peak } else { at_t };
+    Ok(MultiPeriodSa { at_t, peak, t_peak, used })
+}
+
+/// One storey and direction of the 75 % strength criterion of Table
+/// 12.3-1 Type 1.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StrengthShare {
+    pub storey: String,
+    pub direction: Direction,
+    /// Σ strength of the elements resisting the direction at the storey (N).
+    pub total: f64,
+    /// Σ strength at or on the + side and at or on the − side of the
+    /// centre of mass (perpendicular to the direction) (N).
+    pub plus: f64,
+    pub minus: f64,
+    /// max(plus, minus)/total.
+    pub share: f64,
+    /// More than 75 % on one side: a Type 1 torsional irregularity.
+    pub irregular: bool,
+}
+
+/// The 75 % strength criterion of Table 12.3-1 Type 1 ("more than 75 % of
+/// any story's lateral strength below the diaphragm is provided at or on
+/// one side of the center of mass"), per storey and direction with
+/// strengths given; an element exactly at the centre of mass counts for
+/// both sides ("at or on"). `Err` for strengths that are not positive or
+/// storey names that do not exist.
+pub fn strength_shares(p: &Asce7Elf, storeys: &Storeys) -> Result<Vec<StrengthShare>, String> {
+    let names: Vec<&str> = storeys.storeys.iter().map(|s| s.name.as_str()).collect();
+    for e in &p.strength {
+        if !(e.strength > 0.0) || e.direction > 1 || !e.position.is_finite() {
+            return Err("Lateral strength of the elements (Type 1, Table 12.3-1): every strength must be positive, the direction X or Y.".into());
+        }
+        if let Some(n) = &e.storey {
+            if !names.contains(&n.as_str()) {
+                return Err(format!("Lateral strength: there is no storey '{n}' (storeys: {}).", names.join(", ")));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for d in Direction::ALL {
+        let i = d.index();
+        for st in &storeys.storeys {
+            let mine: Vec<_> = p.strength.iter().filter(|e| e.direction == i && e.storey.as_ref().is_none_or(|n| *n == st.name)).collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let cm = st.centre_of_mass[i][d.perpendicular()];
+            let tol = 1e-6;
+            let total: f64 = mine.iter().map(|e| e.strength).sum();
+            let plus: f64 = mine.iter().filter(|e| e.position >= cm - tol).map(|e| e.strength).sum();
+            let minus: f64 = mine.iter().filter(|e| e.position <= cm + tol).map(|e| e.strength).sum();
+            let share = plus.max(minus) / total;
+            out.push(StrengthShare { storey: st.name.clone(), direction: d, total, plus, minus, share, irregular: share > 0.75 + 1e-12 });
+        }
+    }
+    Ok(out)
+}
+
+/// Records the strength criterion in the trace; true when a storey is irregular by it.
+fn strength_traced(p: &Asce7Elf, storeys: &Storeys, g: &mut TraceSection) -> Result<bool, String> {
+    if p.strength.is_empty() {
+        g.note("Table 12.3-1 Type 1, first criterion (more than 75 % of a storey's lateral strength at or on one side of the centre of mass): not checked — the lateral strength of the seismic force-resisting elements is not given. The second criterion (TIR > 1.2) is shown by the irregularity indicators after an analysis of the generated cases.");
+        return Ok(false);
+    }
+    let shares = strength_shares(p, storeys)?;
+    let n = TraceUnit::Dimensionless;
+    g.note("Table 12.3-1 Type 1, first criterion: share of the storey's lateral strength (the total strength of the seismic-resisting elements sharing the storey shear in the direction) at or on one side of the centre of mass; more than 75 % is a Type 1 torsional irregularity.");
+    let mut irregular = Vec::new();
+    for s in &shares {
+        let f = TraceUnit::Force;
+        g.value(
+            "Table 12.3-1",
+            &format!("Storey {}, direction {}: largest share of the lateral strength on one side of the centre of mass", s.storey, s.direction.label()),
+            &format!("η{}{}", s.storey, s.direction.label()),
+            "max({R+}, {R−})/{ΣR}",
+            &[("R+", s.plus, f), ("R−", s.minus, f), ("ΣR", s.total, f)],
+            s.share,
+            n,
+        );
+        if s.irregular {
+            irregular.push(format!("{} in {}", s.storey, s.direction.label()));
+        }
+    }
+    let mut unchecked = Vec::new();
+    for d in Direction::ALL {
+        for st in &storeys.storeys {
+            if !shares.iter().any(|s| s.direction == d && s.storey == st.name) {
+                unchecked.push(format!("{} in {}", st.name, d.label()));
+            }
+        }
+    }
+    if !unchecked.is_empty() {
+        g.note(format!("No strengths given for storey {}: not checked there.", unchecked.join(", ")));
+    }
+    if irregular.is_empty() {
+        g.note("No storey has more than 75 % of its lateral strength on one side of the centre of mass.");
+    } else {
+        g.note(format!(
+            "Type 1 torsional irregularity by the strength criterion at storey {} (Table 12.3-1): accidental torsion is included in design in SDC C–F and amplified by Ax (12.8.4.2.1, 12.8.4.3), 100 % + 30 % is required in SDC D–F (12.5.4), and 12.8.1.3 does not apply.",
+            irregular.join(", ")
+        ));
+    }
+    Ok(!irregular.is_empty())
 }
 
 /// The approximate period of a direction by 12.8.2.1, recorded in `tr`.
@@ -155,7 +348,7 @@ pub fn capped_sds(sds: f64) -> f64 {
 /// The SDS used for Cs: the given value, or with 12.8.1.3 the capped one
 /// after checking the conditions the model shows (storeys, ρ, risk
 /// category; the period is checked per direction).
-fn capped_sds_traced(p: &Asce7Elf, storeys: &Storeys, g: &mut TraceSection) -> Result<f64, String> {
+fn capped_sds_traced(p: &Asce7Elf, storeys: &Storeys, irregular: bool, g: &mut TraceSection) -> Result<f64, String> {
     if !p.sds_cap {
         return Ok(p.sds);
     }
@@ -172,6 +365,9 @@ fn capped_sds_traced(p: &Asce7Elf, storeys: &Storeys, g: &mut TraceSection) -> R
     }
     if p.r < 3.0 {
         fails.push(format!("R = {} (must be 3 or greater, a 7-22 addition)", p.r));
+    }
+    if irregular {
+        fails.push("a Type 1 torsional irregularity by the 75 % strength criterion (no irregularity of 12.3.2 is allowed)".to_string());
     }
     if !fails.is_empty() {
         return Err(format!("The capped SDS of 12.8.1.3 does not apply: {}.", fails.join("; ")));
@@ -238,7 +434,19 @@ pub fn compute(
     if let Some(ta) = ta_common {
         g.value("12.8.2", "Upper limit on the period", "CuTa", "{Cu}·{Ta}", &[("Cu", cu, n), ("Ta", ta, TraceUnit::Time)], cu * ta, TraceUnit::Time);
     }
-    let sds_cs = capped_sds_traced(p, storeys, &mut g)?;
+    let irregular = strength_traced(p, storeys, &mut g)?;
+    let sds_cs = capped_sds_traced(p, storeys, irregular, &mut g)?;
+    if let CsMethod::MultiPeriod(s) = &p.cs_method {
+        check_spectrum(s)?;
+        g.note(format!(
+            "12.8.1.1 Method 1: Cs = Sa/(R/Ie) (12.8-2), Sa from the multi-period design response spectrum (11.4.5.1) or a site-specific one (Chapter 21) at the period T; where T is less than the period at which Sa is largest, the largest Sa. 12.8-4 and 12.8-5 limit Eq. 12.8-3 (Method 2) only; the lower bounds 12.8-6 and 12.8-7 apply to both methods. Method 1 is not permitted where Exception 2 of 11.4.5 applies (multi-period values not available from the USGS Seismic Design Geodatabase): the spectrum's source is your statement. {} points given{}.",
+            s.points.len(),
+            if s.mcer { " as MCER values: Sa = 2/3 of them (11.4.5.1 item 1)" } else { " as design values Sa" }
+        ));
+        if p.sds_cap {
+            g.note("12.8.1.3 with Method 1: the text permits Cs to be calculated with SDS = 1.0 (not less than 70 % of SDS); Eq. 12.8-2 contains no SDS, so Sa is not reduced; the capped SDS enters the lower bound 12.8-6 only.");
+        }
+    }
 
     let mut out = Vec::new();
     for &d in directions {
@@ -276,27 +484,58 @@ pub fn compute(
             return Err(format!("The capped SDS of 12.8.1.3 needs T ≤ 0.5 s; direction {dl} has T = {t:.3} s."));
         }
         let sds = sds_cs;
-        let c = response_coefficient(sds, p.sd1, p.s1, p.tl, p.r, ie, t);
+        let two = response_coefficient(sds, p.sd1, p.s1, p.tl, p.r, ie, t);
+        let c = match &p.cs_method {
+            CsMethod::TwoPeriod => two,
+            CsMethod::MultiPeriod(s) => {
+                let m = multi_period_sa(s, t, p.tl)?;
+                let tt = TraceUnit::Time;
+                if s.mcer {
+                    tr.value("11.4.5.1", "Design spectral acceleration at T (2/3 of the MCER spectrum, interpolated)", "Sa(T)", "2/3·SaM({T})", &[("T", t, tt)], m.at_t, a);
+                } else {
+                    tr.value("11.4.5.1", "Design spectral acceleration at T (interpolated)", "Sa(T)", "Sa({T})", &[("T", t, tt)], m.at_t, a);
+                }
+                tr.input("11.4.5.1", "Largest Sa of the spectrum", "Sa,max", m.peak, a);
+                tr.input("11.4.5.1", "Period of the largest Sa", "TSa,max", m.t_peak, tt);
+                if t < m.t_peak {
+                    tr.note(format!("12.8.1.1: T = {t:.3} s is less than the period at which Sa is largest ({:.3} s): the largest Sa is used.", m.t_peak));
+                }
+                let sa = tr.input("12.8.1.1", "Sa used", "Sa", m.used, a);
+                let c = response_coefficient_method1(sa, sds, p.s1, p.r, ie);
+                tr.value("12.8-2", "Seismic response coefficient, Method 1", "Cs,1", "{Sa}/({R}/{Ie})", &[("Sa", sa, a), ("R", p.r, n), ("Ie", ie, n)], c.short_period, n);
+                tr.value("12.8-6", "Lower limit (not less than 0.01)", "Cs,min", "0.044·{SDS}·{Ie}", &[("SDS", sds, a), ("Ie", ie, n)], c.lower, n);
+                if p.s1 >= 0.6 {
+                    tr.value("12.8-7", "Lower limit where S1 ≥ 0.6 g", "Cs,min,S1", "0.5·{S1}/({R}/{Ie})", &[("S1", p.s1, a), ("R", p.r, n), ("Ie", ie, n)], c.lower_s1, n);
+                }
+                tr.note(format!(
+                    "Method 1: Eq. {} governs (no upper limit). For comparison, Method 2 (12.8-3 with 12.8-4/12.8-5 and the same lower bounds) would give Cs = {:.5}, governed by Eq. {}.",
+                    c.governing, two.cs, two.governing
+                ));
+                c
+            }
+        };
         let ri = [("SDS", sds, a), ("R", p.r, n), ("Ie", ie, n)];
-        tr.value("12.8-3", "Seismic response coefficient", "Cs,2", "{SDS}/({R}/{Ie})", &ri, c.short_period, n);
-        if t <= p.tl {
-            tr.value("12.8-4", "Upper limit (T ≤ TL)", "Cs,max", "{SD1}/({T}·{R}/{Ie})", &[("SD1", p.sd1, a), ("T", t, TraceUnit::Time), ("R", p.r, n), ("Ie", ie, n)], c.upper, n);
-        } else {
-            tr.value(
-                "12.8-5",
-                "Upper limit (T > TL)",
-                "Cs,max",
-                "{SD1}·{TL}/({T}²·{R}/{Ie})",
-                &[("SD1", p.sd1, a), ("TL", p.tl, TraceUnit::Time), ("T", t, TraceUnit::Time), ("R", p.r, n), ("Ie", ie, n)],
-                c.upper,
-                n,
-            );
+        if p.cs_method.is_two_period() {
+            tr.value("12.8-3", "Seismic response coefficient", "Cs,2", "{SDS}/({R}/{Ie})", &ri, c.short_period, n);
+            if t <= p.tl {
+                tr.value("12.8-4", "Upper limit (T ≤ TL)", "Cs,max", "{SD1}/({T}·{R}/{Ie})", &[("SD1", p.sd1, a), ("T", t, TraceUnit::Time), ("R", p.r, n), ("Ie", ie, n)], c.upper, n);
+            } else {
+                tr.value(
+                    "12.8-5",
+                    "Upper limit (T > TL)",
+                    "Cs,max",
+                    "{SD1}·{TL}/({T}²·{R}/{Ie})",
+                    &[("SD1", p.sd1, a), ("TL", p.tl, TraceUnit::Time), ("T", t, TraceUnit::Time), ("R", p.r, n), ("Ie", ie, n)],
+                    c.upper,
+                    n,
+                );
+            }
+            tr.value("12.8-6", "Lower limit (not less than 0.01)", "Cs,min", "0.044·{SDS}·{Ie}", &[("SDS", sds, a), ("Ie", ie, n)], c.lower, n);
+            if p.s1 >= 0.6 {
+                tr.value("12.8-7", "Lower limit where S1 ≥ 0.6 g", "Cs,min,S1", "0.5·{S1}/({R}/{Ie})", &[("S1", p.s1, a), ("R", p.r, n), ("Ie", ie, n)], c.lower_s1, n);
+            }
+            tr.note(format!("Eq. {} governs.", c.governing));
         }
-        tr.value("12.8-6", "Lower limit (not less than 0.01)", "Cs,min", "0.044·{SDS}·{Ie}", &[("SDS", sds, a), ("Ie", ie, n)], c.lower, n);
-        if p.s1 >= 0.6 {
-            tr.value("12.8-7", "Lower limit where S1 ≥ 0.6 g", "Cs,min,S1", "0.5·{S1}/({R}/{Ie})", &[("S1", p.s1, a), ("R", p.r, n), ("Ie", ie, n)], c.lower_s1, n);
-        }
-        tr.note(format!("Eq. {} governs.", c.governing));
         let cs = tr.input("12.8.1.1", "Seismic response coefficient", "Cs", c.cs, n);
         let w = storeys.mass(d) * keystone_core::GRAVITY;
         tr.value("12.7.2", "Effective seismic weight (mass source × g)", "W", "Σ{wx}", &[("wx", w, TraceUnit::Force)], w, TraceUnit::Force);

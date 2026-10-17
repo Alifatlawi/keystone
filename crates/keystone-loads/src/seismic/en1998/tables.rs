@@ -16,6 +16,8 @@ pub fn period_coefficient(system: En1998PeriodSystem) -> f64 {
         En1998PeriodSystem::User { ct } => ct,
         // Direction dependent: see `wall_coefficient`.
         En1998PeriodSystem::ShearWalls => f64::NAN,
+        // T1 = 2·√d (4.9) has no Ct.
+        En1998PeriodSystem::TopDisplacement { .. } => f64::NAN,
     }
 }
 
@@ -34,6 +36,7 @@ pub fn system_label(system: En1998PeriodSystem) -> &'static str {
         En1998PeriodSystem::Other => "All other structures",
         En1998PeriodSystem::User { .. } => "User coefficient",
         En1998PeriodSystem::ShearWalls => "Concrete or masonry shear walls (Ct = 0.075/√Ac)",
+        En1998PeriodSystem::TopDisplacement { .. } => "From the top displacement, T1 = 2·√d (4.9)",
     }
 }
 

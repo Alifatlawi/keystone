@@ -58,3 +58,25 @@ fn seismic_options_round_trip_and_stay_out_of_old_files() {
     });
     assert_eq!(keystone_io::from_str(&keystone_io::to_string(&m).unwrap()).unwrap(), m);
 }
+
+#[test]
+fn second_pass_options_round_trip_and_stay_out_of_old_files() {
+    let mut m = space_frame(1, 6.0, 1, 5.0, 2, 3.5);
+    m.seismic = Some(SeismicLoads::new(SeismicCode::Asce7_22(Asce7Elf::default())));
+    let plain = keystone_io::to_string(&m).unwrap();
+    for key in ["cs_method", "strength", "TopDisplacement"] {
+        assert!(!plain.contains(key), "{key} written for a default definition");
+    }
+    // A file written before the options existed loads with the defaults.
+    let back = keystone_io::from_str(&plain).unwrap();
+    let Some(SeismicCode::Asce7_22(p)) = back.seismic.as_ref().map(|s| &s.code) else { panic!("ASCE 7") };
+    assert!(p.cs_method.is_two_period() && p.strength.is_empty());
+    m.seismic.as_mut().unwrap().code = SeismicCode::Asce7_22(Asce7Elf {
+        cs_method: CsMethod::MultiPeriod(MultiPeriodSpectrum { points: vec![[0.0, 0.5], [0.2, 1.2], [10.0, 0.02]], mcer: true }),
+        strength: vec![LateralStrength { direction: 0, position: 2.5, strength: 2.0e6, storey: None }],
+        ..Default::default()
+    });
+    assert_eq!(keystone_io::from_str(&keystone_io::to_string(&m).unwrap()).unwrap(), m);
+    m.seismic.as_mut().unwrap().code = SeismicCode::En1998_1(En1998Lf { system: En1998PeriodSystem::TopDisplacement { d: Some([0.03, 0.04]) }, ..Default::default() });
+    assert_eq!(keystone_io::from_str(&keystone_io::to_string(&m).unwrap()).unwrap(), m);
+}

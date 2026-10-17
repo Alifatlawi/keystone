@@ -115,6 +115,65 @@ pub struct Asce7Elf {
     /// generation (from an analysis with Ax = 1). Empty when not amplified.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ax: Vec<[f64; 2]>,
+    /// How Cs is determined (12.8.1.1): Method 2 from SDS and SD1 (default)
+    /// or Method 1 from the multi-period design spectrum Sa(T).
+    #[serde(skip_serializing_if = "CsMethod::is_two_period")]
+    pub cs_method: CsMethod,
+    /// Lateral strength of the seismic force-resisting elements in plan,
+    /// for the 75 % strength criterion of the Type 1 torsional irregularity
+    /// (Table 12.3-1). Empty: the criterion is not checked (stated in the
+    /// trace).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub strength: Vec<LateralStrength>,
+}
+
+/// How the seismic response coefficient Cs is found (ASCE 7-22 12.8.1.1).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub enum CsMethod {
+    /// Method 2: Cs = SDS/(R/Ie) (12.8-3), need not exceed 12.8-4/12.8-5.
+    #[default]
+    TwoPeriod,
+    /// Method 1: Cs = Sa/(R/Ie) (12.8-2), Sa from the multi-period design
+    /// response spectrum (11.4.5.1) or a site-specific one (Chapter 21) at
+    /// the period T; for T below the period of the largest Sa, the largest
+    /// Sa. Not permitted where Exception 2 of 11.4.5 applies.
+    MultiPeriod(MultiPeriodSpectrum),
+}
+
+impl CsMethod {
+    pub fn is_two_period(&self) -> bool {
+        matches!(self, Self::TwoPeriod)
+    }
+}
+
+/// A multi-period response spectrum as (T in s, Sa in g) points.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MultiPeriodSpectrum {
+    /// (period, spectral acceleration) in increasing period.
+    pub points: Vec<[f64; 2]>,
+    /// The values are the MCER spectrum: Sa = 2/3 of them (11.4.5.1 item 1).
+    /// Otherwise they are the design values Sa.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mcer: bool,
+}
+
+/// One vertical element (or line of elements) of the seismic
+/// force-resisting system with its lateral strength, for Table 12.3-1
+/// Type 1 ("more than 75 % of any story's lateral strength below the
+/// diaphragm is provided at or on one side of the center of mass").
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LateralStrength {
+    /// The element resists the X (0) or Y (1) direction.
+    pub direction: usize,
+    /// Its plan coordinate perpendicular to that direction (y for X, x for Y), m.
+    pub position: f64,
+    /// Its lateral strength in that direction (N).
+    pub strength: f64,
+    /// The storey (name) it belongs to; `None` for every storey.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storey: Option<String>,
 }
 
 /// One shear wall effective in the direction considered (ASCE 7-22 12.8-11).
@@ -162,6 +221,8 @@ impl Default for Asce7Elf {
             sds_cap: false,
             amplify_torsion: false,
             ax: Vec::new(),
+            cs_method: CsMethod::TwoPeriod,
+            strength: Vec::new(),
         }
     }
 }
@@ -181,6 +242,12 @@ pub enum En1998PeriodSystem {
     /// Concrete or masonry shear walls: Ct = 0.075/√Ac (4.7) with Ac of 4.8 (AC:2009)
     /// from [`En1998Lf::walls`].
     ShearWalls,
+    /// T1 = 2·√d (4.9), d the lateral elastic displacement of the top of
+    /// the building (m) due to the gravity loads applied in the horizontal
+    /// direction: given per direction [X, Y], or `None` to find it by a
+    /// static analysis with the storey weights (mass source × g) applied
+    /// horizontally.
+    TopDisplacement { d: Option<[f64; 2]> },
 }
 
 /// One shear wall of the first storey (EN 1998-1 4.3.3.2.2(4)).
@@ -404,5 +471,28 @@ mod tests {
         m.delete_pattern(p);
         let s = m.seismic.as_ref().unwrap();
         assert!(s.patterns.is_empty() && s.cases.is_empty());
+    }
+
+    #[test]
+    fn new_options_are_left_out_at_their_defaults_and_round_trip() {
+        let plain = serde_json::to_string(&Asce7Elf::default()).unwrap();
+        assert!(!plain.contains("cs_method") && !plain.contains("strength"), "{plain}");
+        // A definition written before the options existed reads with the defaults.
+        let old: Asce7Elf = serde_json::from_str(r#"{"sds":1.2,"sd1":0.5,"s1":0.4,"tl":8.0,"r":6.0,"cd":5.0,"omega0":2.5,"rho":1.0,"risk":"II","ie":null,"system":"Other","period":"Approximate"}"#).unwrap();
+        assert_eq!(old.cs_method, CsMethod::TwoPeriod);
+        assert!(old.strength.is_empty());
+        let p = Asce7Elf {
+            cs_method: CsMethod::MultiPeriod(MultiPeriodSpectrum { points: vec![[0.0, 0.4], [0.2, 1.0], [10.0, 0.02]], mcer: true }),
+            strength: vec![LateralStrength { direction: 1, position: 3.0, strength: 1.0e6, storey: Some("2".into()) }],
+            ..Default::default()
+        };
+        let back: Asce7Elf = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back, p);
+        let en = En1998Lf { system: En1998PeriodSystem::TopDisplacement { d: Some([0.05, 0.08]) }, ..Default::default() };
+        let back: En1998Lf = serde_json::from_str(&serde_json::to_string(&en).unwrap()).unwrap();
+        assert_eq!(back, en);
+        let en = En1998Lf { system: En1998PeriodSystem::TopDisplacement { d: None }, ..Default::default() };
+        let back: En1998Lf = serde_json::from_str(&serde_json::to_string(&en).unwrap()).unwrap();
+        assert_eq!(back, en);
     }
 }
