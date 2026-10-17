@@ -9,13 +9,13 @@ use super::check::{
 use super::column::nominal_curvature_traced;
 use super::params::{ES, Ec2Material, Ec2Ndp};
 use crate::common::status::EnvelopeSide;
-use crate::concrete::aci318::check::{BeamGeometry, ConcreteMemberKind, beam_geometry, resolve_kind};
+use crate::concrete::aci318::check::{BeamGeometry, ConcreteMemberKind, beam_geometry_in, resolve_kind};
 use crate::concrete::section::{CapacityRatio, ColumnSection, ColumnShape};
 use crate::concrete::aci318::params::{ColumnLayout, ColumnMode, ConcreteDesignParams};
 use crate::concrete::aci318::trace::Rec;
 use crate::common::trace::{CheckTrace, Comparison, TraceUnit as U};
 use keystone_core::{FrameId, Model, ResultSource};
-use keystone_solver::AnalysisResults;
+use keystone_solver::{AnalysisResults, FrameResult};
 
 fn sheet<'a>(trace: &'a mut CheckTrace, heading: &str) -> Rec<'a> {
     Rec::new(Some(trace.section(heading)))
@@ -85,14 +85,20 @@ pub(super) fn beam_trace(
     mat: &Ec2Material,
     ndp: &Ec2Ndp,
     at: (ResultSource, EnvelopeSide, f64),
-    f: &[f64; 6],
+    fr: &FrameResult,
+    k: usize,
     item: Option<&str>,
 ) -> CheckTrace {
+    let f = &fr.forces[k];
     let mut t = CheckTrace::for_edition(super::EDITION, title(model, results, frame, at, item));
     materials(&mut t, mat);
     {
         let mut r = sheet(&mut t, "Section and effective depths");
-        r.note(|| "rectangular beam: depth h along local 2, width b along local 3".into());
+        if geo.flange.is_some() {
+            r.note(|| "T- or L-beam: depth h along local 2, web width b along local 3, flange at the top (+2) face".into());
+        } else {
+            r.note(|| "rectangular beam: depth h along local 2, width b along local 3".into());
+        }
         let b = r.given(ec2!("5.3.2"), "Width", "b", geo.b, U::Length);
         let h = r.given(ec2!("5.3.2"), "Depth", "h", geo.h, U::Length);
         r.value(ec2!("6.2.2(1)"), "Gross area", "Ac", "{b}·{h}", &[("b", b, U::Length), ("h", h, U::Length)], geo.ag, U::Area);
@@ -141,7 +147,20 @@ pub(super) fn beam_trace(
             r.note(|| "the axial force exceeds 0.08·fck·Ac: bending is designed ignoring it; consider designing the member as a column".into());
         }
     }
-    beam_sample(geo, params, mat, ndp, f, Some(&mut t));
+    let be = match &geo.flange {
+        Some(fl) => {
+            let mut r = sheet(&mut t, "Flange (T- or L-beam)");
+            r.note(|| format!("{}; the flange is at the top face (+2): in compression for +M3, in tension for −M3", fl.describe()));
+            r.note(|| "b above is the web width bw; shear and torsion use the web only (flanges neglected)".into());
+            for n in &fl.notes {
+                r.note(|| n.clone());
+            }
+            r.given(ec2!("5.3.2.1"), "Flange (slab) thickness", "hf", fl.thickness, U::Length);
+            super::check::ec2_flange_at(geo, fr, k, &mut r)
+        }
+        None => None,
+    };
+    beam_sample(geo, be, params, mat, ndp, f, Some(&mut t));
     t
 }
 
@@ -381,12 +400,12 @@ pub fn trace_frame_at(
         (side, max)
     };
     let fr = r.frames.get(&frame)?;
-    let f = *fr.forces.get(station_index)?;
+    fr.forces.get(station_index)?;
     let x = *fr.stations.get(station_index)?;
     match resolve_kind(model, frame, params.member_type) {
         ConcreteMemberKind::Beam => {
-            let geo = beam_geometry(&shape, params).ok()?;
-            Some(beam_trace(model, results, frame, &geo, params, &mat, ndp, (source, side, x), &f, None))
+            let geo = beam_geometry_in(model, frame, &shape, params).ok()?;
+            Some(beam_trace(model, results, frame, &geo, params, &mat, ndp, (source, side, x), fr, station_index, None))
         }
         ConcreteMemberKind::Column => {
             let setup = ec2_column_setup(&shape, params, &mat, model.frame_length(frame)).ok()?;

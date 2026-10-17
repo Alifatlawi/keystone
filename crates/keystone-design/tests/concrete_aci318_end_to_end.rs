@@ -309,10 +309,16 @@ fn unsupported_shapes_and_non_concrete_frames() {
     let designs = design_model(&m, &results, &[source], &ConcreteDesignSettings::default());
     assert_eq!(designs.len(), 2, "steel frame skipped");
     assert!(designs.iter().all(|d| d.frame != steel_frame));
+    // Tee sections are designed as T-beams (here without results for it).
     let tee_design = designs.iter().find(|d| d.frame == t).unwrap();
-    match &tee_design.status {
-        CheckStatus::NotSupported(r) => assert!(r.contains("rectangular"), "{r}"),
-        s => panic!("tee: {s:?}"),
+    assert_eq!(tee_design.status, CheckStatus::NoResults);
+    // Other open shapes are outside the scope.
+    let pipe = m.sections.insert(FrameSection::new("P", conc, SectionShape::Pipe { diameter: 0.5, thickness: 0.1 }));
+    m.frames[t].section = pipe;
+    let d = design_frame(&m, t, &results, &[source], &ConcreteDesignParams::default());
+    match &d.status {
+        CheckStatus::NotSupported(r) => assert!(r.contains("rectangular and Tee"), "{r}"),
+        s => panic!("pipe: {s:?}"),
     }
 }
 

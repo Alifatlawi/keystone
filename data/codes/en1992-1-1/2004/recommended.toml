@@ -14,8 +14,8 @@ short = "recommended"
 country = ""
 source = "EN 1992-1-1:2004 (with corrigendum AC:2010): values recommended in the NOTEs to the clauses cited with each value below"
 licence = "Numerical parameter values only, entered by the Keystone project from the cited clauses; no text of the standard is reproduced. The standard is copyright of CEN and its national members."
-revision = 1
-date = "2026-10-16"
+revision = 2
+date = "2026-10-17"
 notes = "Only the NDPs the Keystone checks use are listed, plus the xu/d limits of 5.6.3(2), which are code values a project may change."
 
 [values]
@@ -55,3 +55,6 @@ lambda_lim = 20.0
 # NDPs; they are kept in this set because a project can change them.
 xu_d_max = 0.45
 xu_d_max_high = 0.35
+# 5.8.6(3): partial factor γcE of the concrete modulus Ecd = Ecm/γcE used by
+# the nominal-stiffness method (5.8.7.2).
+gamma_ce = 1.2

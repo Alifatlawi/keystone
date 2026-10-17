@@ -196,7 +196,7 @@ mod tests {
         assert_eq!(differences(&ec2, &Ec2Ndp::default()), Vec::<String>::new());
         // Bit for bit, field by field.
         let (a, b) = (to_table(&ec2), to_table(&Ec2Ndp::default()));
-        assert_eq!(a.len(), 20);
+        assert_eq!(a.len(), 21);
         for (k, v) in &a {
             if let (toml::Value::Float(x), Some(toml::Value::Float(y))) = (v, b.get(k)) {
                 assert_eq!(x.to_bits(), y.to_bits(), "{k}");

@@ -13,7 +13,7 @@
 //! [`ConcreteDesign`]: super::ConcreteDesign
 
 use super::check::{
-    BeamGeometry, ColumnDemand, ColumnSetup, beam_geometry, beam_sample, column_setup,
+    BeamGeometry, ColumnDemand, ColumnSetup, beam_geometry_in, beam_sample, column_setup,
     column_shear, design_frame, frame_material, resolve_kind, source_demands,
 };
 use crate::concrete::section::{CapacityRatio, ColumnSection, ColumnShape};
@@ -290,7 +290,11 @@ pub(super) fn beam_trace(
     materials(&mut t, mat);
     {
         let mut r = sheet(&mut t, "Section and effective depths");
-        r.note(|| "rectangular beam: depth h along local 2, width b along local 3".into());
+        if geo.flange.is_some() {
+            r.note(|| "T- or L-beam: depth h along local 2, web width b along local 3, flange at the top (+2) face".into());
+        } else {
+            r.note(|| "rectangular beam: depth h along local 2, width b along local 3".into());
+        }
         let b = r.given(aci!("9.2"), "Width", "b", geo.b, U::Length);
         let h = r.given(aci!("9.2"), "Depth", "h", geo.h, U::Length);
         r.value(
@@ -389,6 +393,22 @@ pub(super) fn beam_trace(
             U::Length,
         );
     }
+    let be = match &geo.flange {
+        Some(fl) => {
+            let mut r = sheet(&mut t, "Flange (T- or L-beam)");
+            r.note(|| format!("{}; the flange is at the top face (+2): in compression for +M3, in tension for −M3", fl.describe()));
+            r.note(|| "b above is the web width bw; shear and torsion use the web only (flanges neglected, 9.2.4.4 / 22.7)".into());
+            for n in &fl.notes {
+                r.note(|| n.clone());
+            }
+            r.given(aci!("6.3.2.1"), "Flange (slab) thickness", "hf", fl.thickness, U::Length);
+            r.given(aci!("6.3.2.1"), "Member length", "L", geo.span, U::Length);
+            r.note(|| "clear span ℓn = L less the end offsets (supports modelled by end offsets)".into());
+            r.given(aci!("6.3.2.1"), "Clear span", "ℓn", geo.clear_span, U::Length);
+            super::check::aci_flange_width(geo, &mut r)
+        }
+        None => None,
+    };
     {
         let mut r = sheet(&mut t, "Demands");
         r.note(|| format!("analysis forces at x = {:.3} m from joint i", at.2));
@@ -464,7 +484,7 @@ pub(super) fn beam_trace(
             });
         }
     }
-    beam_sample(geo, params, mat, f, Some(&mut t));
+    beam_sample(geo, be, params, mat, f, Some(&mut t));
     t
 }
 
@@ -1334,7 +1354,7 @@ pub fn trace_frame_at(
     let x = *fr.stations.get(station_index)?;
     match resolve_kind(model, frame, params.member_type) {
         ConcreteMemberKind::Beam => {
-            let geo = beam_geometry(&shape, params).ok()?;
+            let geo = beam_geometry_in(model, frame, &shape, params).ok()?;
             Some(beam_trace(
                 model,
                 results,

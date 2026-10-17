@@ -264,7 +264,70 @@ pub struct ConcreteDesignParams {
     /// EN 1992-1-1 only: effective creep ratio φef of columns (5.8.4), used
     /// for λlim (5.8.3.1) and for Kφ of the nominal-curvature method (5.8.8.3).
     pub creep_ratio: f64,
+    /// Beams: T- or L-beam flange (rectangular by default; a Tee section
+    /// always uses its own flange). Not written while rectangular.
+    #[serde(default, skip_serializing_if = "FlangeInput::is_none")]
+    pub flange: FlangeInput,
+    /// ACI 318-19 9.6.1.2: the beam is statically determinate (a cantilever),
+    /// so with the flange in tension As,min uses min(bf, 2·bw) instead of bw.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub statically_determinate: bool,
+    /// ACI 318-19 only: moment magnification of sway columns (6.6.4.6).
+    /// `Off` (the default) uses the analysis moments as they are.
+    #[serde(default, skip_serializing_if = "SwayMagnification::is_off")]
+    pub sway_magnification: SwayMagnification,
+    /// ACI 318-19 only: βds of sway columns, the ratio of the sustained to the
+    /// total factored storey shear (6.6.4.6.2, 6.6.3.1.1); 0 for wind and
+    /// seismic. Not written while 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub beta_ds: f64,
+    /// EN 1992-1-1 only: second-order method of slender columns (5.8.5).
+    #[serde(default, skip_serializing_if = "SecondOrderMethod::is_default")]
+    pub second_order: SecondOrderMethod,
 }
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// ACI 318-19 6.6.4.6: how the sway moments of columns in sway storeys
+/// (`sway`) are magnified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SwayMagnification {
+    /// The analysis moments are used as they are (they must come from a
+    /// second-order analysis); only a note is given. The behaviour before
+    /// sway magnification existed.
+    #[default]
+    Off,
+    /// δs = 1/(1 − Q) from the storey stability index (6.6.4.6.2 (a)); when
+    /// it exceeds 1.5, the ΣPc form (b) is used instead.
+    StabilityIndex,
+    /// δs = 1/(1 − ΣPu/(0.75·ΣPc)) over the storey (6.6.4.6.2 (b)).
+    SumPc,
+}
+
+impl SwayMagnification {
+    pub const ALL: [Self; 3] = [Self::Off, Self::StabilityIndex, Self::SumPc];
+
+    pub fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off (second-order analysis moments)",
+            Self::StabilityIndex => "δs from Q (6.6.4.6.2 a)",
+            Self::SumPc => "δs from ΣPc (6.6.4.6.2 b)",
+        }
+    }
+}
+
+pub use crate::concrete::en1992::params::SecondOrderMethod;
+pub use crate::concrete::flange::FlangeInput;
 
 impl Default for ConcreteDesignParams {
     fn default() -> Self {
@@ -300,6 +363,11 @@ impl Default for ConcreteDesignParams {
             // An assumed typical value (long-term loads, indoor exposure);
             // set it from the creep coefficient and the load ratio (5.8.4).
             creep_ratio: 2.0,
+            flange: FlangeInput::None,
+            statically_determinate: false,
+            sway_magnification: SwayMagnification::Off,
+            beta_ds: 0.0,
+            second_order: SecondOrderMethod::NominalCurvature,
         }
     }
 }
@@ -345,6 +413,13 @@ impl ConcreteDesignParams {
         }
         if self.beam_mode == BeamMode::Check {
             self.beam_bars.validate()?;
+        }
+        if let FlangeInput::Given { width, thickness } = self.flange {
+            positive(width, "effective flange width")?;
+            positive(thickness, "flange thickness")?;
+        }
+        if !(self.beta_ds >= 0.0 && self.beta_ds < 1.0) {
+            return Err("βds must be in [0, 1)".into());
         }
         if self.fy / ES > EPS_CU {
             // fy > 600 MPa: the pure-compression point would no longer

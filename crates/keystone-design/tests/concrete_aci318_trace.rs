@@ -724,13 +724,7 @@ fn unstable_column_trace_fails() {
 fn unsupported_frames_have_no_trace() {
     let (mut m, source) = concrete_beam(40.0e3);
     let beam = m.sections.find("BEAM").unwrap();
-    m.sections[beam].shape = SectionShape::Tee {
-        depth: 0.6,
-        flange_width: 1.0,
-        flange_thickness: 0.15,
-        web_thickness: 0.3,
-        root_radius: 0.0,
-    };
+    m.sections[beam].shape = SectionShape::Pipe { diameter: 0.6, thickness: 0.1 };
     let results = keystone_solver::analyze(&m).unwrap();
     let frame = m.frames.first_id().unwrap();
     let params = ConcreteDesignParams::default();

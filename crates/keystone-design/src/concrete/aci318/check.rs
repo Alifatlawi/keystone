@@ -3,10 +3,12 @@
 //! reinforcement (beams) or the governing capacity ratio (columns).
 
 use super::beam::{
-    FlexureCheck, FlexureDesign, ShearCheck, ShearDesign, TorsionDesign, check_flexure_traced,
-    check_shear_traced, design_flexure_traced, design_shear_traced, design_torsion_rect_traced,
+    CompressionFlange, FlexureCheck, FlexureDesign, ShearCheck, ShearDesign, TorsionDesign,
+    check_flexure_flanged_traced, check_flexure_traced, check_shear_traced, design_flexure_min_traced,
+    design_flexure_tee_traced, design_flexure_traced, design_shear_traced, design_torsion_rect_traced,
     torsion_threshold_traced,
 };
+use crate::concrete::flange::SlabFlange;
 use super::column::{AxisInput, Magnification, magnify_nonsway};
 use crate::concrete::diagram::{ColumnInteraction, DemandPoint};
 use crate::concrete::section::{CapacityRatio, ColumnSection, ColumnShape};
@@ -80,8 +82,12 @@ pub struct BeamStation {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BeamDesign {
+    /// Width of a rectangular beam; the web width bw of a T- or L-beam.
     pub width: f64,
     pub depth: f64,
+    /// T- and L-beams: effective flange width be (6.3.2.1) and flange thickness hf, m.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flange: Option<[f64; 2]>,
     /// Effective depths for +M3 (bottom steel) and −M3 (top steel), m.
     pub d_bottom: f64,
     pub d_top: f64,
@@ -378,12 +384,21 @@ pub(crate) fn keep_larger<T>(slot: &mut Option<Governed<T>>, new: Governed<T>, k
     }
 }
 
-/// Rectangular beam geometry derived from the section and the covers.
-#[derive(Debug, Clone, Copy)]
+/// Beam geometry derived from the section and the covers: the web (the
+/// whole rectangle of a rectangular beam) and, for T- and L-beams, the flange
+/// at the top (+2) face.
+#[derive(Debug, Clone)]
 pub(crate) struct BeamGeometry {
+    /// Web width bw (the width of a rectangular beam) and overall depth.
     pub b: f64,
     pub h: f64,
+    /// Area of the web, bw·h (shear and torsion use the web only).
     pub ag: f64,
+    /// Flange of a T- or L-beam (top face).
+    pub flange: Option<SlabFlange>,
+    /// Member length and the clear span ℓn (length less the end offsets).
+    pub span: f64,
+    pub clear_span: f64,
     pub d_bottom: f64,
     pub d_top: f64,
     /// Face to closed-stirrup centreline at the sides, top and bottom.
@@ -403,11 +418,20 @@ pub(crate) fn beam_geometry(
     if matches!(*standard, SectionShape::Designed(_)) {
         return Err(crate::common::designed_refusal("concrete beam design"));
     }
-    let SectionShape::Rectangle { depth: h, width: b } = *standard else {
-        return Err(format!(
-            "beam design supports rectangular sections only (section is {})",
-            shape.kind_label()
-        ));
+    let (h, b, section_flange) = match *standard {
+        SectionShape::Rectangle { depth, width } => (depth, width, None),
+        SectionShape::Tee { depth, flange_width, flange_thickness, web_thickness, .. } => {
+            if !(flange_thickness < depth) {
+                return Err("the flange of the Tee section is not thinner than its depth".into());
+            }
+            (depth, web_thickness, Some(crate::concrete::flange::section_flange(flange_width, flange_thickness, web_thickness)))
+        }
+        _ => {
+            return Err(format!(
+                "beam design supports rectangular and Tee sections only (section is {})",
+                shape.kind_label()
+            ));
+        }
     };
     let d_bottom = h - params.cover_bottom;
     let d_top = h - params.cover_top;
@@ -428,6 +452,9 @@ pub(crate) fn beam_geometry(
         b,
         h,
         ag: b * h,
+        flange: section_flange,
+        span: 0.0,
+        clear_span: 0.0,
         d_bottom,
         d_top,
         inset_side,
@@ -436,6 +463,42 @@ pub(crate) fn beam_geometry(
         x1: b - 2.0 * inset_side,
         y1: h - inset_top - inset_bottom,
     })
+}
+
+/// [`beam_geometry`] of frame `frame` of `model`: the spans, and the flange
+/// of a T- or L-beam from the design parameters (slab areas or a given
+/// width) when the section is rectangular.
+pub(crate) fn beam_geometry_in(
+    model: &Model,
+    frame: FrameId,
+    shape: &SectionShape,
+    params: &ConcreteDesignParams,
+) -> Result<BeamGeometry, String> {
+    use crate::concrete::flange::{FlangeInput, given_flange, slab_flange};
+    let mut geo = beam_geometry(shape, params)?;
+    let f = model.frames.get(frame).ok_or("frame does not exist")?;
+    geo.span = model.frame_length(frame);
+    geo.clear_span = (geo.span - f.offsets.i - f.offsets.j).max(0.0);
+    if geo.flange.is_none() {
+        geo.flange = match params.flange {
+            FlangeInput::None => None,
+            FlangeInput::Given { width, thickness } => {
+                if !(thickness < geo.h) {
+                    return Err("the given flange is not thinner than the beam".into());
+                }
+                Some(given_flange(width.max(geo.b), thickness, geo.b))
+            }
+            FlangeInput::FromSlab => slab_flange(model, frame, geo.b, geo.h)?,
+        };
+    }
+    Ok(geo)
+}
+
+/// The ACI 318-19 effective flange width of a T- or L-beam (6.3.2.1), with
+/// its derivation in `tr`.
+pub(crate) fn aci_flange_width(geo: &BeamGeometry, tr: &mut Rec) -> Option<f64> {
+    let fl = geo.flange.as_ref()?;
+    Some(fl.aci_width_traced(geo.b, geo.clear_span, tr))
 }
 
 /// Designs of one beam station for one force vector.
@@ -475,6 +538,7 @@ pub(crate) fn rec<'a>(trace: &'a mut Option<&mut CheckTrace>, heading: &str) -> 
 /// M2, M3] at one station, recording the steps when `trace` is given.
 pub(super) fn beam_sample(
     geo: &BeamGeometry,
+    be: Option<f64>,
     params: &ConcreteDesignParams,
     mat: &ConcreteMaterial,
     f: &[f64; 6],
@@ -482,6 +546,52 @@ pub(super) fn beam_sample(
 ) -> BeamSample {
     let (p, v2, t, m3) = (f[0], f[1], f[3], f[5]);
     let nu = -p;
+    // T- and L-beams: the flange is at the top face, in compression for +M3.
+    let flange = match (be, &geo.flange) {
+        (Some(be), Some(fl)) if be > geo.b => Some(CompressionFlange { width: be, thickness: fl.thickness }),
+        _ => None,
+    };
+    // 9.6.1.2: with the flange in tension, a statically determinate beam
+    // takes bw = min(bf, 2·bw) for As,min.
+    let b_min_tension_flange = match be {
+        Some(be) if params.statically_determinate => be.min(2.0 * geo.b).max(geo.b),
+        _ => geo.b,
+    };
+    let flexure_tee = |d: f64, d_prime: f64, fl: CompressionFlange, tr: &mut Rec| {
+        tr.given(aci!("9.7.1"), "Depth of the tension steel", "d", d, U::Length);
+        tr.given(aci!("9.7.1"), "Depth of the compression-face steel", "d'", d_prime, U::Length);
+        tr.given(aci!("6.3.2.1"), "Effective flange width (flange in compression)", "be", fl.width, U::Length);
+        tr.given(aci!("6.3.2.1"), "Flange thickness", "hf", fl.thickness, U::Length);
+        tr.value(aci!("9.4.1"), "Factored moment", "Mu", "|{M3}|", &[("M3", m3, U::Moment)], m3.abs(), U::Moment);
+        design_flexure_tee_traced(geo.b, fl, d, d_prime, m3, mat, params.four_thirds_rule, params.beam_rho_max, tr)
+    };
+    let flexure_web = |d: f64, d_prime: f64, tr: &mut Rec| {
+        tr.note(|| "flange in tension: the compression zone is the web (bw)".into());
+        if let Some(be) = be {
+            let ln = geo.clear_span;
+            tr.value(
+                aci!("24.3.4"),
+                "Width over which part of the tension steel is distributed (flange in tension)",
+                "b,dist",
+                "min({be}, {ℓn}/10)",
+                &[("be", be, U::Length), ("ℓn", ln, U::Length)],
+                be.min(ln / 10.0),
+                U::Length,
+            );
+            if be > ln / 10.0 {
+                tr.note(|| "be > ℓn/10: additional bonded longitudinal reinforcement is required in the outer portions of the flange (24.3.4)".into());
+            }
+            if params.statically_determinate {
+                tr.note(|| "statically determinate beam with the flange in tension: As,min uses min(bf, 2·bw) (9.6.1.2)".into());
+            } else {
+                tr.note(|| "statically indeterminate beam: As,min uses bw (9.6.1.2); set the beam as statically determinate for a cantilever".into());
+            }
+        }
+        tr.given(aci!("9.7.1"), "Depth of the tension steel", "d", d, U::Length);
+        tr.given(aci!("9.7.1"), "Depth of the compression-face steel", "d'", d_prime, U::Length);
+        tr.value(aci!("9.4.1"), "Factored moment", "Mu", "|{M3}|", &[("M3", m3, U::Moment)], m3.abs(), U::Moment);
+        design_flexure_min_traced(geo.b, b_min_tension_flange, d, d_prime, m3, mat, params.four_thirds_rule, params.beam_rho_max, tr)
+    };
     let flexure = |d: f64, d_prime: f64, tr: &mut Rec| {
         tr.given(
             aci!("9.7.1"),
@@ -520,10 +630,17 @@ pub(super) fn beam_sample(
     let (mut positive, mut negative) = (None, None);
     if m3 > 0.0 {
         let mut tr = rec(&mut trace, "Flexure, +M3 (bottom steel in tension)");
-        positive = Some(flexure(geo.d_bottom, params.cover_top, &mut tr));
+        positive = Some(match flange {
+            Some(fl) => flexure_tee(geo.d_bottom, params.cover_top, fl, &mut tr),
+            None => flexure(geo.d_bottom, params.cover_top, &mut tr),
+        });
     } else if m3 < 0.0 {
         let mut tr = rec(&mut trace, "Flexure, −M3 (top steel in tension)");
-        negative = Some(flexure(geo.d_top, params.cover_bottom, &mut tr));
+        negative = Some(if geo.flange.is_some() {
+            flexure_web(geo.d_top, params.cover_bottom, &mut tr)
+        } else {
+            flexure(geo.d_top, params.cover_bottom, &mut tr)
+        });
     } else {
         rec(&mut trace, "Flexure").note(|| "M3 = 0: no flexural demand at this point".into());
     }
@@ -562,7 +679,18 @@ pub(super) fn beam_sample(
             let mut tr = rec(&mut trace, heading);
             tr.given(aci!("9.7.1"), "Depth of the tension steel", "d", d, U::Length);
             tr.given(aci!("9.7.1"), "Depth of the compression-face steel", "d'", d_prime, U::Length);
-            flexure_check = Some(check_flexure_traced(geo.b, geo.h, d, as_t, d_prime, as_c, m3, mat, &mut tr));
+            flexure_check = Some(if geo.flange.is_some() {
+                let (fl, b_min) = if m3 > 0.0 { (flange, geo.b) } else { (None, b_min_tension_flange) };
+                if let Some(fl) = fl {
+                    tr.given(aci!("6.3.2.1"), "Effective flange width (flange in compression)", "be", fl.width, U::Length);
+                    tr.given(aci!("6.3.2.1"), "Flange thickness", "hf", fl.thickness, U::Length);
+                } else {
+                    tr.note(|| "flange in tension: the compression zone is the web (bw)".into());
+                }
+                check_flexure_flanged_traced(geo.b, fl, b_min, geo.h, d, as_t, d_prime, as_c, m3, mat, &mut tr)
+            } else {
+                check_flexure_traced(geo.b, geo.h, d, as_t, d_prime, as_c, m3, mat, &mut tr)
+            });
         }
         let mut tr = rec(&mut trace, "Shear strength (provided stirrups)");
         let av_s = bars.av_s(params.stirrup_diameter);
@@ -593,11 +721,21 @@ fn design_beam(
     mat: &ConcreteMaterial,
     traces: Traces,
 ) -> ConcreteDesign {
-    let geo = match beam_geometry(shape, params) {
+    let geo = match beam_geometry_in(model, out.frame, shape, params) {
         Ok(g) => g,
         Err(e) => return out.unsupported(e),
     };
     let (b, h, d_bottom, d_top, ag) = (geo.b, geo.h, geo.d_bottom, geo.d_top, geo.ag);
+    let be = aci_flange_width(&geo, &mut Rec::off());
+    if let Some(fl) = &geo.flange {
+        out.notes.push(format!(
+            "{}; effective width be = {:.0} mm, hf = {:.0} mm (6.3.2.1); shear and torsion use the web",
+            fl.describe(),
+            be.unwrap_or(b) * 1e3,
+            fl.thickness * 1e3
+        ));
+        out.notes.extend(fl.notes.iter().cloned());
+    }
     let sides = gather(model, out.frame, results, combos, &mut out.notes);
     if sides.is_empty() {
         out.status = CheckStatus::NoResults;
@@ -649,7 +787,7 @@ fn design_beam(
                     ));
                 }
             };
-            let sample = beam_sample(&geo, params, mat, &f, None);
+            let sample = beam_sample(&geo, be, params, mat, &f, None);
             if check {
                 if check_best.as_ref().is_none_or(|b| sample.ratio > b.0) {
                     check_best = Some((
@@ -741,6 +879,7 @@ fn design_beam(
     let mut beam = BeamDesign {
         width: b,
         depth: h,
+        flange: geo.flange.as_ref().map(|fl| [be.unwrap_or(b), fl.thickness]),
         d_bottom,
         d_top,
         mode: params.beam_mode,

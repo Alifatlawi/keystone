@@ -3,9 +3,10 @@
 //! utilisation of beams, capacity ratio of columns.
 
 use super::beam::{
-    Ec2FlexureCheck, Ec2FlexureDesign, Ec2ShearCheck, Ec2ShearDesign, Ec2TorsionDesign, check_flexure_traced,
-    check_shear_traced, design_flexure_traced, design_shear, design_shear_traced, design_torsion,
-    design_torsion_traced, thin_wall, torsion_cot_theta,
+    CompressionFlange, Ec2FlexureCheck, Ec2FlexureDesign, Ec2ShearCheck, Ec2ShearDesign, Ec2TorsionDesign,
+    check_flexure_flanged_traced, check_flexure_traced, check_shear_traced, design_flexure_bt_traced,
+    design_flexure_tee_traced, design_shear, design_shear_traced, design_torsion, design_torsion_traced,
+    tension_zone_width, thin_wall, torsion_cot_theta,
 };
 use super::column::{Ec2AxisInput, Ec2Slenderness, nominal_curvature};
 use super::params::{Ec2Material, Ec2Ndp};
@@ -15,7 +16,7 @@ use crate::common::status::{CheckStatus, EnvelopeSide};
 use rayon::prelude::*;
 use crate::concrete::aci318::check::{
     BeamGeometry, ColumnSetup, ConcreteGoverning, ConcreteMemberKind, Governed, ITEM_FLEX_NEG, ITEM_FLEX_POS,
-    ITEM_SHEAR, beam_geometry, column_setup, frame_material, gather, governing_ratio, keep_larger, rec, resolve_kind,
+    ITEM_SHEAR, beam_geometry_in, column_setup, frame_material, gather, governing_ratio, keep_larger, rec, resolve_kind,
 };
 use crate::concrete::diagram::{ColumnInteraction, DemandPoint};
 use crate::concrete::section::{CapacityRatio, ColumnSection, ColumnShape, SectionLaw};
@@ -48,8 +49,12 @@ pub struct Ec2BeamStation {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Ec2BeamDesign {
+    /// Width of a rectangular beam; the web width bw of a T- or L-beam.
     pub width: f64,
     pub depth: f64,
+    /// T- and L-beams: flange thickness hf, m (beff depends on l0 per station, 5.3.2.1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flange_thickness: Option<f64>,
     pub d_bottom: f64,
     pub d_top: f64,
     pub mode: BeamMode,
@@ -243,6 +248,44 @@ pub(crate) fn design_model_with(
 
 // ---- beams ---------------------------------------------------------------------------------
 
+/// EN 1992-1-1 effective flange width of a T- or L-beam at station `i` of
+/// the result `fr` (5.3.2.1), for the sign of the moment there: l0 is the
+/// distance between the points of zero moment of that region of the moment
+/// diagram (5.3.2.1(2)). A sagging region reaching an end of the member with
+/// a moment there is measured within the member (shorter l0, smaller beff:
+/// on the safe side for the compression flange); for a hogging region that
+/// does so the upper bound beff,i = bi is used (the larger tension zone gives
+/// the larger As,min). `None` without a flange or without moment.
+pub(crate) fn ec2_flange_at(geo: &BeamGeometry, fr: &FrameResult, i: usize, tr: &mut crate::concrete::aci318::trace::Rec) -> Option<f64> {
+    let fl = geo.flange.as_ref()?;
+    let m: Vec<f64> = fr.forces.iter().map(|f| f[5]).collect();
+    let mi = *m.get(i)?;
+    if mi == 0.0 {
+        return None;
+    }
+    if let crate::concrete::flange::FlangeSource::Given(_) = fl.source {
+        return Some(fl.ec2_width_traced(geo.b, None, tr));
+    }
+    let (len, closed) = crate::concrete::flange::zero_moment_length(&fr.stations, &m, i);
+    let l0 = if mi > 0.0 {
+        if !closed {
+            tr.note(|| "the sagging region reaches an end of the member with a moment there: l0 is measured within the member (shorter l0, on the safe side)".into());
+        }
+        Some(tr.given(ec2!("5.3.2.1(2)"), "Distance between points of zero moment (sagging region)", "l0", len, U::Length))
+    } else if closed {
+        Some(tr.given(ec2!("5.3.2.1(2)"), "Distance between points of zero moment (hogging region)", "l0", len, U::Length))
+    } else {
+        tr.note(|| {
+            "the hogging region reaches an end of the member with a moment there, so its zero points are not known: \
+             the upper bound beff,i = bi is used (the wider tension zone gives the larger As,min); design the beam as a \
+             member set to measure l0 over the supports"
+                .into()
+        });
+        None
+    };
+    Some(fl.ec2_width_traced(geo.b, l0, tr))
+}
+
 /// Designs and checks of one beam station for one force vector.
 pub(super) struct Ec2BeamSample {
     pub positive: Option<Ec2FlexureDesign>,
@@ -257,8 +300,10 @@ pub(super) struct Ec2BeamSample {
 
 /// Bending, shear and torsion of the forces `f` = [P, V2, V3, T, M2, M3] at
 /// one station, recording the steps when `trace` is given.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn beam_sample(
     geo: &BeamGeometry,
+    be: Option<f64>,
     params: &ConcreteDesignParams,
     mat: &Ec2Material,
     ndp: &Ec2Ndp,
@@ -267,11 +312,42 @@ pub(super) fn beam_sample(
 ) -> Ec2BeamSample {
     let (p, v2, t, m3) = (f[0], f[1], f[3], f[5]);
     let n_ed = -p;
+    // T- and L-beams: flange at the top face, in compression for +M3; with
+    // the flange in tension bt is the mean width of the tension zone.
+    let flange = match (be, &geo.flange) {
+        (Some(be), Some(fl)) if m3 > 0.0 && be > geo.b => Some(CompressionFlange { width: be, thickness: fl.thickness }),
+        _ => None,
+    };
+    let bt = match (be, &geo.flange) {
+        (Some(be), Some(fl)) if m3 < 0.0 => tension_zone_width(geo.b, geo.h, be.max(geo.b), fl.thickness),
+        _ => geo.b,
+    };
     let flexure = |d: f64, d_prime: f64, tr: &mut crate::concrete::aci318::trace::Rec| {
         tr.given(ec2!("9.2.1"), "Depth of the tension steel", "d", d, U::Length);
         tr.given(ec2!("9.2.1"), "Depth of the compression-face steel", "d'", d_prime, U::Length);
+        if let Some(fl) = flange {
+            tr.given(ec2!("5.3.2.1"), "Effective flange width (flange in compression)", "beff", fl.width, U::Length);
+            tr.given(ec2!("5.3.2.1"), "Flange thickness", "hf", fl.thickness, U::Length);
+        } else if geo.flange.is_some() && m3 < 0.0 {
+            tr.note(|| "flange in tension: the compression zone is the web (bw)".into());
+            if let (Some(be), Some(fl)) = (be, &geo.flange) {
+                tr.value(
+                    ec2!("9.2.1.1(1)"),
+                    "Mean width of the tension zone (gross T above its centroid)",
+                    "bt",
+                    "A(above centroid)/y with {beff}, {hf}, {bw}, {h}",
+                    &[("beff", be, U::Length), ("hf", fl.thickness, U::Length), ("bw", geo.b, U::Length), ("h", geo.h, U::Length)],
+                    bt,
+                    U::Length,
+                );
+                tr.note(|| "the tension steel may be spread over the effective width beff (9.2.1.2(2))".into());
+            }
+        }
         tr.value(ec2!("6.1"), "Design moment", "MEd", "|{M3}|", &[("M3", m3, U::Moment)], m3.abs(), U::Moment);
-        design_flexure_traced(geo.b, geo.h, d, d_prime, m3, mat, ndp, tr)
+        match flange {
+            Some(fl) => design_flexure_tee_traced(geo.b, fl, geo.h, d, d_prime, m3, mat, ndp, tr),
+            None => design_flexure_bt_traced(geo.b, bt, geo.h, d, d_prime, m3, mat, ndp, tr),
+        }
     };
     let (mut positive, mut negative) = (None, None);
     if m3 > 0.0 {
@@ -338,7 +414,17 @@ pub(super) fn beam_sample(
             let mut tr = rec(&mut trace, heading);
             tr.given(ec2!("9.2.1"), "Depth of the tension steel", "d", d, U::Length);
             tr.given(ec2!("9.2.1"), "Depth of the compression-face steel", "d'", d_prime, U::Length);
-            flexure_check = Some(check_flexure_traced(geo.b, geo.h, d, as_t, d_prime, as_c, m3, mat, ndp, &mut tr));
+            flexure_check = Some(if geo.flange.is_some() {
+                if let Some(fl) = flange {
+                    tr.given(ec2!("5.3.2.1"), "Effective flange width (flange in compression)", "beff", fl.width, U::Length);
+                    tr.given(ec2!("5.3.2.1"), "Flange thickness", "hf", fl.thickness, U::Length);
+                } else {
+                    tr.note(|| "flange in tension: the compression zone is the web (bw)".into());
+                }
+                check_flexure_flanged_traced(geo.b, flange, bt, geo.h, d, as_t, d_prime, as_c, m3, mat, ndp, &mut tr)
+            } else {
+                check_flexure_traced(geo.b, geo.h, d, as_t, d_prime, as_c, m3, mat, ndp, &mut tr)
+            });
         }
         let mut tr = rec(&mut trace, "Shear resistance (provided links)");
         let ds = params.stirrup_diameter;
@@ -361,10 +447,18 @@ fn design_beam(
     ndp: &Ec2Ndp,
     traces: Traces,
 ) -> Ec2Design {
-    let geo = match beam_geometry(shape, params) {
+    let geo = match beam_geometry_in(model, out.frame, shape, params) {
         Ok(g) => g,
         Err(e) => return out.unsupported(e),
     };
+    if let Some(fl) = &geo.flange {
+        out.notes.push(format!(
+            "{}; hf = {:.0} mm; beff from 5.3.2.1 with l0 between the points of zero moment of each region; shear and torsion use the web",
+            fl.describe(),
+            fl.thickness * 1e3
+        ));
+        out.notes.extend(fl.notes.iter().cloned());
+    }
     let sides = gather(model, out.frame, results, combos, &mut out.notes);
     if sides.is_empty() {
         out.status = CheckStatus::NoResults;
@@ -406,7 +500,8 @@ fn design_beam(
                     failure = Some((m.clone(), governing(item)));
                 }
             };
-            let s = beam_sample(&geo, params, mat, ndp, &f, None);
+            let be = ec2_flange_at(&geo, fr, i, &mut crate::concrete::aci318::trace::Rec::off());
+            let s = beam_sample(&geo, be, params, mat, ndp, &f, None);
             if check {
                 if check_best.as_ref().is_none_or(|b| s.ratio > b.0) {
                     check_best = Some((s.ratio, governing(s.item)));
@@ -449,6 +544,7 @@ fn design_beam(
     let mut beam = Ec2BeamDesign {
         width: geo.b,
         depth: geo.h,
+        flange_thickness: geo.flange.as_ref().map(|fl| fl.thickness),
         d_bottom: geo.d_bottom,
         d_top: geo.d_top,
         mode: params.beam_mode,
@@ -531,7 +627,7 @@ fn design_beam(
     if let Some(g) = out.governing.as_ref().filter(|_| traces.keep()) {
         out.trace = sides.iter().find(|s| s.0 == g.source && s.1 == g.side).and_then(|s| {
             let k = s.2.stations.iter().position(|&sx| sx == g.station)?;
-            Some(beam_trace(model, results, out.frame, &geo, params, mat, ndp, (g.source, g.side, g.station), &s.2.forces[k], Some(&g.item)))
+            Some(beam_trace(model, results, out.frame, &geo, params, mat, ndp, (g.source, g.side, g.station), s.2, k, Some(&g.item)))
         });
     }
     out.beam = Some(beam);

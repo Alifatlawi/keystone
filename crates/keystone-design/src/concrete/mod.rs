@@ -6,6 +6,7 @@
 pub mod aci318;
 pub mod diagram;
 pub mod en1992;
+pub mod flange;
 pub mod section;
 
 pub use diagram::{ColumnInteraction, DemandPoint, PmCurve, moment_angle, project, ratio_on_curve};

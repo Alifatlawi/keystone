@@ -4,6 +4,7 @@
 //! All quantities SI: N, m, Pa; areas in m², Asw/s in m²/m.
 
 use super::params::{ES, Ec2Material, Ec2Ndp};
+pub use crate::concrete::aci318::beam::CompressionFlange;
 use crate::concrete::aci318::trace::Rec;
 use crate::common::trace::{Comparison, TraceUnit as U};
 use serde::Serialize;
@@ -62,6 +63,24 @@ pub(crate) fn design_flexure_traced(
     ndp: &Ec2Ndp,
     tr: &mut Rec,
 ) -> Ec2FlexureDesign {
+    design_flexure_bt_traced(b, b, h, d, d_prime, m_ed, mat, ndp, tr)
+}
+
+/// [`design_flexure_traced`] with the width bt of As,min (9.2.1.1(1)) given
+/// separately: the mean width of the tension zone of a T-beam with the
+/// flange in tension.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn design_flexure_bt_traced(
+    b: f64,
+    bt: f64,
+    h: f64,
+    d: f64,
+    d_prime: f64,
+    m_ed: f64,
+    mat: &Ec2Material,
+    ndp: &Ec2Ndp,
+    tr: &mut Rec,
+) -> Ec2FlexureDesign {
     let m_ed = m_ed.abs();
     let as_min = tr.value(
         ec2!("9.2.1.1(1)"),
@@ -73,10 +92,10 @@ pub(crate) fn design_flexure_traced(
             ("fctm", mat.fctm, U::Stress),
             ("fyk", mat.fyk, U::Stress),
             ("k2", ndp.as_min_floor, U::Dimensionless),
-            ("bt", b, U::Length),
+            ("bt", bt, U::Length),
             ("d", d, U::Length),
         ],
-        (ndp.as_min_fctm * mat.fctm / mat.fyk).max(ndp.as_min_floor) * b * d,
+        (ndp.as_min_fctm * mat.fctm / mat.fyk).max(ndp.as_min_floor) * bt * d,
         U::Area,
     );
     let as_max = tr.value(
@@ -340,6 +359,264 @@ pub(crate) fn design_flexure_traced(
     out
 }
 
+/// Bending reinforcement of a T- or L-beam with the flange in compression:
+/// web `bw`, effective flange width beff and thickness hf (5.3.2.1),
+/// overall depth `h`.
+///
+/// Rectangular stress block η·fcd over the part of the section within λ·x of
+/// the compression face (3.1.7(3)), x ≤ (xu/d)max·d (5.6.3(2)):
+/// * MEd ≤ η·fcd·beff·hf·(d − hf/2): λx ≤ hf, a rectangle of width beff;
+/// * otherwise the overhangs carry Ff = η·fcd·(beff − bw)·hf at d − hf/2, the
+///   web the rest: μw = (MEd − Ff·(d − hf/2))/(bw·d²·η·fcd),
+///   λx = d·(1 − √(1 − 2μw)), As = (Ff + η·fcd·bw·λx)/fyd;
+/// * beyond the moment at the xu/d limit compression steel as for rectangles;
+/// * As,min with bt = bw (9.2.1.1(1): flange in compression, the web only);
+///   As,max on the web area bw·h (flanges not counted, on the safe side).
+#[allow(clippy::too_many_arguments)]
+pub fn design_flexure_tee(bw: f64, flange: CompressionFlange, h: f64, d: f64, d_prime: f64, m_ed: f64, mat: &Ec2Material, ndp: &Ec2Ndp) -> Ec2FlexureDesign {
+    design_flexure_tee_traced(bw, flange, h, d, d_prime, m_ed, mat, ndp, &mut Rec::off())
+}
+
+/// [`design_flexure_tee`] recording its steps in `tr`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn design_flexure_tee_traced(
+    bw: f64,
+    flange: CompressionFlange,
+    h: f64,
+    d: f64,
+    d_prime: f64,
+    m_ed: f64,
+    mat: &Ec2Material,
+    ndp: &Ec2Ndp,
+    tr: &mut Rec,
+) -> Ec2FlexureDesign {
+    let m_ed = m_ed.abs();
+    let (be, hf) = (flange.width, flange.thickness);
+    let (lambda, eta, fcd, fyd) = (mat.lambda, mat.eta, mat.fcd, mat.fyd);
+    tr.note(|| "flange in compression: bt = bw for As,min (9.2.1.1(1))".into());
+    let as_min = tr.value(
+        ec2!("9.2.1.1(1)"),
+        "Minimum longitudinal tension reinforcement",
+        "As,min",
+        "max({k1}·{fctm}/{fyk}, {k2})·{bt}·{d}",
+        &[
+            ("k1", ndp.as_min_fctm, U::Dimensionless),
+            ("fctm", mat.fctm, U::Stress),
+            ("fyk", mat.fyk, U::Stress),
+            ("k2", ndp.as_min_floor, U::Dimensionless),
+            ("bt", bw, U::Length),
+            ("d", d, U::Length),
+        ],
+        (ndp.as_min_fctm * mat.fctm / mat.fyk).max(ndp.as_min_floor) * bw * d,
+        U::Area,
+    );
+    let as_max = tr.value(
+        ec2!("9.2.1.1(3)"),
+        "Maximum tension or compression reinforcement (web area)",
+        "As,max",
+        "{k}·{bw}·{h}",
+        &[("k", ndp.as_max, U::Dimensionless), ("bw", bw, U::Length), ("h", h, U::Length)],
+        ndp.as_max * bw * h,
+        U::Area,
+    );
+    let mut out = Ec2FlexureDesign {
+        m_ed,
+        d,
+        d_prime,
+        mu: 0.0,
+        mu_lim: 0.0,
+        x: 0.0,
+        z: 0.0,
+        as_strength: 0.0,
+        as_min,
+        as_max,
+        as_required: 0.0,
+        as_compression: 0.0,
+        fs_compression: 0.0,
+        doubly: false,
+        min_governs: false,
+        failure: None,
+    };
+    if m_ed <= 0.0 {
+        tr.note(|| "no moment of this sign: no flexural steel is required for strength".into());
+        return out;
+    }
+    tr.note(|| {
+        "rectangular stress block η·fcd over the part of the T within λ·x of the top face (3.1.7(3)); reinforcement at fyd (3.2.7(2) b)"
+            .into()
+    });
+    let xu_d = tr.given(ec2!("5.6.3(2)"), "Largest neutral-axis depth ratio (no redistribution)", "(xu/d)max", mat.xu_d_max(ndp), U::Dimensionless);
+    let x_lim = xu_d * d;
+    let block = |a: f64| {
+        let (area, y) = flange.zone(bw, a);
+        (eta * fcd * area, y)
+    };
+    let (f_lim, y_lim) = block(lambda * x_lim);
+    let m_lim = tr.value(
+        ec2!("5.6.3(2)"),
+        "Moment of the concrete block at the xu/d limit (λ·x over the T)",
+        "Mlim",
+        "{Fc,lim}·({d} − {ȳlim})",
+        &[("Fc,lim", f_lim, U::Force), ("d", d, U::Length), ("ȳlim", y_lim, U::Length)],
+        f_lim * (d - y_lim),
+        U::Moment,
+    );
+    out.mu = m_ed / (be * d * d * eta * fcd);
+    out.mu_lim = m_lim / (be * d * d * eta * fcd);
+    if m_ed <= m_lim {
+        let m_f = tr.value(
+            ec2!("6.1"),
+            "Moment with the whole flange compressed (λx = hf)",
+            "Mf",
+            "{η}·{fcd}·{beff}·{hf}·({d} − {hf}/2)",
+            &[("η", eta, U::Dimensionless), ("fcd", fcd, U::Stress), ("beff", be, U::Length), ("hf", hf, U::Length), ("d", d, U::Length)],
+            eta * fcd * be * hf * (d - hf / 2.0),
+            U::Moment,
+        );
+        if m_ed <= m_f {
+            tr.note(|| "MEd ≤ Mf: λx ≤ hf, the section acts as a rectangle of width beff".into());
+            let mu = tr.value(
+                ec2!("3.1.7(3)"),
+                "Relative design moment",
+                "μ",
+                "{MEd}/({beff}·{d}²·{η}·{fcd})",
+                &[("MEd", m_ed, U::Moment), ("beff", be, U::Length), ("d", d, U::Length), ("η", eta, U::Dimensionless), ("fcd", fcd, U::Stress)],
+                m_ed / (be * d * d * eta * fcd),
+                U::Dimensionless,
+            );
+            out.x = tr.value(
+                ec2!("3.1.7(3)"),
+                "Neutral-axis depth",
+                "x",
+                "{d}·(1 − √(1 − 2·{μ}))/{λ}",
+                &[("d", d, U::Length), ("μ", mu, U::Dimensionless), ("λ", lambda, U::Dimensionless)],
+                d * (1.0 - (1.0 - 2.0 * mu).sqrt()) / lambda,
+                U::Length,
+            );
+            out.z = tr.value(ec2!("6.1"), "Lever arm", "z", "{d} − {λ}·{x}/2", &[("d", d, U::Length), ("λ", lambda, U::Dimensionless), ("x", out.x, U::Length)], d - lambda * out.x / 2.0, U::Length);
+            out.as_strength = tr.value(ec2!("6.1"), "Tension steel for strength", "As", "{MEd}/({fyd}·{z})", &[("MEd", m_ed, U::Moment), ("fyd", fyd, U::Stress), ("z", out.z, U::Length)], m_ed / (fyd * out.z), U::Area);
+        } else {
+            tr.note(|| "MEd > Mf: λx > hf, T-section behaviour (overhangs and web)".into());
+            let ff = tr.value(
+                ec2!("6.1"),
+                "Compression force of the flange overhangs",
+                "Ff",
+                "{η}·{fcd}·({beff} − {bw})·{hf}",
+                &[("η", eta, U::Dimensionless), ("fcd", fcd, U::Stress), ("beff", be, U::Length), ("bw", bw, U::Length), ("hf", hf, U::Length)],
+                eta * fcd * (be - bw) * hf,
+                U::Force,
+            );
+            let mu_w = tr.value(
+                ec2!("3.1.7(3)"),
+                "Relative moment of the web",
+                "μw",
+                "({MEd} − {Ff}·({d} − {hf}/2))/({bw}·{d}²·{η}·{fcd})",
+                &[("MEd", m_ed, U::Moment), ("Ff", ff, U::Force), ("d", d, U::Length), ("hf", hf, U::Length), ("bw", bw, U::Length), ("η", eta, U::Dimensionless), ("fcd", fcd, U::Stress)],
+                (m_ed - ff * (d - hf / 2.0)) / (bw * d * d * eta * fcd),
+                U::Dimensionless,
+            );
+            let a = tr.value(ec2!("3.1.7(3)"), "Depth of the stress block", "λx", "{d}·(1 − √(1 − 2·{μw}))", &[("d", d, U::Length), ("μw", mu_w, U::Dimensionless)], d * (1.0 - (1.0 - 2.0 * mu_w).sqrt()), U::Length);
+            out.x = tr.value(ec2!("3.1.7(3)"), "Neutral-axis depth", "x", "{λx}/{λ}", &[("λx", a, U::Length), ("λ", lambda, U::Dimensionless)], a / lambda, U::Length);
+            out.as_strength = tr.value(
+                ec2!("6.1"),
+                "Tension steel for strength (force equilibrium)",
+                "As",
+                "({Ff} + {η}·{fcd}·{bw}·{λx})/{fyd}",
+                &[("Ff", ff, U::Force), ("η", eta, U::Dimensionless), ("fcd", fcd, U::Stress), ("bw", bw, U::Length), ("λx", a, U::Length), ("fyd", fyd, U::Stress)],
+                (ff + eta * fcd * bw * a) / fyd,
+                U::Area,
+            );
+            out.z = m_ed / (fyd * out.as_strength);
+        }
+        let eps_s = tr.value(
+            ec2!("6.1(2)"),
+            "Strain in the tension steel",
+            "εs",
+            "{εcu3}·({d} − {x})/{x}",
+            &[("εcu3", mat.eps_cu3, U::Dimensionless), ("d", d, U::Length), ("x", out.x, U::Length)],
+            mat.eps_cu3 * (d - out.x) / out.x,
+            U::Dimensionless,
+        );
+        tr.check(ec2!("3.2.7"), "The tension steel yields (εs ≥ εyd)", "εs", eps_s, Comparison::GreaterOrEqual, mat.eps_yd());
+    } else {
+        tr.note(|| "MEd > Mlim: compression steel is added with x at the limit".into());
+        out.doubly = true;
+        out.x = tr.value(ec2!("5.6.3(2)"), "Neutral-axis depth at the limit", "x", "{(xu/d)max}·{d}", &[("(xu/d)max", xu_d, U::Dimensionless), ("d", d, U::Length)], x_lim, U::Length);
+        let eps_sc = tr.value(
+            ec2!("6.1(2)"),
+            "Strain in the compression steel",
+            "ε's",
+            "{εcu3}·({x} − {d'})/{x}",
+            &[("εcu3", mat.eps_cu3, U::Dimensionless), ("x", out.x, U::Length), ("d'", d_prime, U::Length)],
+            mat.eps_cu3 * (out.x - d_prime) / out.x,
+            U::Dimensionless,
+        );
+        let fs_c = tr.value(ec2!("3.2.7"), "Compression steel stress, at most fyd", "σ's", "min({Es}·{ε's}, {fyd})", &[("Es", ES, U::Stress), ("ε's", eps_sc, U::Dimensionless), ("fyd", fyd, U::Stress)], (ES * eps_sc).min(fyd), U::Stress);
+        let net = if d_prime <= lambda * out.x {
+            tr.value(ec2!("3.1.7(3)"), "Compression steel stress less the displaced concrete", "σ's,net", "{σ's} − {η}·{fcd}", &[("σ's", fs_c, U::Stress), ("η", eta, U::Dimensionless), ("fcd", fcd, U::Stress)], fs_c - eta * fcd, U::Stress)
+        } else {
+            tr.given(ec2!("3.2.7"), "Compression steel stress", "σ's,net", fs_c, U::Stress)
+        };
+        tr.check(ec2!("6.1"), "Compression steel is effective", "σ's,net", net, Comparison::Greater, 0.0);
+        tr.check(ec2!("6.1"), "Compression steel lies above the tension steel", "d'", d_prime, Comparison::Less, d);
+        if !(net > 0.0) || d_prime >= d {
+            out.failure = Some(format!(
+                "compression steel at d' = {:.0} mm is ineffective (x = {:.0} mm); section too small for MEd = {:.1} kN·m",
+                d_prime * 1e3,
+                out.x * 1e3,
+                m_ed / 1e3
+            ));
+            out.as_strength = f_lim / fyd;
+        } else {
+            out.as_compression = tr.value(
+                ec2!("6.1"),
+                "Compression steel",
+                "A's",
+                "({MEd} − {Mlim})/({σ's,net}·({d} − {d'}))",
+                &[("MEd", m_ed, U::Moment), ("Mlim", m_lim, U::Moment), ("σ's,net", net, U::Stress), ("d", d, U::Length), ("d'", d_prime, U::Length)],
+                (m_ed - m_lim) / (net * (d - d_prime)),
+                U::Area,
+            );
+            out.fs_compression = fs_c;
+            out.as_strength = tr.value(
+                ec2!("6.1"),
+                "Tension steel for strength (force equilibrium)",
+                "As",
+                "({Fc,lim} + {A's}·{σ's,net})/{fyd}",
+                &[("Fc,lim", f_lim, U::Force), ("A's", out.as_compression, U::Area), ("σ's,net", net, U::Stress), ("fyd", fyd, U::Stress)],
+                (f_lim + out.as_compression * net) / fyd,
+                U::Area,
+            );
+            out.z = d - y_lim;
+        }
+    }
+    out.min_governs = as_min > out.as_strength;
+    out.as_required = tr.value(ec2!("9.2.1.1"), "Tension steel to provide", "As,req", "max({As}, {As,min})", &[("As", out.as_strength, U::Area), ("As,min", as_min, U::Area)], out.as_strength.max(as_min), U::Area);
+    if out.min_governs {
+        tr.note(|| "the minimum steel governs".into());
+    }
+    tr.check(ec2!("9.2.1.1(3)"), "Tension steel within the maximum", "As,req", out.as_required, Comparison::LessOrEqual, as_max);
+    if out.failure.is_none() && (out.as_required > as_max || out.as_compression > as_max) {
+        out.failure = Some(format!(
+            "required steel {:.0} mm² (tension) / {:.0} mm² (compression) exceeds As,max = {:.0} mm² (9.2.1.1(3)); section too small",
+            out.as_required * 1e6,
+            out.as_compression * 1e6,
+            as_max * 1e6
+        ));
+    }
+    out
+}
+
+/// Mean width bt of the tension zone of a T-section of web `bw`, depth `h`,
+/// flange `be` × `hf` at the top, with the flange in tension (hogging): the
+/// part of the gross section above its centroidal axis (9.2.1.1(1)), area
+/// divided by height.
+pub fn tension_zone_width(bw: f64, h: f64, be: f64, hf: f64) -> f64 {
+    let (af, aw) = (be * hf, bw * (h - hf));
+    let y = (af * hf / 2.0 + aw * (hf + (h - hf) / 2.0)) / (af + aw);
+    if y <= hf { be } else { (be * hf + bw * (y - hf)) / y }
+}
+
 /// Moment resistance of a rectangular section with given steel.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Ec2FlexureCheck {
@@ -367,10 +644,25 @@ pub struct Ec2FlexureCheck {
 /// compression steel inside the block displaces η·fcd). Returns
 /// (x, εs, σs, σ's, MRd).
 pub fn rect_moment_resistance(b: f64, h: f64, d: f64, as_t: f64, d_prime: f64, as_c: f64, mat: &Ec2Material) -> (f64, f64, f64, f64, f64) {
+    moment_resistance(b, None, h, d, as_t, d_prime, as_c, mat)
+}
+
+/// [`rect_moment_resistance`] of a T- or L-section: web `b` and the flange
+/// (if any) at the compression face; the block η·fcd acts on the part of
+/// the section within λ·x of that face.
+#[allow(clippy::too_many_arguments)]
+pub fn moment_resistance(b: f64, flange: Option<CompressionFlange>, h: f64, d: f64, as_t: f64, d_prime: f64, as_c: f64, mat: &Ec2Material) -> (f64, f64, f64, f64, f64) {
     let steel = |eps: f64| (ES * eps).clamp(-mat.fyd, mat.fyd);
+    let block = |a: f64| match flange {
+        None => (mat.eta * mat.fcd * b * a, a / 2.0),
+        Some(fl) => {
+            let (area, y) = fl.zone(b, a);
+            (mat.eta * mat.fcd * area, y)
+        }
+    };
     let state = |x: f64| {
         let a = (mat.lambda * x).min(h);
-        let cc = mat.eta * mat.fcd * b * a;
+        let cc = block(a).0;
         let eps_c = mat.eps_cu3 * (x - d_prime) / x;
         let displaced = if d_prime <= a { mat.eta * mat.fcd } else { 0.0 };
         let fs_c = steel(eps_c) - displaced;
@@ -389,7 +681,11 @@ pub fn rect_moment_resistance(b: f64, h: f64, d: f64, as_t: f64, d_prime: f64, a
     }
     let x = 0.5 * (lo + hi);
     let (a, cc, fs_c, eps_t, fs, _) = state(x);
-    let m_rd = cc * (d - a / 2.0) + as_c * fs_c * (d - d_prime);
+    let arm = match flange {
+        None => d - a / 2.0,
+        Some(_) => d - block(a).1,
+    };
+    let m_rd = cc * arm + as_c * fs_c * (d - d_prime);
     (x, eps_t, fs, fs_c, m_rd)
 }
 
@@ -412,8 +708,29 @@ pub(crate) fn check_flexure_traced(
     ndp: &Ec2Ndp,
     tr: &mut Rec,
 ) -> Ec2FlexureCheck {
+    check_flexure_flanged_traced(b, None, b, h, d, as_t, d_prime, as_c, m_ed, mat, ndp, tr)
+}
+
+/// [`check_flexure_traced`] of a T- or L-beam: web `b`, the flange at the
+/// compression face (`None` when it is in tension) and the width `bt` of
+/// As,min (9.2.1.1(1)).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_flexure_flanged_traced(
+    b: f64,
+    flange: Option<CompressionFlange>,
+    bt: f64,
+    h: f64,
+    d: f64,
+    as_t: f64,
+    d_prime: f64,
+    as_c: f64,
+    m_ed: f64,
+    mat: &Ec2Material,
+    ndp: &Ec2Ndp,
+    tr: &mut Rec,
+) -> Ec2FlexureCheck {
     let m_ed = m_ed.abs();
-    let (x, eps_s, sigma_s, sigma_sc_net, m_rd) = rect_moment_resistance(b, h, d, as_t, d_prime, as_c, mat);
+    let (x, eps_s, sigma_s, sigma_sc_net, m_rd) = moment_resistance(b, flange, h, d, as_t, d_prime, as_c, mat);
     tr.given("", "Provided tension steel", "As,prov", as_t, U::Area);
     tr.given("", "Provided compression-face steel", "A's,prov", as_c, U::Area);
     tr.note(|| {
@@ -434,24 +751,54 @@ pub(crate) fn check_flexure_traced(
     tr.given(ec2!("3.2.7"), "Tension steel stress, at most fyd", "σs", sigma_s, U::Stress);
     let a = (mat.lambda * x).min(h);
     tr.given(ec2!("3.2.7"), "Compression steel stress less displaced concrete", "σ's,net", sigma_sc_net, U::Stress);
-    let m_rd = tr.value(
-        ec2!("6.1"),
-        "Moment resistance (moments about the tension steel)",
-        "MRd",
-        "{η}·{fcd}·{b}·{λx}·({d} − {λx}/2) + {A's,prov}·{σ's,net}·({d} − {d'})",
-        &[
-            ("η", mat.eta, U::Dimensionless),
-            ("fcd", mat.fcd, U::Stress),
-            ("b", b, U::Length),
-            ("λx", a, U::Length),
-            ("d", d, U::Length),
-            ("A's,prov", as_c, U::Area),
-            ("σ's,net", sigma_sc_net, U::Stress),
-            ("d'", d_prime, U::Length),
-        ],
-        m_rd,
-        U::Moment,
-    );
+    let m_rd = match flange {
+        None => tr.value(
+            ec2!("6.1"),
+            "Moment resistance (moments about the tension steel)",
+            "MRd",
+            "{η}·{fcd}·{b}·{λx}·({d} − {λx}/2) + {A's,prov}·{σ's,net}·({d} − {d'})",
+            &[
+                ("η", mat.eta, U::Dimensionless),
+                ("fcd", mat.fcd, U::Stress),
+                ("b", b, U::Length),
+                ("λx", a, U::Length),
+                ("d", d, U::Length),
+                ("A's,prov", as_c, U::Area),
+                ("σ's,net", sigma_sc_net, U::Stress),
+                ("d'", d_prime, U::Length),
+            ],
+            m_rd,
+            U::Moment,
+        ),
+        Some(fl) => {
+            let (area, y) = fl.zone(b, a);
+            if a > fl.thickness {
+                tr.note(|| "λx > hf: the block covers the flange and part of the web (T-section behaviour)".into());
+            } else {
+                tr.note(|| "λx ≤ hf: the block lies within the flange (rectangular behaviour with b = beff)".into());
+            }
+            let acc = tr.given(ec2!("3.1.7(3)"), "Area of the compression zone within λx", "Acc", area, U::Area);
+            let y = tr.given(ec2!("3.1.7(3)"), "Depth of its centroid below the compression face", "ȳ", y, U::Length);
+            tr.value(
+                ec2!("6.1"),
+                "Moment resistance (moments about the tension steel)",
+                "MRd",
+                "{η}·{fcd}·{Acc}·({d} − {ȳ}) + {A's,prov}·{σ's,net}·({d} − {d'})",
+                &[
+                    ("η", mat.eta, U::Dimensionless),
+                    ("fcd", mat.fcd, U::Stress),
+                    ("Acc", acc, U::Area),
+                    ("d", d, U::Length),
+                    ("ȳ", y, U::Length),
+                    ("A's,prov", as_c, U::Area),
+                    ("σ's,net", sigma_sc_net, U::Stress),
+                    ("d'", d_prime, U::Length),
+                ],
+                m_rd,
+                U::Moment,
+            )
+        }
+    };
     let ratio = tr.value(
         ec2!("6.1"),
         "Bending utilisation",
@@ -462,7 +809,7 @@ pub(crate) fn check_flexure_traced(
         U::Dimensionless,
     );
     tr.check(ec2!("6.1"), "Bending resistance", "MEd/MRd", ratio, Comparison::LessOrEqual, 1.0);
-    let as_min = (ndp.as_min_fctm * mat.fctm / mat.fyk).max(ndp.as_min_floor) * b * d;
+    let as_min = (ndp.as_min_fctm * mat.fctm / mat.fyk).max(ndp.as_min_floor) * bt * d;
     let below_min = m_ed > 0.0 && as_t < as_min;
     if below_min {
         tr.note(|| format!("the provided tension steel is below As,min = {:.0} mm² (9.2.1.1(1))", as_min * 1e6));

@@ -12,6 +12,32 @@ use serde::{Deserialize, Serialize};
 /// Modulus of elasticity of reinforcing steel Es (3.2.7(4)), Pa.
 pub const ES: f64 = 200.0e9;
 
+/// Second-order method of slender columns (EN 1992-1-1 5.8.5 (1) (a), (b)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SecondOrderMethod {
+    /// Nominal curvature (5.8.8): the default, used before the nominal
+    /// stiffness method existed.
+    #[default]
+    NominalCurvature,
+    /// Nominal stiffness (5.8.7) with the moment magnification factor of 5.8.7.3.
+    NominalStiffness,
+}
+
+impl SecondOrderMethod {
+    pub const ALL: [Self; 2] = [Self::NominalCurvature, Self::NominalStiffness];
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::NominalCurvature
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NominalCurvature => "Nominal curvature (5.8.8)",
+            Self::NominalStiffness => "Nominal stiffness (5.8.7)",
+        }
+    }
+}
+
 /// EN 1992-1-1 Nationally Determined Parameters (recommended values by default).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -58,6 +84,9 @@ pub struct Ec2Ndp {
     pub xu_d_max: f64,
     /// As `xu_d_max` for C55/67 and above; 0.35.
     pub xu_d_max_high: f64,
+    /// γcE of the design modulus Ecd = Ecm/γcE of the nominal-stiffness
+    /// method (5.8.6(3), 5.8.7.2(2)); 1.2.
+    pub gamma_ce: f64,
 }
 
 impl Default for Ec2Ndp {
@@ -83,6 +112,7 @@ impl Default for Ec2Ndp {
             lambda_lim: 20.0,
             xu_d_max: 0.45,
             xu_d_max_high: 0.35,
+            gamma_ce: 1.2,
         }
     }
 }
@@ -108,6 +138,7 @@ impl Ec2Ndp {
         positive(self.lambda_lim, "λlim factor")?;
         positive(self.xu_d_max, "xu/d limit")?;
         positive(self.xu_d_max_high, "xu/d limit (high strength)")?;
+        positive(self.gamma_ce, "γcE")?;
         if !(self.k1 >= 0.0 && self.as_min_fctm >= 0.0 && self.as_min_floor >= 0.0) {
             return Err("k1 and the As,min coefficients must be zero or positive".into());
         }
