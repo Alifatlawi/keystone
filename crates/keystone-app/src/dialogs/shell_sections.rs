@@ -46,6 +46,8 @@ impl ShellSectionsDialog {
             Some("Thickness must be positive")
         } else if d.name.trim().is_empty() {
             Some("Name must not be empty")
+        } else if d.ribs.is_some_and(|r| r.validate(d.thickness).is_err()) {
+            Some("Check the rib dimensions")
         } else {
             None
         }
@@ -172,7 +174,8 @@ impl ShellSectionsDialog {
                                 }
                             });
                             ui.end_row();
-                            ui.label("Thickness");
+                            shell_ribs::type_row(ui, d);
+                            ui.label(if d.ribs.is_some() { "Topping thickness" } else { "Thickness" });
                             ui.horizontal(|ui| {
                                 widgets::quantity(ui, &mut d.thickness, Quantity::SectionDimension, &u);
                                 // Common thicknesses in the working units (mm or whole inches).
@@ -185,6 +188,7 @@ impl ShellSectionsDialog {
                                 });
                             });
                             ui.end_row();
+                            shell_ribs::rib_rows(ui, d, &u);
                             ui.label("Membrane stiffness ×");
                             ui.add_enabled(d.kind.membrane(), egui::DragValue::new(&mut d.membrane_modifier).range(0.0..=100.0).speed(0.01));
                             ui.end_row();
@@ -220,9 +224,10 @@ impl ShellSectionsDialog {
                         };
                         ui.label(RichText::new(note).weak());
                         if let Some(mat) = state.model.materials.get(d.material) {
-                            let w = mat.unit_weight * d.thickness;
+                            let w = d.weight_per_area(mat);
                             ui.label(format!("Self-weight: {}", u.format_with_unit(Quantity::Pressure, w)));
                         }
+                        shell_ribs::summary(ui, d, state.model.materials.get(d.material), &u);
                     });
                 });
                 if let Some(id) = select {

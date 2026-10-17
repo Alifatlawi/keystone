@@ -147,8 +147,9 @@ impl<'a> Prepared<'a> {
         // Joints with local axes: their whole 6×6 block, to find stiffness
         // along the local axes.
         let rot = &self.joint_rot;
+        // Nodes of hinged area edges too: their released directions.
         let mut blocks: BTreeMap<usize, [[f64; 6]; 6]> =
-            (0..nj).filter(|&j| rot[j].is_some()).map(|j| (j, [[0.0; 6]; 6])).collect();
+            (0..nj).filter(|&j| rot[j].is_some() || self.hinge_of.contains_key(&j)).map(|j| (j, [[0.0; 6]; 6])).collect();
         let (mut tscale, mut rscale) = (0.0f64, 0.0f64);
         let mut note = |joints: &[usize], k: &dyn Fn(usize, usize) -> f64| {
             for (n, &j) in joints.iter().enumerate() {
@@ -181,6 +182,28 @@ impl<'a> Prepared<'a> {
         for (j, k) in &self.area_springs {
             note(&[*j], &|a, b| if a < 3 && b < 3 { k[a][b] } else { 0.0 });
         }
+        for (j, k) in &self.edges.springs {
+            note(&[*j], &|a, b| k[a][b]);
+        }
+        // A hinged edge's own node moves with the line's node: the line's
+        // node has the stiffness of both (the released directions get theirs below).
+        for h in &self.edges.hinges {
+            let b = blocks[&h.node];
+            match blocks.get_mut(&h.original) {
+                Some(o) => {
+                    for x in 0..6 {
+                        for y in 0..6 {
+                            o[x][y] += b[x][y];
+                        }
+                    }
+                }
+                None => {
+                    for d in 0..6 {
+                        diag[h.original][d] += b[d][d];
+                    }
+                }
+            }
+        }
 
         let active = model.options.active_dofs;
         let mut has_stiffness = vec![[false; 6]; nj];
@@ -192,9 +215,33 @@ impl<'a> Prepared<'a> {
         // Area springs support the translations they act along.
         let area_support: Vec<[bool; 3]> =
             (0..nj).map(|j| self.area_spring(j).map_or([false; 3], |k| [k[0][0] > 0.0, k[1][1] > 0.0, k[2][2] > 0.0])).collect();
-        let area_spring = |j: usize, d: usize| d < 3 && area_support[j][d];
+        let line_support: Vec<[bool; 6]> = {
+            let mut s = vec![[false; 6]; nj];
+            for (j, k) in &self.edges.springs {
+                s[*j] = std::array::from_fn(|d| k[d][d] > 0.0);
+            }
+            s
+        };
+        let area_spring = |j: usize, d: usize| (d < 3 && area_support[j][d]) || line_support[j][d];
         for j in 0..nj {
             let (restraint, spring) = (self.restraint(j), self.spring(j));
+            if let Some(&h) = self.hinge_of.get(&j) {
+                // The released directions of a hinged edge's node: stiffness
+                // along them (or a hinge spring), on active DOFs only.
+                let h = &self.edges.hinges[h];
+                let block = &blocks[&j];
+                for (l, (is_rot, b)) in h.dirs.iter().enumerate() {
+                    let base = if *is_rot { 3 } else { 0 };
+                    let scale = if *is_rot { rscale } else { tscale };
+                    let along: f64 = (0..3).flat_map(|x| (0..3).map(move |y| (x, y))).map(|(x, y)| b[x] * block[base + x][base + y] * b[y]).sum();
+                    has_stiffness[j][l] = along > 1.0e-10 * scale || h.spring(l, l) > 0.0;
+                    dof_active[j][l] = (0..3).all(|g| active[base + g] || b[g].abs() <= 1.0e-9);
+                }
+                for l in h.dirs.len()..6 {
+                    has_stiffness[j][l] = false;
+                }
+                continue;
+            }
             if let Some(r) = &rot[j] {
                 let block = &blocks[&j];
                 let mut leaning = Vec::new();
@@ -452,6 +499,9 @@ impl<'a> Prepared<'a> {
         for joints in &self.shell_joints {
             connect(&mut adjacency, joints);
         }
+        for h in &self.edges.hinges {
+            connect(&mut adjacency, &[h.node, h.original]);
+        }
         let order = reverse_cuthill_mckee(&adjacency);
         let mut dof = vec![[DofMap::default(); 6]; nj];
         let mut owners = Vec::new();
@@ -571,6 +621,7 @@ impl<'a> Prepared<'a> {
                 dof[c.node][d] = map;
             }
         }
+        let ties = self.tie_hinge_nodes(&mut dof);
         let neq = owners.len();
 
         let mut first: Vec<usize> = (0..neq).collect();
@@ -623,5 +674,6 @@ impl<'a> Prepared<'a> {
         self.owners = owners;
         self.first = first;
         self.neq = neq;
+        self.keep_hinge_ties(ties);
     }
 }

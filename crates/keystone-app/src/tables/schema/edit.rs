@@ -144,6 +144,7 @@ pub fn set_cell(
         _ => {}
     }
     match obj {
+        Obj::AreaEdge(..) => return Err("line supports and hinges are edited in Assign › Area › Area edges…".into()),
         Obj::Joint(j) => match col {
             1..=3 => j.position[col - 1] = number(Q::Length)?,
             4..=9 => j.restraint[col - 4] = parse_bool(text)?,
@@ -784,6 +785,9 @@ pub fn validate(ctx: &Ctx, obj: &Obj) -> Result<(), String> {
             }
             if s.membrane_modifier < 0.0 || s.bending_modifier < 0.0 {
                 return Err("stiffness factors must not be negative".into());
+            }
+            if let Some(r) = &s.ribs {
+                r.validate(s.thickness)?;
             }
         }
         Obj::LoadArea(a) => {

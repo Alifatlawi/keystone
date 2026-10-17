@@ -506,6 +506,13 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
     let f = |si: f64, q: Quantity| fmt_quantity(si, q, u);
     let n = crate::util::fmt_num;
     match obj {
+        Obj::AreaEdge(a, e) => vec![
+            m.areas.name_of(*a).to_string(),
+            format!("{}–{}", m.joints.name_of(e.joints[0]), m.joints.name_of(e.joints[1])),
+            e.support.map(|s| s.describe()).unwrap_or_default(),
+            e.support.map(|s| s.axes.label().to_string()).unwrap_or_default(),
+            e.hinge.map(|h| h.describe()).unwrap_or_default(),
+        ],
         Obj::Joint(j) => {
             let mut c = vec![
                 j.name.clone(),
@@ -642,6 +649,9 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
             f(s.thickness, Q::Length),
             n(s.membrane_modifier),
             n(s.bending_modifier),
+            s.type_label().into(),
+            f(s.depth(), Q::Length),
+            m.materials.get(s.material).map(|mat| f(s.weight_per_area(mat), Q::Pressure)).unwrap_or_default(),
         ],
         Obj::Pattern(p) => vec![p.name.clone(), p.kind.label().into(), n(p.self_weight)],
         Obj::JointLoad(l) => {
@@ -926,6 +936,12 @@ pub fn build_rows(ctx: &Ctx, t: TableId) -> Vec<Row> {
             .joints
             .iter()
             .map(|(id, v)| row(RowKey::Joint(id), Obj::Joint(v.clone())))
+            .collect(),
+        TableId::AreaEdges => m
+            .areas
+            .iter()
+            .flat_map(|(id, a)| a.edges.iter().enumerate().map(move |(k, e)| (id, k, *e)))
+            .map(|(id, k, e)| row(RowKey::AreaEdge(id, k as u32), Obj::AreaEdge(id, e)))
             .collect(),
         TableId::Frames => m
             .frames

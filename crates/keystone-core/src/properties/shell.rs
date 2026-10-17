@@ -1,6 +1,8 @@
 //! Shell sections (shells, membranes, plates).
 
 use crate::ids::{MaterialId, Named};
+use crate::properties::material::Material;
+use crate::properties::ribbed::RibbedSlab;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +46,12 @@ pub struct ShellSection {
     pub membrane_modifier: f64,
     #[serde(default = "one")]
     pub bending_modifier: f64,
+    /// Ribbed, waffle or hollow-block slab: the rib geometry under a topping
+    /// of `thickness` (orthotropic stiffness and the true self-weight; see
+    /// [`crate::properties::ribbed`]). `None` (a solid section) is not
+    /// written to files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ribs: Option<RibbedSlab>,
 }
 
 fn one() -> f64 {
@@ -113,6 +121,38 @@ impl Named for ShellSection {
 
 impl ShellSection {
     pub fn new(name: impl Into<String>, material: MaterialId, kind: ShellKind, thickness: f64) -> Self {
-        Self { name: name.into(), material, kind, thickness, membrane_modifier: 1.0, bending_modifier: 1.0 }
+        Self { name: name.into(), material, kind, thickness, membrane_modifier: 1.0, bending_modifier: 1.0, ribs: None }
+    }
+
+    /// A ribbed, waffle or hollow-block section: topping `topping` on `ribs`.
+    pub fn ribbed(name: impl Into<String>, material: MaterialId, kind: ShellKind, topping: f64, ribs: RibbedSlab) -> Self {
+        Self { ribs: Some(ribs), ..Self::new(name, material, kind, topping) }
+    }
+
+    /// Self-weight per unit area (N/m²): unit weight × thickness, or for a
+    /// ribbed section the concrete of topping and ribs plus any blocks.
+    pub fn weight_per_area(&self, material: &Material) -> f64 {
+        match &self.ribs {
+            Some(r) => r.weight_per_area(self.thickness, material.unit_weight),
+            None => material.unit_weight * self.thickness,
+        }
+    }
+
+    /// Mass per unit area (kg/m²), as [`Self::weight_per_area`].
+    pub fn mass_per_area(&self, material: &Material) -> f64 {
+        match &self.ribs {
+            Some(r) => r.mass_per_area(self.thickness, material.unit_mass),
+            None => material.unit_mass * self.thickness,
+        }
+    }
+
+    /// Overall depth: the thickness, or topping plus ribs.
+    pub fn depth(&self) -> f64 {
+        self.ribs.as_ref().map_or(self.thickness, |r| r.depth(self.thickness))
+    }
+
+    /// A short name of the section's type for tables and the properties panel.
+    pub fn type_label(&self) -> &'static str {
+        self.ribs.as_ref().map_or("Solid", |r| r.kind.short())
     }
 }

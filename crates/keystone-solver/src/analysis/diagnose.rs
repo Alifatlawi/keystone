@@ -16,6 +16,7 @@ impl<'a> Prepared<'a> {
         match self.generated_joint(node) {
             Some(g) => Some(match g.owner {
                 super::area_mesh::NodeOwner::Area(a) => ObjectRef::Area(a),
+                super::area_mesh::NodeOwner::Hinge(a, _) => ObjectRef::Area(a),
                 super::area_mesh::NodeOwner::Frame(f, _) => ObjectRef::Frame(f),
             }),
             None => self.joint_ids.get(node).copied().map(ObjectRef::Joint),

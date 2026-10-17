@@ -49,6 +49,10 @@ impl ShellElement {
             let (_, dx, dy, det) = self.cartesian(xi, eta);
             let bb = Self::bending_b(&dx, &dy);
             let bs = self.shear_b(xi, eta);
+            if let Some(d) = &self.ds_matrix {
+                k += bb.transpose() * self.db * bb * det + bs.transpose() * d * bs * det;
+                continue;
+            }
             match self.ds_scale {
                 None => k += bb.transpose() * self.db * bb * det + bs.transpose() * bs * (self.ds * det),
                 Some(s) => {

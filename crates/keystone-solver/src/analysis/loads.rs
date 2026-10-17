@@ -344,6 +344,10 @@ impl<'a> Prepared<'a> {
                 }
             }
         }
+        // A hinged edge's node moves with its line node (settlements included).
+        for h in &self.edges.hinges {
+            out.prescribed[h.node] = out.prescribed[h.original];
+        }
         out
     }
 }

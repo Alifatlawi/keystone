@@ -44,6 +44,7 @@ pub use model::*;
 pub use properties::{
     FrameSection, GRAVITY, Material, MaterialGrade, MaterialKind, PropertyModifiers,
     SectionProfile, SectionProperties, SectionShape, SectionUsage, ShellKind, ShellModifiers, ShellSection,
+    RibKind, RibbedSlab, OrthoStiffness,
     ThicknessRange, InertiaVariation, Taper, TaperLayout, TaperSegment, TaperVariation,
     DofSupport, ReleasePreset, ReleaseType, StiffnessPreset, SupportPreset, SupportType, FrameModifierSet, AreaModifierSet,
 };

@@ -499,6 +499,7 @@ pub fn insert_storeys(
                 *j = n;
             }
         }
+        a.remap_edge_joints(&split);
     }
     for id in up_load_areas {
         let a = &mut model.load_areas[id];

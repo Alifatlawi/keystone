@@ -103,6 +103,8 @@ pub(crate) enum NodeOwner {
     Area(AreaId),
     /// A segment point of a curved frame, at relative position `t` along it.
     Frame(FrameId, f64),
+    /// The node area `.0` has of its own along a hinged edge, tied to line node `.1`.
+    Hinge(AreaId, usize),
 }
 
 impl GeneratedJoint {
@@ -110,7 +112,7 @@ impl GeneratedJoint {
     pub(crate) fn area(&self) -> Option<AreaId> {
         match self.owner {
             NodeOwner::Area(a) => Some(a),
-            NodeOwner::Frame(..) => None,
+            NodeOwner::Frame(..) | NodeOwner::Hinge(..) => None,
         }
     }
 }

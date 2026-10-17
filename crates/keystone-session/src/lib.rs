@@ -43,6 +43,7 @@
 //! `notify` callback (the desktop passes "repaint"), and it builds for iOS.
 
 pub mod analysis;
+mod area_edges;
 pub mod commands;
 pub mod constraints;
 pub mod demo;

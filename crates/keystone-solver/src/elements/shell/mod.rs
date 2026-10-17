@@ -59,6 +59,21 @@ pub struct ShellProps {
     pub alpha: f64,
     pub unit_mass: f64,
     pub unit_weight: f64,
+    /// An orthotropic section (ribbed, waffle, hollow block): its stiffness
+    /// per unit width in the element's local axes, which replaces the
+    /// isotropic one, and its mass and weight per unit area. `thickness` is
+    /// then the overall depth (for temperature gradients).
+    pub ortho: Option<OrthoProps>,
+}
+
+/// Orthotropic stiffness of a shell section in the element's local axes.
+#[derive(Debug, Clone, Copy)]
+pub struct OrthoProps {
+    pub membrane: [[f64; 3]; 3],
+    pub bending: [[f64; 3]; 3],
+    pub shear: [[f64; 2]; 2],
+    pub mass_per_area: f64,
+    pub weight_per_area: f64,
 }
 
 /// Loads on one shell for one load case.
@@ -120,6 +135,9 @@ pub struct ShellElement {
     ds: f64,
     /// Transverse shear modifiers [v13, v23] of an area (None: both 1).
     ds_scale: Option<[f64; 2]>,
+    /// Transverse shear stiffness [V13, V23] from [γ13, γ23] of an
+    /// orthotropic section (replaces `ds` and `ds_scale`).
+    ds_matrix: Option<Matrix2<f64>>,
     membrane: bool,
     plate: bool,
     /// Thermal expansion coefficient (1/°C) and thickness (m).
@@ -175,6 +193,7 @@ impl ShellElement {
             db: iso * (factor * t.powi(3) / 12.0 * props.bending_modifier),
             ds: 5.0 / 6.0 * g * t * props.bending_modifier,
             ds_scale: None,
+            ds_matrix: None,
             membrane: props.membrane,
             plate: props.plate,
             alpha: props.alpha,
@@ -184,7 +203,15 @@ impl ShellElement {
             weight_per_area: props.unit_weight * t,
             warping: 0.0,
         };
-        el.area = GAUSS_POINTS.iter().map(|&(a, b)| el.jacobian(a, b).1).sum();
+        if let Some(o) = &props.ortho {
+            let m3 = |d: &[[f64; 3]; 3], f: f64| Matrix3::from_fn(|i, j| d[i][j] * f);
+            el.dm = m3(&o.membrane, props.membrane_modifier);
+            el.db = m3(&o.bending, props.bending_modifier);
+            el.ds_matrix = Some(Matrix2::from_fn(|i, j| o.shear[i][j] * props.bending_modifier));
+            el.mass_per_area = o.mass_per_area;
+            el.weight_per_area = o.weight_per_area;
+        }
+        el.area =GAUSS_POINTS.iter().map(|&(a, b)| el.jacobian(a, b).1).sum();
         if el.area <= 0.0 {
             return None;
         }
@@ -206,7 +233,13 @@ impl ShellElement {
         };
         scale(&mut self.dm, membrane);
         scale(&mut self.db, bending);
-        if shear != [1.0, 1.0] {
+        if let Some(d) = &mut self.ds_matrix {
+            for i in 0..2 {
+                for j in 0..2 {
+                    d[(i, j)] *= (shear[i] * shear[j]).sqrt();
+                }
+            }
+        } else if shear != [1.0, 1.0] {
             self.ds_scale = Some(shear);
         }
         self.mass_per_area *= mass;
@@ -434,7 +467,10 @@ impl ShellElement {
             }
             if self.plate {
                 let m = self.db * (Self::bending_b(&dx, &dy) * up - SVector::<f64, 3>::new(e0[3], e0[4], e0[5]));
-                let mut v = self.shear_b(xi, eta) * up * self.ds;
+                let mut v = match &self.ds_matrix {
+                    Some(d) => d * (self.shear_b(xi, eta) * up),
+                    None => self.shear_b(xi, eta) * up * self.ds,
+                };
                 if let Some(s) = self.ds_scale {
                     v[0] *= s[0];
                     v[1] *= s[1];
@@ -469,6 +505,7 @@ mod tests {
             alpha: 0.0,
             unit_mass: 0.0,
             unit_weight: 0.0,
+            ortho: None,
         }
     }
 

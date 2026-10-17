@@ -58,6 +58,7 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
                 springs: None,
                 modifier_set: None,
                 curves: Vec::new(),
+                edges: Vec::new(),
             })
         }
         // Corners come from the selection (Add row) or the Joints cell.
@@ -140,6 +141,9 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
             Obj::Storey(Storey { name: m.storeys.unique_name("STOREY"), elevation: z, height: h, diaphragm: None, similar_to: None })
         }
         TableId::SectionCuts => Obj::SectionCut(SectionCut::horizontal(m.section_cuts.unique_name("SCUT"), 0.0)),
+        TableId::AreaEdges => {
+            return Err("line supports and hinges are assigned in Assign › Area › Area edges…".into());
+        }
         TableId::GeneratedLoads => {
             return Err("seismic and wind loads are generated in Define › Seismic loads… and Wind loads…".into());
         }
@@ -381,6 +385,22 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
     let mut load_areas = BTreeSet::new();
     let mut openings = BTreeSet::new();
     let mut loads: [Vec<usize>; 4] = Default::default();
+    // Edge assignments: by area, the positions to drop (before any cascade).
+    let mut edges: std::collections::BTreeMap<AreaId, BTreeSet<u32>> = std::collections::BTreeMap::new();
+    for &k in keys {
+        if let RowKey::AreaEdge(a, i) = k {
+            edges.entry(a).or_default().insert(i);
+        }
+    }
+    for (a, drop) in edges {
+        if let Some(area) = m.areas.get_mut(a) {
+            let mut k = 0;
+            area.edges.retain(|_| {
+                k += 1;
+                !drop.contains(&(k - 1))
+            });
+        }
+    }
     for &k in keys {
         match k {
             RowKey::Joint(id) => {

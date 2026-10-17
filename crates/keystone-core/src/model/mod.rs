@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 mod area;
+pub mod area_edges;
 pub mod axes;
 mod area_mesh;
 pub mod constraints;
@@ -30,6 +31,7 @@ pub mod storeys;
 pub mod terms;
 
 pub use area::*;
+pub use area_edges::{AreaEdge, EdgeAxes, EdgeChange, LineHinge, LineHingePreset, LineSupport, LineSupportPreset};
 pub use axes::{AxesPlane, AxesReference, AxesTarget, CardinalPoint, InsertionPoint, LOCAL_DOF_LABELS};
 pub use area_mesh::*;
 pub use constraints::{AreaSpring, AutoAxis, ConstraintAxis, ConstraintKind, JointConstraint, LineSpring};
@@ -728,6 +730,8 @@ impl Model {
         for a in self.areas.values().filter(|a| a.springs.is_some_and(|s| !s.is_zero())) {
             out.extend(a.joints.iter().copied());
         }
+        // Line supports on area edges hold the edge's joints.
+        out.extend(self.line_supported_joints());
         out
     }
 
@@ -737,6 +741,7 @@ impl Model {
         self.joints.values().any(Joint::is_supported)
             || self.frames.values().any(|f| f.line_spring.is_some_and(|s| !s.is_zero()))
             || self.areas.values().any(|a| a.springs.is_some_and(|s| !s.is_zero()))
+            || !self.line_supported_joints().is_empty()
     }
 
     /// The joints of constraint `id`, in joint order.
@@ -760,7 +765,7 @@ impl Model {
 
     pub fn add_area(&mut self, joints: Vec<JointId>, section: ShellSectionId) -> AreaId {
         let name = self.areas.next_numeric_name();
-        self.areas.insert(Area { name, joints, section, mesh: None, modifiers: None, springs: None, modifier_set: None, curves: Vec::new() })
+        self.areas.insert(Area { name, joints, section, mesh: None, modifiers: None, springs: None, modifier_set: None, curves: Vec::new(), edges: Vec::new() })
     }
 
     /// Adds a floor load area (no loads are generated yet).
@@ -1016,6 +1021,9 @@ impl Model {
             }
             if !(s.thickness > 0.0) {
                 err(format!("shell section '{}': thickness must be positive", s.name));
+            }
+            if let Some(Err(e)) = s.ribs.as_ref().map(|r| r.validate(s.thickness)) {
+                err(format!("shell section '{}': {e}", s.name));
             }
         }
         if let Some(p) = self.options.area_mesh.method.problem() {
