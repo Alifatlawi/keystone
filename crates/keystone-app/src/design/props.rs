@@ -319,10 +319,20 @@ pub(crate) fn design_group(ui: &mut Ui, state: &mut State, selected: &BTreeSet<F
                             edits.ec3.push(Box::new(move |p| p.c1 = v));
                         }
                         ui.end_row();
-                        if let Some(v) = factor_row(ui, "d_ae", "Anet / A", "Net over gross area (6.2.3)", Shared::of(&p, |p| p.net_area_ratio), &units) {
+                        if let Some(v) = factor_row(ui, "d_ae", "Anet / A", "Net over gross area (6.2.3); for angles connected through one leg include EN 1993-1-8 3.10.3", Shared::of(&p, |p| p.net_area_ratio), &units) {
                             let v = v.clamp(0.05, 1.0);
                             edits.ec3.push(Box::new(move |p| p.net_area_ratio = v));
                         }
+                        ui.label("Angle web member").on_hover_text("Single angles: truss web member with two or more bolts (or welded) at each end, effective slenderness of Annex BB.1.2; otherwise the principal axes with the analysis moments");
+                        if let Some(v) = choice(ui, "d_bb12", Shared::of(&p, |p| p.angle_web_member), &[false, true], |b| if b { "BB.1.2 (truss web)".to_string() } else { "Principal axes".to_string() }) {
+                            edits.ec3.push(Box::new(move |p| p.angle_web_member = v));
+                        }
+                        ui.end_row();
+                        let l = ui.label(format!("Connector spacing ({})", Quantity::Length.label(&units))).on_hover_text("Double angles: centre-to-centre spacing of the interconnections, checked against 15·imin (6.4.4); 0 = not given");
+                        if let Some(v) = num_field(ui, "d_conn", Some(l.id), Shared::of(&p, |p| p.connector_spacing), Quantity::Length, &units).filter(|x| *x >= 0.0) {
+                            edits.ec3.push(Box::new(move |p| p.connector_spacing = v));
+                        }
+                        ui.end_row();
                     });
                 }
             }
