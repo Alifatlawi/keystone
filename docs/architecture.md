@@ -65,7 +65,10 @@ src/
                 parse_bays "0, 4*6, 7.5", plan lines and arcs, line planes for views, glue_joints;
                 files without the new data are written exactly as before), options.rs,
                 axes.rs (frame and joint local axes, AxesReference, CardinalPoint, InsertionPoint,
-                frame_eccentricity: the geometry solver, renderer and edit tools share)
+                frame_eccentricity: the geometry solver, renderer and edit tools share),
+                curve.rs (curved frames: FrameCurve { rise, segments } on Frame::curve, Arc,
+                CurveSegments count / largest angle, arcs through three points or about a centre,
+                split, segment_angles: local axes carried along the arc)
                 storeys/ (mod.rs: Storey (with "similar to" master), StoreySource, generate,
                 floor_levels, similar_group, check_similar; levels.rs: base, level
                 tolerance and clustering shared with the seismic and wind generators;
@@ -116,8 +119,9 @@ src/
                 with_corresponding: the objects of the same kind at the same plan position and
                 relative height on the storeys of a FloorScope), divide.rs, merge.rs, extrude.rs,
                 join.rs, delete.rs, mesh.rs, connect.rs (disconnect / connect joints),
+                curved.rs (add_curved_frame, set_curve_segments, straighten_frames, curve_frames),
                 area_edge.rs (add point to area edge), align.rs, trim.rs (trim / extend to a target),
-                labels.rs (change labels by pattern), quick_draw.rs (grid segments and cells,
+                labels.rs (change labels by pattern), quick_draw.rs (grid segments and cells on a GridPlane or a LinePlane of any grid system,
                 frames, braces, secondary beams, areas), tests.rs, tools_tests.rs
   check/        mod.rs (Issue, Severity, QuickFix, IssueKind::advice, ModelIssue::to_message),
                 geometry.rs, connectivity.rs, mesh_quality.rs, definitions.rs, tests.rs
@@ -154,6 +158,8 @@ src/
 **Dynamics settings (T-H).** A modal case (`LoadCaseKind::Modal`) has an optional `MassTarget` (ratio and X/Y/Z): `Prepared::modal` then solves up to 12 modes, doubles the number until the cumulative effective mass reaches the target in every checked direction that has mass, the maximum (`modes`) is reached or no more modes exist, keeps only the modes needed (`MassTarget::modes_needed`) and warns when the target is missed. Without a target the solve is the one before (results unchanged). Every `LoadCase` has a `description` and a `solve` flag (left out of files while empty / on); `Model::cases_to_analyse` adds the cases a combination uses and the modal case of an analysed RS or modal time history case, and the driver analyses only those (with a note naming how many were skipped). `MassSource` gained `pattern_self_weight` (the self-weight multiplier of the mass patterns is converted too; off with the "element self mass + applied loads" basis, so self weight cannot count twice; on for older files) and `preset: Option<MassPreset>`: the pattern factors are then derived at analysis time from each pattern's action category (`MassPreset::rows`: factor, rule text, clause) — EN 1998-1 G at 1 and imposed loads at φ·ψ2 with ψ2 from the combination settings (or EN 1990 recommended values) and φ of Table 4.2 for categories A–C, ASCE 7-22 dead at 1, storage live (category E) at 0.25, a chosen partitions pattern at 1 and optionally 20 % snow. The rules live in core (not `keystone-loads`) because the solver resolves them and does not depend on the load generators. Spectrum functions are newtype variants (`Asce7(Asce7Spectrum)`, `Eurocode8(Ec8Spectrum)`), which keeps the JSON of older files; new fields are left out while at their defaults (γI = 1, β = 0.2, horizontal, no R/Ie). The EN 1998 lateral force generator builds its design spectrum as an `Ec8Spectrum` with agR and γI, so both paths share one formula.
 
 **Messages (U2).** Everything that tells the user something is wrong is a `message::Message`: what is wrong (naming the objects), the likely cause, what to do, the joints, frames and areas involved (`ObjectRef`, for Select buttons) and the `Topic` whose window fixes it. The solver, the model check (`ModelIssue::to_message`, advice per `IssueKind`), the review, the desktop messages window and the CLI (`Message::lines`) all use it; `Display` gives the full text.
+
+**Curved frames.** `Frame::curve` (`model::curve::FrameCurve`, left out of files when unset) makes a frame a circular arc between its joints: `rise` is the vector from the chord's midpoint to the arc's midpoint (translations keep it, rotations and mirrors map it as a vector, moving one joint keeps the bulge: it is re-projected normal to the new chord), `segments` a count or a largest angle (default 5°). `Model::frame_points` / `frame_segments` (start, end, rotation about local 1 of each straight segment) / `frame_point_at` / `frame_param_of` / `frame_arc` are the one geometry the solver, renderer, review, section cuts and app share; `frame_length` of a curved frame is the length of its chain of segments, so load positions, stations and self weight agree with the analysed shape. Local axes: the usual rules (default vertical plane, angle, advanced reference) at the arc's middle tangent, carried along the arc by its rotation about the normal (`segment_angles`), so local 2 keeps its place relative to the curve on every segment. The solver (`Prepared::curve_nodes`) makes each segment point an analysis node: a model joint lying there, or a generated node (`GeneratedJoint::owner = NodeOwner::Frame(id, t)`, after the area mesh's generated joints from `Prepared::curve_node_start`; it joins the diaphragm both ends share, its masses and loads lump to the ends by t, messages name it "segment point of curved frame F"); the pieces are the segments, so loads, stations and results per object reuse the frame mesh machinery; curved frames are not split by joints between segment points and their insertion points are not applied (warned). `StaticResult::frame_nodes` (skipped in files) keeps the generated nodes' displacements for modal time history. The renderer draws one instance per segment (`SceneMeshes::frame_starts`: where it starts along the object, for the deflections) and the pick scene one primitive per segment (window selection tests the whole chain). Design refuses curved frames (`common::curved_refusal`); floor load areas leave them out of straight sides.
 
 **Frame and joint geometry.** `Frame` carries `angle`, an optional `axes_reference` (advanced orientation), an `insertion` (cardinal point, joint offsets, whether the analysis transforms the stiffness) and optional assigned `modifiers`; `Area` optional `modifiers` (`ShellModifiers`); `Joint` optional `local_axes` (angles A, B, C). All are left out of files while default, so older files and their results are unchanged. Joint constraints live in `Model::constraints` with membership in `Joint::constraints` (like `Joint::diaphragm`; edit tools carry it); frames have an optional `line_spring`, areas optional `springs`; also left out of files while unset. `Model::spring_supported_joints` and `has_supports` count line and area springs as supports. `Frame::local_angle` resolves the reference into an angle about local 1 (callers pass it to `local_axes`); `Model::frame_eccentricity` gives the global vectors from the joints to the centroid line and `Model::frame_drawn_line` the line the section is drawn along.
 
@@ -549,7 +555,9 @@ src/
                 of every visible grid system in the current view; grid_points for snapping),
                 results.rs, load_areas.rs (floor load areas, tributary map, cell picking),
                 line_select.rs (Select › Intersecting line), quick_draw.rs (Draw › Quick draw:
-                grid segment or cell under the pointer, preview, apply),
+                grid segment or cell under the pointer on a LinePlane: the window's plan or
+                elevation of any grid system, or in 3D the work plane when it is a grid plane;
+                preview, apply),
                 line_select.rs (Select › Intersecting line), region_select.rs (box, lasso
                 (Select › Lasso or Alt+drag) and polygon (Select › Polygon) selection through
                 keystone_render::screen::Region, the group brush on clicks and regions, the
@@ -613,8 +621,13 @@ src/
                 #RRGGBB or R, G, B, member lists), edited keeping the results, and the read-only
                 Seismic and wind loads), columns.rs, rows.rs, cells.rs,
                 objects.rs, edit.rs)
-  drawing/      mod.rs, snaps.rs, work_plane.rs, guides.rs, expr.rs, ui.rs, geometry.rs,
-                points.rs, paint.rs
+  drawing/      mod.rs (WorkPlaneMode incl. Grid { system, axis, line }: a grid system's
+                level or the vertical plane along one of its lines; Picking incl. GridOrigin),
+                snaps.rs (curved frames: ends, arc middle, segments), work_plane.rs
+                (grid_work_plane), guides.rs, expr.rs, ui.rs (work plane window, curve tool
+                options), geometry.rs, points.rs, paint.rs, curve.rs (curved frame tool: three
+                points or centre/start/end, preview; plane_at / plane_rectangle / tool_rectangle:
+                rectangles along the drawing plane for the rectangle area and opening tools)
   design/       mod.rs, display.rs, props.rs, sheet.rs, summary.rs, table.rs, windows.rs,
                 service.rs, interaction.rs  (windows.rs: preferences incl. the cover fields,
                 cover sketch, rebar grade and per-code axis names, reused by props.rs)

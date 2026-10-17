@@ -27,7 +27,7 @@ Collected from the agents' reports and reviews (2026-10-16/17). Defaults chosen 
 
 ## For the engineer — modelling and UI
 
-18. **Grids:** X lettered and Y numbered (default) or the reverse? Z lines with storey names instead of Z1, Z2? Bubbles at the start or end? Glue joints to grid lines on by default? Needed: inclined/spherical grids, loads in a user coordinate system, quick draw along rotated grids?
+18. **Grids:** X lettered and Y numbered (default) or the reverse? Z lines with storey names instead of Z1, Z2? Bubbles at the start or end? Glue joints to grid lines on by default? Needed: inclined/spherical grids, loads in a user coordinate system? (Quick draw along rotated grids, a work plane on a rotated grid and the origin at a joint are done.)
 19. **Supports and hinges:** unstable hinge types assigned with a warning (RFEM) or refused (SAP2000)? Deleting a type keeps the values (now) or removes the supports (RFEM)? Rollers in X/Y hold torsion?
 20. **Result signs:** values keep SAP's sign convention (local 2 up); RFEM's member z points down — which Vz/Mz signs does he expect? Reactions shown as reactions (now) or as support forces (RFEM)? Supports in "extremes of each object" mode: only Fz?
 21. **Dialogs:** generator windows (seismic, wind, snow) — ask before losing unsaved inputs? Design preferences — OK/Cancel instead of live editing? Object names (node/member/surface) also in window titles and menus for EN projects?
@@ -39,3 +39,4 @@ Collected from the agents' reports and reviews (2026-10-16/17). Defaults chosen 
 27. **Modelling conventions:** cardinal points left/right seen from end i; joint local-axes angle order (A about 3, B about −2, C about 1); reactions at rotated joints in global axes (SAP can report local) — add a local option?
 28. **Design inputs:** per-standard cover defaults, EN exposure classes, imperfection/notional pattern sharing, seismic imperfections, the automatic m rule, two bar layers; EC2 xu/d limits with NDPs; EC3 LTB method choice per NA.
 29. **Materials:** EN fy basis, Gulf defaults, SBC 304 Ec, ECP grades, aggregate effect on Ecm, rebar reference.
+30. **Curved frames:** default segments of 5° (a quarter circle in 18) — enough, or by length (RFEM's FE mesh) instead? Loads per unit length act along the straight segments (0.03 % less than along the arc at 5°) — or should they be scaled to the true arc length? Local 2 is carried along the arc (vertical on a plan arc, outward on an arch) — as he expects? Design of curved members: refused now; check each segment as a straight member (SAP2000) or keep refusing?
