@@ -22,6 +22,25 @@ fn ids_with(r: &ModelReview, status: Status) -> Vec<&str> {
     r.items.iter().filter(|i| i.status == status).map(|i| i.id.as_str()).collect()
 }
 
+/// A one-bay steel moment frame with a storey: the review reports the AISC
+/// 360 storey ratio (B2 of the first-order results, nominal stiffness, limit
+/// 1.5) for the steel design combinations.
+#[test]
+fn storey_sidesway_ratio_is_reviewed() {
+    let mut m = templates::portal_frame_2d(1, 6.0, 1, 3.5);
+    m.set_storeys(vec![Storey::new("L1", 3.5, 3.5)]);
+    let mut s = Session::new(m);
+    let r = s.analyze_and_review();
+    let i = item(&r, "stability.sidesway");
+    assert_eq!(i.status, Status::Pass, "{}", i.message);
+    assert!(i.message.contains("B2"), "{}", i.message);
+    let ratio = i.values.iter().find(|v| v.label == "Largest ratio").unwrap().value;
+    assert!((1.0..=1.5).contains(&ratio), "{ratio}");
+    // Without storeys there is no item.
+    let mut s = Session::new(templates::portal_frame_2d(1, 6.0, 1, 3.5));
+    assert!(s.analyze_and_review().item("stability.sidesway").is_none());
+}
+
 #[test]
 fn verification_models_pass_with_known_notes() {
     for name in ["portal", "building", "slab"] {

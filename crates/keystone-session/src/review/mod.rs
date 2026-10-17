@@ -54,6 +54,7 @@ pub use basis::DesignBasis;
 use crate::Session;
 use keystone_core::check::ObjectRef;
 use keystone_design::common::serviceability::{DriftCheck, MemberDeflection};
+use keystone_design::steel::aisc360::sidesway::{SideswayOptions, SideswayReport, storey_amplification};
 use keystone_core::{MaterialKind, Model, PatternType, Quantity, UnitSystem};
 use keystone_solver::{AnalysisError, AnalysisResults};
 
@@ -282,6 +283,9 @@ pub struct ReviewInputs<'a> {
     pub analysis_error: Option<&'a AnalysisError>,
     pub deflections: Option<&'a [MemberDeflection]>,
     pub drift: Option<&'a DriftCheck>,
+    /// Storey sidesway amplification of an AISC 360 steel design (C2.2b(d),
+    /// Appendix 7.2.1(b)), when computed.
+    pub sidesway: Option<&'a SideswayReport>,
 }
 
 /// The review of a model: items in category order, worst first within each.
@@ -349,6 +353,7 @@ pub fn review(model: &Model, inputs: ReviewInputs<'_>, opts: &ReviewOptions) -> 
     loads::check(model, &ctx, opts, &mut items);
     modal::check(model, &ctx, inputs.results, opts, &mut items);
     stability::check(model, inputs.results, inputs.analysis_error, opts, &mut items);
+    stability::sidesway(inputs.sidesway, &mut items);
     hand_check::check(model, &ctx, inputs.results, opts, &mut items);
     hygiene::check(model, opts, &mut items);
     service::check(model, inputs.deflections, inputs.drift, &mut items);
@@ -367,13 +372,36 @@ impl Session {
 
     /// [`Session::model_review`] with other thresholds.
     pub fn model_review_with(&self, opts: &ReviewOptions) -> ModelReview {
+        let sidesway = self.sidesway_report();
         let inputs = ReviewInputs {
             results: self.results.as_deref(),
             analysis_error: self.analysis_error(),
             deflections: self.deflections(),
             drift: self.drift_check(),
+            sidesway: sidesway.as_ref(),
         };
         review(&self.model, inputs, opts)
+    }
+
+    /// The storey ratio Δ2nd/Δ1st of AISC 360 (C2.2b(d), Appendix 7.2.1(b))
+    /// for the steel design combinations, when the steel code is AISC 360,
+    /// the model has storeys and analysis results. α = 1.6 when the steel
+    /// design defaults to ASD; RM = 0.85 (A-8-8 lower bound).
+    pub fn sidesway_report(&self) -> Option<SideswayReport> {
+        let results = self.results.as_deref()?;
+        let settings = &self.design.settings;
+        if settings.steel.code != keystone_design::DesignCode::Aisc360_16 || self.model.storeys.is_empty() {
+            return None;
+        }
+        let has_steel = self.model.frames.iter().any(|(_, f)| {
+            self.model.sections.get(f.section).and_then(|s| self.model.materials.get(s.material)).is_some_and(|m| m.kind == MaterialKind::Steel)
+        });
+        if !has_steel {
+            return None;
+        }
+        let sources = self.design.sources(&self.model, crate::DesignKind::Steel);
+        let alpha = if settings.steel.defaults.method == keystone_design::DesignMethod::Asd { 1.6 } else { 1.0 };
+        Some(storey_amplification(&self.model, results, &sources, SideswayOptions { alpha, ..Default::default() }))
     }
 
     /// Analyses the model when it has no results (a failed analysis is
