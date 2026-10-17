@@ -240,7 +240,7 @@ impl EarthDialog {
             for kind in PressureKind::ALL {
                 let spec = &mut d.specs[kind.index()];
                 ui.label(kind.label());
-                ui.add(egui::TextEdit::singleline(&mut spec.name).desired_width(100.0));
+                ui.add_sized([100.0, 20.0], egui::TextEdit::singleline(&mut spec.name));
                 egui::ComboBox::from_id_salt(("earth_cat", kind.index())).selected_text(spec.category.label()).width(150.0).show_ui(ui, |ui| {
                     for c in ActionCategory::all() {
                         ui.selectable_value(&mut spec.category, c, c.label());
