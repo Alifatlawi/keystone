@@ -6,7 +6,9 @@
 //! * [`profile`]: the load across a roof as a piecewise linear function of
 //!   the plan coordinate across the ridge;
 //! * [`en1991_1_3`]: EN 1991-1-3 shape coefficients and load arrangements;
-//! * [`asce7`]: ASCE 7-22 Chapter 7 flat, sloped, minimum and unbalanced loads;
+//! * [`asce7`]: ASCE 7-22 Chapter 7 flat, sloped, minimum and unbalanced
+//!   loads (domes: radial profiles placed facet by facet, `place_radial`);
+//! * [`edges`]: EN 1991-1-3 overhanging snow and snow guards (line loads);
 //! * [`generate`]: writes one Snow pattern per load arrangement (and cases).
 //!
 //! Snow acts per horizontal projection. Areas get area loads per plan area
@@ -20,13 +22,16 @@
 //! rectangular loads instead (`keystone_core::FreeLoad`, plane XY, per plan
 //! area, listed on that area only): one per piece of the profile over the
 //! area, uniform or linear across the ridge, so the area need not be
-//! divided. Floor load areas carry uniform loads only and are still
-//! refused there, with the position.
+//! divided. Floor load areas get a uniform load, a linear pressure where
+//! the load varies linearly over them (exact), and free rectangular loads
+//! listing them where the load changes inside them (carried to their beams
+//! with their distribution; totals and first moments exact).
 //!
 //! [`compute`] evaluates a [`SnowLoads`] definition without changing the
 //! model (the dialog's preview); [`generate()`] computes and writes it.
 
 pub mod asce7;
+pub mod edges;
 pub mod en1991_1_3;
 pub mod generate;
 pub mod profile;
@@ -35,10 +40,10 @@ pub mod roof;
 pub use crate::trace::{TraceSection, TraceStep, TraceUnit};
 pub use generate::{Applied, apply, remove};
 pub use keystone_core::snow::*;
-pub use profile::{Patch, Piece, Profile};
+pub use profile::{EdgeLoad, Patch, Piece, Profile};
 pub use roof::{Axis, RoofGeometry, Shape, Side};
 
-use keystone_core::{AreaId, AreaLoadKind, FrameId, FrameLoadKind, FreeLoad, FreePlane, FreeShape, FreeVariation, LoadAreaId, LoadDirection, Model, PatternId};
+use keystone_core::{AreaId, AreaLoadKind, FrameId, FrameLoadKind, FreeLoad, FreePlane, FreeShape, FreeVariation, LinearPressure, LoadAreaId, LoadAreaLoad, LoadDirection, Model, PatternId};
 use serde::Serialize;
 
 /// Name of the action group the generated snow cases form in the
@@ -62,7 +67,9 @@ pub struct SnowPattern {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct PatternLoads {
     pub areas: Vec<(AreaId, AreaLoadKind)>,
-    pub load_areas: Vec<(LoadAreaId, f64)>,
+    /// Loads per plan area on floor load areas (pattern set when written):
+    /// uniform, or a linear pressure where the load varies across the area.
+    pub load_areas: Vec<(LoadAreaId, LoadAreaLoad)>,
     pub frames: Vec<(FrameId, FrameLoadKind)>,
     /// Free rectangular loads on areas inside which the load changes (their
     /// pattern is set when they are written).
@@ -156,9 +163,17 @@ pub fn compute(model: &Model, def: &SnowLoads) -> Result<SnowOutcome, String> {
         }
     }
     let mut loads = Vec::new();
-    for p in &patterns {
+    let mut patterns = patterns;
+    for p in &mut patterns {
         let mut out = PatternLoads::default();
-        for ((roof, g), profile) in pairs.iter().zip(&p.profiles) {
+        for ((roof, g), profile) in pairs.iter().zip(&mut p.profiles) {
+            if profile.radial.is_some() {
+                let total = place_radial(model, roof, profile, &mut out).map_err(|e| format!("{}{}: {e}", def.prefix, p.suffix))?;
+                if let Some(rad) = &mut profile.radial {
+                    rad.on_plan = total;
+                }
+                continue;
+            }
             place(model, roof, g, profile, &mut out).map_err(|e| format!("{}{}: {e}", def.prefix, p.suffix))?;
         }
         loads.push(out);
@@ -197,17 +212,32 @@ fn with_supports(model: &Model, roof: &SnowRoof) -> SnowRoof {
     r
 }
 
-fn fmt_m(v: f64) -> String {
-    crate::trace::fmt_sig(v)
+/// Free rectangular loads (plane XY, per plan area, no target yet), one per
+/// piece of the profile over the plan range `u` × `v`: uniform, or linear
+/// across the ridge.
+fn piece_rectangles(g: &RoofGeometry, profile: &Profile, u: [f64; 2], v: [f64; 2]) -> Vec<FreeLoad> {
+    let at = |u: f64, v: f64| g.plan_point(u, v);
+    let mut out = Vec::new();
+    for p in profile.pieces_in(u[0], u[1], g.tol) {
+        let (lo, hi) = (p.u[0].max(u[0]), p.u[1].min(u[1]));
+        let (qa, qb) = (p.at(lo), p.at(hi));
+        if qa == 0.0 && qb == 0.0 {
+            continue;
+        }
+        let mut l = FreeLoad::new(PatternId(0), FreePlane::XY, FreeShape::Rectangle { from: at(lo, v[0]), to: at(hi, v[1]) }, [qa, qb], LoadDirection::Gravity);
+        if (qa - qb).abs() > 1e-9 * qa.abs().max(qb.abs()) {
+            l.variation = FreeVariation::Linear { from: at(lo, v[0]), to: at(hi, v[0]) };
+        }
+        l.projected = true;
+        l.comment = p.what.clone();
+        out.push(l);
+    }
+    out
 }
 
 /// Puts one roof's profile onto its objects.
 fn place(model: &Model, roof: &SnowRoof, g: &RoofGeometry, profile: &Profile, out: &mut PatternLoads) -> Result<(), String> {
     let tol = g.tol;
-    let ridge_note = |u: f64| match g.ridge() {
-        Some(r) => format!(" ({} m from the ridge)", fmt_m((u - r).abs())),
-        None => String::new(),
-    };
     let range = |pts: &[[f64; 3]]| pts.iter().map(|&p| g.u_of(p)).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), u| (l.min(u), h.max(u)));
     for &a in &roof.areas {
         let Some(area) = model.areas.get(a) else { continue };
@@ -217,26 +247,8 @@ fn place(model: &Model, roof: &SnowRoof, g: &RoofGeometry, profile: &Profile, ou
             // The load changes inside the area: one free rectangle per
             // piece of the profile over it, on this area only.
             let (va, vb) = pts.iter().map(|p| p[g.axis.along()]).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| (l.min(v), h.max(v)));
-            let at = |u: f64, v: f64| {
-                let mut q = [0.0; 2];
-                q[g.axis.across()] = u;
-                q[g.axis.along()] = v;
-                q
-            };
-            for p in profile.pieces_in(ua, ub, tol) {
-                let (lo, hi) = (p.u[0].max(ua), p.u[1].min(ub));
-                let (qa, qb) = (p.at(lo), p.at(hi));
-                if qa == 0.0 && qb == 0.0 {
-                    continue;
-                }
-                let mut l = FreeLoad::new(PatternId(0), FreePlane::XY, FreeShape::Rectangle { from: at(lo, va), to: at(hi, vb) }, [qa, qb], LoadDirection::Gravity);
-                if (qa - qb).abs() > 1e-9 * qa.abs().max(qb.abs()) {
-                    l.variation = FreeVariation::Linear { from: at(lo, va), to: at(hi, va) };
-                }
-                l.projected = true;
-                l.areas = vec![a];
-                l.comment = p.what.clone();
-                out.free.push(l);
+            for l in piece_rectangles(g, profile, [ua, ub], [va, vb]) {
+                out.free.push(FreeLoad { areas: vec![a], ..l });
             }
             continue;
         };
@@ -256,15 +268,27 @@ fn place(model: &Model, roof: &SnowRoof, g: &RoofGeometry, profile: &Profile, ou
         let Some(la) = model.load_areas.get(a) else { continue };
         let pts: Vec<[f64; 3]> = la.joints.iter().filter_map(|&j| model.joints.get(j)).map(|j| j.position).collect();
         let (ua, ub) = range(&pts);
-        let at = |u: f64| format!("{} = {} m{}", g.axis.u_name(), fmt_m(u), ridge_note(u));
-        let (qa, qb) = profile
-            .linear_over(ua, ub, tol)
-            .map_err(|u| format!("the snow load changes inside load area '{}' at {}; divide the load area there", la.name, at(u)))?;
-        if (qa - qb).abs() > 1e-9 * qa.abs().max(qb.abs()) {
-            return Err(format!("the snow load varies across load area '{}' and load areas carry uniform loads only; use areas or frames for this roof", la.name));
-        }
-        if qa != 0.0 {
-            out.load_areas.push((a, qa));
+        match profile.linear_over(ua, ub, tol) {
+            Ok((qa, qb)) => {
+                if qa == 0.0 && qb == 0.0 {
+                    continue;
+                }
+                if (qa - qb).abs() <= 1e-9 * qa.abs().max(qb.abs()) || ub - ua <= tol {
+                    out.load_areas.push((a, LoadAreaLoad::uniform(PatternId(0), qa, LoadDirection::Gravity)));
+                } else {
+                    // Linear across the ridge: the load area's linear pressure (exact).
+                    let field = LinearPressure::along_axis(g.axis.across(), ua, qa, ub, qb);
+                    out.load_areas.push((a, LoadAreaLoad::varying(PatternId(0), field, LoadDirection::Gravity)));
+                }
+            }
+            Err(_) => {
+                // The load changes inside the load area: one free rectangle
+                // per piece of the profile over it, carried to its beams.
+                let (va, vb) = pts.iter().map(|p| p[g.axis.along()]).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| (l.min(v), h.max(v)));
+                for l in piece_rectangles(g, profile, [ua, ub], [va, vb]) {
+                    out.free.push(FreeLoad { load_areas: vec![a], ..l });
+                }
+            }
         }
     }
     let width = roof.frame_width;
@@ -310,6 +334,287 @@ fn place(model: &Model, roof: &SnowRoof, g: &RoofGeometry, profile: &Profile, ou
     }
     for patch in &profile.patches {
         place_patch(model, roof, g, patch, out)?;
+    }
+    for line in &profile.lines {
+        place_line(model, roof, g, line, out)?;
+    }
+    Ok(())
+}
+
+/// Integrals of a plan load over a convex plan polygon: (∫q, ∫q·x, ∫q·y)
+/// and the polygon's (A, ∫x, ∫y, ∫x², ∫x·y, ∫y²), all about `o`, by the
+/// edge-midpoint rule (exact to degree 2) on 256 sub-triangles of each
+/// triangle of a fan.
+fn plan_moments(poly: &[[f64; 2]], o: [f64; 2], q: &dyn Fn(f64, f64) -> f64) -> ([f64; 3], [f64; 6]) {
+    let mut load = [0.0; 3];
+    let mut geo = [0.0; 6];
+    let mid = |a: [f64; 2], b: [f64; 2]| [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+    for k in 1..poly.len().saturating_sub(1) {
+        let mut tris = vec![[poly[0], poly[k], poly[k + 1]]];
+        for _ in 0..4 {
+            tris = tris
+                .into_iter()
+                .flat_map(|[a, b, c]| {
+                    let (ab, bc, ca) = (mid(a, b), mid(b, c), mid(c, a));
+                    [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]
+                })
+                .collect();
+        }
+        for [a, b, c] in tris {
+            let area = 0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs();
+            for p in [mid(a, b), mid(b, c), mid(c, a)] {
+                let w = area / 3.0;
+                let (x, y) = (p[0] - o[0], p[1] - o[1]);
+                let v = q(p[0], p[1]) * w;
+                load[0] += v;
+                load[1] += v * x;
+                load[2] += v * y;
+                geo[0] += w;
+                geo[1] += w * x;
+                geo[2] += w * y;
+                geo[3] += w * x * x;
+                geo[4] += w * x * y;
+                geo[5] += w * y * y;
+            }
+        }
+    }
+    (load, geo)
+}
+
+/// Puts a radial (dome) profile onto the roof's areas and load areas:
+/// each gets the linear load (per plan area) with the same total and the
+/// same first moments over its plan as the code's load (the load turns
+/// about the axis and is not linear inside a facet; the resultant of each
+/// facet and its position are kept). Returns the total placed.
+fn place_radial(model: &Model, roof: &SnowRoof, profile: &Profile, out: &mut PatternLoads) -> Result<f64, String> {
+    let rad = profile.radial.as_ref().expect("a radial profile");
+    if !roof.frames.is_empty() {
+        return Err(format!(
+            "roof '{}' is a dome: its snow goes on areas or floor load areas (the cladding facets); rafters and rings would need tributary widths that change round the dome",
+            roof.name
+        ));
+    }
+    let q = |x: f64, y: f64| {
+        let r = (x - rad.centre[0]).hypot(y - rad.centre[1]);
+        profile.radial_at(r) * rad.factor(x, y)
+    };
+    // The linear field c + a·(x − ox) + b·(y − oy) with the facet's moments, at three corners.
+    let fit = |pts: &[[f64; 3]]| -> Option<([[f64; 3]; 3], [f64; 3], f64)> {
+        let plan: Vec<[f64; 2]> = pts.iter().map(|p| [p[0], p[1]]).collect();
+        let n = plan.len() as f64;
+        let o = [plan.iter().map(|p| p[0]).sum::<f64>() / n, plan.iter().map(|p| p[1]).sum::<f64>() / n];
+        let (l, gm) = plan_moments(&plan, o, &q);
+        if l[0].abs() <= 1e-12 * gm[0].max(1e-12) && l[1] == 0.0 && l[2] == 0.0 {
+            return None;
+        }
+        let m = [[gm[0], gm[1], gm[2]], [gm[1], gm[3], gm[4]], [gm[2], gm[4], gm[5]]];
+        let [c, a, b] = solve3(m, l)?;
+        let three = three_corners(pts)?;
+        Some((three, three.map(|p| c + a * (p[0] - o[0]) + b * (p[1] - o[1])), l[0]))
+    };
+    let mut total = 0.0;
+    for &a in &roof.areas {
+        if model.areas.get(a).is_none() {
+            continue;
+        }
+        let pts = model.area_points(a);
+        let Some((points, values, t)) = fit(&pts) else { continue };
+        let uniform = values.iter().all(|v| (v - values[0]).abs() <= 1e-9 * values[0].abs().max(1.0));
+        let kind = if uniform { AreaLoadKind::Uniform { direction: LoadDirection::Gravity, value: values[0] } } else { AreaLoadKind::Linear { direction: LoadDirection::Gravity, points, values } };
+        out.areas.push((a, kind));
+        total += t;
+    }
+    for &a in &roof.load_areas {
+        let Some(la) = model.load_areas.get(a) else { continue };
+        let pts: Vec<[f64; 3]> = la.joints.iter().filter_map(|&j| model.joints.get(j)).map(|j| j.position).collect();
+        let Some((points, values, t)) = fit(&pts) else { continue };
+        let uniform = values.iter().all(|v| (v - values[0]).abs() <= 1e-9 * values[0].abs().max(1.0));
+        let l = if uniform { LoadAreaLoad::uniform(PatternId(0), values[0], LoadDirection::Gravity) } else { LoadAreaLoad::varying(PatternId(0), LinearPressure { points, values }, LoadDirection::Gravity) };
+        out.load_areas.push((a, l));
+        total += t;
+    }
+    Ok(total)
+}
+
+/// Solves a 3 × 3 linear system (Cramer's rule).
+fn solve3(m: [[f64; 3]; 3], r: [f64; 3]) -> Option<[f64; 3]> {
+    let det = |m: [[f64; 3]; 3]| m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    let d = det(m);
+    if d.abs() <= 1e-300 {
+        return None;
+    }
+    let col = |k: usize| {
+        let mut c = m;
+        for i in 0..3 {
+            c[i][k] = r[i];
+        }
+        det(c) / d
+    };
+    Some([col(0), col(1), col(2)])
+}
+
+/// The pieces of the segment `from`–`to` (plan) that lie on the polygons:
+/// (polygon index, t0, t1) with 0 ≤ t ≤ 1 along the segment; each piece goes
+/// to the first polygon that holds it (boundaries included), so a line on
+/// an edge shared by two polygons is counted once.
+pub fn line_cover(from: [f64; 2], to: [f64; 2], polys: &[Vec<[f64; 2]>], tol: f64) -> Vec<(usize, f64, f64)> {
+    use keystone_core::polygon::{boundary_distance, inside, point_segment, segment_intersection};
+    let len = (to[0] - from[0]).hypot(to[1] - from[1]);
+    if len <= tol {
+        return Vec::new();
+    }
+    let mut ts = vec![0.0, 1.0];
+    for poly in polys {
+        let n = poly.len();
+        for k in 0..n {
+            let (c, d) = (poly[k], poly[(k + 1) % n]);
+            if let Some((t, _)) = segment_intersection(from, to, c, d) {
+                ts.push(t);
+            }
+            let (dist, t) = point_segment(c, from, to);
+            if dist <= tol {
+                ts.push(t);
+            }
+        }
+    }
+    ts.retain(|t| (0.0..=1.0).contains(t));
+    ts.sort_by(f64::total_cmp);
+    ts.dedup_by(|a, b| (*a - *b) * len <= 1e-9 * len.max(1.0));
+    let mut out: Vec<(usize, f64, f64)> = Vec::new();
+    for w in ts.windows(2) {
+        let (t0, t1) = (w[0], w[1]);
+        if (t1 - t0) * len <= 1e-9 * len.max(1.0) {
+            continue;
+        }
+        let tm = 0.5 * (t0 + t1);
+        let m = [from[0] + (to[0] - from[0]) * tm, from[1] + (to[1] - from[1]) * tm];
+        let Some(k) = polys.iter().position(|p| inside(m, p) || boundary_distance(m, p) <= tol) else { continue };
+        match out.last_mut() {
+            Some(last) if last.0 == k && (last.2 - t0).abs() * len <= 1e-9 * len.max(1.0) => last.2 = t1,
+            _ => out.push((k, t0, t1)),
+        }
+    }
+    out
+}
+
+/// Puts a line load (overhanging snow, a snow guard) onto the roof's
+/// objects: free line loads on the areas and load areas it lies on (each
+/// piece on one of them), and on frames the load of their tributary width:
+/// a uniform load on the frames that run along the line and whose
+/// tributary strip holds it (shared equally where it falls on the border
+/// of two strips), a point load on the frames it crosses.
+fn place_line(model: &Model, roof: &SnowRoof, g: &RoofGeometry, line: &EdgeLoad, out: &mut PatternLoads) -> Result<(), String> {
+    let tol = g.tol;
+    // Components (direction, value per length, per plan length).
+    let mut hg = [0.0; 2];
+    hg[g.axis.across()] += line.h[0];
+    hg[g.axis.along()] += line.h[1];
+    let comps: Vec<(LoadDirection, f64, bool)> = [(LoadDirection::Gravity, line.q, true), (LoadDirection::GlobalX, hg[0], false), (LoadDirection::GlobalY, hg[1], false)]
+        .into_iter()
+        .filter(|c| c.1 != 0.0)
+        .collect();
+    if comps.is_empty() {
+        return Ok(());
+    }
+    let (gf, gt) = (g.plan_point(line.from[0], line.from[1]), g.plan_point(line.to[0], line.to[1]));
+    let len = line.length();
+    let at_text = || {
+        let run = line.axis();
+        let (name, c) = if run == 0 { (g.axis.v_name(), line.from[1]) } else { (g.axis.u_name(), line.from[0]) };
+        format!("{} = {} m", name, crate::trace::fmt_sig(c))
+    };
+    let plan = |pts: &[[f64; 3]]| pts.iter().map(|p| [p[0], p[1]]).collect::<Vec<[f64; 2]>>();
+    enum Target {
+        Area(AreaId),
+        LoadArea(LoadAreaId),
+    }
+    let mut targets: Vec<(Target, Vec<[f64; 2]>)> = Vec::new();
+    for &a in &roof.areas {
+        if model.areas.get(a).is_some() {
+            targets.push((Target::Area(a), plan(&model.area_points(a))));
+        }
+    }
+    for &a in &roof.load_areas {
+        if let Some(la) = model.load_areas.get(a) {
+            let pts: Vec<[f64; 3]> = la.joints.iter().filter_map(|&j| model.joints.get(j)).map(|j| j.position).collect();
+            targets.push((Target::LoadArea(a), plan(&pts)));
+        }
+    }
+    if !targets.is_empty() {
+        let polys: Vec<Vec<[f64; 2]>> = targets.iter().map(|t| t.1.clone()).collect();
+        let cover = line_cover(gf, gt, &polys, tol);
+        let covered: f64 = cover.iter().map(|c| (c.2 - c.1) * len).sum();
+        if covered < len - 10.0 * tol {
+            return Err(format!("the {} at {} is not on the roof's areas or load areas over its whole length", line.what, at_text()));
+        }
+        let lerp = |t: f64| [gf[0] + (gt[0] - gf[0]) * t, gf[1] + (gt[1] - gf[1]) * t];
+        for (k, t0, t1) in cover {
+            for &(dir, v, projected) in &comps {
+                let mut l = FreeLoad::new(PatternId(0), FreePlane::XY, FreeShape::Line { from: lerp(t0), to: lerp(t1) }, [v, v], dir);
+                l.projected = projected;
+                l.comment = line.what.clone();
+                match targets[k].0 {
+                    Target::Area(a) => l.areas = vec![a],
+                    Target::LoadArea(a) => l.load_areas = vec![a],
+                }
+                out.free.push(l);
+            }
+        }
+    }
+    if roof.frames.is_empty() {
+        return Ok(());
+    }
+    let width = roof.frame_width;
+    let run = line.axis();
+    let at = if run == 0 { line.from[1] } else { line.from[0] };
+    let span = [line.from[run].min(line.to[run]), line.from[run].max(line.to[run])];
+    let mut parallel: Vec<(FrameId, f64, [f64; 2], [f64; 2])> = Vec::new();
+    let mut hits = 0;
+    for &f in &roof.frames {
+        let Some(fr) = model.frames.get(f) else { continue };
+        let (pi, pj) = (model.joints[fr.joint_i].position, model.joints[fr.joint_j].position);
+        let (ui, uj, vi, vj) = (g.u_of(pi), g.u_of(pj), g.v_of(pi), g.v_of(pj));
+        let (du, dv) = (uj - ui, vj - vi);
+        // Running axis of the frame (0 = u: rafter, 1 = v: purlin), its coordinate across, and its ends.
+        let (fr_axis, across, ends) = if dv.abs() <= 1e-3 * du.abs() { (0, vi, [ui, uj]) } else { (1, ui, [vi, vj]) };
+        if fr_axis == run {
+            let limits = if fr_axis == 0 { g.along } else { g.u };
+            let strip = [(across - 0.5 * width).max(limits[0]), (across + 0.5 * width).min(limits[1])];
+            if at >= strip[0] - tol && at <= strip[1] + tol {
+                parallel.push((f, across, ends, span));
+            }
+        } else {
+            // The frame crosses the line where its coordinate along the frame equals `at`.
+            let (lo, hi) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
+            if at < lo - tol || at > hi + tol || across < span[0] - tol || across > span[1] + tol {
+                continue;
+            }
+            let t = ((at - ends[0]) / (ends[1] - ends[0])).clamp(0.0, 1.0);
+            for &(dir, v, _) in &comps {
+                out.frames.push((f, FrameLoadKind::Point { direction: dir, at: t, value: v * width }));
+            }
+            hits += 1;
+        }
+    }
+    let mut distinct: Vec<f64> = parallel.iter().map(|p| p.1).collect();
+    distinct.sort_by(f64::total_cmp);
+    distinct.dedup_by(|a, b| (*a - *b).abs() <= tol);
+    let share = 1.0 / distinct.len().max(1) as f64;
+    for (f, _, ends, span) in parallel {
+        let d = ends[1] - ends[0];
+        let (lo, hi) = (span[0].max(ends[0].min(ends[1])), span[1].min(ends[0].max(ends[1])));
+        if hi - lo <= tol {
+            continue;
+        }
+        let (ta, tb) = (((lo - ends[0]) / d).clamp(0.0, 1.0), ((hi - ends[0]) / d).clamp(0.0, 1.0));
+        let (start, end) = (ta.min(tb), ta.max(tb));
+        for &(dir, v, _) in &comps {
+            out.frames.push((f, FrameLoadKind::Distributed { direction: dir, start, end, value_start: v * share, value_end: v * share }));
+        }
+        hits += 1;
+    }
+    if hits == 0 {
+        return Err(format!("no rafter or purlin of the roof carries the {} at {}; add a frame there or model the roof with areas", line.what, at_text()));
     }
     Ok(())
 }
@@ -396,9 +701,9 @@ pub fn drift_faces(g: &RoofGeometry, k: usize, ob: &Obstruction) -> Result<Vec<(
 /// Puts one patch (a load on part of the roof in plan) onto the roof's
 /// objects, added to what they carry already: areas inside it get area
 /// loads, areas it covers in part free loads restricted to them, load
-/// areas inside a uniform patch a uniform load (refused otherwise), and
-/// rafters and purlins the load on their tributary strip (rectangular
-/// patches only).
+/// areas inside it a uniform or linear load and load areas it covers in
+/// part a free load on them (carried to their beams), and rafters and
+/// purlins the load on their tributary strip (rectangular patches only).
 fn place_patch(model: &Model, roof: &SnowRoof, g: &RoofGeometry, patch: &Patch, out: &mut PatternLoads) -> Result<(), String> {
     use keystone_core::polygon::{overlap_moments, signed_area};
     let tol = g.tol;
@@ -410,8 +715,8 @@ fn place_patch(model: &Model, roof: &SnowRoof, g: &RoofGeometry, patch: &Patch, 
         (o, a)
     };
     let global = |p: [f64; 2]| g.plan_point(p[0], p[1]);
-    // The free load of the patch, restricted to one area.
-    let free_on = |a: AreaId| {
+    // The free load of the patch (its targets set by the caller).
+    let free_patch = || {
         let shape = match patch.as_rect() {
             Some((u, v)) => {
                 let (p, q) = (global([u[0], v[0]]), global([u[1], v[1]]));
@@ -427,7 +732,6 @@ fn place_patch(model: &Model, roof: &SnowRoof, g: &RoofGeometry, patch: &Patch, 
             l.values = [patch.q[0], patch.q[0]];
         }
         l.projected = true;
-        l.areas = vec![a];
         l.comment = patch.what.clone();
         l
     };
@@ -448,7 +752,7 @@ fn place_patch(model: &Model, roof: &SnowRoof, g: &RoofGeometry, patch: &Patch, 
             };
             out.areas.push((a, kind));
         } else {
-            out.free.push(free_on(a));
+            out.free.push(FreeLoad { areas: vec![a], ..free_patch() });
         }
     }
     for &a in &roof.load_areas {
@@ -459,12 +763,16 @@ fn place_patch(model: &Model, roof: &SnowRoof, g: &RoofGeometry, patch: &Patch, 
             continue;
         }
         if o < total * (1.0 - 1e-9) {
-            return Err(format!("load area '{}' is only partly under the {} ({}); load areas carry uniform loads only: divide it there, or use areas or frames", la.name, patch.what, patch.clause));
+            // Partly under the patch: a free load on this load area, carried to its beams.
+            out.free.push(FreeLoad { load_areas: vec![a], ..free_patch() });
+        } else if patch.is_uniform() {
+            out.load_areas.push((a, LoadAreaLoad::uniform(PatternId(0), patch.q[0], LoadDirection::Gravity)));
+        } else {
+            // Linear along u or v: the load area's linear pressure (exact).
+            let k = if patch.axis == 0 { g.axis.across() } else { g.axis.along() };
+            let field = LinearPressure::along_axis(k, patch.at[0], patch.q[0], patch.at[1], patch.q[1]);
+            out.load_areas.push((a, LoadAreaLoad::varying(PatternId(0), field, LoadDirection::Gravity)));
         }
-        if !patch.is_uniform() {
-            return Err(format!("the {} varies across load area '{}' and load areas carry uniform loads only; use areas or frames for this roof", patch.what, la.name));
-        }
-        out.load_areas.push((a, patch.q[0]));
     }
     if roof.frames.is_empty() {
         return Ok(());

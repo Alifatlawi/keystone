@@ -268,7 +268,9 @@ fn roof_pressures(
                 (WindCode::En1991_1_4(_), Shape::MultiSpan) => {
                     "7.2.7 derives multispan roofs from the single spans with the factors of Figure 7.10, but which unit is a span in configurations c and d, where zones F, G, J lie for wind along the ridges, and how the factors apply there are not stated, and no published example applying them was found; not generated — divide the roof into its spans as separate roofs and apply the factors by hand"
                 }
+                (WindCode::En1991_1_4(_), Shape::Dome) => "domes (7.2.8, Figure 7.12) are not generated",
                 (WindCode::En1991_1_4(_), _) => "vaulted roofs (7.2.8) are not generated",
+                (WindCode::Asce7_22(_), Shape::Dome) => "domed roofs (Figure 27.3-2) are not generated",
                 (WindCode::Asce7_22(_), Shape::Hip) => "Figure 27.3-1 gives no hip-roof coefficients for the directional procedure; use the envelope procedure (Chapter 28) for low-rise buildings",
                 _ => "Figure 27.3-1 covers flat, monopitch and gable roofs (curved roofs: Figure 27.3-3 is not built in)",
             };

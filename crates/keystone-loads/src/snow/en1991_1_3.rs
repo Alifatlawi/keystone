@@ -53,6 +53,9 @@
 //!   (the drifts at its two faces normal to X, and to Y), each drift
 //!   truncated where the roof ends.
 //!
+//! * snow overhanging the edge of a roof (6.3) and forces on snow guards
+//!   (6.4) as line loads in the undrifted arrangement ([`super::edges`]).
+//!
 //! sk is the National Annex value for the site (Annex C maps are not built
 //! in); Ce and Ct are inputs with the recommended values offered.
 //! Exceptional snow loads and exceptional drifts (Annexes A, B) are not
@@ -213,16 +216,19 @@ pub fn compute(p: &En1991Snow, roofs: &[(&SnowRoof, &RoofGeometry)]) -> Result<(
             ], m * base, pr);
             m
         };
+        // Faces with a snow guard keep μ ≥ 0.8 like roofs with snow fences.
+        let guarded = if roof.guards.is_empty() { vec![false; g.faces().len()] } else { super::edges::guarded_faces(g, &roof.guards).map_err(|e| format!("roof '{}': {e}", roof.name))? };
+        let fences = |k: usize| roof.obstructed || guarded.get(k).copied().unwrap_or(false);
         let side_piece = |k: usize, mu: f64, factor: f64, what: &str, clause: &str| {
             let s = &g.sides[k];
             Piece::uniform(s.u, factor * mu * base, factor * mu, what.to_string(), clause.to_string())
         };
-        let profile = match g.shape {
+        let mut profile = match g.shape {
             Shape::Flat | Shape::Monopitch | Shape::Duopitch => {
                 let mut mu = Vec::new();
                 for (k, s) in g.sides.iter().enumerate() {
                     let sym = if g.sides.len() > 1 { format!("α{}", k + 1) } else { "α".into() };
-                    mu.push(slope_mu(&mut tr, &s.name, &sym, s.pitch, roof.obstructed));
+                    mu.push(slope_mu(&mut tr, &s.name, &sym, s.pitch, fences(k)));
                 }
                 if g.shape == Shape::Duopitch {
                     tr.note("Drifted cases (ii) and (iii): 0.5·μ2 on one slope and μ2 on the other (5.3.3(4), Figure 5.2).");
@@ -341,16 +347,24 @@ pub fn compute(p: &En1991Snow, roofs: &[(&SnowRoof, &RoofGeometry)]) -> Result<(
                 tr.value("5.3.5, Fig. 5.5 (i)", "Undrifted roof snow load over ls", "s(i)", "0.8·{Ce}·{Ct}·{sk}", &[("Ce", ce, d), ("Ct", ct, d), ("sk", sk, pr)], 0.8 * base, pr);
                 Profile::new(vec![Piece::uniform(ls, 0.8 * base, 0.8, "0.8·Ce·Ct·sk", "5.3.5, Fig. 5.5 (i)")])
             }
+            Shape::Dome => {
+                return Err(format!(
+                    "roof '{}': EN 1991-1-3 gives no shape coefficients for domes (Section 5 covers monopitch, pitched, multi-span and cylindrical roofs; 5.3.1(2): special consideration); not generated",
+                    roof.name
+                ));
+            }
             Shape::Hip => {
                 let mut patches = Vec::new();
                 for (k, f) in g.faces().iter().enumerate() {
-                    let m = slope_mu(&mut tr, &f.name, &format!("α{}", k + 1), f.pitch, roof.obstructed);
+                    let m = slope_mu(&mut tr, &f.name, &format!("α{}", k + 1), f.pitch, fences(k));
                     patches.push(Patch { poly: f.poly.clone(), q: [m * base; 2], at: [g.u[0], g.u[1]], axis: 0, coef: [m; 2], what: "μ2·Ce·Ct·sk".into(), clause: "5.3.3, Table 5.2".into() });
                 }
                 tr.note("Hipped roof: μ2 of each slope (5.3.3). EN 1991-1-3 gives no drifted arrangement for hipped roofs; none is generated (check the National Annex).");
                 Profile::default().with_patches(patches)
             }
         };
+        // Snow overhanging the edges and forces on snow guards (6.3, 6.4).
+        profile.lines = super::edges::en_edge_loads(roof, g, &profile, p.overhang_k, p.altitude, &mut tr)?;
         // Drift at a taller part.
         if let Some(st) = &roof.step {
             if g.shape != Shape::Flat {
