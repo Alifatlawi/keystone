@@ -363,7 +363,6 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
     let mut frames = BTreeSet::new();
     let mut areas = BTreeSet::new();
     let mut load_areas = BTreeSet::new();
-    let mut loads: [Vec<usize>; 3] = Default::default();
     let mut loads: [Vec<usize>; 4] = Default::default();
     for &k in keys {
         match k {
