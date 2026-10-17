@@ -81,6 +81,7 @@ Done:
 
 Still to do:
 - [ ] **Steel:** AISC torsion; H2 for other shapes; E6 connector checks of double angles; storey-wise Δ2nd/Δ1st ratio for C2.2b(4); angles, tees and double angles in EN 1993-1-1.
+- [x] **Steel, EN 1993-1-1 angles, tees and double angles** (`steel/en1993/angles.rs`): sign-aware classification (Table 5.2 sheets 2 and 3, c from the root radius), class 4 in compression with Aeff and eN (EN 1993-1-5 4.4, SCI P363 angle rule), cross-section 6.2 (rolled-tee shear area, linear 6.2.1(7)), flexural and torsional-flexural buckling (curves b/c), Annex BB.1.2 for single-angle truss web members (option), double angles as integral members with the 6.4.4 spacing check (option), LTB of tees, double angles and angles from the mono-symmetric uniform-moment Mcr (curve d), Annex B interaction, check sheets. Verified against the SCI P363 Blue Book angle compression tables (+0.2 % to +2.3 %, toe radii not modelled) and the SBE truss guide double-angle diagonal (χ within 1 %, Nb,Rd +1.6 %); zj = βw/2 of AISC Table C-F10.1 within 1 %. Open: class 4 in bending (refused), C1/C3 for non-uniform moment of mono-symmetric sections (uniform moment taken), EN 1993-1-8 3.10.3 β factors as an input.
 - [ ] **Concrete:** T and L beams; member sets for concrete; ACI sway magnification; EN 1992-1-1 nominal-stiffness method and torsion reinforcement of columns.
 - [ ] **Review with a practising engineer:** check sheets, assumptions marked in code comments (circular-column shear in EC2, default φef, torsion wall thickness limit, F10/F9 equation numbers).
 
