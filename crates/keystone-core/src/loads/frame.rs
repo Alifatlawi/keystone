@@ -8,7 +8,7 @@
 //! consumer that needs positions (the analysis, the drawing, the review) goes
 //! through it.
 
-use crate::ids::{FrameId, PatternId};
+use crate::ids::{FrameId, JointPatternId, PatternId};
 use super::load_area::GeneratedBy;
 use serde::{Deserialize, Serialize};
 
@@ -193,6 +193,17 @@ impl FrameLoadKind {
         }
     }
 
+    /// True for the kinds a joint pattern can scale: temperatures,
+    /// temperature gradients, axial strains and curvatures (not a change of
+    /// length, which is a total for the frame).
+    pub fn takes_joint_pattern(&self) -> bool {
+        match self {
+            Self::Temperature { .. } | Self::TemperatureGradient { .. } => true,
+            Self::Strain { strain, .. } => *strain != FrameStrain::Elongation,
+            _ => false,
+        }
+    }
+
     /// True when the kind has positions along the frame.
     pub fn has_distances(&self) -> bool {
         matches!(self, Self::Distributed { .. } | Self::Point { .. } | Self::PointMoment { .. })
@@ -224,11 +235,24 @@ pub struct FrameLoad {
     /// Ignored for local directions and other kinds. Not written when unset.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub projected: bool,
+    /// The value is a multiplier of this joint pattern's value along the
+    /// frame (temperature, temperature gradient or strain "by joint
+    /// pattern", linear between the end joints; see
+    /// [`crate::loads::JointPattern`]). Not written to files when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint_pattern: Option<JointPatternId>,
+    /// Loads entered together for a list of frames share this number: the
+    /// tables, the properties and the load windows show them as one load
+    /// on the list of frames (RFEM's member load on a list of members);
+    /// each frame still carries its own copy (the analysis, divide and
+    /// join treat them as before). Not written to files when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<u32>,
 }
 
 impl FrameLoad {
     pub fn new(pattern: PatternId, frame: FrameId, kind: FrameLoadKind) -> Self {
-        Self { pattern, frame, kind, generated: None, absolute: false, projected: false }
+        Self { pattern, frame, kind, generated: None, absolute: false, projected: false, joint_pattern: None, list: None }
     }
 
     /// The load with its distances as fractions of `length` (the frame's

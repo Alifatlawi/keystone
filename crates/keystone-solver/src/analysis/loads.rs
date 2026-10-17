@@ -140,6 +140,19 @@ impl<'a> Prepared<'a> {
                 let lengths: Vec<f64> = pieces.iter().map(|p| self.elements[p.element].length).collect();
                 // Absolute distances are lengths along the frame object.
                 let kind = if l.absolute { l.relative_kind(self.model.frame_length(l.frame)) } else { l.kind.clone() };
+                // By joint pattern: the pattern's value at the middle of each
+                // piece (linear between the end joints, or the formula).
+                let (pi, pj) = self.model.frame_endpoints(l.frame);
+                let scale = |p: &frame_mesh::Piece| -> f64 {
+                    match l.joint_pattern.filter(|_| l.kind.takes_joint_pattern()) {
+                        None => 1.0,
+                        Some(id) => {
+                            let t = 0.5 * (p.t0 + p.t1);
+                            let x = std::array::from_fn(|k| pi[k] + (pj[k] - pi[k]) * t);
+                            self.model.joint_pattern_on_frame(id, l.frame, x)
+                        }
+                    }
+                };
                 match kind {
                     FrameLoadKind::Distributed { direction, start, end, value_start, value_end } => {
                         let (mut a, mut b) = (start.clamp(0.0, 1.0), end.clamp(0.0, 1.0));
@@ -168,7 +181,7 @@ impl<'a> Prepared<'a> {
                     FrameLoadKind::Temperature { delta } => {
                         for p in pieces {
                             let el = &self.elements[p.element];
-                            out.elements[p.element].thermal_force += el.props.thermal_per_degree * delta * f;
+                            out.elements[p.element].thermal_force += el.props.thermal_per_degree * delta * f * scale(p);
                         }
                     }
                     FrameLoadKind::PointMoment { direction, at, value } => {
@@ -191,13 +204,14 @@ impl<'a> Prepared<'a> {
                         let flexible: f64 = pieces.iter().map(|p| self.elements[p.element].flex_length()).sum();
                         for p in pieces {
                             let el = &self.elements[p.element];
+                            let v = value * f * scale(p);
                             let loads = &mut out.elements[p.element];
                             match strain {
-                                FrameStrain::Axial => loads.thermal_force += el.props.ea_restrained * value * f,
-                                FrameStrain::Elongation if flexible > 0.0 => loads.thermal_force += el.props.ea_restrained * value / flexible * f,
+                                FrameStrain::Axial => loads.thermal_force += el.props.ea_restrained * v,
+                                FrameStrain::Elongation if flexible > 0.0 => loads.thermal_force += el.props.ea_restrained * v / flexible,
                                 FrameStrain::Elongation => {}
-                                FrameStrain::Curvature3 => loads.curvature_strain[0] += value * f,
-                                FrameStrain::Curvature2 => loads.curvature_strain[1] -= value * f,
+                                FrameStrain::Curvature3 => loads.curvature_strain[0] += v,
+                                FrameStrain::Curvature2 => loads.curvature_strain[1] -= v,
                             }
                         }
                     }
@@ -214,7 +228,7 @@ impl<'a> Prepared<'a> {
                         };
                         if h > 0.0 {
                             for p in pieces {
-                                out.elements[p.element].curvature[slot] -= alpha * delta * f / h;
+                                out.elements[p.element].curvature[slot] -= alpha * delta * f * scale(p) / h;
                             }
                         }
                     }
@@ -236,6 +250,17 @@ impl<'a> Prepared<'a> {
                         continue;
                     }
                 }
+                let by_pattern = l.joint_pattern.filter(|_| l.kind.takes_joint_pattern());
+                if let Some(id) = by_pattern {
+                    if !self.model.joint_patterns.contains(id) {
+                        let name = self.model.areas.get(l.area).map_or("?", |a| a.name.as_str());
+                        warnings.push(
+                            Message::warning(format!("Case '{case}': a load on area '{name}' uses a joint pattern that no longer exists and is ignored"))
+                                .object(keystone_core::message::ObjectRef::Area(l.area)),
+                        );
+                        continue;
+                    }
+                }
                 for s in self.area_shells[self.area_index[&l.area]].clone() {
                     let rot = &self.shells[s].rot;
                     let g = l.kind.direction().map(|direction| match direction {
@@ -249,22 +274,50 @@ impl<'a> Prepared<'a> {
                     });
                     // Per projected area: value × |n·d| per true area.
                     let factor = l.intensity_factor([rot[(2, 0)], rot[(2, 1)], rot[(2, 2)]]);
+                    let nodes = &self.shell_joints[s];
+                    let corner_node = |corner: usize| nodes[corner.min(nodes.len() - 1)];
+                    // The joint pattern's value at each corner (1 without a pattern).
+                    let pv: [f64; 4] = match by_pattern {
+                        None => [1.0; 4],
+                        Some(id) => std::array::from_fn(|c| self.joint_pattern_at_node(id, l.area, corner_node(c))),
+                    };
+                    let (alpha, thickness) = (self.shells[s].alpha, self.shells[s].thickness);
+                    let loads = &mut out.shells[s];
+                    let mut add_strain = |component: usize, value: f64| {
+                        for (c, v) in pv.iter().enumerate() {
+                            loads.strain[c][component] += value * v;
+                        }
+                    };
                     match l.kind {
-                        AreaLoadKind::Uniform { value, .. } => {
+                        AreaLoadKind::Uniform { value, .. } if by_pattern.is_none() => {
                             let g = g.expect("force load");
                             for k in 0..3 {
                                 out.shells[s].pressure[k] += g[k] * value * f * factor;
                             }
                         }
-                        AreaLoadKind::Temperature { delta } => out.shells[s].delta_t += delta * f,
-                        AreaLoadKind::Linear { .. } | AreaLoadKind::Hydrostatic { .. } => {
+                        AreaLoadKind::Temperature { delta } if by_pattern.is_none() => out.shells[s].delta_t += delta * f,
+                        AreaLoadKind::Temperature { delta } => {
+                            // A temperature field: the membrane strain α·T at each corner.
+                            let e = alpha * delta * f;
+                            add_strain(0, e);
+                            add_strain(1, e);
+                        }
+                        AreaLoadKind::TemperatureGradient { delta } => {
+                            // Free curvature α·ΔT/t (the hotter +3 face lengthens).
+                            if thickness > 0.0 {
+                                let k = alpha * delta * f / thickness;
+                                add_strain(3, k);
+                                add_strain(4, k);
+                            }
+                        }
+                        AreaLoadKind::Strain { strain, value } => add_strain(strain.index(), value * f),
+                        AreaLoadKind::Uniform { .. } | AreaLoadKind::Linear { .. } | AreaLoadKind::Hydrostatic { .. } => {
                             // Varying loads: the value at each corner, interpolated
                             // over the element by its shape functions.
                             let g = g.expect("force load");
-                            let nodes = &self.shell_joints[s];
                             for corner in 0..4 {
-                                let p = self.positions[nodes[corner.min(nodes.len() - 1)]];
-                                let v = l.kind.value_at(p).unwrap_or(0.0) * f * factor;
+                                let p = self.positions[corner_node(corner)];
+                                let v = l.kind.value_at(p).unwrap_or(0.0) * f * factor * pv[corner];
                                 for k in 0..3 {
                                     out.shells[s].nodal[corner][k] += g[k] * v;
                                 }
@@ -282,6 +335,18 @@ impl<'a> Prepared<'a> {
             }
         }
         out
+    }
+}
+
+impl Prepared<'_> {
+    /// The value of joint pattern `id` at analysis node `node` of area
+    /// `area`: the joint's value at a model joint, otherwise the value on
+    /// the area at the node (the formula, or interpolated from the corners).
+    pub(crate) fn joint_pattern_at_node(&self, id: JointPatternId, area: AreaId, node: usize) -> f64 {
+        match self.joint_ids.get(node) {
+            Some(&j) => self.model.joint_pattern_value(id, j),
+            None => self.model.joint_pattern_on_area(id, area, self.positions[node]),
+        }
     }
 }
 

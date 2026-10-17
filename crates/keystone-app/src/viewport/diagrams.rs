@@ -258,8 +258,11 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
         let c = cam.project(rect, c3);
         let text_at = c + vec2(0.0, 8.0 + 12.0 * *index as f32);
         *index += 1;
+        let by_pattern = l.joint_pattern.filter(|id| l.kind.takes_joint_pattern() && m.joint_patterns.contains(*id));
+        let factor = |p: [f64; 3]| by_pattern.map_or(1.0, |id| m.joint_pattern_on_area(id, l.area, p));
+        let pattern_name = by_pattern.map_or(String::new(), |id| format!(" × {}", m.joint_patterns.name_of(id)));
         let text = match l.kind {
-            AreaLoadKind::Uniform { direction, value } => {
+            AreaLoadKind::Uniform { direction, value } if by_pattern.is_none() => {
                 let rot = shell_axes(&a.pts);
                 let d = screen_dir(cam, rect, c3, global_direction(direction, rot.as_ref())) * value.signum() as f32;
                 if d.length() > 0.2 {
@@ -271,15 +274,28 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
                 }
                 u.format_with_unit(Quantity::Pressure, value.abs())
             }
-            AreaLoadKind::Temperature { delta } => format!("ΔT={}", u.format_with_unit(Quantity::TemperatureChange, delta)),
-            AreaLoadKind::Linear { direction, .. } | AreaLoadKind::Hydrostatic { direction, .. } => {
+            AreaLoadKind::Temperature { delta } if by_pattern.is_none() => format!("ΔT={}", u.format_with_unit(Quantity::TemperatureChange, delta)),
+            AreaLoadKind::Temperature { delta } => format!("T={}{pattern_name}", crate::util::fmt_num(delta)),
+            AreaLoadKind::TemperatureGradient { delta } if by_pattern.is_none() => {
+                format!("ΔT±={}", u.format_with_unit(Quantity::TemperatureChange, delta))
+            }
+            AreaLoadKind::TemperatureGradient { delta } => format!("ΔT±={}{pattern_name}", crate::util::fmt_num(delta)),
+            AreaLoadKind::Strain { strain, value } => {
+                let q = if strain.is_curvature() { Quantity::Curvature } else { Quantity::Dimensionless };
+                if by_pattern.is_none() {
+                    format!("{}={}", strain.symbol(), u.format_with_unit(q, value))
+                } else {
+                    format!("{}={}{pattern_name}", strain.symbol(), crate::util::fmt_num(value))
+                }
+            }
+            AreaLoadKind::Uniform { direction, .. } | AreaLoadKind::Linear { direction, .. } | AreaLoadKind::Hydrostatic { direction, .. } => {
                 // The pressure diagram: arrows at the corners and edge
                 // midpoints, as long as the load there, joined at their tails.
                 let rot = shell_axes(&a.pts);
                 let dir = global_direction(direction, rot.as_ref());
                 let n = a.pts.len();
                 let samples: Vec<[f64; 3]> = (0..n).flat_map(|k| [a.pts[k], lerp(a.pts[k], a.pts[(k + 1) % n], 0.5)]).collect();
-                let values: Vec<f64> = samples.iter().map(|&p| l.kind.value_at(p).unwrap_or(0.0)).collect();
+                let values: Vec<f64> = samples.iter().map(|&p| l.kind.value_at(p).unwrap_or(0.0) * factor(p)).collect();
                 let peak = values.iter().fold(0.0f64, |m, v| m.max(v.abs()));
                 if peak > 0.0 {
                     let mut tails = Vec::with_capacity(samples.len() + 1);

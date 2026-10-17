@@ -297,13 +297,27 @@ pub(crate) fn strain_quantity(s: FrameStrain) -> Quantity {
 pub(crate) fn area_load_quantity(k: &AreaLoadKind) -> Quantity {
     match k {
         AreaLoadKind::Uniform { .. } | AreaLoadKind::Linear { .. } => Q::Pressure,
-        AreaLoadKind::Temperature { .. } => Q::TemperatureChange,
+        AreaLoadKind::Temperature { .. } | AreaLoadKind::TemperatureGradient { .. } => Q::TemperatureChange,
         AreaLoadKind::Hydrostatic { .. } => Q::UnitWeight,
+        AreaLoadKind::Strain { strain, .. } if strain.is_curvature() => Q::Curvature,
+        AreaLoadKind::Strain { .. } => Q::Dimensionless,
+    }
+}
+
+/// The type cell of an area load (an index into `AREA_LOAD_TYPES`).
+pub(crate) fn area_load_type_index(k: &AreaLoadKind) -> usize {
+    match k {
+        AreaLoadKind::Uniform { .. } => 0,
+        AreaLoadKind::Temperature { .. } => 1,
+        AreaLoadKind::Linear { .. } => 2,
+        AreaLoadKind::Hydrostatic { .. } => 3,
+        AreaLoadKind::TemperatureGradient { .. } => 4,
+        AreaLoadKind::Strain { strain, .. } => 5 + strain.index(),
     }
 }
 
 /// The "Options" cell of a frame load: absolute distances, projected length.
-pub(crate) fn frame_load_options(l: &FrameLoad) -> String {
+pub(crate) fn frame_load_options(l: &FrameLoad, m: &Model) -> String {
     let mut o = Vec::new();
     if l.absolute {
         o.push("absolute distances");
@@ -311,17 +325,24 @@ pub(crate) fn frame_load_options(l: &FrameLoad) -> String {
     if l.uses_projection() {
         o.push("per projected length");
     }
+    let mut o: Vec<String> = o.into_iter().map(String::from).collect();
+    if let Some(p) = l.joint_pattern.filter(|_| l.kind.takes_joint_pattern()) {
+        o.push(format!("× joint pattern '{}'", m.joint_patterns.name_of(p)));
+    }
     o.join(", ")
 }
 
 /// The "Options" cell of an area load: the hydrostatic level, projected area.
-pub(crate) fn area_load_options(l: &AreaLoad, u: &UnitSystem) -> String {
+pub(crate) fn area_load_options(l: &AreaLoad, u: &UnitSystem, m: &Model) -> String {
     let mut o = Vec::new();
     if let AreaLoadKind::Hydrostatic { level, .. } = l.kind {
         o.push(format!("level Z = {}", fmt_quantity(level, Q::Length, u)));
     }
     if l.projected && l.kind.direction().is_some_and(|d| d.is_global()) {
         o.push("per projected area".into());
+    }
+    if let Some(p) = l.joint_pattern.filter(|_| l.kind.takes_joint_pattern()) {
+        o.push(format!("× joint pattern '{}'", m.joint_patterns.name_of(p)));
     }
     o.join(", ")
 }
@@ -557,9 +578,10 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
         }
         Obj::FrameLoad(l) => {
             let q = frame_load_quantity(&l.kind);
+            let frames = ctx.load_frames(l);
             let mut c = vec![
                 m.patterns.name_of(l.pattern).to_string(),
-                m.frames.name_of(l.frame).to_string(),
+                if frames.len() > 1 { frame_list_text(m, &frames) } else { m.frames.name_of(l.frame).to_string() },
                 frame_load_type(&l.kind).into(),
             ];
             // Relative distances whichever way the load stores them.
@@ -628,7 +650,7 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                 ]),
             }
             c.push(q.label(u));
-            c.push(frame_load_options(l));
+            c.push(frame_load_options(l, m));
             c
         }
         Obj::AreaLoad(l) => {
@@ -657,9 +679,14 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                     direction.label().into(),
                     f(unit_weight, q),
                 ]),
+                AreaLoadKind::TemperatureGradient { delta } | AreaLoadKind::Strain { value: delta, .. } => c.extend([
+                    AREA_LOAD_TYPES[area_load_type_index(&l.kind)].into(),
+                    String::new(),
+                    f(delta, q),
+                ]),
             }
             c.push(q.label(u));
-            c.push(area_load_options(l, u));
+            c.push(area_load_options(l, u, m));
             c
         }
         Obj::Group(g) => {
@@ -767,11 +794,11 @@ pub fn build_rows(ctx: &Ctx, t: TableId) -> Vec<Row> {
             .enumerate()
             .map(|(k, v)| row(RowKey::JointLoad(k), Obj::JointLoad(v.clone())))
             .collect(),
+        // A load on a list of frames is one row (its first copy).
         TableId::FrameLoads => m
-            .frame_loads
-            .iter()
-            .enumerate()
-            .map(|(k, v)| row(RowKey::FrameLoad(k), Obj::FrameLoad(v.clone())))
+            .frame_load_entries()
+            .into_iter()
+            .map(|e| row(RowKey::FrameLoad(e.first()), Obj::FrameLoad(m.frame_loads[e.first()].clone())))
             .collect(),
         TableId::AreaLoads => m
             .area_loads

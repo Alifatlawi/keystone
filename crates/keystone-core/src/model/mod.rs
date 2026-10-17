@@ -19,6 +19,7 @@ pub mod constraints;
 mod frame;
 mod grid;
 mod joint;
+mod joint_patterns;
 mod options;
 mod openings;
 pub mod section_cuts;
@@ -143,6 +144,11 @@ pub struct Model {
     /// [`crate::properties::hinges`]). Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Arena::is_empty")]
     pub release_types: Arena<ReleaseTypeId, crate::properties::ReleaseType>,
+    /// Joint patterns: named values per joint (a formula `A·x + B·y + C·z
+    /// + D` and joints' own values) that loads "by joint pattern" scale
+    /// with (see [`crate::loads::JointPattern`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub joint_patterns: Arena<JointPatternId, JointPattern>,
 }
 
 impl Default for Model {
@@ -204,6 +210,7 @@ impl Model {
             standards: None,
             support_types: Arena::new(),
             release_types: Arena::new(),
+            joint_patterns: Arena::new(),
         }
     }
 
@@ -373,6 +380,7 @@ impl Model {
         }
         self.joint_loads.retain(|l| !ids.contains(&l.joint));
         self.joint_displacements.retain(|l| !ids.contains(&l.joint));
+        self.forget_joint_pattern_values(ids);
         self.prune_groups();
     }
 

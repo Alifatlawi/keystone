@@ -1126,7 +1126,64 @@ pub(crate) fn area_load_summary(l: &AreaLoad, u: &UnitSystem, naming: AxisNaming
             format!("Hydrostatic, {}{projected}", dir(*direction)),
             format!("γ = {} below Z = {}", fmt_q(u, Quantity::UnitWeight, *unit_weight), fmt_q(u, Quantity::Length, *level)),
         ),
+        AreaLoadKind::TemperatureGradient { delta } => ("Temperature gradient through the thickness".into(), fmt_q(u, Quantity::TemperatureChange, *delta)),
+        AreaLoadKind::Strain { strain, value } => {
+            let q = if strain.is_curvature() { Quantity::Curvature } else { Quantity::Dimensionless };
+            (strain.label().into(), fmt_q(u, q, *value))
+        }
     }
+}
+
+/// A load's summary when its value multiplies a joint pattern: the value is
+/// a plain multiplier and the pattern is named.
+fn with_joint_pattern(m: &Model, pattern: Option<JointPatternId>, takes: bool, (kind, value): (String, String), raw: f64) -> (String, String) {
+    match pattern.filter(|_| takes) {
+        Some(id) => (format!("{kind}, by joint pattern '{}'", m.joint_patterns.name_of(id)), format!("{} × pattern", crate::util::fmt_num(raw))),
+        None => (kind, value),
+    }
+}
+
+/// The scalar a joint pattern multiplies (temperatures, strains, pressures).
+fn pattern_multiplier_frame(k: &FrameLoadKind) -> f64 {
+    match *k {
+        FrameLoadKind::Temperature { delta } | FrameLoadKind::TemperatureGradient { delta, .. } => delta,
+        FrameLoadKind::Strain { value, .. } => value,
+        _ => 0.0,
+    }
+}
+
+fn pattern_multiplier_area(k: &AreaLoadKind) -> f64 {
+    match *k {
+        AreaLoadKind::Uniform { value, .. } | AreaLoadKind::Strain { value, .. } => value,
+        AreaLoadKind::Temperature { delta } | AreaLoadKind::TemperatureGradient { delta } => delta,
+        _ => 0.0,
+    }
+}
+
+/// (type, value) of a frame load for lists, naming its joint pattern and,
+/// for a load on a list of frames, the frames.
+pub(crate) fn frame_load_line(m: &Model, l: &FrameLoad, u: &UnitSystem) -> (String, String) {
+    let (kind, value) = with_joint_pattern(
+        m,
+        l.joint_pattern,
+        l.kind.takes_joint_pattern(),
+        frame_load_summary(l, u, crate::terms::naming(m)),
+        pattern_multiplier_frame(&l.kind),
+    );
+    if l.list.is_none() {
+        return (kind, value);
+    }
+    let frames = crate::tables::schema::Ctx::new(m).load_frames(l);
+    if frames.len() > 1 {
+        (format!("{kind} (on frames {})", keystone_core::frame_list_text(m, &frames)), value)
+    } else {
+        (kind, value)
+    }
+}
+
+/// (type, value) of an area load for lists, naming its joint pattern.
+pub(crate) fn area_load_line(m: &Model, l: &AreaLoad, u: &UnitSystem) -> (String, String) {
+    with_joint_pattern(m, l.joint_pattern, l.kind.takes_joint_pattern(), area_load_summary(l, u, crate::terms::naming(m)), pattern_multiplier_area(&l.kind))
 }
 
 #[cfg(test)]

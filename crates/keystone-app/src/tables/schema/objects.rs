@@ -100,6 +100,8 @@ pub struct Ctx<'a> {
     joints: OnceCell<HashMap<&'a str, JointId>>,
     frames: OnceCell<HashMap<&'a str, FrameId>>,
     areas: OnceCell<HashMap<&'a str, AreaId>>,
+    /// Frame loads by list number (loads on a list of frames).
+    frame_lists: OnceCell<HashMap<u32, Vec<usize>>>,
 }
 
 fn index<I: EntityId, T: Named>(arena: &Arena<I, T>) -> HashMap<&str, I> {
@@ -118,7 +120,28 @@ impl<'a> Ctx<'a> {
             joints: OnceCell::new(),
             frames: OnceCell::new(),
             areas: OnceCell::new(),
+            frame_lists: OnceCell::new(),
         }
+    }
+
+    /// The frames a frame load acts on: its own, or those of its list
+    /// (the copies with the same contents).
+    pub fn load_frames(&self, l: &FrameLoad) -> Vec<FrameId> {
+        let Some(list) = l.list else { return vec![l.frame] };
+        let lists = self.frame_lists.get_or_init(|| {
+            let mut map: HashMap<u32, Vec<usize>> = HashMap::new();
+            for (k, x) in self.model.frame_loads.iter().enumerate() {
+                if let Some(n) = x.list {
+                    map.entry(n).or_default().push(k);
+                }
+            }
+            map
+        });
+        let frames: Vec<FrameId> = lists
+            .get(&list)
+            .map(|v| v.iter().map(|&k| &self.model.frame_loads[k]).filter(|x| x.same_contents(l)).map(|x| x.frame).collect())
+            .unwrap_or_default();
+        if frames.is_empty() { vec![l.frame] } else { frames }
     }
 
     pub fn joint(&self, name: &str) -> Option<JointId> {
@@ -238,7 +261,11 @@ pub fn put(m: &mut Model, key: RowKey, obj: Obj) {
         (RowKey::Shell(id), Obj::Shell(v)) => set(m.shell_sections.get_mut(id), v),
         (RowKey::Pattern(id), Obj::Pattern(v)) => set(m.patterns.get_mut(id), v),
         (RowKey::JointLoad(k), Obj::JointLoad(v)) => set(m.joint_loads.get_mut(k), v),
-        (RowKey::FrameLoad(k), Obj::FrameLoad(v)) => set(m.frame_loads.get_mut(k), v),
+        (RowKey::FrameLoad(k), Obj::FrameLoad(v)) => match m.frame_load_entry_of(k) {
+            // A load on a list of frames: every copy takes the edit, each on its own frame.
+            Some(e) if e.members.len() > 1 => m.edit_frame_load_entry(&e, |l| *l = FrameLoad { frame: l.frame, ..v.clone() }),
+            _ => set(m.frame_loads.get_mut(k), v),
+        },
         (RowKey::AreaLoad(k), Obj::AreaLoad(v)) => set(m.area_loads.get_mut(k), v),
         (RowKey::Case(id), Obj::Case(v)) => set(m.cases.get_mut(id), v),
         (RowKey::Combo(id), Obj::Combo(v)) => set(m.combos.get_mut(id), v),

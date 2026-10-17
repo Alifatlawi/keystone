@@ -74,11 +74,37 @@ pub struct ShellLoads {
     /// Consistent nodal forces already integrated (free loads): a global
     /// force at each distinct node.
     pub forces: [[f64; 3]; 4],
+    /// Consistent nodal moments already integrated (free moments): a global
+    /// moment at each distinct node, on its rotations.
+    pub moments: [[f64; 3]; 4],
+    /// Imposed strains in the element's local axes at each of the four
+    /// corners (a triangle repeats its third), interpolated by the shape
+    /// functions: [ε11, ε22, γ12, κ11, κ22, κ12] (temperatures, temperature
+    /// gradients and strain loads; see `keystone_core::ShellStrain`).
+    pub strain: [[f64; 6]; 4],
 }
 
 impl ShellLoads {
     pub fn is_empty(&self) -> bool {
-        self.pressure == [0.0; 3] && self.delta_t == 0.0 && self.nodal == [[0.0; 3]; 4] && self.forces == [[0.0; 3]; 4]
+        self.pressure == [0.0; 3]
+            && self.delta_t == 0.0
+            && self.nodal == [[0.0; 3]; 4]
+            && self.forces == [[0.0; 3]; 4]
+            && self.moments == [[0.0; 3]; 4]
+            && self.strain == [[0.0; 6]; 4]
+    }
+
+    /// The imposed strain [ε11, ε22, γ12, κ11, κ22, κ12] at shape function values `n`.
+    fn strain_at(&self, n: &[f64; 4]) -> [f64; 6] {
+        std::array::from_fn(|k| (0..4).map(|c| n[c] * self.strain[c][k]).sum())
+    }
+
+    fn has_membrane_strain(&self) -> bool {
+        self.strain.iter().any(|s| s[..3] != [0.0; 3])
+    }
+
+    fn has_curvature(&self) -> bool {
+        self.strain.iter().any(|s| s[3..] != [0.0; 3])
     }
 }
 
@@ -96,7 +122,9 @@ pub struct ShellElement {
     ds_scale: Option<[f64; 2]>,
     membrane: bool,
     plate: bool,
-    alpha: f64,
+    /// Thermal expansion coefficient (1/°C) and thickness (m).
+    pub alpha: f64,
+    pub thickness: f64,
     pub area: f64,
     pub mass_per_area: f64,
     pub weight_per_area: f64,
@@ -150,6 +178,7 @@ impl ShellElement {
             membrane: props.membrane,
             plate: props.plate,
             alpha: props.alpha,
+            thickness: t,
             area: 0.0,
             mass_per_area: props.unit_mass * t,
             weight_per_area: props.unit_weight * t,
@@ -220,7 +249,7 @@ impl ShellElement {
         let mut k = Mat24::zeros();
         let mut f = Vec24::zeros();
         if self.membrane {
-            let (km, fm, _, _) = self.membrane(loads.delta_t);
+            let (km, fm, _, _) = self.membrane(loads);
             for a in 0..8 {
                 let ga = 6 * (a / 2) + a % 2;
                 f[ga] += fm[a];
@@ -235,6 +264,17 @@ impl ShellElement {
                 let ga = 6 * (a / 3) + 2 + a % 3;
                 for b in 0..12 {
                     k[(ga, 6 * (b / 3) + 2 + b % 3)] += kp[(a, b)];
+                }
+            }
+            // Imposed curvatures: f = −∫ Bbᵀ·Db·κ0 dA.
+            if loads.has_curvature() {
+                for &(xi, eta) in &GAUSS_POINTS {
+                    let (n, dx, dy, det) = self.cartesian(xi, eta);
+                    let e = loads.strain_at(&n);
+                    let fb = Self::bending_b(&dx, &dy).transpose() * (self.db * SVector::<f64, 3>::new(e[3], e[4], e[5])) * det;
+                    for a in 0..12 {
+                        f[6 * (a / 3) + 2 + a % 3] -= fb[a];
+                    }
                 }
             }
         }
@@ -270,6 +310,14 @@ impl ShellElement {
                 let q = self.rot * Vector3::from(v);
                 for d in 0..3 {
                     f[6 * node + d] -= q[d];
+                }
+            }
+        }
+        if loads.moments != [[0.0; 3]; 4] {
+            for (node, &v) in loads.moments.iter().enumerate() {
+                let q = self.rot * Vector3::from(v);
+                for d in 0..3 {
+                    f[6 * node + 3 + d] -= q[d];
                 }
             }
         }
@@ -363,7 +411,7 @@ impl ShellElement {
             }
         }
         let (x, y) = if self.membrane {
-            let (_, _, x, y) = self.membrane(loads.delta_t);
+            let (_, _, x, y) = self.membrane(loads);
             (x, y)
         } else {
             (SMatrix::zeros(), SVector::zeros())
@@ -373,18 +421,19 @@ impl ShellElement {
         let a = -(x * uc + y);
         let eps_th = self.thermal_strain(loads.delta_t);
         let at = |xi: f64, eta: f64| -> [f64; 8] {
-            let (_, dx, dy, det) = self.cartesian(xi, eta);
+            let (n, dx, dy, det) = self.cartesian(xi, eta);
+            let e0 = loads.strain_at(&n);
             let mut r = [0.0; 8];
             if self.membrane {
                 let mut eps = Self::membrane_b(&dx, &dy) * uc;
                 if !self.is_triangle() {
                     eps += self.incompatible_b(xi, eta, det) * a;
                 }
-                let f = self.dm * (eps - eps_th);
+                let f = self.dm * (eps - eps_th - SVector::<f64, 3>::new(e0[0], e0[1], e0[2]));
                 r[..3].copy_from_slice(f.as_slice());
             }
             if self.plate {
-                let m = self.db * (Self::bending_b(&dx, &dy) * up);
+                let m = self.db * (Self::bending_b(&dx, &dy) * up - SVector::<f64, 3>::new(e0[3], e0[4], e0[5]));
                 let mut v = self.shear_b(xi, eta) * up * self.ds;
                 if let Some(s) = self.ds_scale {
                     v[0] *= s[0];

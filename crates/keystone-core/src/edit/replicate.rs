@@ -148,6 +148,9 @@ pub(super) fn xform_area_kind(kind: &AreaLoadKind, xf: &Xform) -> Vec<AreaLoadKi
             .map(|(d, s)| AreaLoadKind::Uniform { direction: d, value: value * s })
             .collect(),
         AreaLoadKind::Temperature { delta } => vec![AreaLoadKind::Temperature { delta: *delta }],
+        // Thickness gradients and strains are in the copy's own local axes
+        // (the reversed joint order of a mirrored area keeps its +3 face).
+        AreaLoadKind::TemperatureGradient { .. } | AreaLoadKind::Strain { .. } => vec![kind.clone()],
         AreaLoadKind::Linear { direction, points, values } => xf
             .direction(*direction, false)
             .into_iter()
@@ -215,6 +218,8 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
     // (original, copy) pairs whose groups the copy joins (`copy_groups`).
     let mut members: Vec<(ObjectRef, ObjectRef)> = Vec::new();
     for xf in xforms {
+        // Loads on a list of frames are copied as a new list per copy.
+        let mut lists: BTreeMap<u32, u32> = BTreeMap::new();
         // Joints.
         let mut map: BTreeMap<JointId, JointId> = BTreeMap::new();
         for &old in &used {
@@ -323,8 +328,9 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
             if opts.copy_loads {
                 let fl: Vec<_> = model.frame_loads.iter().filter(|l| l.frame == fid && l.generated.is_none()).cloned().collect();
                 for l in fl {
+                    let list = l.list.map(|x| *lists.entry(x).or_insert_with(|| model.next_frame_load_list()));
                     for kind in xform_frame_kind(&l.kind, xf) {
-                        model.frame_loads.push(crate::loads::FrameLoad { frame: nf, kind, ..l.clone() });
+                        model.frame_loads.push(crate::loads::FrameLoad { frame: nf, kind, list, ..l.clone() });
                     }
                 }
             }

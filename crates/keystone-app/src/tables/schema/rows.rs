@@ -107,6 +107,8 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
             generated: None,
             absolute: false,
             projected: false,
+            joint_pattern: None,
+            list: None,
         }),
         TableId::AreaLoads => Obj::AreaLoad(AreaLoad {
             pattern: first_pattern()?,
@@ -116,6 +118,7 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
                 value: 0.0,
             },
             projected: false,
+            joint_pattern: None,
         }),
         TableId::Combos => Obj::Combo(Combination {
             name: m.combos.unique_name("COMB"),
@@ -277,6 +280,8 @@ pub fn rows_to_add(
                             generated: None,
                             absolute: false,
                             projected: false,
+                            joint_pattern: None,
+                            list: None,
                         })
                     })
                     .collect(),
@@ -292,6 +297,7 @@ pub fn rows_to_add(
                                 value: 0.0,
                             },
                             projected: false,
+                            joint_pattern: None,
                         })
                     })
                     .collect(),
@@ -343,7 +349,11 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
                 areas.insert(id);
             }
             RowKey::JointLoad(i) => loads[0].push(i),
-            RowKey::FrameLoad(i) => loads[1].push(i),
+            // A load on a list of frames is one row: delete all of its copies.
+            RowKey::FrameLoad(i) => match m.frame_load_entry_of(i) {
+                Some(e) => loads[1].extend(e.members),
+                None => loads[1].push(i),
+            },
             RowKey::AreaLoad(i) => loads[2].push(i),
             _ => {}
         }

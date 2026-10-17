@@ -351,6 +351,8 @@ pub fn set_cell(
                         level: corners.iter().map(|p| p[2]).fold(f64::NEG_INFINITY, f64::max).max(0.0),
                         unit_weight: 0.0,
                     },
+                    (4, k) if !matches!(k, AreaLoadKind::TemperatureGradient { .. }) => AreaLoadKind::TemperatureGradient { delta: 0.0 },
+                    (5..=10, k) if area_load_type_index(k) != to => AreaLoadKind::Strain { strain: ShellStrain::ALL[to - 5], value: 0.0 },
                     (_, k) => k.clone(),
                 };
             }
@@ -360,14 +362,16 @@ pub fn set_cell(
                     AreaLoadKind::Uniform { direction, .. }
                     | AreaLoadKind::Linear { direction, .. }
                     | AreaLoadKind::Hydrostatic { direction, .. } => *direction = to,
-                    AreaLoadKind::Temperature { .. } => not_used(text, "a temperature load")?,
+                    AreaLoadKind::Temperature { .. } | AreaLoadKind::TemperatureGradient { .. } => not_used(text, "a temperature load")?,
+                    AreaLoadKind::Strain { .. } => not_used(text, "a strain load")?,
                 }
             }
             4 => {
                 let q = area_load_quantity(&l.kind);
                 match &mut l.kind {
                     AreaLoadKind::Uniform { value, .. } => *value = number(q)?,
-                    AreaLoadKind::Temperature { delta } => *delta = number(q)?,
+                    AreaLoadKind::Temperature { delta } | AreaLoadKind::TemperatureGradient { delta } => *delta = number(q)?,
+                    AreaLoadKind::Strain { value, .. } => *value = number(q)?,
                     AreaLoadKind::Hydrostatic { unit_weight, .. } => *unit_weight = number(q)?,
                     AreaLoadKind::Linear { .. } => {
                         return Err("a linear load has three values: edit it in Assign › Area loads…".into());

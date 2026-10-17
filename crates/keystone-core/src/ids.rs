@@ -44,6 +44,7 @@ define_ids!(
     ConstraintId,
     SupportTypeId,
     ReleaseTypeId,
+    JointPatternId,
 );
 
 /// Entities with a user-visible, unique name.

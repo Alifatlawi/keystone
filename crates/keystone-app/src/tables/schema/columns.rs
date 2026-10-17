@@ -281,7 +281,19 @@ pub(crate) const SHAPES: [&str; 10] = [
 ];
 pub(crate) const FRAME_LOAD_TYPES: [&str; 8] =
     ["Distributed", "Point", "Temperature", "Point moment", "Temperature gradient", "Axial strain", "Axial displacement", "Curvature strain"];
-pub(crate) const AREA_LOAD_TYPES: [&str; 4] = ["Uniform", "Temperature", "Linear", "Hydrostatic"];
+pub(crate) const AREA_LOAD_TYPES: [&str; 11] = [
+    "Uniform",
+    "Temperature",
+    "Linear",
+    "Hydrostatic",
+    "Temperature gradient",
+    "Strain e11",
+    "Strain e22",
+    "Shear strain g12",
+    "Curvature k11",
+    "Curvature k22",
+    "Twist k12",
+];
 pub(crate) const CUT_TYPES: [&str; 2] = ["Group", "Plane"];
 
 fn labels<T: Copy>(all: &[T], f: impl Fn(T) -> &'static str) -> Vec<String> {
