@@ -66,10 +66,8 @@ pub const REGISTRATION: Registration = Registration {
     title: "EN 1992-1-1:2004 Eurocode 2: Design of concrete structures, Part 1-1: General rules and rules for buildings",
     engine: Engine::Concrete(ConcreteEngine {
         design_model: |m, r, c, s, t| ConcreteResults::En1992_1_1(check::design_model_with(m, r, c, s, t)),
-        design_frame: |m, f, r, c, s, t| {
-            ConcreteResults::En1992_1_1(vec![check::design_frame_with(m, f, r, c, s.params_for(f), &s.ec2, t)])
-        },
-        trace_at: |m, f, r, src, side, k, s| trace::trace_frame_at(m, f, r, src, side, k, s.params_for(f), &s.ec2),
+        design_frame: |m, f, r, c, s, t| ConcreteResults::En1992_1_1(crate::common::member_sets::design_concrete_frames_ec2(m, &[f], r, c, s, t)),
+        trace_at: |m, f, r, src, side, k, s| crate::common::member_sets::trace_ec2_concrete_at(m, f, r, src, side, k, s),
     }),
 };
 

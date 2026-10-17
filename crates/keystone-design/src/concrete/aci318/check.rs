@@ -20,7 +20,6 @@ use super::trace::{Rec, beam_trace, column_trace};
 use crate::common::dispatch::Traces;
 use crate::common::status::{CheckStatus, EnvelopeSide};
 use crate::common::trace::{CheckTrace, Comparison, TraceUnit as U};
-use rayon::prelude::*;
 use keystone_core::{FrameId, MaterialKind, Model, ResultSource, SectionShape};
 use keystone_solver::{AnalysisResults, FrameResult};
 use serde::Serialize;
@@ -357,22 +356,8 @@ pub(crate) fn design_model_with(
     settings: &ConcreteDesignSettings,
     traces: Traces,
 ) -> Vec<ConcreteDesign> {
-    let frames: Vec<FrameId> = model
-        .frames
-        .iter()
-        .filter(|(_, f)| {
-            model
-                .sections
-                .get(f.section)
-                .and_then(|s| model.materials.get(s.material))
-                .is_some_and(|m| m.kind == MaterialKind::Concrete)
-        })
-        .map(|(id, _)| id)
-        .collect();
-    frames
-        .par_iter()
-        .map(|&id| crate::common::progress::member(|| design_frame_with(model, id, results, combos, settings.params_for(id), traces)))
-        .collect()
+    let frames = crate::common::member_sets::concrete_frames(model);
+    crate::common::member_sets::design_concrete_frames_aci(model, &frames, results, combos, settings, traces)
 }
 
 pub(crate) fn keep_larger<T>(slot: &mut Option<Governed<T>>, new: Governed<T>, key: impl Fn(&T) -> f64) {

@@ -508,24 +508,16 @@ fn supports_station_traces(state: &State, kind: DesignKind) -> bool {
 /// Output stations of a frame for a source: ((side, index), x, is envelope).
 /// A frame designed with its member set has the stations of the whole set.
 fn station_choices(model: &Model, kind: DesignKind, res: &AnalysisResults, src: ResultSource, frame: FrameId) -> Vec<((EnvelopeSide, usize), f64, bool)> {
-    if kind == DesignKind::Steel {
-        let mut out = Vec::new();
-        for side in [EnvelopeSide::Max, EnvelopeSide::Min] {
-            let Some((fr, envelope)) = member_sets::steel_frame_result(model, frame, res, src, side) else { continue };
-            out.extend(fr.stations.iter().enumerate().map(|(k, &x)| ((side, k), x, envelope)));
-            if !envelope {
-                break;
-            }
-        }
-        return out;
-    }
-    let Some((max, min)) = res.envelope(src) else { return Vec::new() };
-    let envelope = !std::ptr::eq(max, min);
-    let sides: &[(EnvelopeSide, &keystone_solver::StaticResult)] = if envelope { &[(EnvelopeSide::Max, max), (EnvelopeSide::Min, min)] } else { &[(EnvelopeSide::Max, max)] };
     let mut out = Vec::new();
-    for (side, r) in sides {
-        if let Some(fr) = r.frames.get(&frame) {
-            out.extend(fr.stations.iter().enumerate().map(|(k, &x)| ((*side, k), x, envelope)));
+    for side in [EnvelopeSide::Max, EnvelopeSide::Min] {
+        let result = match kind {
+            DesignKind::Steel => member_sets::steel_frame_result(model, frame, res, src, side),
+            DesignKind::Concrete => member_sets::concrete_frame_result(model, frame, res, src, side),
+        };
+        let Some((fr, envelope)) = result else { continue };
+        out.extend(fr.stations.iter().enumerate().map(|(k, &x)| ((side, k), x, envelope)));
+        if !envelope {
+            break;
         }
     }
     out

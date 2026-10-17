@@ -13,7 +13,6 @@ use super::params::{Ec2Material, Ec2Ndp};
 use super::trace::{beam_trace, column_trace};
 use crate::common::dispatch::Traces;
 use crate::common::status::{CheckStatus, EnvelopeSide};
-use rayon::prelude::*;
 use crate::concrete::aci318::check::{
     BeamGeometry, ColumnSetup, ConcreteGoverning, ConcreteMemberKind, Governed, ITEM_FLEX_NEG, ITEM_FLEX_POS,
     ITEM_SHEAR, beam_geometry_in, column_setup, frame_material, gather, governing_ratio, keep_larger, rec, resolve_kind,
@@ -24,7 +23,7 @@ use crate::concrete::aci318::params::{
     BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteDesignSettings, ConcreteMaterial,
 };
 use crate::common::trace::{CheckTrace, Comparison, TraceUnit as U};
-use keystone_core::{FrameId, MaterialKind, Model, ResultSource, SectionShape};
+use keystone_core::{FrameId, Model, ResultSource, SectionShape};
 use keystone_solver::{AnalysisResults, FrameResult};
 use serde::Serialize;
 use std::f64::consts::PI;
@@ -228,22 +227,8 @@ pub(crate) fn design_model_with(
     settings: &ConcreteDesignSettings,
     traces: Traces,
 ) -> Vec<Ec2Design> {
-    let frames: Vec<FrameId> = model
-        .frames
-        .iter()
-        .filter(|(_, f)| {
-            model
-                .sections
-                .get(f.section)
-                .and_then(|s| model.materials.get(s.material))
-                .is_some_and(|m| m.kind == MaterialKind::Concrete)
-        })
-        .map(|(id, _)| id)
-        .collect();
-    frames
-        .par_iter()
-        .map(|&id| crate::common::progress::member(|| design_frame_with(model, id, results, combos, settings.params_for(id), &settings.ec2, traces)))
-        .collect()
+    let frames = crate::common::member_sets::concrete_frames(model);
+    crate::common::member_sets::design_concrete_frames_ec2(model, &frames, results, combos, settings, traces)
 }
 
 // ---- beams ---------------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-//! Steel design of member sets ([`keystone_core::MemberSet`]).
+//! Steel and concrete design of member sets ([`keystone_core::MemberSet`]).
 //!
 //! A frame that belongs to a valid member set is designed as part of the
 //! whole set: the set is checked as one member running from its first to its
@@ -14,6 +14,15 @@
 //!   the set, for both sides of each envelope;
 //! * the design parameters (overwrites) of the first frame of the set that has
 //!   an overwrite, or the defaults.
+//!
+//! Concrete sets (ACI 318-19, EN 1992-1-1) work the same way: a column set
+//! has the unbraced lengths of the whole set (k·ℓu, l0 as fractions of it) and
+//! its end moments for the moment ratios; a beam set has the span moments of
+//! the whole continuous beam, so the points of zero moment of EN 1992-1-1
+//! 5.3.2.1 (effective flange width) are found across the supports, and the
+//! clear span of ACI 318-19 6.3.2.1 is the set length less its end offsets.
+//! The required steel is reported at every station of the set, for each of
+//! its frames (as one member, like the steel sets).
 //!
 //! Every frame of the set is reported with the same ratio, governing point and
 //! calculation record; stations are measured from the start of the set.
@@ -37,6 +46,9 @@ use crate::steel::en1993::params::{Ec3DesignSettings, Ec3Params};
 use crate::common::settings::SteelDesignSettings;
 use crate::steel::aisc360::params::SteelDesignParams;
 use crate::common::trace::CheckTrace;
+use crate::concrete::aci318::check::ConcreteDesign;
+use crate::concrete::aci318::params::{ConcreteDesignParams, ConcreteDesignSettings};
+use crate::concrete::en1992::{Ec2Design, Ec2Ndp};
 use keystone_core::{
     CaseId, ComboId, FrameId, MaterialKind, MemberSetId, Model, ResultSource, SetLayout,
 };
@@ -149,13 +161,34 @@ impl SetMember {
         })
     }
 
-    /// The steel frames of the set are designed together only when they are steel.
-    fn is_steel(&self) -> bool {
+    /// The frames of the set are designed together only when they are of
+    /// the material of the design (steel or concrete).
+    fn is_kind(&self, kind: MaterialKind) -> bool {
         let m = &self.model;
         m.sections
             .get(m.frames[self.frame].section)
             .and_then(|s| m.materials.get(s.material))
-            .is_some_and(|x| x.kind == MaterialKind::Steel)
+            .is_some_and(|x| x.kind == kind)
+    }
+
+    /// ACI 318-19 design of the whole set (concrete).
+    pub fn design_aci(&self, results: &AnalysisResults, sources: &[ResultSource], params: &ConcreteDesignParams) -> ConcreteDesign {
+        self.design_aci_with(results, sources, params, Traces::Keep)
+    }
+
+    fn design_aci_with(&self, results: &AnalysisResults, sources: &[ResultSource], params: &ConcreteDesignParams, traces: Traces) -> ConcreteDesign {
+        let r = self.results(results, sources);
+        crate::concrete::aci318::check::design_frame_with(&self.model, self.frame, &r, sources, params, traces)
+    }
+
+    /// EN 1992-1-1 design of the whole set (concrete).
+    pub fn design_ec2(&self, results: &AnalysisResults, sources: &[ResultSource], params: &ConcreteDesignParams, ndp: &Ec2Ndp) -> Ec2Design {
+        self.design_ec2_with(results, sources, params, ndp, Traces::Keep)
+    }
+
+    fn design_ec2_with(&self, results: &AnalysisResults, sources: &[ResultSource], params: &ConcreteDesignParams, ndp: &Ec2Ndp, traces: Traces) -> Ec2Design {
+        let r = self.results(results, sources);
+        crate::concrete::en1992::check::design_frame_with(&self.model, self.frame, &r, sources, params, ndp, traces)
     }
 
     /// The results of one side of a source along the set (stations from the
@@ -402,6 +435,38 @@ impl SetMember {
         Some(self.relabel(model, t))
     }
 
+    /// ACI 318-19 concrete record at station `index` of the set's diagram.
+    pub fn trace_aci_concrete_at(
+        &self,
+        model: &Model,
+        results: &AnalysisResults,
+        source: ResultSource,
+        side: EnvelopeSide,
+        index: usize,
+        params: &ConcreteDesignParams,
+    ) -> Option<CheckTrace> {
+        let r = self.results(results, &[source]);
+        let t = crate::concrete::aci318::trace::trace_frame_at(&self.model, self.frame, &r, source, side, index, params)?;
+        Some(self.relabel(model, t))
+    }
+
+    /// EN 1992-1-1 concrete record at station `index` of the set's diagram.
+    #[allow(clippy::too_many_arguments)]
+    pub fn trace_ec2_concrete_at(
+        &self,
+        model: &Model,
+        results: &AnalysisResults,
+        source: ResultSource,
+        side: EnvelopeSide,
+        index: usize,
+        params: &ConcreteDesignParams,
+        ndp: &Ec2Ndp,
+    ) -> Option<CheckTrace> {
+        let r = self.results(results, &[source]);
+        let t = crate::concrete::en1992::trace::trace_frame_at(&self.model, self.frame, &r, source, side, index, params, ndp)?;
+        Some(self.relabel(model, t))
+    }
+
     /// Names the set in a record and adds a section describing it.
     fn relabel(&self, model: &Model, mut t: CheckTrace) -> CheckTrace {
         t.title = t.title.replacen(
@@ -465,6 +530,32 @@ impl SetCheck for MemberCheck {
     }
 }
 
+impl SetCheck for ConcreteDesign {
+    fn assign(&mut self, frame: FrameId, name: String) {
+        self.frame = frame;
+        self.frame_name = name;
+    }
+    fn notes_mut(&mut self) -> &mut Vec<String> {
+        &mut self.notes
+    }
+    fn trace_mut(&mut self) -> Option<&mut CheckTrace> {
+        self.trace.as_mut()
+    }
+}
+
+impl SetCheck for Ec2Design {
+    fn assign(&mut self, frame: FrameId, name: String) {
+        self.frame = frame;
+        self.frame_name = name;
+    }
+    fn notes_mut(&mut self) -> &mut Vec<String> {
+        &mut self.notes
+    }
+    fn trace_mut(&mut self) -> Option<&mut CheckTrace> {
+        self.trace.as_mut()
+    }
+}
+
 impl SetCheck for Ec3MemberCheck {
     fn assign(&mut self, frame: FrameId, name: String) {
         self.frame = frame;
@@ -481,12 +572,19 @@ impl SetCheck for Ec3MemberCheck {
 /// The prepared set of a frame: `None` when the frame is in no set,
 /// `Some(Err)` when its set is designed frame by frame.
 pub fn set_member_of(model: &Model, frame: FrameId) -> Option<Result<SetMember, String>> {
+    set_member_of_kind(model, frame, MaterialKind::Steel)
+}
+
+/// [`set_member_of`] for the frames of material `kind` (steel or concrete design).
+pub fn set_member_of_kind(model: &Model, frame: FrameId, kind: MaterialKind) -> Option<Result<SetMember, String>> {
     let set = model.member_set_of(frame)?;
     Some(SetMember::new(model, set).and_then(|s| {
-        if s.is_steel() {
+        if s.is_kind(kind) {
             Ok(s)
-        } else {
+        } else if kind == MaterialKind::Steel {
             Err("it is not a steel member".into())
+        } else {
+            Err("it is not a concrete member".into())
         }
     }))
 }
@@ -514,6 +612,7 @@ fn is_steel(model: &Model, f: &keystone_core::Frame) -> bool {
 /// one, in the order of `frames`.
 fn design_frames<C: SetCheck>(
     model: &Model,
+    kind: MaterialKind,
     frames: &[FrameId],
     single: impl Fn(FrameId) -> C + Sync,
     whole: impl Fn(&SetMember) -> C + Sync,
@@ -531,7 +630,7 @@ fn design_frames<C: SetCheck>(
     let sets: BTreeMap<MemberSetId, Result<(SetMember, C), String>> = firsts
         .into_par_iter()
         .map(|(set, f)| {
-            let checked = set_member_of(model, f).expect("frame is in a set").map(|m| {
+            let checked = set_member_of_kind(model, f, kind).expect("frame is in a set").map(|m| {
                 let c = whole(&m);
                 (m, c)
             });
@@ -674,6 +773,7 @@ fn check_frames_aisc(
 ) -> Vec<MemberCheck> {
     design_frames(
         model,
+        MaterialKind::Steel,
         frames,
         |f| crate::steel::aisc360::check::check_frame_with(model, f, results, sources, settings.params_for(f), traces, spec),
         |m| m.check_aisc_with(results, sources, m.params(&settings.overrides, &settings.defaults), traces, spec),
@@ -690,6 +790,7 @@ fn check_frames_ec3(
 ) -> Vec<Ec3MemberCheck> {
     design_frames(
         model,
+        MaterialKind::Steel,
         frames,
         |f| crate::steel::en1993::check::check_frame_with(model, f, results, sources, settings.params_for(f), traces),
         |m| m.check_ec3_with(results, sources, m.params(&settings.overrides, &settings.defaults), traces),
@@ -810,5 +911,110 @@ pub(crate) fn trace_ec3_steel_at(
             index,
             settings.ec3.params_for(frame),
         ),
+    }
+}
+
+// ---- concrete ------------------------------------------------------------------------------
+
+/// Frames of `model` whose section material is concrete, in frame order.
+pub(crate) fn concrete_frames(model: &Model) -> Vec<FrameId> {
+    model
+        .frames
+        .iter()
+        .filter(|(_, f)| model.sections.get(f.section).and_then(|s| model.materials.get(s.material)).is_some_and(|m| m.kind == MaterialKind::Concrete))
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// ACI 318-19 design of `frames`, member sets designed as one member
+/// (unbraced lengths, span moments and the flange of T-beams over the whole
+/// set); members in parallel, results in the order of `frames`.
+pub(crate) fn design_concrete_frames_aci(
+    model: &Model,
+    frames: &[FrameId],
+    results: &AnalysisResults,
+    sources: &[ResultSource],
+    settings: &ConcreteDesignSettings,
+    traces: Traces,
+) -> Vec<ConcreteDesign> {
+    design_frames(
+        model,
+        MaterialKind::Concrete,
+        frames,
+        |f| crate::concrete::aci318::check::design_frame_with(model, f, results, sources, settings.params_for(f), traces),
+        |m| m.design_aci_with(results, sources, m.params(&settings.overrides, &settings.defaults), traces),
+    )
+}
+
+/// EN 1992-1-1 design of `frames`, member sets designed as one member.
+pub(crate) fn design_concrete_frames_ec2(
+    model: &Model,
+    frames: &[FrameId],
+    results: &AnalysisResults,
+    sources: &[ResultSource],
+    settings: &ConcreteDesignSettings,
+    traces: Traces,
+) -> Vec<Ec2Design> {
+    design_frames(
+        model,
+        MaterialKind::Concrete,
+        frames,
+        |f| crate::concrete::en1992::check::design_frame_with(model, f, results, sources, settings.params_for(f), &settings.ec2, traces),
+        |m| m.design_ec2_with(results, sources, m.params(&settings.overrides, &settings.defaults), &settings.ec2, traces),
+    )
+}
+
+/// Output stations of a frame for the concrete design, as the design sees
+/// them: along the whole set for a frame designed with its member set.
+pub fn concrete_frame_result(
+    model: &Model,
+    frame: FrameId,
+    results: &AnalysisResults,
+    source: ResultSource,
+    side: EnvelopeSide,
+) -> Option<(FrameResult, bool)> {
+    match set_member_of_kind(model, frame, MaterialKind::Concrete) {
+        Some(Ok(m)) => m.frame_result(results, source, side),
+        _ => {
+            let (max, min) = results.envelope(source)?;
+            let envelope = !std::ptr::eq(max, min);
+            let r = match side {
+                EnvelopeSide::Max => max,
+                EnvelopeSide::Min => min,
+            };
+            r.frames.get(&frame).map(|fr| (fr.clone(), envelope))
+        }
+    }
+}
+
+/// ACI 318-19 record of a frame at station `index` of [`concrete_frame_result`].
+pub(crate) fn trace_aci_concrete_at(
+    model: &Model,
+    frame: FrameId,
+    results: &AnalysisResults,
+    source: ResultSource,
+    side: EnvelopeSide,
+    index: usize,
+    settings: &ConcreteDesignSettings,
+) -> Option<CheckTrace> {
+    match set_member_of_kind(model, frame, MaterialKind::Concrete) {
+        Some(Ok(m)) => m.trace_aci_concrete_at(model, results, source, side, index, m.params(&settings.overrides, &settings.defaults)),
+        _ => crate::concrete::aci318::trace::trace_frame_at(model, frame, results, source, side, index, settings.params_for(frame)),
+    }
+}
+
+/// EN 1992-1-1 record of a frame at station `index` of [`concrete_frame_result`].
+pub(crate) fn trace_ec2_concrete_at(
+    model: &Model,
+    frame: FrameId,
+    results: &AnalysisResults,
+    source: ResultSource,
+    side: EnvelopeSide,
+    index: usize,
+    settings: &ConcreteDesignSettings,
+) -> Option<CheckTrace> {
+    match set_member_of_kind(model, frame, MaterialKind::Concrete) {
+        Some(Ok(m)) => m.trace_ec2_concrete_at(model, results, source, side, index, m.params(&settings.overrides, &settings.defaults), &settings.ec2),
+        _ => crate::concrete::en1992::trace::trace_frame_at(model, frame, results, source, side, index, settings.params_for(frame), &settings.ec2),
     }
 }

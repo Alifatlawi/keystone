@@ -62,8 +62,8 @@ pub const REGISTRATION: Registration = Registration {
     title: "ACI 318-19 Building Code Requirements for Structural Concrete",
     engine: Engine::Concrete(ConcreteEngine {
         design_model: |m, r, c, s, t| ConcreteResults::Aci318_19(check::design_model_with(m, r, c, s, t)),
-        design_frame: |m, f, r, c, s, t| ConcreteResults::Aci318_19(vec![check::design_frame_with(m, f, r, c, s.params_for(f), t)]),
-        trace_at: |m, f, r, src, side, k, s| trace::trace_frame_at(m, f, r, src, side, k, s.params_for(f)),
+        design_frame: |m, f, r, c, s, t| ConcreteResults::Aci318_19(crate::common::member_sets::design_concrete_frames_aci(m, &[f], r, c, s, t)),
+        trace_at: |m, f, r, src, side, k, s| crate::common::member_sets::trace_aci_concrete_at(m, f, r, src, side, k, s),
     }),
 };
 
