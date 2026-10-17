@@ -21,7 +21,7 @@ mod diaphragms;
 pub(crate) mod dimensions;
 pub(crate) mod edit_dialogs;
 pub(crate) mod find;
-mod floor_loads;
+pub(crate) mod floor_loads;
 pub(crate) mod free_loads;
 pub(crate) mod floor_stack;
 mod frame_sections;

@@ -30,7 +30,7 @@ fn bay() -> (Session, Vec<JointId>, Vec<FrameId>, PatternId, CaseId) {
 }
 
 fn load(pattern: PatternId, kn: f64) -> LoadAreaLoad {
-    LoadAreaLoad { pattern, value: kn * 1e3, direction: LoadDirection::Gravity, projected: false }
+    LoadAreaLoad::uniform(pattern, kn * 1e3, LoadDirection::Gravity)
 }
 
 /// |V2| at both ends and |M3| at midspan of frame `f` (kN, kN·m).

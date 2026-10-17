@@ -62,9 +62,7 @@ pub(crate) fn group(ui: &mut Ui, state: &mut State, ids: &BTreeSet<LoadAreaId>) 
                 } else {
                     ui.vertical(|ui| {
                         for l in &a.loads {
-                            let v = format!("{} {}", units.format(Quantity::Pressure, l.value), Quantity::Pressure.label(&units));
-                            let proj = if l.projected { ", projected" } else { "" };
-                            ui.label(format!("{}: {v} {}{proj}", model.patterns.name_of(l.pattern), l.direction.label()));
+                            ui.label(crate::dialogs::floor_loads::load_summary(l, model));
                         }
                     });
                 }

@@ -77,8 +77,8 @@ fn ui_floor_load_areas() {
         let dead = s.model.patterns.find("DEAD").unwrap();
         let live = s.model.patterns.find("LIVE").unwrap();
         s.floor.loads = vec![
-            LoadAreaLoad { pattern: dead, value: 2.0e3, direction: LoadDirection::Gravity, projected: false },
-            LoadAreaLoad { pattern: live, value: 3.0e3, direction: LoadDirection::Gravity, projected: false },
+            LoadAreaLoad::uniform(dead, 2.0e3, LoadDirection::Gravity),
+            LoadAreaLoad::uniform(live, 3.0e3, LoadDirection::Gravity),
         ];
     }
     shot(&mut h, "floor_01_tool_window");

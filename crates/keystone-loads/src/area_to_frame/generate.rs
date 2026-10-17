@@ -80,6 +80,18 @@ fn unit(d: LoadDirection) -> [f64; 3] {
     }
 }
 
+/// The mean pressure of a load over the area: its value, or for a linear
+/// load the value at the polygon's centroid (exact for a linear field).
+fn mean_pressure(l: &keystone_core::LoadAreaLoad, dist: &AreaDistribution) -> f64 {
+    match &l.linear {
+        None => l.value,
+        Some(f) => {
+            let (_, c) = super::geometry::area_centroid(&dist.layout.poly);
+            f.value_at(dist.layout.plane.to_3d(c)).unwrap_or(0.0)
+        }
+    }
+}
+
 fn is_mine(g: Option<GeneratedBy>) -> bool {
     g.and_then(GeneratedBy::load_area).is_some()
 }
@@ -127,7 +139,7 @@ pub fn compute(model: &Model) -> Generation {
                             }
                         };
                         for c in 0..3 {
-                            applied[c] += m.value * f * dist.layout.area * u[c];
+                            applied[c] += mean_pressure(m, &dist) * f * dist.layout.area * u[c];
                         }
                     }
                     let mut distributed = [0.0; 3];
