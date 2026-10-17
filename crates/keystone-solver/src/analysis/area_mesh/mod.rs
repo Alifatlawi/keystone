@@ -27,7 +27,8 @@
 //!    quadrilaterals, splitting into an all-quadrilateral mesh).
 //! 6. **Joints:** points of interest that are model joints stay those
 //!    joints; all other nodes become generated joints. A generated joint
-//!    gets the diaphragm shared by all corners of its area and, with
+//!    gets the diaphragm and the joint constraints (welds excepted) shared
+//!    by all corners of its area (corners without local axes) and, with
 //!    "restrain edges", the restraints shared by the two corners of its edge.
 //! 7. **Edge constraints:** a generated joint lying on an edge of an area
 //!    that is not meshed (one element) is tied to that edge: its six
@@ -82,6 +83,9 @@ pub(crate) struct GeneratedJoint {
     pub owner: NodeOwner,
     pub restraint: [bool; 6],
     pub diaphragm: Option<DiaphragmId>,
+    /// Joint constraints that every corner of an area it belongs to is in
+    /// (welds excepted), ascending.
+    pub constraints: Vec<ConstraintId>,
 }
 
 /// What generated an analysis node.
@@ -353,7 +357,7 @@ pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> R
         methods[r.area].push(if general[k] { "free" } else { "mapped" });
         let mut new_nodes = Vec::with_capacity(m.new_nodes.len());
         for p in &m.new_nodes {
-            generated.push(GeneratedJoint { position: *p, owner: NodeOwner::Area(w.id), restraint: [false; 6], diaphragm: None });
+            generated.push(GeneratedJoint { position: *p, owner: NodeOwner::Area(w.id), restraint: [false; 6], diaphragm: None, constraints: Vec::new() });
             new_nodes.push(nm + generated.len() - 1);
         }
         let mut resolve = |f: &FixedRef, generated: &mut Vec<GeneratedJoint>| -> usize {
@@ -361,7 +365,7 @@ pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> R
                 FixedRef::Pool(p) => *node_of_pool.entry(p).or_insert_with(|| match pool.joint[p] {
                     Some(j) => j,
                     None => {
-                        generated.push(GeneratedJoint { position: pool.pos[p], owner: NodeOwner::Area(w.id), restraint: [false; 6], diaphragm: None });
+                        generated.push(GeneratedJoint { position: pool.pos[p], owner: NodeOwner::Area(w.id), restraint: [false; 6], diaphragm: None, constraints: Vec::new() });
                         nm + generated.len() - 1
                     }
                 }),
@@ -372,6 +376,7 @@ pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> R
                         owner: NodeOwner::Area(w.id),
                         restraint: [false; 6],
                         diaphragm: None,
+                        constraints: Vec::new(),
                     });
                     nm + generated.len() - 1
                 }),
@@ -397,11 +402,32 @@ pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> R
     for (wi, w) in works.iter().enumerate() {
         let corner_joints: Vec<&Joint> = w.corners.iter().filter_map(|&p| pool.joint[p]).map(|j| &model.joints[joint_ids[j]]).collect();
         let diaphragm = corner_joints.first().and_then(|j| j.diaphragm).filter(|d| corner_joints.iter().all(|j| j.diaphragm == Some(*d)));
+        // Joint constraints of all corners (corners with local axes stay out
+        // of all but Local constraints, and generated joints have none, so
+        // only when no corner has them; welds tie by position instead).
+        let constraints: Vec<ConstraintId> = if corner_joints.len() == w.corners.len() && corner_joints.iter().all(|j| j.rotation().is_none()) {
+            corner_joints.first().map_or(Vec::new(), |first| {
+                first
+                    .constraints
+                    .iter()
+                    .copied()
+                    .filter(|c| model.constraints.get(*c).is_some_and(|k| !matches!(k.kind, ConstraintKind::Weld { .. })))
+                    .filter(|c| corner_joints.iter().all(|j| j.constraints.contains(c)))
+                    .collect()
+            })
+        } else {
+            Vec::new()
+        };
         let nodes: HashSet<usize> = elements_of[wi].iter().flatten().copied().filter(|&n| n >= nm).collect();
         for &n in &nodes {
             let g = &mut generated[n - nm];
             if g.diaphragm.is_none() {
                 g.diaphragm = diaphragm;
+            }
+            for &c in &constraints {
+                if let Err(at) = g.constraints.binary_search(&c) {
+                    g.constraints.insert(at, c);
+                }
             }
             if w.mesh.restrain_edges {
                 let nc = w.corners3.len();
@@ -509,6 +535,8 @@ pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> R
         out.areas.insert(w.id, AreaElements { elements: els.clone() });
     }
     out.public.generated = generated.iter().map(|g| g.position).collect();
+    out.public.generated_constraints =
+        generated.iter().enumerate().filter(|(_, g)| !g.constraints.is_empty()).map(|(k, g)| (k as u32, g.constraints.clone())).collect();
     out.public.summary = summary;
     out.generated = generated;
     Ok(out)

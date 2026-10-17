@@ -346,7 +346,7 @@ fn joint_constraints_connect_and_line_springs_support() {
         f.m.joints[j].restraint = [false; 6];
     }
     assert_eq!(count(&run(&f.m), IssueKind::NoSupports), 1);
-    f.m.frames[fr].line_spring = Some(LineSpring { stiffness: [1.0e6, 1.0e6, 1.0e6], global: false });
+    f.m.frames[fr].line_spring = Some(LineSpring::new([1.0e6, 1.0e6, 1.0e6], false));
     let issues = run(&f.m);
     assert_eq!(count(&issues, IssueKind::NoSupports) + count(&issues, IssueKind::UnsupportedPart), 0, "{issues:?}");
 }

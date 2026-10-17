@@ -626,7 +626,7 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                     .enumerate()
                     .map(|(k, &v)| f(v, if k < 3 { Q::Force } else { Q::Moment })),
             );
-            c.push(with_owner(if l.local { "Joint local".into() } else { "Global".into() }, m.load_owner(l.pattern, l.generated), m));
+            c.push(with_owner(super::columns::JOINT_LOAD_AXES[l.local as usize].into(), m.load_owner(l.pattern, l.generated), m));
             c
         }
         Obj::FrameLoad(l) => {

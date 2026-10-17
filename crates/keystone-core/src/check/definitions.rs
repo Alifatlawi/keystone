@@ -134,7 +134,11 @@ pub(super) fn joint_constraints(model: &Model, out: &mut Vec<ModelIssue>) {
                 push(out, Severity::Warning, IssueKind::JointConstraint, msg, rotated, None);
             }
         }
-        let dofs = c.kind.constrained();
+        let (kind, note) = model.resolved_constraint_kind(id);
+        if let Some(note) = note {
+            push(out, Severity::Info, IssueKind::JointConstraint, format!("Joint constraint {} (axis Auto): {note}", c.name), objects.clone(), None);
+        }
+        let dofs = kind.constrained();
         let restrained: Vec<ObjectRef> = joints
             .iter()
             .filter(|&&j| (0..6).any(|d| dofs[d] && model.joints[j].restraint[d]))

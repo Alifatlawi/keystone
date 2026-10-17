@@ -15,6 +15,16 @@
 //! elastic foundation, β = (k/4EI)^¼ (and √(k/EA) axially): pieces of at most
 //! 0.3/β (at least one, at most [`MAX_PIECES`]), where cubic elements are
 //! accurate to well under 0.1 % (checked against Hetényi's closed form).
+//!
+//! **Rotational foundations** (stiffness per unit length about the local
+//! axes) add ∫ Rᵀ k_r R ds, R the rotations of the same shape functions:
+//! twist linear (θ1), and the slopes of the Hermite cubics (θ3 = du2/ds,
+//! θ2 = −du3/ds). Their distributed moments −k_r·θ(s) enter the section
+//! forces like the distributed reaction. Twist about local 1 (a torsional
+//! foundation: GJ·θ'' = k_t·θ, λ = √(k_t/GJ)) has linear shape functions,
+//! so it takes pieces of at most 0.1/λ (0.03 % on the tip twist of a
+//! cantilever, T·tanh(λL)/(GJ·λ)); about 2 and 3 (EI·v'''' − k_r·v'' = q,
+//! like a tension) λ = √(k_r/EI) with the cubic's 0.3/λ.
 
 use super::*;
 use nalgebra::{SMatrix, SVector};
@@ -27,25 +37,37 @@ type V6 = SVector<f64, 6>;
 pub const MAX_PIECES: usize = 200;
 /// Target β·h of a sub-element.
 const BETA_H: f64 = 0.3;
+/// Target λ·h of a sub-element on a torsional foundation (linear twist).
+const LAMBDA_H_TWIST: f64 = 0.1;
 
 /// Elastic foundation along an element's flexible part.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Foundation {
     /// Stiffness per unit length in the element's local axes (symmetric).
     pub k: Matrix3<f64>,
+    /// Rotational stiffness per unit length about the element's local axes
+    /// (symmetric; zero without rotational springs).
+    pub kr: Matrix3<f64>,
     /// Equal sub-elements the flexible part is divided into.
     pub pieces: usize,
 }
 
 impl Foundation {
-    /// A foundation of stiffness `k` (local axes) on an element with
-    /// properties `props` and flexible length `flex_length`.
-    pub fn new(k: Matrix3<f64>, props: &ElementProps, flex_length: f64) -> Self {
+    /// A foundation of stiffness `k` and rotational stiffness `kr` (local
+    /// axes) on an element with properties `props` and flexible length
+    /// `flex_length`.
+    pub fn new(k: Matrix3<f64>, kr: Matrix3<f64>, props: &ElementProps, flex_length: f64) -> Self {
         let beta = |kk: f64, ei: f64| if kk > 0.0 && ei > 0.0 { (kk / (4.0 * ei)).powf(0.25) } else { 0.0 };
         let axial = if k[(0, 0)] > 0.0 && props.ea > 0.0 { (k[(0, 0)] / props.ea).sqrt() } else { 0.0 };
         let b = beta(k[(1, 1)].abs().max(k[(1, 2)].abs()), props.ei33).max(beta(k[(2, 2)].abs().max(k[(1, 2)].abs()), props.ei22)).max(axial);
-        let pieces = ((flex_length * b / BETA_H).ceil() as usize).clamp(1, MAX_PIECES);
-        Self { k, pieces }
+        let mut pieces = ((flex_length * b / BETA_H).ceil() as usize).clamp(1, MAX_PIECES);
+        if kr != Matrix3::zeros() {
+            let lambda = |kk: f64, stiff: f64| if kk > 0.0 && stiff > 0.0 { (kk / stiff).sqrt() } else { 0.0 };
+            let twist = lambda(kr[(0, 0)].abs(), props.gj) / LAMBDA_H_TWIST;
+            let bend = lambda(kr[(1, 1)].abs().max(kr[(1, 2)].abs()), props.ei22).max(lambda(kr[(2, 2)].abs().max(kr[(1, 2)].abs()), props.ei33)) / BETA_H;
+            pieces = pieces.max(((flex_length * twist.max(bend)).ceil() as usize).clamp(1, MAX_PIECES));
+        }
+        Self { k, kr, pieces }
     }
 }
 
@@ -101,6 +123,28 @@ fn shape(xi: f64, h: f64) -> SMatrix<f64, 3, 12> {
     n
 }
 
+/// The rotations of the same field at ξ: [θ1, θ2, θ3] = R·d, twist linear,
+/// θ3 = du2/ds and θ2 = −du3/ds of the Hermite cubics.
+fn rotation_shape(xi: f64, h: f64) -> SMatrix<f64, 3, 12> {
+    let x2 = xi * xi;
+    let dv1 = (6.0 * x2 - 6.0 * xi) / h;
+    let dt1 = 1.0 - 4.0 * xi + 3.0 * x2;
+    let dv2 = (6.0 * xi - 6.0 * x2) / h;
+    let dt2 = 3.0 * x2 - 2.0 * xi;
+    let mut r = SMatrix::<f64, 3, 12>::zeros();
+    r[(0, 3)] = 1.0 - xi;
+    r[(0, 9)] = xi;
+    r[(1, 2)] = -dv1;
+    r[(1, 4)] = dt1;
+    r[(1, 8)] = -dv2;
+    r[(1, 10)] = dt2;
+    r[(2, 1)] = dv1;
+    r[(2, 5)] = dt1;
+    r[(2, 7)] = dv2;
+    r[(2, 11)] = dt2;
+    r
+}
+
 /// Four-point Gauss–Legendre on [0, 1] (exact to degree 7).
 const GAUSS4: [(f64, f64); 4] = [
     (0.069_431_844_202_973_71, 0.173_927_422_568_726_93),
@@ -109,12 +153,20 @@ const GAUSS4: [(f64, f64); 4] = [
     (0.930_568_155_797_026_3, 0.173_927_422_568_726_93),
 ];
 
-/// Consistent foundation stiffness ∫₀ʰ Nᵀ·k·N ds.
-fn foundation_matrix(k: &Matrix3<f64>, h: f64) -> Mat12 {
+/// Consistent foundation stiffness ∫₀ʰ (Nᵀ·k·N + Rᵀ·k_r·R) ds (the
+/// rotational part only when there is one, so translational foundations
+/// keep their values bit for bit).
+fn foundation_matrix(k: &Matrix3<f64>, kr: &Matrix3<f64>, h: f64) -> Mat12 {
     let mut out = Mat12::zeros();
     for &(xi, w) in &GAUSS4 {
         let n = shape(xi, h);
         out += n.transpose() * k * n * (w * h);
+    }
+    if *kr != Matrix3::zeros() {
+        for &(xi, w) in &GAUSS4 {
+            let r = rotation_shape(xi, h);
+            out += r.transpose() * kr * r * (w * h);
+        }
     }
     out
 }
@@ -177,6 +229,10 @@ pub struct FoundationResults {
     /// foundation's force on the member there, local axes [F1, F2, F3, M1,
     /// M2, M3] (consistent nodal forces of the distributed reaction −k·u).
     pub reactions: Vec<(f64, [f64; 6])>,
+    /// The foundation's force per unit length on the member at each station,
+    /// local axes [q1, q2, q3, m1, m2, m3] (−k·u(x) and −k_r·θ(x); zero on
+    /// the rigid end zones).
+    pub per_length: Vec<[f64; 6]>,
 }
 
 impl FrameElement {
@@ -185,7 +241,7 @@ impl FrameElement {
         let n = fd.pieces.max(1);
         let lf = self.flex_length();
         let h = lf / n as f64;
-        let kf = foundation_matrix(&fd.k, h);
+        let kf = foundation_matrix(&fd.k, &fd.kr, h);
         let mut e = Vec::with_capacity(if self.varying.is_some() { n } else { 1 });
         let mut starts = Vec::with_capacity(n);
         let mut fe = Vec::with_capacity(n);
@@ -246,6 +302,7 @@ impl FrameElement {
         let lo = self.rigid_i;
         let hi = self.length - self.rigid_j;
         let piece_at = |x: f64| -> usize { (((x - lo) / chain.h).floor().max(0.0) as usize).min(n - 1) };
+        let rotational = fd.kr != Matrix3::zeros();
         // Section forces at x inside piece k: its end forces at i, the span
         // loads on [start, x] and the foundation's distributed reaction
         // q(s) = −k·u(s) over the same stretch.
@@ -254,16 +311,20 @@ impl FrameElement {
             let xl = x - a;
             let d = pair(k);
             let fk = &sub_end[k];
-            let (mut sumf, mut armf) = (Vector3::zeros(), Vector3::zeros());
+            let (mut sumf, mut armf, mut summ) = (Vector3::zeros(), Vector3::zeros(), Vector3::zeros());
             if xl > 0.0 {
                 (sumf, armf) = gauss3_vec(0.0, xl, |s| {
                     let v = -(fd.k * (shape(s / chain.h, chain.h) * d));
                     (v, v * (xl - s))
                 });
+                if rotational {
+                    // Distributed moments of a rotational foundation.
+                    summ = gauss3_vec(0.0, xl, |s| (-(fd.kr * (rotation_shape(s / chain.h, chain.h) * d)), Vector3::zeros())).0;
+                }
             }
             let sum = |dir: usize| loads.integrate(dir, a, x, true, |_| 1.0) + sumf[dir];
             let arm = |dir: usize| loads.integrate(dir, a, x, true, |s| x - s) + armf[dir];
-            let mom = |dir: usize| loads.moments(dir, a, x, true);
+            let mom = |dir: usize| if rotational { loads.moments(dir, a, x, true) + summ[dir] } else { loads.moments(dir, a, x, true) };
             [
                 -(fk[0] + sum(0)),
                 -(fk[1] + sum(1)),
@@ -275,6 +336,7 @@ impl FrameElement {
         };
         let mut forces = Vec::with_capacity(xs.len());
         let mut deflections = Vec::with_capacity(xs.len());
+        let mut per_length = Vec::with_capacity(xs.len());
         for &x in xs {
             forces.push(if x < lo {
                 self.section_forces(end, loads, x)
@@ -296,10 +358,26 @@ impl FrameElement {
                 let k = piece_at(x);
                 self.piece_deflection(&|y| inside(k, y), [loads.curvature[0] + loads.curvature_strain[0], loads.curvature[1] + loads.curvature_strain[1]], chain.starts[k], chain.h, &nodes[k], &nodes[k + 1], x)
             };
+            // The foundation's force per length: −k·u(x) with the
+            // translation just found (it follows loads inside a piece, which
+            // the piece's cubic does not), −k_r·θ(x) from the shape functions.
+            per_length.push(if x < lo || x > hi {
+                [0.0; 6]
+            } else {
+                let q = -(fd.k * local);
+                let m = if rotational {
+                    let k = piece_at(x);
+                    let xi = ((x - chain.starts[k]) / chain.h).clamp(0.0, 1.0);
+                    -(fd.kr * (rotation_shape(xi, chain.h) * pair(k)))
+                } else {
+                    Vector3::zeros()
+                };
+                [q.x, q.y, q.z, m.x, m.y, m.z]
+            });
             let g = self.rot.transpose() * local;
             deflections.push([g.x, g.y, g.z]);
         }
-        FoundationResults { forces, deflections, reactions }
+        FoundationResults { forces, deflections, reactions, per_length }
     }
 
     /// Local translation at `x` of a piece from `a` of length `h` with end
@@ -431,7 +509,7 @@ mod tests {
         // h/2 to each end with end moments ±k·h²/12.
         let k = Matrix3::from_diagonal(&Vector3::new(3.0, 5.0, 7.0));
         let h = 2.0;
-        let kf = foundation_matrix(&k, h);
+        let kf = foundation_matrix(&k, &Matrix3::zeros(), h);
         assert!((kf - kf.transpose()).abs().max() < 1e-12);
         let mut d = Vec12::zeros();
         d[1] = 1.0;
@@ -441,6 +519,31 @@ mod tests {
         assert!((f[5] - 5.0 * h * h / 12.0).abs() < 1e-12 && (f[11] + 5.0 * h * h / 12.0).abs() < 1e-12);
         // Axial: the consistent bar mass matrix pattern k·h/6·[2 1; 1 2].
         assert!((kf[(0, 0)] - 3.0 * h / 3.0).abs() < 1e-12 && (kf[(0, 6)] - 3.0 * h / 6.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn rotational_foundation_matrix_resultants() {
+        // Uniform twist θ1 = 1: moment kt·h, half to each end. A rigid
+        // rotation θ3 = 1 (u2 = s) and θ2 = 1 (u3 = −s): work kr·h.
+        let kr = Matrix3::from_diagonal(&Vector3::new(3.0, 5.0, 7.0));
+        let h = 2.0;
+        let kf = foundation_matrix(&Matrix3::zeros(), &kr, h);
+        assert!((kf - kf.transpose()).abs().max() < 1e-12);
+        let mut d = Vec12::zeros();
+        d[3] = 1.0;
+        d[9] = 1.0;
+        let f = kf * d;
+        assert!((f[3] - 3.0).abs() < 1e-12 && (f[9] - 3.0).abs() < 1e-12);
+        let mut d = Vec12::zeros();
+        (d[5], d[7], d[11]) = (1.0, h, 1.0);
+        assert!(((d.transpose() * kf * d)[0] - 7.0 * h).abs() < 1e-12);
+        let mut d = Vec12::zeros();
+        (d[4], d[8], d[10]) = (1.0, -h, 1.0);
+        assert!(((d.transpose() * kf * d)[0] - 5.0 * h).abs() < 1e-12);
+        // Rigid translations do no work against a rotational foundation.
+        let mut d = Vec12::zeros();
+        (d[1], d[7]) = (1.0, 1.0);
+        assert!((kf * d).abs().max() < 1e-12);
     }
 
     #[test]
@@ -472,10 +575,10 @@ mod tests {
         let l = 3.0;
         let mut e = element(l);
         let k = Matrix3::from_diagonal(&Vector3::new(0.0, 4.0e5, 2.0e5));
-        e.foundation = Some(Foundation { k, pieces: 1 });
+        e.foundation = Some(Foundation { k, kr: Matrix3::zeros(), pieces: 1 });
         let (kk, _) = e.local_matrices(0.0, &ElemLoads::default());
         let plain = element(l).local_matrices(0.0, &ElemLoads::default()).0;
-        assert!((kk - plain - foundation_matrix(&k, l)).abs().max() < 1e-6);
+        assert!((kk - plain - foundation_matrix(&k, &Matrix3::zeros(), l)).abs().max() < 1e-6);
     }
 
     #[test]
@@ -485,7 +588,7 @@ mod tests {
         let l = 6.0;
         let mut e = element(l);
         let k = Matrix3::new(1.0e6, 0.0, 0.0, 0.0, 3.0e6, 1.0e5, 0.0, 1.0e5, 2.0e6);
-        e.foundation = Some(Foundation { k, pieces: 3 });
+        e.foundation = Some(Foundation { k, kr: Matrix3::from_diagonal(&Vector3::new(4.0e5, 2.0e5, 3.0e5)), pieces: 3 });
         let loads = ElemLoads { dist: vec![DistLoad { dir: 1, a: 0.0, b: l, wa: -10.0, wb: -10.0 }], ..Default::default() };
         let chain = e.chain(e.foundation.as_ref().unwrap(), -2.0e3, &loads);
         let (kc, fc) = condense_chain(&chain, None);

@@ -394,6 +394,9 @@ pub(crate) fn properties(ui: &mut Ui, state: &mut State) {
         }
         if !areas.is_empty() {
             area_group(ui, model, &areas, &mut changes);
+            if let (Some(res), Some(src)) = (results, source) {
+                area_spring_results(ui, model, &sel, res, src, &units);
+            }
         }
     }
     // One undoable edit for everything changed this frame.
@@ -767,9 +770,12 @@ fn text_row(ui: &mut Ui, label: &str, mut values: impl Iterator<Item = String>, 
 fn line_spring_text(s: Option<&LineSpring>, units: &UnitSystem) -> String {
     let Some(s) = s.filter(|s| !s.is_zero()) else { return "none".into() };
     let names = if s.global { ["kX", "kY", "kZ"] } else { ["k1", "k2", "k3"] };
+    let rot = if s.global { ["krX", "krY", "krZ"] } else { ["kr1", "kr2", "kr3"] };
+    let q = Quantity::RotationalStiffnessPerLength;
     let parts: Vec<String> = (0..3)
         .filter(|&k| s.stiffness[k] != 0.0)
         .map(|k| format!("{} {} {}", names[k], fmt_num(units.to_display(Quantity::Pressure, s.stiffness[k])), Quantity::Pressure.label(units)))
+        .chain((0..3).filter(|&k| s.rotation[k] != 0.0).map(|k| format!("{} {} {}", rot[k], fmt_num(units.to_display(q, s.rotation[k])), q.label(units))))
         .collect();
     parts.join(", ")
 }
@@ -860,6 +866,56 @@ fn frame_results(ui: &mut Ui, model: &Model, sel: &Selection, res: &AnalysisResu
         let q = [Quantity::Force, Quantity::Force, Quantity::Force, Quantity::Moment, Quantity::Moment, Quantity::Moment];
         let r: Vec<_> = (0..6).map(|k| range_of(forces.iter().copied(), k)).collect();
         result_grid(ui, "props_fforces", &crate::terms::forces(model), &q, &r, false, units);
+        // Line springs: force per length along the frames (local axes) and
+        // the resultant on each (global, about the middle of the frame).
+        let springs: Vec<(FrameId, &keystone_solver::LineSpringResult)> =
+            sides.iter().flat_map(|r| sel.frames.iter().filter_map(|f| r.line_springs.get(f).map(|s| (*f, s)))).collect();
+        if !springs.is_empty() {
+            let ml = format!("{}-{}/{}", units.force.label(), units.length.label(), units.length.label());
+            ui.label(RichText::new(format!("Line spring forces per length ({} / {ml}): min / max", units.label(Quantity::ForcePerLength))).weak())
+                .on_hover_text("What the springs exert on the frame, in its local axes; every station (Results tables…, Line spring forces).");
+            let per: Vec<&[f64; 6]> = springs.iter().flat_map(|(_, s)| s.per_length.iter()).collect();
+            let q = [Quantity::ForcePerLength, Quantity::ForcePerLength, Quantity::ForcePerLength, Quantity::Force, Quantity::Force, Quantity::Force];
+            let r: Vec<_> = (0..6).map(|k| range_of(per.iter().copied(), k)).collect();
+            let a = |k| crate::terms::naming(model).member_axis(k).to_string();
+            let labels = [format!("q{}", a(1)), format!("q{}", a(2)), format!("q{}", a(3)), format!("m{}", a(1)), format!("m{}", a(2)), format!("m{}", a(3))];
+            let labels: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+            result_grid(ui, "props_fsprings", &labels, &q, &r, false, units);
+            spring_resultants(ui, "props_fspring_total", springs.iter().map(|(f, s)| keystone_solver::resultant_about(&s.total, keystone_io::tables::results::frame_spring_centre(model, *f))).collect(), units);
+        }
+    });
+}
+
+/// The resultant of springs on the selection: one value, or min / max over
+/// several objects and envelope sides.
+fn spring_resultants(ui: &mut Ui, id: &str, totals: Vec<[f64; 6]>, units: &UnitSystem) {
+    ui.label(RichText::new(format!("Spring resultant ({} / {}), about the object's centre", units.label(Quantity::Force), units.label(Quantity::Moment))).weak());
+    let q = [Quantity::Force, Quantity::Force, Quantity::Force, Quantity::Moment, Quantity::Moment, Quantity::Moment];
+    let r: Vec<_> = (0..6).map(|k| range_of(totals.iter(), k)).collect();
+    result_grid(ui, id, &["FX", "FY", "FZ", "MX", "MY", "MZ"], &q, &r, totals.len() == 1, units);
+}
+
+/// Area spring forces of the selected areas in the result shown.
+fn area_spring_results(ui: &mut Ui, model: &Model, sel: &Selection, res: &AnalysisResults, src: ResultSource, units: &UnitSystem) {
+    let sides = side_results(res, src);
+    let springs: Vec<(AreaId, &keystone_solver::AreaSpringResult)> =
+        sides.iter().flat_map(|r| sel.areas.iter().filter_map(|a| r.area_springs.get(a).map(|s| (*a, s)))).collect();
+    if springs.is_empty() {
+        return;
+    }
+    ui.add_space(4.0);
+    let title = format!("Results: {}", model.source_name(src));
+    egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt("props_area_res").default_open(true).show(ui, |ui| {
+        ui.label(RichText::new(format!("Area spring forces per area ({}): min / max", units.label(Quantity::Pressure))).weak())
+            .on_hover_text("What the springs exert on the area, in its local axes, mean per analysis element (Results tables…, Area spring forces).");
+        let per: Vec<[f64; 6]> = springs.iter().flat_map(|(_, s)| s.per_area.iter().map(|v| [v[0], v[1], v[2], 0.0, 0.0, 0.0])).collect();
+        let q = [Quantity::Pressure; 3];
+        let r: Vec<_> = (0..3).map(|k| range_of(per.iter(), k)).collect();
+        let a = |k| crate::terms::naming(model).local_axis(k).to_string();
+        let labels = [format!("s{}", a(1)), format!("s{}", a(2)), format!("s{}", a(3))];
+        let labels: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+        result_grid(ui, "props_asprings", &labels, &q, &r, false, units);
+        spring_resultants(ui, "props_aspring_total", springs.iter().map(|(a, s)| keystone_solver::resultant_about(&s.total, keystone_io::tables::results::area_spring_centre(model, *a))).collect(), units);
     });
 }
 

@@ -57,6 +57,7 @@ pub fn si_unit(q: Quantity) -> &'static str {
         Quantity::Mass => "kg",
         Quantity::MassMomentOfInertia => "kg·m²",
         Quantity::RotationalStiffness => "N·m/rad",
+        Quantity::RotationalStiffnessPerLength => "N·m/rad/m",
         Quantity::TemperatureChange => "°C",
         Quantity::ThermalCoefficient => "1/°C",
         Quantity::Curvature => "1/m",

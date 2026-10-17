@@ -246,6 +246,8 @@ pub fn set_cell(
             0 => l.pattern = load_pattern(text)?,
             1 => l.joint = ctx.joint_or_err(text)?,
             2..=7 => l.values[col - 2] = number(if col < 5 { Q::Force } else { Q::Moment })?,
+            // The cell may carry "; generated: …" after the axes.
+            8 => l.local = parse_choice(text.split(';').next().unwrap_or(text), &options())? == 1,
             _ => {}
         },
         Obj::FrameLoad(l) => match col {

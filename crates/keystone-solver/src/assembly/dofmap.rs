@@ -285,6 +285,14 @@ impl<'a> Prepared<'a> {
                     of.entry(c).or_default().push(j);
                 }
             }
+            // Generated joints of meshed areas whose corners are all in a
+            // constraint join it too (after the model joints).
+            let nm = self.joint_ids.len();
+            for (k, g) in self.generated.iter().enumerate() {
+                for &c in &g.constraints {
+                    of.entry(c).or_default().push(nm + k);
+                }
+            }
             for (cid, c) in model.constraints.iter() {
                 let mut joints = of.remove(&cid).unwrap_or_default();
                 joints.dedup();
@@ -325,7 +333,16 @@ impl<'a> Prepared<'a> {
                     }
                     continue;
                 }
-                sets.push(ConstraintSet { source, name: c.name.clone(), kind: c.kind, joints });
+                // An automatic axis from the positions of the joints.
+                let (kind, note) = model.resolved_constraint_kind(cid);
+                if let Some(note) = note {
+                    self.warnings.push(
+                        Message::warning(format!("Constraint '{}' (axis Auto): {note}", c.name))
+                            .cause("the axis of a diaphragm or plate is normal to the plane of its joints, that of a rod or beam along their line")
+                            .help("Choose the axis yourself (Define › Joint constraints…) if this is not the one intended."),
+                    );
+                }
+                sets.push(ConstraintSet { source, name: c.name.clone(), kind, joints });
             }
         }
 

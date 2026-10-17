@@ -262,6 +262,9 @@ impl SetMember {
                 constraint_forces: BTreeMap::new(),
                 frame_nodes: Vec::new(),
                 diaphragm_forces: BTreeMap::new(),
+                generated_constraint_forces: BTreeMap::new(),
+                line_springs: BTreeMap::new(),
+                area_springs: BTreeMap::new(),
                 base_reaction: [0.0; 6],
             }
         };

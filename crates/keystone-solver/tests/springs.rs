@@ -67,7 +67,7 @@ fn foundation_beam(l: f64, pieces: usize, spring: LineSpring) -> (Model, Vec<Joi
 }
 
 fn vertical() -> LineSpring {
-    LineSpring { stiffness: [0.0, K, 0.0], global: false }
+    LineSpring::new([0.0, K, 0.0], false)
 }
 
 /// Hetényi (1946): free–free beam of length l, load P at the middle:
@@ -143,7 +143,7 @@ fn global_line_springs_equal_local_ones_on_a_horizontal_beam() {
     let (p, l) = (1.0e5, 8.0);
     let mut out = Vec::new();
     // Local 2 is +Z on a horizontal beam along X: kZ (global) = k2 (local).
-    for spring in [vertical(), LineSpring { stiffness: [0.0, 0.0, K], global: true }] {
+    for spring in [vertical(), LineSpring::new([0.0, 0.0, K], true)] {
         let (mut m, joints, pat, case) = foundation_beam(l, 2, spring);
         m.add_joint_load(pat, joints[1], [0.0, 0.0, -p, 0.0, 0.0, 0.0]);
         let r = analyze(&m).unwrap();
@@ -214,6 +214,136 @@ fn released_free_ends_and_rigid_offsets_on_a_foundation() {
     assert!(mid(&offset) < mid(&plain), "{} vs {}", mid(&offset), mid(&plain));
 }
 
+// ---- rotational line springs ------------------------------------------------------
+
+/// A cantilever along X of length `l` (one frame object, fixed at x = 0)
+/// with line springs `spring`; E as above, G = E/2.4, J and I33 given.
+fn cantilever(l: f64, j: f64, i33: f64, spring: LineSpring) -> (Model, [JointId; 2], FrameId, PatternId, CaseId) {
+    let mut m = Model::new("cantilever on a rotational foundation");
+    let mat = material(&mut m, E, 0.2);
+    let props = SectionProperties { area: 0.24, torsion: j, i33, i22: i33, ..Default::default() };
+    let sec = m.sections.insert(FrameSection::new("B", mat, SectionShape::General(props)));
+    let a = m.add_joint([0.0, 0.0, 0.0]);
+    let b = m.add_joint([l, 0.0, 0.0]);
+    m.joints[a].restraint = [true; 6];
+    let f = m.add_frame(a, b, sec);
+    m.frames[f].line_spring = Some(spring);
+    let (p, c) = m.add_pattern_with_case("P", PatternType::Live, 0.0);
+    (m, [a, b], f, p, c)
+}
+
+#[test]
+fn bar_on_a_torsional_foundation_matches_the_closed_form() {
+    // GJ·θ'' = kt·θ, θ(0) = 0, GJ·θ'(L) = T (e.g. Hetényi 1946, the
+    // torsional analogue of the bar on an elastic foundation):
+    // θ(x) = T·sinh(λx)/(GJ·λ·cosh λL), λ = √(kt/GJ); tip twist
+    // T·tanh(λL)/(GJ·λ); torque T(x) = T·cosh(λx)/cosh(λL), so the support
+    // takes T/cosh(λL) and the foundation the rest.
+    let (l, j, t) = (6.0, 1.0e-3, 2.0e4);
+    let gj = E / 2.4 * j;
+    let lambda = 0.25;
+    let kt = gj * lambda * lambda;
+    let mut spring = LineSpring::default();
+    spring.rotation[0] = kt;
+    let (mut m, [a, b], f, pat, case) = cantilever(l, j, I, spring);
+    m.add_joint_load(pat, b, [0.0, 0.0, 0.0, t, 0.0, 0.0]);
+    let r = analyze(&m).unwrap();
+    let s = static_result(&r, case);
+    let ll = lambda * l;
+    assert_close(s.displacements[&b][3], t * ll.tanh() / (gj * lambda), 5e-4, "tip twist");
+    assert_close(s.reactions[&a][3], -t / ll.cosh(), 2e-3, "support torque");
+    let fr = &s.frames[&f];
+    let mid = fr.stations.iter().position(|&x| (x - l / 2.0).abs() < 1e-9).unwrap();
+    assert_close(fr.forces[mid][3].abs(), t * (lambda * l / 2.0).cosh() / ll.cosh(), 2e-3, "torque at mid-length");
+    // Spring results: m1(x) = −kt·θ(x), the resultant −T·(1 − 1/cosh λL),
+    // and the base reaction still balances the load.
+    let ls = &s.line_springs[&f];
+    assert_eq!(ls.per_length.len(), fr.stations.len());
+    let theta = |x: f64| t * (lambda * x).sinh() / (gj * lambda * ll.cosh());
+    assert_close(ls.per_length[mid][3], -kt * theta(l / 2.0), 2e-3, "m1 at mid-length");
+    assert_close(ls.per_length.last().unwrap()[3], -kt * theta(l), 2e-3, "m1 at the tip");
+    assert!(ls.per_length.iter().all(|q| q[..3].iter().chain(&q[4..]).all(|v| v.abs() < 1e-6 * kt * theta(l))), "only m1");
+    assert_close(ls.total[3], -t * (1.0 - 1.0 / ll.cosh()), 1e-3, "foundation torque");
+    assert_close(s.base_reaction[3], -t, 1e-9, "base reaction Mx");
+    assert_close(s.reactions[&a][3] + ls.total[3], -t, 1e-9, "support + foundation = −T");
+}
+
+#[test]
+fn cantilever_on_a_rotational_foundation_about_3_matches_the_closed_form() {
+    // ½∫kr·v'² is the energy of a tension N = kr: EI·v'''' − kr·v'' = 0,
+    // free end EI·v'' = 0 and −EI·v''' + kr·v' = P. Tip deflection
+    // (P/kr)·(L − tanh(αL)/α), α = √(kr/EI) (Timoshenko & Gere, the
+    // cantilever beam-column in tension); root moment P·tanh(αL)/α.
+    let (l, p) = (5.0, 1.0e4);
+    let ei = E * I;
+    let alpha = 0.4;
+    let kr = ei * alpha * alpha;
+    let mut spring = LineSpring::default();
+    spring.rotation[2] = kr;
+    let (mut m, [a, b], f, pat, case) = cantilever(l, 1.0e-3, I, spring);
+    // Local 2 is +Z on a horizontal member along X: bending about local 3.
+    m.add_joint_load(pat, b, [0.0, 0.0, -p, 0.0, 0.0, 0.0]);
+    let r = analyze(&m).unwrap();
+    let s = static_result(&r, case);
+    let al = alpha * l;
+    assert_close(-s.displacements[&b][2], p / kr * (l - al.tanh() / alpha), 2e-4, "tip deflection");
+    assert_close(s.frames[&f].forces[0][5].abs(), p * al.tanh() / alpha, 1e-3, "root moment");
+    // Rotational springs about 3 resist only rotations: no forces per length.
+    let ls = &s.line_springs[&f];
+    assert!(ls.per_length.iter().all(|q| q[..5].iter().all(|v| v.abs() < 1e-9 * p)), "only m3");
+    assert_close(s.base_reaction[2], p, 1e-9, "base reaction Fz");
+    // Moment equilibrium about the root (y axis): the load's P·L against
+    // the support and the foundation's distributed moments.
+    assert_close(s.reactions[&a][4] + ls.total[4], -p * l, 1e-9, "support + foundation My");
+    // Without the foundation the plain cantilever: PL³/3EI.
+    let (mut m0, [_, b0], _, pat0, case0) = cantilever(l, 1.0e-3, I, LineSpring::default());
+    m0.add_joint_load(pat0, b0, [0.0, 0.0, -p, 0.0, 0.0, 0.0]);
+    let r0 = analyze(&m0).unwrap();
+    assert_close(-static_result(&r0, case0).displacements[&b0][2], p * l.powi(3) / (3.0 * ei), 1e-9, "no foundation");
+}
+
+#[test]
+fn global_rotational_springs_follow_the_member() {
+    // krX (global) on a member along X is kr1 (local).
+    let run = |spring: LineSpring| {
+        let (mut m, [_, b], _, pat, case) = cantilever(6.0, 1.0e-3, I, spring);
+        m.add_joint_load(pat, b, [0.0, 0.0, 0.0, 2.0e4, 0.0, 0.0]);
+        let r = analyze(&m).unwrap();
+        static_result(&r, case).displacements[&b][3]
+    };
+    let mut local = LineSpring::default();
+    local.rotation[0] = 1.0e6;
+    let mut global = LineSpring { global: true, ..LineSpring::default() };
+    global.rotation[0] = 1.0e6;
+    let (x, y) = (run(local), run(global));
+    assert!((x - y).abs() < 1e-12 * x.abs(), "{x} vs {y}");
+}
+
+#[test]
+fn line_spring_results_of_a_beam_on_elastic_foundation() {
+    // Hetényi's centre load: q2 = −k·w at each station, the resultant
+    // balances the load, and combinations scale the spring results.
+    let (p, l) = (1.0e5, 8.0);
+    let (mut m, _, pat, case) = foundation_beam(l, 1, vertical());
+    let f = m.frames.ids().next().unwrap();
+    m.add_frame_load(pat, f, FrameLoadKind::Point { direction: LoadDirection::Gravity, at: 0.5, value: p });
+    let combo = m.add_combo("C", ComboType::LinearAdd, &[(ResultSource::Case(case), 1.5)]);
+    let r = analyze(&m).unwrap();
+    let s = static_result(&r, case);
+    let fr = &s.frames[&f];
+    let ls = &s.line_springs[&f];
+    let k = fr.stations.iter().position(|&x| (x - l / 2.0).abs() < 1e-9).unwrap();
+    let (w, _) = hetenyi_centre(p, l);
+    assert_close(ls.per_length[k][1], K * w, 2e-4, "q2 under the load");
+    for (q, d) in ls.per_length.iter().zip(&fr.deflections) {
+        assert!((q[1] + K * d[2]).abs() < 1e-6 * K * w, "q2 = −k·w: {} vs {}", q[1], -K * d[2]);
+    }
+    assert_close(ls.total[2], p, 1e-9, "resultant Fz");
+    assert_close(ls.total[4], -p * l / 2.0, 1e-9, "resultant My about the origin");
+    let c = &r.combos[&combo].max;
+    assert_close(c.line_springs[&f].total[2], 1.5 * p, 1e-9, "combination resultant");
+}
+
 // ---- plates on elastic foundation -------------------------------------------------
 
 /// Square plate a × a in the XY plane from one meshed area, on a normal
@@ -250,6 +380,36 @@ fn uniform_pressure_on_a_raft_settles_q_over_k() {
     // Corner and generated joints report their spring reactions.
     let total: f64 = s.reactions.values().chain(s.generated_reactions.values()).map(|r| r[2]).sum();
     assert_close(total, q * 36.0, 1e-9, "sum of joint reactions");
+    // Area spring results: every element pushes back with q along local 3
+    // (+Z here), the resultant is q·A at the centre (3, 3).
+    let sp = &s.area_springs[&area];
+    assert_eq!(sp.per_area.len(), 36);
+    for e in &sp.per_area {
+        assert!((e[2] - q).abs() < 1e-9 * q && e[0].abs() < 1e-9 * q && e[1].abs() < 1e-9 * q, "{e:?}");
+    }
+    assert_close(sp.total[2], q * 36.0, 1e-9, "spring resultant Fz");
+    assert_close(sp.total[3], q * 36.0 * 3.0, 1e-9, "spring resultant Mx = Fz·y");
+    assert_close(sp.total[4], -q * 36.0 * 3.0, 1e-9, "spring resultant My = −Fz·x");
+}
+
+#[test]
+fn area_spring_results_of_a_raft_under_a_corner_load() {
+    // One unmeshed element under a corner load: the per-area mean and the
+    // resultant balance the load (σ3·A = P).
+    let (p, ks, a) = (1.0e5, 2.0e7, 4.0);
+    let (mut m, area, pat, case) = raft(a, 0.3, ks, 1);
+    m.areas[area].mesh = None;
+    let corner = m.areas[area].joints[2];
+    m.add_joint_load(pat, corner, [0.0, 0.0, -p, 0.0, 0.0, 0.0]);
+    let r = keystone_solver::analyze(&m).unwrap();
+    let s = static_result(&r, case);
+    let sp = &s.area_springs[&area];
+    assert_eq!(sp.per_area.len(), 1);
+    assert_close(sp.per_area[0][2] * a * a, p, 1e-9, "mean spring stress × area");
+    assert_close(sp.total[2], p, 1e-9, "spring resultant");
+    // Moment balance about the origin: the load at (a, a).
+    assert_close(sp.total[3], p * a, 1e-9, "resultant Mx");
+    assert_close(sp.total[4], -p * a, 1e-9, "resultant My");
 }
 
 #[test]
