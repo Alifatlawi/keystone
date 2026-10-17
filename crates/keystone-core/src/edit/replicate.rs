@@ -449,10 +449,22 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
             if duplicate {
                 continue;
             }
+            let n = joints.len();
             let na = model.add_area(joints, src.section);
             model.areas[na].modifiers = src.modifiers;
             model.areas[na].springs = src.springs;
             model.areas[na].mesh = src.mesh;
+            // Curved edges: the rise maps like a vector; a mirrored area's
+            // corners run the other way, so its edge k is the original's
+            // edge n − 1 − k (the rise of an arc is the same either way).
+            if src.is_curved() {
+                model.areas[na].curves = (0..n)
+                    .map(|k| {
+                        let from = if xf.reflects { n - 1 - k } else { k };
+                        src.curve(from).map(|c| c.mapped(|v| xf.vector(v)))
+                    })
+                    .collect();
+            }
             out.areas.insert(na);
             members.push((ObjectRef::Area(aid), ObjectRef::Area(na)));
             if opts.copy_loads {

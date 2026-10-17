@@ -96,10 +96,10 @@ impl Model {
             return Vec::new();
         }
         let Some(area) = self.areas.get(id) else { return Vec::new() };
-        let Some(pts) = area.joints.iter().map(|&j| self.joints.get(j).map(|x| x.position)).collect::<Option<Vec<_>>>() else {
+        if area.joints.iter().any(|&j| !self.joints.contains(j)) {
             return Vec::new();
-        };
-        self.openings_in_polygon(&pts)
+        }
+        self.openings_in_polygon(&self.area_outline(id))
     }
 
     /// The openings lying in the plane of the polygon `pts` and overlapping
@@ -160,7 +160,10 @@ impl Model {
     /// so their overlaps simply add up).
     pub fn area_net(&self, id: AreaId) -> Option<NetArea> {
         let area = self.areas.get(id)?;
-        let pts: Vec<[f64; 3]> = area.joints.iter().map(|&j| self.joints.get(j).map(|x| x.position)).collect::<Option<_>>()?;
+        let mut pts: Vec<[f64; 3]> = area.joints.iter().map(|&j| self.joints.get(j).map(|x| x.position)).collect::<Option<_>>()?;
+        if area.is_curved() {
+            pts = self.area_outline(id);
+        }
         let plane = PolygonPlane::of_polygon(&pts)?;
         let poly: Vec<P2> = pts.iter().map(|&p| plane.to2(p)).collect();
         let (g, c) = crate::polygon::area_centroid(&poly);
@@ -186,12 +189,12 @@ impl Model {
     /// The area of area `id` as displayed: the polygon's area, less the
     /// openings that cut it.
     pub fn area_size(&self, id: AreaId) -> f64 {
-        if !self.openings.is_empty() {
+        if !self.openings.is_empty() || self.areas.get(id).is_some_and(|a| a.is_curved()) {
             if let Some(net) = self.area_net(id).filter(|n| n.openings > 0.0) {
                 return net.net();
             }
         }
-        crate::model::polygon_area(&self.area_points(id))
+        crate::model::polygon_area(&self.area_outline(id))
     }
 
     /// Gives every unmeshed area that an opening cuts the automatic mesh

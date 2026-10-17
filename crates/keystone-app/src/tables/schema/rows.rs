@@ -57,6 +57,7 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
                 mesh: None,
                 springs: None,
                 modifier_set: None,
+                curves: Vec::new(),
             })
         }
         // Corners come from the selection (Add row) or the Joints cell.

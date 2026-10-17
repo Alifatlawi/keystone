@@ -186,8 +186,10 @@ pub(super) fn corners(model: &Model, joints: &[JointId]) -> Option<Vec<V3>> {
 /// Area and centroid of area `id` without its openings (the polygon's when
 /// no opening cuts it, so models without openings sum exactly as before).
 fn net_polygon(model: &Model, id: keystone_core::AreaId, points: &[V3]) -> (f64, V3) {
-    if !model.openings.is_empty() {
-        if let Some(net) = model.area_net(id).filter(|n| n.openings > 0.0) {
+    // Curved edges: the outline with its arcs.
+    let curved = model.areas.get(id).is_some_and(|a| a.is_curved());
+    if !model.openings.is_empty() || curved {
+        if let Some(net) = model.area_net(id).filter(|n| curved || n.openings > 0.0) {
             return (net.net(), net.centroid);
         }
     }

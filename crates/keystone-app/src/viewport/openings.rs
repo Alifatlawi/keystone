@@ -22,7 +22,7 @@ impl OpeningCache {
             let map: Fills = m
                 .areas
                 .iter()
-                .filter(|(id, a)| a.joints.len() > 4 || (!m.openings.is_empty() && !m.area_openings(*id).is_empty()))
+                .filter(|(id, _)| m.area_is_polygon(*id))
                 .map(|(id, _)| (id, render::mesh_builder::area_triangles(m, id)))
                 .collect();
             self.fills = Some((state.model_rev, Arc::new(map)));

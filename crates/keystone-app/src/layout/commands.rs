@@ -46,6 +46,7 @@ pub enum Cmd {
     AddPointToAreaEdge,
     AddOpening,
     DeleteOpenings,
+    CurvedAreaEdges,
     TrimExtend,
     ChangeLabels,
     CopyStorey,
@@ -120,6 +121,7 @@ pub enum Cmd {
     ToolAreaRect,
     ToolOpening,
     ToolOpeningRect,
+    CircularArea,
     ToolLoadArea,
     DrawSectionCut,
     SnapJoints,
@@ -631,6 +633,7 @@ pub static COMMANDS: &[Command] = &[
         let r = a.state.session.delete_openings(&ids);
         a.state.apply(r);
     }),
+    c(CurvedAreaEdges, "Curved edges…", "Give edges of the selected area the shape of circular arcs (radius, bulging out or in); the mesh follows the arcs").when(has_areas_selected).run(|a, _| a.dialogs.curved_edges.open()),
     c(TrimExtend, "Trim/extend frames…", "Move the near end of the selected frames to where they meet a target frame").when(|s| s.selection.frames.len() >= 2).run(|a, _| a.dialogs.modelling.open_trim(&a.state)),
     c(ChangeLabels, "Change labels…", "Rename the selected joints, frames or areas: prefix and numbers, in creation order or by position").when(has_selection).run(|a, _| a.dialogs.modelling.open_labels(&a.state)),
     c(CopyStorey, "Copy storey to storeys…", "Copy the frames and areas of one storey (its floor and the columns below) to other storeys, stretched to their heights").when(|s| !s.model.storeys.is_empty()).run(|a, _| a.dialogs.storeys.open_copy()),
@@ -744,6 +747,7 @@ pub static COMMANDS: &[Command] = &[
         a.set_tool(Tool::DrawOpening);
         a.state.opening_rect = true;
     }),
+    c(CircularArea, "Circular area…", "A circular area by its centre and radius: four corners joined by quarter-circle edges, meshed").run(|a, _| a.dialogs.circular_area.open()),
     c(ToolLoadArea, "Draw floor load area", "Floor load areas: click inside a cell of beams (or pick the corner joints); its load goes to the beams around it").short("Floor load area").tool_key(Key::L).icon(Icon::DrawLoadArea).check(|a| a.state.tool == Tool::DrawLoadArea).run(|a, _| {
         a.set_tool(Tool::DrawLoadArea);
         if a.state.floor.loads.is_empty() {

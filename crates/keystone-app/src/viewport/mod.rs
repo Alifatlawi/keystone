@@ -587,8 +587,13 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                 None => fill_polygon(&painter, &shown, fill),
             }
         }
-        let mut outline = shown.clone();
-        outline.push(shown[0]);
+        // A curved edge: its arc (the outline through the arc's points).
+        let mut outline = if area.is_curved() && !clip.is_active() {
+            model.area_outline(a.id).into_iter().map(project).collect()
+        } else {
+            shown.clone()
+        };
+        outline.push(outline[0]);
         if solid {
             // Drawn on the GPU.
         } else if selected {

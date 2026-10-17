@@ -29,6 +29,14 @@ pub(super) fn wish(w: &AreaWork, a: P3, b: P3) -> u32 {
             for k in 0..n {
                 let (c, d) = (w.corners3[k], w.corners3[(k + 1) % n]);
                 let l = dist3(c, d);
+                if w.arc_chord[k] {
+                    // A chord of an arc: its divisions are the arc's points.
+                    let on = |p: P3| dist3(p, c) <= 1e-6 * l || dist3(p, d) <= 1e-6 * l;
+                    if on(a) && on(b) {
+                        return 1;
+                    }
+                    continue;
+                }
                 let near = |p: P3| {
                     let t = (dot3(sub3(p, c), sub3(d, c)) / (l * l)).clamp(0.0, 1.0);
                     dist3(p, lerp3(c, d, t)) <= 1e-6 * l

@@ -376,3 +376,79 @@ fn ui_opening_loads() {
     h.state_mut().table_editor_mut().0.set_table(keystone_app::tables::schema::TableId::Openings);
     shot(&mut h, "openings_12_openings_table");
 }
+
+/// Draw › Circular area… makes a disc of four quarter-circle edges (meshed);
+/// Edit › Edit areas › Curved edges… lists them as arcs of that radius; the
+/// analysis carries the load on the chords' polygon.
+#[test]
+fn circular_area_and_curved_edges_windows() {
+    let mut h = harness(false);
+    execute(&mut h, Cmd::CircularArea);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let m = h.state().state().model.clone();
+    let a = m.areas.first_id().expect("the circular area");
+    assert!(m.areas[a].is_curved() && m.areas[a].curves.iter().all(|c| c.is_some()), "{}", h.state().state().status);
+    assert!(m.areas[a].mesh.is_some(), "meshed");
+    // Radius 3 m (the window's default) about the origin.
+    let circle = std::f64::consts::PI * 9.0;
+    assert!((m.area_size(a) - circle).abs() < 2e-3 * circle, "{}", m.area_size(a));
+    {
+        let s = h.state_mut().state_mut();
+        s.selection.areas.insert(a);
+    }
+    execute(&mut h, Cmd::CurvedAreaEdges);
+    assert_eq!(h.query_all_by_label("Arc").count(), 4, "four edges");
+    assert!(h.query_by_label_contains("1: joints").is_some());
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    // Pinned corners with "restrain edges", a load, the analysis.
+    {
+        let s = h.state_mut().state_mut();
+        let joints = s.model.areas[a].joints.iter().copied().collect();
+        s.session.assign_restraint(&joints, [true, true, true, false, false, false], "pins");
+        let mut case = None;
+        s.edit("Load", |m| {
+            m.areas[a].mesh.as_mut().unwrap().restrain_edges = true;
+            let (p, c) = m.add_pattern_with_case("Q", PatternType::Live, 0.0);
+            m.add_area_load(p, a, AreaLoadKind::Uniform { direction: LoadDirection::Gravity, value: 1e3 });
+            case = Some(c);
+        });
+    }
+    execute(&mut h, Cmd::Run);
+    wait_for_results(&mut h);
+    let s = h.state().state();
+    let res = s.results.as_ref().unwrap_or_else(|| panic!("analysis failed: {:?}", s.messages));
+    let q = s.model.cases.find("Q").unwrap();
+    let keystone_solver::CaseResult::Static(st) = &res.cases[&q] else { panic!("static") };
+    let area = s.model.area_size(a);
+    assert!((st.base_reaction[2] - 1e3 * area).abs() < 1e-6 * 1e3 * area, "{:?} vs {area}", st.base_reaction);
+}
+
+/// Screenshots (GPU): the circular area window, the disc in plan and in 3D
+/// with its mesh, and the curved edges window on it.
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn ui_curved_areas() {
+    let mut h = harness(true);
+    execute(&mut h, Cmd::CircularArea);
+    shot(&mut h, "openings_13_circular_area_window");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let a = h.state().state().model.areas.first_id().unwrap();
+    h.state_mut().state_mut().selection.areas.insert(a);
+    execute(&mut h, Cmd::CurvedAreaEdges);
+    shot(&mut h, "openings_14_curved_edges_window");
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    {
+        let s = h.state_mut().state_mut();
+        s.selection.clear();
+        s.display_mode = DisplayMode::Extruded;
+        s.view = ViewPlane::ThreeD;
+        s.camera.set_view(-60.0, 32.0);
+        s.fit_requested = true;
+        s.display.show_mesh = true;
+    }
+    shot(&mut h, "openings_15_circular_area_mesh_3d");
+}

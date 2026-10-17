@@ -189,10 +189,15 @@ pub fn set_cell(
                     .split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace())
                     .filter(|s| !s.is_empty())
                     .collect();
-                a.joints = names
+                let joints: Vec<JointId> = names
                     .iter()
                     .map(|n| ctx.joint_or_err(n))
                     .collect::<Result<_, _>>()?;
+                // Curved edges belong to the old corners.
+                if joints.len() != a.joints.len() {
+                    a.curves.clear();
+                }
+                a.joints = joints;
             }
             2 => a.section = pick(&m.shell_sections, text)?,
             _ => {}

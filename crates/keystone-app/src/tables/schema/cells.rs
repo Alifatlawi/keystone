@@ -548,7 +548,10 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                 .map(|&j| m.joints.name_of(j))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let area = if a.joints.iter().all(|&j| m.joints.contains(j)) {
+            let area = if a.is_curved() {
+                // With its arcs (the area of the model's object of that name).
+                m.areas.find(&a.name).filter(|&id| m.areas[id].joints == a.joints).map(|id| f(m.area_size(id), Q::Area)).unwrap_or_default()
+            } else if a.joints.iter().all(|&j| m.joints.contains(j)) {
                 let pts: Vec<[f64; 3]> = a.joints.iter().map(|&j| m.joints[j].position).collect();
                 f(polygon_area(&pts), Q::Area)
             } else {
