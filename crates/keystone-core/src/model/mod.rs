@@ -31,7 +31,7 @@ pub mod terms;
 pub use area::*;
 pub use axes::{AxesPlane, AxesReference, AxesTarget, CardinalPoint, InsertionPoint, LOCAL_DOF_LABELS};
 pub use area_mesh::*;
-pub use constraints::{AreaSpring, ConstraintAxis, ConstraintKind, JointConstraint, LineSpring};
+pub use constraints::{AreaSpring, AutoAxis, ConstraintAxis, ConstraintKind, JointConstraint, LineSpring};
 pub use curve::{Arc, CurveSegments, FrameCurve};
 pub use frame::*;
 pub use grid::*;
@@ -699,6 +699,20 @@ impl Model {
     /// The joints of constraint `id`, in joint order.
     pub fn constraint_joints(&self, id: ConstraintId) -> Vec<JointId> {
         self.joints.iter().filter(|(_, j)| j.constraints.contains(&id)).map(|(k, _)| k).collect()
+    }
+
+    /// The kind of constraint `id` as the analysis applies it: an `Auto`
+    /// axis resolved from the positions of its joints (those without local
+    /// axes, which take part in it), with a note when the geometry does not
+    /// give the axis exactly (see [`ConstraintKind::resolve`]).
+    pub fn resolved_constraint_kind(&self, id: ConstraintId) -> (ConstraintKind, Option<String>) {
+        let kind = self.constraints[id].kind;
+        if !kind.is_auto() {
+            return (kind, None);
+        }
+        let points: Vec<[f64; 3]> =
+            self.joints.values().filter(|j| j.constraints.contains(&id) && j.rotation().is_none()).map(|j| j.position).collect();
+        kind.resolve(&points, self.merge_tolerance())
     }
 
     pub fn add_area(&mut self, joints: Vec<JointId>, section: ShellSectionId) -> AreaId {

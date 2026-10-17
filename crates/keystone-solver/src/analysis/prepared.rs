@@ -279,7 +279,9 @@ impl<'a> Prepared<'a> {
                     let rows: [[f64; 3]; 3] = std::array::from_fn(|a| std::array::from_fn(|b| rot[(a, b)]));
                     let k = spring.local_matrix(&rows);
                     let k = Matrix3::from_fn(|a, b| k[a][b]);
-                    element.foundation = Some(Foundation::new(k, &element.props, element.flex_length()));
+                    let kr = spring.local_rotation_matrix(&rows);
+                    let kr = Matrix3::from_fn(|a, b| kr[a][b]);
+                    element.foundation = Some(Foundation::new(k, kr, &element.props, element.flex_length()));
                 }
                 // τb of the direct analysis method: Fy·A with the element's mean area.
                 let area = if element.varying.is_some() && m.area > 0.0 && material.e > 0.0 { element.props.ea / (material.e * m.area) } else { p.area };
@@ -472,7 +474,7 @@ impl<'a> Prepared<'a> {
             for (k, &p) in pts.iter().enumerate().take(n).skip(1) {
                 let t = k as f64 / n as f64;
                 let node = joint_near(p).filter(|&j| joint_ids[j] != f.joint_i && joint_ids[j] != f.joint_j).unwrap_or_else(|| {
-                    generated.push(GeneratedJoint { position: p, owner: NodeOwner::Frame(fid, t), restraint: [false; 6], diaphragm });
+                    generated.push(GeneratedJoint { position: p, owner: NodeOwner::Frame(fid, t), restraint: [false; 6], diaphragm, constraints: Vec::new() });
                     positions.push(p);
                     positions.len() - 1
                 });

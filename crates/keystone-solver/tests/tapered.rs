@@ -543,7 +543,7 @@ fn releases_offsets_and_foundation() {
     let a = m.add_joint([0.0; 3]);
     let b = m.add_joint([l, 0.0, 0.0]);
     let f = m.add_frame(a, b, s);
-    m.frames[f].line_spring = Some(LineSpring { stiffness: [0.0, 0.0, 5.0e7], global: true });
+    m.frames[f].line_spring = Some(LineSpring::new([0.0, 0.0, 5.0e7], true));
     m.joints[a].restraint = [true, true, false, true, false, true];
     let (pat, case) = m.add_pattern_with_case("W", PatternType::Other, 0.0);
     m.add_frame_load(pat, f, FrameLoadKind::uniform(LoadDirection::Gravity, 1.0e4));

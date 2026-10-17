@@ -420,4 +420,124 @@ fn results_without_constraints_do_not_mention_them() {
     m.add_joint_load(pat, t, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     let json = serde_json::to_string(&analyze(&m).unwrap().cases).unwrap();
     assert!(!json.contains("constraint_forces"));
+    assert!(!json.contains("springs"));
+}
+
+// ---- automatic axes ---------------------------------------------------------------
+
+fn all_displacements(r: &AnalysisResults, case: CaseId) -> Vec<[f64; 6]> {
+    static_result(r, case).displacements.values().copied().collect()
+}
+
+#[test]
+fn auto_axis_is_the_normal_of_the_plane_of_the_joints() {
+    // A floor in a horizontal plane: Auto is Z, bit for bit.
+    let (m, _, case) = storey(true);
+    let mut auto = m.clone();
+    let c = auto.constraints.ids().next().unwrap();
+    auto.constraints[c].kind = ConstraintKind::Diaphragm { axis: ConstraintAxis::Auto };
+    let (r0, r1) = (analyze(&m).unwrap(), analyze(&auto).unwrap());
+    assert_eq!(all_displacements(&r0, case), all_displacements(&r1, case));
+    assert!(r1.warnings.iter().all(|w| !w.text.contains("Auto")), "{:?}", r1.warnings);
+    // The same storey turned on its side (floor normal to X): Auto finds X.
+    let turn = |p: [f64; 3]| [p[2], p[1], -p[0]];
+    let mut t = auto.clone();
+    for j in t.joints.ids().collect::<Vec<_>>() {
+        t.joints[j].position = turn(t.joints[j].position);
+    }
+    let mut x = t.clone();
+    x.constraints[c].kind = ConstraintKind::Diaphragm { axis: ConstraintAxis::X };
+    let (ra, rx) = (analyze(&t).unwrap(), analyze(&x).unwrap());
+    assert_eq!(all_displacements(&ra, case), all_displacements(&rx, case));
+    assert_eq!(t.resolved_constraint_kind(c), (ConstraintKind::Diaphragm { axis: ConstraintAxis::X }, None));
+}
+
+#[test]
+fn auto_rod_axis_is_the_line_of_the_joints() {
+    // Two cantilever columns 4 m apart along Y, tops tied by a Rod: Auto is
+    // Y, so the tops share a load along Y equally: δ = (P/2)·h³/(3EI).
+    let (mut m, sec, pat, case) = setup();
+    let h = 3.0;
+    let a = column(&mut m, sec, [0.0, 0.0, 0.0], h);
+    let b = column(&mut m, sec, [0.0, 4.0, 0.0], h);
+    let c = constrain(&mut m, "R1", ConstraintKind::Rod { axis: ConstraintAxis::Auto }, &[a, b]);
+    m.add_joint_load(pat, a, [0.0, 1.0e4, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(m.resolved_constraint_kind(c).0, ConstraintKind::Rod { axis: ConstraintAxis::Y });
+    let r = analyze(&m).unwrap();
+    let s = static_result(&r, case);
+    let delta = 0.5e4 * h.powi(3) / (3.0 * E * I);
+    assert_close(s.displacements[&a][1], delta, 1e-9, "UY of the loaded top");
+    assert_close(s.displacements[&b][1], delta, 1e-9, "UY of the other top");
+}
+
+#[test]
+fn auto_axis_without_a_unique_plane_is_z_with_a_warning() {
+    // A Diaphragm on two joints (a line, no plane): Z, and a warning.
+    let (mut m, sec, pat, case) = setup();
+    let a = column(&mut m, sec, [0.0, 0.0, 0.0], 3.0);
+    let b = column(&mut m, sec, [5.0, 0.0, 0.0], 3.0);
+    let c = constrain(&mut m, "D1", ConstraintKind::Diaphragm { axis: ConstraintAxis::Auto }, &[a, b]);
+    m.add_joint_load(pat, a, [1.0e4, 2.0e3, 0.0, 0.0, 0.0, 0.0]);
+    let r = analyze(&m).unwrap();
+    assert!(r.warnings.iter().any(|w| w.text.contains("D1") && w.text.contains("unique plane")), "{:?}", r.warnings);
+    let mut z = m.clone();
+    z.constraints[c].kind = ConstraintKind::Diaphragm { axis: ConstraintAxis::Z };
+    assert_eq!(all_displacements(&r, case), all_displacements(&analyze(&z).unwrap(), case));
+    // A sloping roof: the nearest global axis (Z) with a note that the
+    // plane is turned.
+    let (mut m, sec, _, _) = setup();
+    let tops: Vec<JointId> = [[0.0, 0.0, 3.0], [6.0, 0.0, 3.0], [6.0, 4.0, 5.0], [0.0, 4.0, 5.0]]
+        .iter()
+        .map(|p| column(&mut m, sec, [p[0], p[1], 0.0], p[2]))
+        .collect();
+    let c = constrain(&mut m, "Roof", ConstraintKind::Diaphragm { axis: ConstraintAxis::Auto }, &tops);
+    let (kind, note) = m.resolved_constraint_kind(c);
+    assert_eq!(kind, ConstraintKind::Diaphragm { axis: ConstraintAxis::Z });
+    assert!(note.is_some_and(|n| n.contains("turned")));
+}
+
+// ---- meshed areas -----------------------------------------------------------------
+
+/// Four columns under a square slab (6 × 6 m, meshed 4 × 4) whose corners
+/// are all (or, with `three`, three of them) in a Body constraint, under a
+/// uniform load of 5 kN/m².
+fn slab_on_columns(three: bool) -> (Model, AreaId, ConstraintId, Vec<JointId>, CaseId) {
+    let (mut m, sec, pat, case) = setup();
+    let (a, h, q) = (6.0, 3.0, 5.0e3);
+    let tops: Vec<JointId> = [[0.0, 0.0], [a, 0.0], [a, a], [0.0, a]].iter().map(|p| column(&mut m, sec, [p[0], p[1], 0.0], h)).collect();
+    let mat = m.materials.ids().next().unwrap();
+    let shell = m.shell_sections.insert(ShellSection::new("Slab", mat, ShellKind::Shell, 0.05));
+    let area = m.add_area(tops.clone(), shell);
+    m.areas[area].mesh = Some(AreaMesh::new(MeshMethod::Divisions { n12: 4, n23: 4 }));
+    m.add_area_load(pat, area, AreaLoadKind::Uniform { direction: LoadDirection::Gravity, value: q });
+    let c = constrain(&mut m, "B1", ConstraintKind::Body { dofs: [true; 6] }, &tops[..if three { 3 } else { 4 }]);
+    (m, area, c, tops, case)
+}
+
+#[test]
+fn generated_joints_of_a_meshed_area_join_the_constraint_of_its_corners() {
+    // With every corner in the Body constraint the whole slab is rigid: it
+    // settles uniformly by the columns' shortening, W·h/(4·EA).
+    let (m, area, c, tops, case) = slab_on_columns(false);
+    let r = analyze(&m).unwrap();
+    assert_eq!(r.mesh.generated_constraints.len(), r.mesh.generated.len());
+    assert!(r.mesh.generated_constraints.iter().all(|(_, cs)| cs == &vec![c]));
+    let s = static_result(&r, case);
+    let settle = 5.0e3 * 36.0 * 3.0 / (4.0 * E * A);
+    for d in &s.areas[&area].mesh.as_ref().unwrap().displacements {
+        assert_close(-d[2], settle, 1e-9, "uniform settlement of the slab");
+    }
+    // The constraint forces, generated joints included, balance.
+    let mut forces: Vec<([f64; 3], [f64; 6])> = tops.iter().map(|t| (m.joints[*t].position, s.constraint_forces[t])).collect();
+    forces.extend(s.generated_constraint_forces.iter().map(|(k, f)| (r.mesh.generated[*k as usize], *f)));
+    assert_eq!(s.generated_constraint_forces.len(), r.mesh.generated.len());
+    let imbalance = ConstraintKind::Body { dofs: [true; 6] }.imbalance(&forces);
+    assert!(imbalance < 1e-8 * 5.0e3 * 36.0, "imbalance {imbalance}");
+    // With one corner outside the constraint the mesh joints stay free.
+    let (m3, area3, _, _, _) = slab_on_columns(true);
+    let r3 = analyze(&m3).unwrap();
+    assert!(r3.mesh.generated_constraints.is_empty());
+    let s3 = static_result(&r3, case);
+    let w: Vec<f64> = s3.areas[&area3].mesh.as_ref().unwrap().displacements.iter().map(|d| d[2]).collect();
+    assert!(w.iter().fold(0.0f64, |m, v| m.max((v - w[0]).abs())) > 1e-6, "the free slab bends");
 }

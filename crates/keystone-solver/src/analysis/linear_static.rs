@@ -215,6 +215,7 @@ impl<'a> Prepared<'a> {
         let mut reactions = BTreeMap::new();
         let mut generated_reactions = BTreeMap::new();
         let mut constraint_forces = BTreeMap::new();
+        let mut generated_constraint_forces = BTreeMap::new();
         let mut base = [0.0; 6];
         for j in 0..nj {
             let constrained = self.constrained.get(j).is_some_and(|c| c.iter().any(|&v| v));
@@ -261,7 +262,7 @@ impl<'a> Prepared<'a> {
                 }
                 r = super::prepared::rotate_6(rot, &local, false);
             }
-            if constrained && j < nm {
+            if constrained {
                 // What the joint needs beyond its loads and supports, in the
                 // DOFs its joint constraints take over.
                 let mut c: [f64; 6] = std::array::from_fn(|d| nodal[j][d] - loads.joint[j][d] - r[d]);
@@ -279,7 +280,11 @@ impl<'a> Prepared<'a> {
                         }
                     }
                 }
-                constraint_forces.insert(self.joint_ids[j], c);
+                if j < nm {
+                    constraint_forces.insert(self.joint_ids[j], c);
+                } else {
+                    generated_constraint_forces.insert((j - nm) as u32, c);
+                }
             }
             if !self.reaction_dof[j].iter().any(|&v| v) {
                 continue;
@@ -299,6 +304,7 @@ impl<'a> Prepared<'a> {
         }
 
         // Elastic foundations of frames (line springs) are supports too.
+        let mut spring_totals: BTreeMap<usize, [f64; 6]> = BTreeMap::new();
         for (e, el) in self.elements.iter().enumerate() {
             if el.foundation.is_none() {
                 continue;
@@ -309,24 +315,32 @@ impl<'a> Prepared<'a> {
             let e1 = Vector3::new(el.rot[(0, 0)], el.rot[(0, 1)], el.rot[(0, 2)]);
             let ecc = el.eccentricity.map_or([0.0; 3], |e| e[0]);
             let start = Vector3::from(self.positions[self.element_joints[e][0]]) + Vector3::from(ecc);
+            let total = spring_totals.entry(self.element_frame[e]).or_insert([0.0; 6]);
             for (x, f) in &r.reactions {
                 let force = rt * Vector3::new(f[0], f[1], f[2]);
                 let moment = rt * Vector3::new(f[3], f[4], f[5]) + (start + e1 * *x).cross(&force);
                 for d in 0..3 {
                     base[d] += force[d];
                     base[3 + d] += moment[d];
+                    total[d] += force[d];
+                    total[3 + d] += moment[d];
                 }
             }
         }
 
         // One result per frame object, assembled from its pieces.
-        let frames: BTreeMap<FrameId, FrameResult> = self
+        // Per frame object: its result and its line spring forces per length.
+        type FrameAndSprings = (FrameId, FrameResult, Option<Vec<[f64; 6]>>);
+        let per_frame: Vec<FrameAndSprings> = self
             .stations
             .par_iter()
             .enumerate()
             .map(|(o, st)| {
                 let mut forces = Vec::with_capacity(st.xs.len());
                 let mut deflections = Vec::with_capacity(st.xs.len());
+                // Line spring forces per length at the stations (when the
+                // object has line springs).
+                let mut springs: Option<Vec<[f64; 6]>> = spring_totals.contains_key(&o).then(|| Vec::with_capacity(st.xs.len()));
                 for (e, xs) in &st.runs {
                     let (e, el) = (*e, &self.elements[*e]);
                     let el_loads = &loads.elements[e];
@@ -335,14 +349,29 @@ impl<'a> Prepared<'a> {
                         let r = el.foundation_results(axial[e], el_loads, &u_local, &end_forces[e], xs);
                         forces.extend(r.forces);
                         deflections.extend(r.deflections);
+                        if let Some(s) = springs.as_mut() {
+                            s.extend(r.per_length);
+                        }
                         continue;
+                    }
+                    if let Some(s) = springs.as_mut() {
+                        s.extend(xs.iter().map(|_| [0.0; 6]));
                     }
                     forces.extend(xs.iter().map(|&x| el.section_forces(&end_forces[e], el_loads, x)));
                     deflections.extend(el.deflections(&end_forces[e], el_loads, &u_local, xs));
                 }
-                (self.frame_ids[o], FrameResult { stations: st.xs.clone(), forces, deflections })
+                (self.frame_ids[o], FrameResult { stations: st.xs.clone(), forces, deflections }, springs)
             })
             .collect();
+        let mut frames: BTreeMap<FrameId, FrameResult> = BTreeMap::new();
+        let mut line_springs: BTreeMap<FrameId, LineSpringResult> = BTreeMap::new();
+        for (o, (fid, fr, springs)) in per_frame.into_iter().enumerate() {
+            if let Some(per_length) = springs {
+                line_springs.insert(fid, LineSpringResult { per_length, total: spring_totals[&o] });
+            }
+            frames.insert(fid, fr);
+        }
+        let area_springs = self.area_spring_results(displacements);
         let shell_resultants: Vec<Vec<[f64; 8]>> = self
             .shells
             .par_iter()
@@ -410,8 +439,52 @@ impl<'a> Prepared<'a> {
             generated_reactions,
             constraint_forces,
             frame_nodes: displacements[self.curve_node_start.min(displacements.len())..].to_vec(),
+            generated_constraint_forces,
+            line_springs,
+            area_springs,
             base_reaction: base,
         }
+    }
+
+    /// Forces of the area springs on each area with springs: per analysis
+    /// element the mean force per unit area in the element's local axes, and
+    /// the resultant (global, moments about the origin). Node forces are
+    /// −w·K·u with the same lumping as the stiffness (`lump_area_springs`).
+    fn area_spring_results(&self, displacements: &[[f64; 6]]) -> BTreeMap<AreaId, AreaSpringResult> {
+        let mut out = BTreeMap::new();
+        if self.area_springs.is_empty() {
+            return out;
+        }
+        for (o, aid) in self.area_ids.iter().enumerate() {
+            let Some(spring) = self.model.areas[*aid].springs.filter(|s| !s.is_zero()) else { continue };
+            let local = [spring.in_plane, spring.in_plane, spring.normal];
+            let mut per_area = Vec::with_capacity(self.area_shells[o].len());
+            let mut total = [0.0; 6];
+            for s in self.area_shells[o].clone() {
+                let r = &self.shells[s].rot;
+                let weights = self.shells[s].node_weights();
+                let mut force = Vector3::zeros();
+                for (&j, w) in self.shell_joints[s].iter().zip(&weights) {
+                    let u = &displacements[j];
+                    // Local displacement, local spring force, back to global.
+                    let ul = Vector3::from_fn(|l, _| (0..3).map(|g| r[(l, g)] * u[g]).sum::<f64>());
+                    let fl = Vector3::from_fn(|l, _| -w * local[l] * ul[l]);
+                    let fg = r.transpose() * fl;
+                    let p = Vector3::from(self.positions[j]);
+                    let m = p.cross(&fg);
+                    for d in 0..3 {
+                        total[d] += fg[d];
+                        total[3 + d] += m[d];
+                    }
+                    force += fg;
+                }
+                let area: f64 = weights.iter().sum();
+                let fl = r * force;
+                per_area.push(if area > 0.0 { [fl.x / area, fl.y / area, fl.z / area] } else { [0.0; 3] });
+            }
+            out.insert(*aid, AreaSpringResult { per_area, total });
+        }
+        out
     }
 
     /// Displacements of every node from a result (model joints from its

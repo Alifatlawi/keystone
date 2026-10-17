@@ -121,7 +121,7 @@ impl ConstraintDialogs {
             egui::Grid::new("joint_constraints").num_columns(5).striped(true).spacing([8.0, 4.0]).show(ui, |ui| {
                 ui.strong("Name");
                 ui.strong("Type");
-                ui.strong("ConstraintAxis / DOFs");
+                ui.strong("Axis / DOFs");
                 ui.strong("Joints");
                 ui.label("");
                 ui.end_row();
@@ -143,14 +143,37 @@ impl ConstraintDialogs {
                         }
                         c.kind = kind;
                     }
+                    // What an automatic axis is for the joints the constraint has now.
+                    let auto_text = id.filter(|_| c.kind.is_auto()).map(|id| {
+                        let points: Vec<[f64; 3]> = state
+                            .model
+                            .constraint_joints(id)
+                            .iter()
+                            .map(|&j| &state.model.joints[j])
+                            .filter(|j| j.rotation().is_none())
+                            .map(|j| j.position)
+                            .collect();
+                        let (kind, note) = c.kind.resolve(&points, state.model.merge_tolerance());
+                        let a = kind.axis().map_or("Z", |a| a.label());
+                        match note {
+                            None => format!("Now {a}."),
+                            Some(n) => format!("Now {a}: {n}."),
+                        }
+                    });
                     ui.vertical(|ui| match &mut c.kind {
                         ConstraintKind::Diaphragm { axis } | ConstraintKind::Plate { axis } | ConstraintKind::Rod { axis } | ConstraintKind::Beam { axis } => {
                             ui.horizontal(|ui| {
-                                ui.label("ConstraintAxis");
-                                for a in ConstraintAxis::ALL {
-                                    ui.radio_value(axis, a, a.label());
+                                ui.label("Axis");
+                                for a in ConstraintAxis::CHOICES {
+                                    let r = ui.radio_value(axis, a, a.label());
+                                    if a == ConstraintAxis::Auto {
+                                        r.on_hover_text("From the joints: normal to their plane (diaphragm, plate) or along their line (rod, beam); Z when they define none");
+                                    }
                                 }
                             });
+                            if let Some(text) = auto_text.as_ref().filter(|_| *axis == ConstraintAxis::Auto) {
+                                ui.label(RichText::new(text).small().weak());
+                            }
                         }
                         ConstraintKind::Local { dofs } => dof_checks(ui, dofs, &naming.local_dofs()),
                         ConstraintKind::Body { dofs } | ConstraintKind::Equal { dofs } => dof_checks(ui, dofs, &naming.global_dofs()),
@@ -319,17 +342,37 @@ impl ConstraintDialogs {
                 ui.radio_value(&mut form.spring.global, false, format!("{} local {}, {}, {}", crate::terms::object(&state.model, "frame"), a(1), a(2), a(3)));
                 ui.radio_value(&mut form.spring.global, true, "global X, Y, Z");
             });
-            let names = if form.spring.global { ["kX", "kY", "kZ"] } else { ["k1 (axial)", "k2", "k3"] };
+            let a = |k| naming.member_axis(k);
+            let names = if form.spring.global {
+                ["kX".to_string(), "kY".into(), "kZ".into()]
+            } else {
+                [format!("k{} (axial)", a(1)), format!("k{}", a(2)), format!("k{}", a(3))]
+            };
+            let rot_names = if form.spring.global {
+                ["about X".to_string(), "about Y".into(), "about Z".into()]
+            } else {
+                [format!("about {} (torsion)", a(1)), format!("about {}", a(2)), format!("about {}", a(3))]
+            };
+            ui.label(RichText::new("Translational, per unit length").strong());
             egui::Grid::new("line_springs").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                 for k in 0..3 {
-                    widgets::quantity_row(ui, names[k], &mut form.spring.stiffness[k], Quantity::Pressure, &units);
+                    widgets::quantity_row(ui, &names[k], &mut form.spring.stiffness[k], Quantity::Pressure, &units);
+                }
+            });
+            ui.label(RichText::new("Rotational, per unit length").strong());
+            egui::Grid::new("line_springs_rotational").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                for k in 0..3 {
+                    widgets::quantity_row(ui, &rot_names[k], &mut form.spring.rotation[k], Quantity::RotationalStiffnessPerLength, &units);
                 }
             });
             ui.label(
-                RichText::new("Acts along the flexible length of the frame (not on rigid end zones), in tension and compression. The analysis divides the frame into short pieces internally, so one frame object is enough.")
+                RichText::new("Acts along the flexible length of the frame (not on rigid end zones), in tension and compression. A rotational spring about the member axis restrains twist (e.g. a beam held by a slab or sheeting). The analysis divides the frame into short pieces internally, so one frame object is enough.")
                     .small()
                     .weak(),
             );
+            if let Some(p) = form.spring.problem() {
+                ui.colored_label(ui.visuals().error_fg_color, p);
+            }
             remove = ui.button("Remove springs").clicked();
             (apply, close) = action_buttons(ui);
         });

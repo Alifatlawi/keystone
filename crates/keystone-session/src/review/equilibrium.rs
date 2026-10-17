@@ -157,13 +157,19 @@ fn constraint_balance(model: &Model, results: &AnalysisResults, opts: &ReviewOpt
         model.constraints.ids().map(|id| (id, model.constraint_joints(id))).collect();
     for (cid, case) in model.cases.iter().filter(|(_, c)| c.is_static()) {
         let Some(CaseResult::Static(r)) = results.cases.get(&cid) else { continue };
-        if r.constraint_forces.is_empty() {
+        if r.constraint_forces.is_empty() && r.generated_constraint_forces.is_empty() {
             continue;
         }
         let (mut worst, mut gross, mut name) = ([0.0f64; 2], 0.0f64, String::new());
         for (id, joints) in &members {
             let c = &model.constraints[*id];
             let local = matches!(c.kind, keystone_core::ConstraintKind::Local { .. });
+            // Joints the area mesh generated in the constraint count too.
+            let generated = results.mesh.generated_constraints.iter().filter(|(_, cs)| cs.contains(id)).filter_map(|(k, _)| {
+                let f = *r.generated_constraint_forces.get(k)?;
+                gross += norm([f[0], f[1], f[2]]);
+                Some((*results.mesh.generated.get(*k as usize)?, f))
+            }).collect::<Vec<_>>();
             let forces: Vec<([f64; 3], [f64; 6])> = joints
                 .iter()
                 .filter_map(|j| {
@@ -180,9 +186,12 @@ fn constraint_balance(model: &Model, results: &AnalysisResults, opts: &ReviewOpt
                     };
                     Some((jt.position, f))
                 })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .chain(generated)
                 .collect();
             // Weld groups balance one by one, and so all together.
-            let work = c.kind.imbalance_work(&forces);
+            let work = model.resolved_constraint_kind(*id).0.imbalance_work(&forces);
             let part = |r: std::ops::Range<usize>| work[r].iter().fold(0.0f64, |m, v| m.max(v.abs()));
             let (f, m) = (part(0..3), part(3..6));
             if f > worst[0] || m > worst[1] {

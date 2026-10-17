@@ -317,6 +317,97 @@ pub fn joint_constraint_forces(model: &Model, results: &AnalysisResults, sources
     Table { name: "Joint constraint forces", headers, rows: rows.finish() }
 }
 
+/// Line spring forces per unit length along each frame with line springs
+/// (frame local axes, the springs' force on the frame).
+pub fn line_spring_forces(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: impl Into<TableFmt>) -> Table {
+    let t: TableFmt = u.into();
+    let u = &t.units;
+    let fl = u.label(Quantity::ForcePerLength);
+    let ml = format!("{}-{}/{}", u.force.label(), u.length.label(), u.length.label());
+    let l = u.label(Quantity::Length);
+    let mut headers = vec!["Frame".to_string(), format!("Station ({l})"), "Output case".into(), "Step".into()];
+    headers.extend(["q1", "q2", "q3"].map(|h| format!("{h} ({fl})")));
+    headers.extend(["m1", "m2", "m3"].map(|h| format!("{h} ({ml})")));
+    let q = [Quantity::ForcePerLength, Quantity::ForcePerLength, Quantity::ForcePerLength, Quantity::Force, Quantity::Force, Quantity::Force];
+    let mut rows = NumRows::new(t);
+    for (src, name) in sources {
+        for (step, r) in sides(results, *src) {
+            for (fid, s) in &r.line_springs {
+                let Some(fr) = r.frames.get(fid) else { continue };
+                for (x, v) in fr.stations.iter().zip(&s.per_length) {
+                    let prefix = vec![model.frames.name_of(*fid).to_string(), t.si(Quantity::Length, *x), name.clone(), step.to_string()];
+                    rows.push(u, prefix, v, &q);
+                }
+            }
+        }
+    }
+    Table { name: "Line spring forces", headers, rows: rows.finish() }
+}
+
+/// Area spring forces per unit area on each analysis element (area local
+/// axes, the springs' force on the area).
+pub fn area_spring_forces(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: impl Into<TableFmt>) -> Table {
+    let t: TableFmt = u.into();
+    let u = &t.units;
+    let p = u.label(Quantity::Pressure);
+    let mut headers = vec!["Area".to_string(), "Element".into(), "Output case".into(), "Step".into()];
+    headers.extend(["s1", "s2", "s3"].map(|h| format!("{h} ({p})")));
+    let mut rows = NumRows::new(t);
+    for (src, name) in sources {
+        for (step, r) in sides(results, *src) {
+            for (aid, s) in &r.area_springs {
+                for (k, v) in s.per_area.iter().enumerate() {
+                    let prefix = vec![model.areas.name_of(*aid).to_string(), (k + 1).to_string(), name.clone(), step.to_string()];
+                    rows.push(u, prefix, v, &[Quantity::Pressure; 3]);
+                }
+            }
+        }
+    }
+    Table { name: "Area spring forces", headers, rows: rows.finish() }
+}
+
+fn mean_position(model: &Model, joints: &[JointId]) -> [f64; 3] {
+    let n = joints.len().max(1) as f64;
+    std::array::from_fn(|k| joints.iter().filter_map(|j| model.joints.get(*j)).map(|j| j.position[k]).sum::<f64>() / n)
+}
+
+/// The point a frame's spring resultant is reported about: its middle.
+pub fn frame_spring_centre(model: &Model, f: FrameId) -> [f64; 3] {
+    model.frames.get(f).map_or([0.0; 3], |fr| mean_position(model, &[fr.joint_i, fr.joint_j]))
+}
+
+/// The point an area's spring resultant is reported about: the mean of its
+/// corners.
+pub fn area_spring_centre(model: &Model, a: AreaId) -> [f64; 3] {
+    model.areas.get(a).map_or([0.0; 3], |ar| mean_position(model, &ar.joints))
+}
+
+/// The resultant of each object's springs (global axes, moments about the
+/// middle of the frame or the mean of the area's corners).
+pub fn spring_resultants(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: impl Into<TableFmt>) -> Table {
+    let t: TableFmt = u.into();
+    let u = &t.units;
+    let f = u.label(Quantity::Force);
+    let m = u.label(Quantity::Moment);
+    let mut headers = vec!["Object".to_string(), "Output case".into(), "Step".into()];
+    headers.extend(["FX", "FY", "FZ"].map(|h| format!("{h} ({f})")));
+    headers.extend(["MX", "MY", "MZ"].map(|h| format!("{h} ({m})")));
+    let mut rows = NumRows::new(t);
+    for (src, name) in sources {
+        for (step, r) in sides(results, *src) {
+            for (fid, s) in &r.line_springs {
+                let v = resultant_about(&s.total, frame_spring_centre(model, *fid));
+                rows.push(u, vec![format!("Frame {}", model.frames.name_of(*fid)), name.clone(), step.to_string()], &v, &FORCE_Q);
+            }
+            for (aid, s) in &r.area_springs {
+                let v = resultant_about(&s.total, area_spring_centre(model, *aid));
+                rows.push(u, vec![format!("Area {}", model.areas.name_of(*aid)), name.clone(), step.to_string()], &v, &FORCE_Q);
+            }
+        }
+    }
+    Table { name: "Spring resultants", headers, rows: rows.finish() }
+}
+
 pub fn base_reactions(results: &AnalysisResults, sources: &[(ResultSource, String)], u: impl Into<TableFmt>) -> Table {
     let t: TableFmt = u.into();
     let u = &t.units;
@@ -718,6 +809,21 @@ pub fn all_tables_in(model: &Model, results: &AnalysisResults, t: TableFmt) -> V
     ];
     if !model.constraints.is_empty() {
         out.insert(3, joint_constraint_forces(model, results, &sources, u));
+    }
+    // Spring forces after the area forces, when the model has springs.
+    let line = model.frames.values().any(|f| f.line_spring.is_some_and(|s| !s.is_zero()));
+    let area = model.areas.values().any(|a| a.springs.is_some_and(|s| !s.is_zero()));
+    if line || area {
+        let at = out.iter().position(|t| t.name == "Area forces").map_or(out.len(), |k| k + 1);
+        let mut springs = Vec::new();
+        if line {
+            springs.push(line_spring_forces(model, results, &sources, u));
+        }
+        if area {
+            springs.push(area_spring_forces(model, results, &sources, u));
+        }
+        springs.push(spring_resultants(model, results, &sources, u));
+        out.splice(at..at, springs);
     }
     out.extend(post_tables);
     out

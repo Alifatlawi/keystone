@@ -591,6 +591,9 @@ pub enum Quantity {
     MassMomentOfInertia,
     TranslationalStiffness,
     RotationalStiffness,
+    /// Rotational stiffness per unit length (rotational line springs),
+    /// force·length/rad per length.
+    RotationalStiffnessPerLength,
     TemperatureChange,
     ThermalCoefficient,
     /// Curvature (imposed curvature strains), 1/length.
@@ -609,7 +612,7 @@ impl Quantity {
         let sp = u.section_property_unit().to_si();
         match self {
             Self::Length => l,
-            Self::Force => f,
+            Self::Force | Self::RotationalStiffnessPerLength => f,
             Self::Moment | Self::RotationalStiffness => f * l,
             Self::Stress => u.stress_unit().map_or(f / (l * l), |s| s.0),
             Self::Pressure => f / (l * l),
@@ -642,6 +645,7 @@ impl Quantity {
             Self::Force => f.to_string(),
             Self::Moment => format!("{f}-{l}"),
             Self::RotationalStiffness => format!("{f}-{l}/rad"),
+            Self::RotationalStiffnessPerLength => format!("{f}-{l}/rad/{l}"),
             Self::Stress => u
                 .stress_unit()
                 .map_or_else(|| format!("{f}/{l}²"), |s| s.1.to_string()),

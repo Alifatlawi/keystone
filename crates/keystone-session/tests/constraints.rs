@@ -118,8 +118,8 @@ fn line_and_area_springs_are_assigned_and_removed() {
     let mut s = portal();
     let beams: BTreeSet<FrameId> = s.model.frames.iter().filter(|(_, f)| s.model.sections.name_of(f.section) == "BEAM").map(|(id, _)| id).collect();
     let free = roof_drift(&mut s);
-    assert!(s.assign_line_springs(&beams, Some(LineSpring { stiffness: [-1.0, 0.0, 0.0], global: false })).is_err());
-    s.assign_line_springs(&beams, Some(LineSpring { stiffness: [5.0e6, 0.0, 0.0], global: false })).unwrap();
+    assert!(s.assign_line_springs(&beams, Some(LineSpring::new([-1.0, 0.0, 0.0], false))).is_err());
+    s.assign_line_springs(&beams, Some(LineSpring::new([5.0e6, 0.0, 0.0], false))).unwrap();
     assert!(beams.iter().all(|f| s.model.frames[*f].line_spring.is_some()));
     // Axial springs along the beams hold the frame back.
     assert!(roof_drift(&mut s).abs() < free.abs());

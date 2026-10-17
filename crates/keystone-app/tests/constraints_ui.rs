@@ -14,6 +14,44 @@ use keystone_app::state::ViewPlane;
 use keystone_core::*;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::time::Duration;
+
+fn wait_for_results(h: &mut Harness<'_, KeystoneApp>) {
+    for _ in 0..1000 {
+        h.step();
+        if h.state().state().results.is_some() || h.state().state().job.is_none() && !h.state().state().messages.is_empty() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("analysis did not finish");
+}
+
+/// The model with rotational and translational line springs on two beams
+/// and an area spring under the slab, analysed, the first beam selected.
+fn with_spring_results(h: &mut Harness<'_, KeystoneApp>) -> FrameId {
+    let beam = {
+        let s = h.state_mut().state_mut();
+        let beams: BTreeSet<FrameId> = s.model.frames.iter().filter(|(_, f)| s.model.sections.name_of(f.section) == "BEAM").map(|(id, _)| id).take(2).collect();
+        let mut spring = LineSpring::new([0.0, 2.0e7, 1.0e7], false);
+        spring.rotation[0] = 5.0e5;
+        let r = s.session.assign_line_springs(&beams, Some(spring));
+        s.apply(r);
+        let a: BTreeSet<AreaId> = s.model.areas.ids().collect();
+        let r = s.session.assign_area_springs(&a, Some(AreaSpring { normal: 5.0e7, in_plane: 1.0e6 }));
+        s.apply(r);
+        s.selection.clear();
+        let f = *beams.iter().next().unwrap();
+        s.selection.frames.insert(f);
+        f
+    };
+    execute(h, Cmd::Run);
+    wait_for_results(h);
+    assert!(h.state().state().results.is_some(), "analysis failed: {:?}", h.state().state().messages);
+    h.state_mut().state_mut().show_messages = false;
+    h.run_steps(3);
+    beam
+}
 
 fn out_dir() -> PathBuf {
     std::env::var("KEYSTONE_UI_SHOTS")
@@ -88,7 +126,7 @@ fn define_and_assign_constraints_and_springs() {
         let s = h.state_mut().state_mut();
         s.selection.clear();
         let f = s.model.frames.iter().find(|(_, f)| s.model.sections.name_of(f.section) == "BEAM").map(|(id, _)| id).unwrap();
-        let r = s.session.assign_line_springs(&BTreeSet::from([f]), Some(LineSpring { stiffness: [0.0, 2.0e7, 0.0], global: false }));
+        let r = s.session.assign_line_springs(&BTreeSet::from([f]), Some(LineSpring::new([0.0, 2.0e7, 0.0], false)));
         s.apply(r);
         s.selection.frames.insert(f);
         f
@@ -128,6 +166,61 @@ fn define_and_assign_constraints_and_springs() {
 }
 
 #[test]
+fn automatic_axes_rotational_springs_and_spring_results() {
+    let mut h = harness(model(), false);
+    // A new diaphragm finds its axis from its joints.
+    execute(&mut h, Cmd::JointConstraints);
+    h.get_by_label("+ Diaphragm").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let id = h.state().state().model.constraints.find("D1").expect("D1 defined");
+    assert_eq!(h.state().state().model.constraints[id].kind, ConstraintKind::Diaphragm { axis: ConstraintAxis::Auto });
+    // The line springs window has the rotational springs.
+    let beam = {
+        let s = h.state_mut().state_mut();
+        let f = s.model.frames.iter().find(|(_, f)| s.model.sections.name_of(f.section) == "BEAM").map(|(id, _)| id).unwrap();
+        s.selection.frames.insert(f);
+        f
+    };
+    execute(&mut h, Cmd::LineSprings);
+    h.get_by_label("Rotational, per unit length");
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    assert!(h.state().state().model.frames[beam].line_spring.is_none());
+    // After the analysis the inspector shows the spring forces of the beam.
+    let beam = with_spring_results(&mut h);
+    let s = h.state().state();
+    let res = s.results.as_ref().unwrap();
+    let st = res.cases.values().find_map(|c| match c {
+        keystone_solver::CaseResult::Static(st) if st.line_springs.contains_key(&beam) => Some(st),
+        _ => None,
+    });
+    assert!(st.is_some_and(|st| !st.area_springs.is_empty()));
+    h.get_by_label_contains("Line spring forces per length (");
+    h.get_by_label_contains("Spring resultant (");
+    let tables = keystone_io::tables::results::all_tables(&s.model, res, &s.units());
+    for name in ["Line spring forces", "Area spring forces", "Spring resultants"] {
+        assert!(tables.iter().any(|t| t.name == name && !t.rows.is_empty()), "{name}");
+    }
+}
+
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn ui_spring_results() {
+    let mut h = harness(model(), true);
+    h.get_by_label("One window").click();
+    h.run_steps(2);
+    {
+        let s = h.state_mut().state_mut();
+        s.view = ViewPlane::ThreeD;
+        s.fit_requested = true;
+    }
+    with_spring_results(&mut h);
+    shot(&mut h, "constraints_06_spring_results");
+}
+
+#[test]
 #[ignore = "renders with wgpu; run explicitly with --ignored"]
 fn ui_constraints_and_springs() {
     let mut h = harness(model(), true);
@@ -144,7 +237,7 @@ fn ui_constraints_and_springs() {
         let r = s.session.assign_joint_constraint(&joints, id, keystone_session::ConstraintAssign::Add);
         s.apply(r);
         let beams: BTreeSet<FrameId> = s.model.frames.iter().filter(|(_, f)| s.model.sections.name_of(f.section) == "BEAM").map(|(id, _)| id).take(2).collect();
-        let r = s.session.assign_line_springs(&beams, Some(LineSpring { stiffness: [0.0, 2.0e7, 1.0e7], global: false }));
+        let r = s.session.assign_line_springs(&beams, Some(LineSpring::new([0.0, 2.0e7, 1.0e7], false)));
         s.apply(r);
         let a: BTreeSet<AreaId> = s.model.areas.ids().collect();
         let r = s.session.assign_area_springs(&a, Some(AreaSpring { normal: 5.0e7, in_plane: 1.0e6 }));

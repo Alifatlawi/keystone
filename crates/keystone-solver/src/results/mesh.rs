@@ -207,6 +207,10 @@ pub struct AnalysisMesh {
     pub areas: BTreeMap<AreaId, MeshedArea>,
     /// Positions of the generated joints ([`MeshNodeId::Generated`] indices).
     pub generated: Vec<[f64; 3]>,
+    /// Generated joints that joined joint constraints (every corner of their
+    /// area is in them): (index into `generated`, constraints), ascending.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub generated_constraints: Vec<(u32, Vec<keystone_core::ConstraintId>)>,
     pub summary: MeshSummary,
 }
 
