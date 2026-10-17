@@ -75,6 +75,8 @@ src/
                 stack.rs: FloorStack (basements, ground, typical, top storeys), parse_heights
                 ("4.5, 6x3.2, 3"), default level names Base / B1 / Ground / Level n / Roof),
                 section_cuts.rs (SectionCut: by group or plane, origin, axes),
+                result_lines.rs (ResultLine: end points, projection axis, areas,
+                LineQuantity),
                 standards.rs (ProjectStandards: region, National Annex, combination standard,
                 design code editions, seismic mass as a MassPreset, spectrum type, AxisNaming, UnitTemplate),
                 terms.rs (TERMS: the one SAP2000 ↔ RFEM/EN name table per TermKind: member forces,
@@ -314,7 +316,7 @@ src/
                 balancing, meshing a region; mapped.rs; unstructured.rs (also faces with holes);
                 cdt.rs: constrained Delaunay triangulation; planar.rs: faces of a plane graph
                 with holes and loose edges; geometry.rs; tests.rs)
-                rigidity.rs (centres of rigidity of rigid diaphragms by unit loads),
+                rigidity.rs (centres of rigidity by unit loads: rigid diaphragms, storeys with the floor made rigid),
                 diagnose.rs (mechanism and ill-conditioning messages: what is connected at the joint)
                 later buckling.rs, nonlinear/, staged.rs, moving_load.rs
   results/      mod.rs, static_result.rs, modal.rs, envelopes.rs, mesh.rs (AnalysisMesh, MeshedArea,
@@ -323,8 +325,10 @@ src/
                 cutting polygons (openings), triangulate (the CDT); used by the floor loads
                 and the renderer
   post/         mod.rs, section_cuts.rs (cut geometry, forces per case, spectrum and
-                combination), storeys.rs (storey results, column lines and drift statistics
-                shared with the drift check)
+                combination; linear_response for any linear result), result_lines.rs
+                (result line segments, diagrams, integrals), storeys.rs (storey results,
+                centre-of-mass drift, column lines and drift statistics shared with the
+                drift check)
 ```
 **Eccentric frames and rotated joints.** An eccentric frame (insertion point other than the centroid, or joint offsets) is an element on its centroid line whose `FrameElement::transformation` includes rigid links to the joints (translation rows get −R·[r]×), so every user of the transformation (stiffness, fixed-end forces, end forces, reactions, P-Delta, modes, time history) connects it eccentrically and end/section forces are those of the centroid axis; pieces of a frame split by the analysis-time mesh get the links interpolated along it. A joint with local axes gets equations for its local DOFs; each global DOF map is the combination u_g = Σ R[l][g]·u_l (at most three terms, like diaphragm slaves), its springs enter as Rᵀ·diag(k)·R, imposed displacements are local, and its reactions are projected onto the supported local directions and reported in global axes. Area modifiers scale the shell's constitutive matrices (`ShellElement::apply_modifiers`), on every element of a meshed area. Models without these assignments take the old code paths, bit for bit.
 
@@ -341,7 +345,7 @@ Public: `elements`, `linalg`, `polygons`, `post`, `results` (also glob re-export
 
 **Line and area springs.** A frame with a `LineSpring` gets an `elements::frame::Foundation` (3×3 stiffness per length in local axes, from local or global directions): `local_matrices` assembles `pieces` equal sub-elements (beam stiffness of length h plus ∫Nᵀ k N with linear axial and Hermite transverse shape functions, 4-point Gauss) and condenses them node by node (block tridiagonal) to the 12×12 flexible-part stiffness and fixed-end forces, then releases and rigid offsets as for any element. `foundation_results` recovers the flexible-end displacements (released DOFs from the flexible part's equilibrium), the interior nodes by back-substitution, sub-element end forces, section forces with the distributed reaction −k·u(s) (Gauss) and deflections (curvature integrated per piece); `recover_raw` uses it for stations (the sub-element nodes are stations too) and adds the foundation's reactions to the base reaction. Pieces: h ≤ 0.3/β, β = max((k/4EI)^¼, √(k₁/EA)), 1 to 200. Area springs are lumped per element to `Prepared::area_springs` (node, 3×3 global: Rᵀ·diag(k_in, k_in, k_n)·R·∫Nᵢ dA), assembled after the joint springs, counted in the stiffness checks and reported as joint (or mesh joint) reactions. Models without them take the old paths.
 
-**Section cuts and storey results (post-processing).** A `SectionCut` of the model is resolved into contributions (`post::section_cuts::prepare`, with the analysis mesh of meshed areas): frame ends at cut joints (station forces), frames crossed between stations (forces interpolated, moments carried on by the shear), area element corners at cut joints (the elements' nodal forces, `AreaResult::nodal`: global forces on the element at each corner, one per area joint or four per mesh element; combinable like every result value but not written to result files) and area elements crossed between corners (stress resultants integrated with three Gauss points). The resultant is the force the summed side exerts on the rest. Static cases are evaluated directly; response spectrum cases mode by mode and combined by `analysis::spectrum::spectrum_peaks` (the case's own modal and directional rules, shared with `response_spectrum`); combinations apply their rules to the six components. Storey results cut each storey at its bottom and add masses (`joint_masses`), centres of rigidity (`centres_of_rigidity`: Fx, Fy, Mz on each diaphragm master, one factorisation, `solve_many`) and drifts (`post::storeys::column_lines`/`drift_stats`, which the design drift check calls too). The session's storey and cut commands use `Session::edit_keeping_results` (and undo between states that differ only in storeys and cuts keeps the results), since the analysis does not depend on them.
+**Section cuts and storey results (post-processing).** A `SectionCut` of the model is resolved into contributions (`post::section_cuts::prepare`, with the analysis mesh of meshed areas): frame ends at cut joints (station forces), frames crossed between stations (forces interpolated, moments carried on by the shear), area element corners at cut joints (the elements' nodal forces, `AreaResult::nodal`: global forces on the element at each corner, one per area joint or four per mesh element; combinable like every result value but not written to result files) and area elements crossed between corners (stress resultants integrated with three Gauss points). The resultant is the force the summed side exerts on the rest. Static cases are evaluated directly; response spectrum cases mode by mode and combined by `analysis::spectrum::spectrum_peaks` (the case's own modal and directional rules, shared with `response_spectrum`); combinations apply their rules to the six components. Storey results cut each storey at its bottom and add masses (`joint_masses`), centres of rigidity (`centres_of_rigidity`: Fx, Fy, Mz on each diaphragm master, one factorisation, `solve_many`) and drifts (`post::storeys::column_lines`/`drift_stats`, which the design drift check calls too). Storey results also give the centre of mass's displacement and drift (`FloorPoint`: rigid fit of a diaphragm's joints, or the mass-weighted mean of a level's joints; the bottom read at the upper centre of mass) through `section_cuts::linear_response`, which evaluates any six values linear in a static result for cases, spectrum cases (per mode) and combinations; and centres of rigidity of every storey (`storey_centres_of_rigidity`: a storey without a rigid diaphragm gets a temporary one on a model copy, one factorisation each). Floor diaphragm forces (`StaticResult::diaphragm_forces`, keyed by `MeshNodeId`, `#[serde(skip)]`) are recovered with the joint constraint forces; plane cuts add −Σ of them on the summed side of a diaphragm that crosses the cut. Result lines (`post::result_lines`) are resolved like cuts into segments per analysis element (elements beside an edge the line runs along share the segment with weight ½), sampled at five points per segment and integrated with three Gauss points; `Model::result_lines` and `Model::storey_stiffness` are ignored by `history::analysis_unchanged`, so their commands keep the results. The session's storey and cut commands use `Session::edit_keeping_results` (and undo between states that differ only in storeys and cuts keeps the results), since the analysis does not depend on them.
 
 
 **Analysis-time meshing.** Two kinds, both leaving the model's objects whole and reporting results per object. *Frames* (`frame_mesh.rs`): a frame is split into pieces at joints lying on it that something else uses; results are stations along the object. *Areas* (`area_mesh/`): an area whose mesh setting (`Area::mesh`, else `AnalysisOptions::area_mesh`; "none" by default) is not "none" is divided into shell elements:
@@ -482,6 +486,7 @@ src/
                 steel optimisation and load regeneration, design, drift, deflection, review),
                 MixedBuildOptions, MixedBuildReport (`keystone new mixed --complete`)
   seismic.rs    preview_seismic_loads, generate_seismic_loads, remove_seismic_loads
+  result_lines.rs add / change / delete result lines (results kept), result_line_results
   storeys.rs    preview_storeys, set_storeys, generate_storeys; floors: apply_floor_table
                 (levels move, the model with them, one undo step), insert_floors, delete_floor,
                 copy_floor, object_mark / objects_since / copy_drawn_to_floors (drawing on
@@ -573,7 +578,7 @@ src/
                 standards) from keystone_core::terms: forces, DOFs, section properties, object
                 names, load directions per member or joint/area axes, on-screen table headers
                 (copies and CSV keep the built headers), force names inside sentences
-  building.rs   PostCache: section cut and storey results and the Σ loads check per model/results revision
+  building.rs   PostCache: section cut, result line and storey results and the Σ loads check per model/results revision
   selection.rs  the floor scope applied to selecting and assigning (State::on_other_floors,
                 select_region_objects, click_select, assign_targets: the selection plus its
                 counterparts, cached; every Assign window and the section/support commands use
@@ -600,7 +605,8 @@ src/
                 line_select.rs (Select › Intersecting line), region_select.rs (box, lasso
                 (Select › Lasso or Alt+drag) and polygon (Select › Polygon) selection through
                 keystone_render::screen::Region, the group brush on clicks and regions, the
-                find marker arrows, the colour-by-group legend), section_cuts.rs (cuts on the view
+                find marker arrows, the colour-by-group legend), result_lines.rs (lines and
+                their diagrams on the view; Draw › Result line), section_cuts.rs (cuts on the view
                 with their forces; Draw › Section cut),
                 mesh.rs (Display › Analysis mesh by quality, contours and deformed shape on the mesh),
                 openings.rs (openings hatched, hover and box selection; fill triangles of polygon
@@ -646,7 +652,9 @@ src/
                 performance.rs (Tools > Performance report…), recovery.rs (restore prompt),
                 storeys.rs (Define › Storeys (floors)…: floor table, insert / delete with
                 confirmation, copy storey, generators), floor_stack.rs (floor stack input and
-                elevation preview shared by New model and Storeys), section_cuts.rs (Define ›
+                elevation preview shared by New model and Storeys), result_lines.rs (Define ›
+                Result lines…: line, projection, result, areas, diagram and values),
+                section_cuts.rs (Define ›
                 Section cuts…),
                 storey_plot.rs (Display › Building › Storey response plot…),
                 background.rs (View › Background layers…: import DXF, units, placement, DXF
