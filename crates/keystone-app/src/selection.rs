@@ -270,6 +270,9 @@ pub fn marker_point(m: &Model, o: ObjectRef) -> Option<[f64; 3]> {
     match o {
         ObjectRef::Joint(j) => m.joints.get(j).map(|j| j.position),
         ObjectRef::Frame(f) => m.frames.contains(f).then(|| {
+            if m.frame_is_curved(f) {
+                return m.frame_point_at(f, 0.5 * m.frame_length(f)).0;
+            }
             let (a, b) = m.frame_endpoints(f);
             [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (a[2] + b[2]) / 2.0]
         }),

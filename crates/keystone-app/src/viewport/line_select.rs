@@ -48,13 +48,13 @@ pub fn crossing(state: &State, project: impl Fn([f64; 3]) -> Option<Pos2>, a: Po
     if state.display.show_frames {
         for (id, _) in m.frames.iter() {
             let (p, q) = m.frame_endpoints(id);
-            if !filter.frame(id, p, q) || !in_view(p) || !in_view(q) {
+            if !filter.frame(id, p, q) || !in_view(p) || !in_view(q) || !super::frame_in_view(m, state.view, id, tol) {
                 continue;
             }
-            if let (Some(sp), Some(sq)) = (project(p), project(q)) {
-                if segments_cross(a, b, sp, sq) {
-                    frames.push(id);
-                }
+            // Along the segments of a curved frame.
+            let pts: Vec<Option<Pos2>> = m.frame_points(id).into_iter().map(&project).collect();
+            if pts.windows(2).any(|w| matches!((w[0], w[1]), (Some(sp), Some(sq)) if segments_cross(a, b, sp, sq))) {
+                frames.push(id);
             }
         }
     }

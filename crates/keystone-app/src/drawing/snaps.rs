@@ -212,6 +212,25 @@ impl SnapCache {
                 if !(inside(a) && inside(b)) {
                     continue;
                 }
+                // A curved frame: its ends, the middle of the arc and its segments.
+                if model.frame_is_curved(id) {
+                    let pts = model.frame_points(id);
+                    if !pts.iter().all(|p| inside(*p)) {
+                        continue;
+                    }
+                    if snap.ends_mid {
+                        add_pt(&mut self.pts, &mut self.pt_cells, a, SnapKind::End);
+                        add_pt(&mut self.pts, &mut self.pt_cells, b, SnapKind::End);
+                        let mid = model.frame_point_at(id, 0.5 * model.frame_length(id)).0;
+                        add_pt(&mut self.pts, &mut self.pt_cells, mid, SnapKind::Midpoint);
+                    }
+                    if frame_segments {
+                        for w in pts.windows(2) {
+                            add_seg(&mut self.segs, &mut self.seg_cells, w[0], w[1], SegKind::Frame);
+                        }
+                    }
+                    continue;
+                }
                 if snap.ends_mid {
                     add_pt(&mut self.pts, &mut self.pt_cells, a, SnapKind::End);
                     add_pt(&mut self.pts, &mut self.pt_cells, b, SnapKind::End);

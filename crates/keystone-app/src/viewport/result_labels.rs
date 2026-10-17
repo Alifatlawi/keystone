@@ -50,8 +50,7 @@ pub(crate) fn deformation_labels(
     let mut objects: Vec<DeformObject> = Vec::new();
     for f in frames {
         let Some(fr) = r.frames.get(&f.id) else { continue };
-        let len = keystone_core::distance(f.a, f.b);
-        let points = fr.stations.iter().zip(&fr.deflections).map(|(&x, d)| cam.project(rect, add(lerp(f.a, f.b, x / len), *d, scale))).collect();
+        let points = fr.stations.iter().zip(&fr.deflections).map(|(&x, d)| cam.project(rect, add(f.point_at(x), *d, scale))).collect();
         objects.push(DeformObject {
             object: Picked::Frame(f.id),
             values: fr.deflections.iter().map(|d| comp.of(d)).collect(),

@@ -72,7 +72,7 @@ pub(crate) fn fit(state: &mut State, rect: Rect) {
 
 /// True when clicks in a model window place points (a drawing tool or point picking).
 pub(crate) fn is_drawing(state: &State) -> bool {
-    matches!(state.tool, Tool::DrawFrame | Tool::DrawJoint | Tool::DrawArea | Tool::DrawOpening)
+    matches!(state.tool, Tool::DrawFrame | Tool::DrawCurvedFrame | Tool::DrawJoint | Tool::DrawArea | Tool::DrawOpening)
         || (state.tool == Tool::DrawLoadArea && !state.floor.cells)
         || state.aids.picking.is_some()
 }

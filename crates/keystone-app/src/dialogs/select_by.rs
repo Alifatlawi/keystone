@@ -189,6 +189,10 @@ impl SelectByDialog {
                 let n = plane.u.cross(plane.v).normalize();
                 Some((p[0], n.to_array()))
             }
+            WorkPlaneMode::Grid { .. } => {
+                let plane = crate::drawing::grid_work_plane(state)?;
+                Some((plane.origin.to_array(), plane.normal().to_array()))
+            }
         }
     }
 

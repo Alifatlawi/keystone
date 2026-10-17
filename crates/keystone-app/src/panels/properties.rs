@@ -159,6 +159,10 @@ pub(crate) enum Change {
     FrameRelease { end_j: bool, dof: usize, on: bool },
     FrameOffset { end_j: bool, value: f64 },
     FrameRigid(f64),
+    /// The segments of the selected curved frames.
+    FrameCurveSegments(keystone_core::CurveSegments),
+    /// The selected curved frames become straight.
+    FrameStraighten,
     AreaSection(ShellSectionId),
 }
 
@@ -176,6 +180,8 @@ impl Change {
             Self::FrameRelease { .. } => "Set frame release",
             Self::FrameOffset { .. } => "Set frame end offset",
             Self::FrameRigid(..) => "Set rigid-zone factor",
+            Self::FrameCurveSegments(..) => "Set curved frame segments",
+            Self::FrameStraighten => "Made frames straight",
             Self::AreaSection(..) => "Set area section",
         }
     }
@@ -229,6 +235,12 @@ impl Change {
                             }
                         }
                         Self::FrameRigid(r) => f.offsets.rigid_factor = r.clamp(0.0, 1.0),
+                        Self::FrameCurveSegments(seg) => {
+                            if let Some(c) = f.curve.as_mut() {
+                                c.segments = seg;
+                            }
+                        }
+                        Self::FrameStraighten => f.curve = None,
                         _ => {}
                     }
                 }
@@ -677,6 +689,7 @@ fn frame_group(
                 );
             }
             read_only(ui, "Length", s.length, Quantity::Length, units);
+            curve_rows(ui, model, frames, units, changes);
             ui.label("Joint I");
             ui.label(joint_name(model, s.joint_i));
             ui.end_row();
@@ -706,6 +719,35 @@ fn frame_group(
             frame_results(ui, model, sel, res, src, units);
         }
     });
+}
+
+/// Rows of curved frames: the arc, its segments (editable) and "Make straight".
+fn curve_rows(ui: &mut Ui, model: &Model, frames: &[(FrameId, &Frame)], units: &UnitSystem, changes: &mut Vec<Change>) {
+    let curved: Vec<(FrameId, &Frame)> = frames.iter().copied().filter(|f| model.frame_is_curved(f.0)).collect();
+    if curved.is_empty() {
+        return;
+    }
+    text_row(
+        ui,
+        "Curve",
+        frames.iter().map(|f| match model.frame_arc(f.0) {
+            Some(arc) => format!("arc, R = {}, {:.1}°", units.format_with_unit(Quantity::Length, arc.radius), arc.angle.to_degrees()),
+            None => "straight".to_string(),
+        }),
+        "A circular arc between the joints (Draw › Draw curved frame); length and loads are measured along its segments",
+    );
+    let counts = Shared::of(&curved, |f| (model.frame_points(f.0).len() - 1) as f64);
+    let l = ui.label("Segments");
+    if let Some(v) = num_field(ui, "fcurve_n", Some(l.id), counts, Quantity::Dimensionless, units) {
+        let n = (v.round() as u32).clamp(1, keystone_core::model::curve::MAX_SEGMENTS as u32);
+        changes.push(Change::FrameCurveSegments(keystone_core::CurveSegments::Count(n)));
+    }
+    ui.end_row();
+    ui.label("");
+    if ui.button("Make straight").on_hover_text("The selected curved frames become straight frames between their joints").clicked() {
+        changes.push(Change::FrameStraighten);
+    }
+    ui.end_row();
 }
 
 /// A read-only text row showing the value shared by every selected object,

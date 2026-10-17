@@ -176,8 +176,11 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
     let visible: std::collections::HashMap<FrameId, &FrameGeom> = frames.iter().map(|f| (f.id, f)).collect();
     for l in m.frame_loads.iter().filter(|l| l.pattern == pattern) {
         let Some(fg) = visible.get(&l.frame) else { continue };
-        let frame = &m.frames[l.frame];
-        let Some(rot) = local_axes(fg.a, fg.b, frame.local_angle(fg.a, fg.b)) else { continue };
+        // Positions along the frame (its segments when curved), local axes there.
+        let length = fg.length();
+        let point = |t: f64| fg.point_at(t * length);
+        let Some(rot) = fg.axes_at(m, 0.5 * length) else { continue };
+        let dir_at = |d: LoadDirection, t: f64| global_direction(d, fg.axes_at(m, t * length).as_ref().or(Some(&rot)));
         let dir_of = |d: LoadDirection| global_direction(d, Some(&rot));
         // Positions as fractions of the frame (absolute loads included).
         let kind = l.relative_kind(m.frame_length(l.frame));
@@ -190,7 +193,8 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
                 for k in 0..=6 {
                     let t = start + (end - start) * k as f64 / 6.0;
                     let w = value_start + (value_end - value_start) * k as f64 / 6.0;
-                    let at3 = lerp(fg.a, fg.b, t);
+                    let at3 = point(t);
+                    let dir = if fg.curve.is_some() { dir_at(direction, t) } else { dir };
                     let d = screen_dir(cam, rect, at3, dir) * w.signum() as f32;
                     let len = 26.0 * (w.abs() / peak) as f32;
                     let at = cam.project(rect, at3);
@@ -208,8 +212,8 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
                 painter.text(tails[3] + vec2(0.0, -3.0), Align2::CENTER_BOTTOM, format!("{text}{projected}"), font.clone(), pal.load);
             }
             FrameLoadKind::Point { direction, at, value } => {
-                let at3 = lerp(fg.a, fg.b, at);
-                let d = screen_dir(cam, rect, at3, dir_of(direction)) * value.signum() as f32;
+                let at3 = point(at);
+                let d = screen_dir(cam, rect, at3, dir_at(direction, at)) * value.signum() as f32;
                 let p = cam.project(rect, at3);
                 painter.arrow(p - d * 32.0, d * 30.0, stroke);
                 painter.text(p - d * 36.0, Align2::CENTER_CENTER, u.format_with_unit(Quantity::Force, value.abs()), font.clone(), pal.load);
@@ -217,9 +221,9 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
             FrameLoadKind::PointMoment { direction, at, value } => {
                 // A curved arrow (with the axis as a double-headed arrow when
                 // it does not point at the viewer) and the value.
-                let at3 = lerp(fg.a, fg.b, at);
+                let at3 = point(at);
                 let p = cam.project(rect, at3);
-                let axis = screen_dir(cam, rect, at3, dir_of(direction)) * value.signum() as f32;
+                let axis = screen_dir(cam, rect, at3, dir_at(direction, at)) * value.signum() as f32;
                 if axis.length() > 0.3 {
                     painter.arrow(p, axis * 22.0, stroke);
                     painter.arrow(p, axis * 16.0, stroke);
@@ -228,16 +232,16 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
                 painter.text(p + vec2(0.0, -15.0), Align2::CENTER_BOTTOM, format!("M {}", u.format_with_unit(Quantity::Moment, value.abs())), font.clone(), pal.load);
             }
             FrameLoadKind::Temperature { delta } => {
-                let p = fg.sa + (fg.sb - fg.sa) * 0.5;
+                let p = cam.project(rect, point(0.5));
                 painter.text(p + vec2(0.0, 6.0), Align2::CENTER_TOP, format!("ΔT={}", u.format_with_unit(Quantity::TemperatureChange, delta)), font.clone(), pal.load);
             }
             FrameLoadKind::TemperatureGradient { direction, delta } => {
-                let p = fg.sa + (fg.sb - fg.sa) * 0.5;
+                let p = cam.project(rect, point(0.5));
                 let axis = if direction == LoadDirection::Local3 { "3" } else { "2" };
                 painter.text(p + vec2(0.0, 6.0), Align2::CENTER_TOP, format!("ΔT{axis}={}", u.format_with_unit(Quantity::TemperatureChange, delta)), font.clone(), pal.load);
             }
             FrameLoadKind::Strain { strain, value } => {
-                let p = fg.sa + (fg.sb - fg.sa) * 0.5;
+                let p = cam.project(rect, point(0.5));
                 let (name, q) = match strain {
                     FrameStrain::Axial => ("ε", Quantity::Dimensionless),
                     FrameStrain::Elongation => ("Δ", Quantity::Displacement),
@@ -346,13 +350,7 @@ pub(crate) fn draw_deformed(painter: &egui::Painter, state: &State, frames: &[Fr
     }
     for f in frames {
         let Some(fr) = r.frames.get(&f.id) else { continue };
-        let len = keystone_core::distance(f.a, f.b);
-        let pts: Vec<Pos2> = fr
-            .stations
-            .iter()
-            .zip(&fr.deflections)
-            .map(|(&x, d)| cam.project(rect, add(lerp(f.a, f.b, x / len), *d, scale)))
-            .collect();
+        let pts: Vec<Pos2> = fr.stations.iter().zip(&fr.deflections).map(|(&x, d)| cam.project(rect, add(f.point_at(x), *d, scale))).collect();
         painter.add(Shape::line(pts, stroke));
     }
     let tol = state.model.merge_tolerance();
@@ -421,21 +419,16 @@ pub(crate) fn draw_diagrams(
     }
     let mut drawn: Vec<Drawn> = Vec::new();
     for f in frames {
-        let frame = &state.model.frames[f.id];
-        let Some(rot) = local_axes(f.a, f.b, frame.local_angle(f.a, f.b)) else { continue };
+        let Some(rot) = f.axes_at(&state.model, 0.0) else { continue };
         let (axis, sign) = diagram_axis(&rot, comp);
-        let len = keystone_core::distance(f.a, f.b);
+        // The offset direction at each station (it turns along a curved frame).
+        let axis_at = |x: f64| if f.curve.is_some() { f.axes_at(&state.model, x).map_or(axis, |r| diagram_axis(&r, comp).0) } else { axis };
         let mut d: Option<Drawn> = None;
         for (side, r) in sides.iter().enumerate() {
             let Some(fr) = r.frames.get(&f.id) else { continue };
-            let base: Vec<Pos2> = fr.stations.iter().map(|&x| cam.project(rect, lerp(f.a, f.b, x / len))).collect();
+            let base: Vec<Pos2> = fr.stations.iter().map(|&x| cam.project(rect, f.point_at(x))).collect();
             let vals: Vec<f64> = fr.forces.iter().map(|v| v[comp]).collect();
-            let tip: Vec<Pos2> = fr
-                .stations
-                .iter()
-                .zip(&vals)
-                .map(|(&x, &v)| cam.project(rect, add(lerp(f.a, f.b, x / len), axis, sign * v * scale)))
-                .collect();
+            let tip: Vec<Pos2> = fr.stations.iter().zip(&vals).map(|(&x, &v)| cam.project(rect, add(f.point_at(x), axis_at(x), sign * v * scale))).collect();
             if state.display.fill_diagrams {
                 let mut mesh = Mesh::default();
                 for k in 0..base.len().saturating_sub(1) {
@@ -456,7 +449,7 @@ pub(crate) fn draw_diagrams(
             }
             let outline = if side == 0 { pal.text } else { pal.grid_text };
             painter.add(Shape::line(tip.clone(), Stroke::new(1.0, outline)));
-            painter.line_segment([base[0], *base.last().unwrap()], Stroke::new(1.5, pal.faint));
+            painter.add(Shape::line(if f.curve.is_some() { base.clone() } else { vec![base[0], *base.last().unwrap()] }, Stroke::new(1.5, pal.faint)));
             match &mut d {
                 None => d = Some(Drawn { id: f.id, stations: fr.stations.clone(), vals: [vals.clone(), vals], tips: [tip.clone(), tip], base }),
                 Some(d) if d.vals[1].len() == vals.len() => {

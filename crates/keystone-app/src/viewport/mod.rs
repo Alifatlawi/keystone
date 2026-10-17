@@ -97,7 +97,7 @@ impl Viewport {
             let scene = PickScene::from_model_where(model, |o| match o {
                 ObjectRef::Frame(f) => {
                     let (a, b) = model.frame_endpoints(f);
-                    state.display.show_frames && inside(a) && inside(b) && filter.frame(f, a, b)
+                    state.display.show_frames && inside(a) && inside(b) && frame_in_view(model, view, f, tol) && filter.frame(f, a, b)
                 }
                 ObjectRef::Area(a) => {
                     let pts = model.area_points(a);
@@ -183,6 +183,97 @@ pub(crate) struct FrameGeom {
     b: [f64; 3],
     sa: Pos2,
     sb: Pos2,
+    /// A curved frame: its segments (start, end, rotation about local 1,
+    /// where it starts along the object, its length) and their points on
+    /// screen (`None` for a straight frame).
+    curve: Option<(Vec<FrameSegment>, Vec<Pos2>)>,
+}
+
+/// One straight segment of a curved frame (see [`FrameGeom`]).
+#[derive(Clone, Copy)]
+pub(crate) struct FrameSegment {
+    a: [f64; 3],
+    b: [f64; 3],
+    angle: f64,
+    x0: f64,
+    len: f64,
+}
+
+impl FrameGeom {
+    /// The geometry of frame `id` for overlays (`project`: model to screen).
+    fn of(model: &Model, id: FrameId, project: impl Fn([f64; 3]) -> Pos2) -> Self {
+        let (a, b) = model.frame_endpoints(id);
+        let curve = model.frame_is_curved(id).then(|| {
+            let mut x0 = 0.0;
+            let segs: Vec<FrameSegment> = model
+                .frame_segments(id)
+                .into_iter()
+                .map(|(a, b, angle)| {
+                    let len = keystone_core::distance(a, b);
+                    let s = FrameSegment { a, b, angle, x0, len };
+                    x0 += len;
+                    s
+                })
+                .collect();
+            let screen = std::iter::once(a).chain(segs.iter().map(|s| s.b)).map(&project).collect();
+            (segs, screen)
+        });
+        Self { id, a, b, sa: project(a), sb: project(b), curve }
+    }
+
+    /// Length along the frame (along its segments when curved).
+    fn length(&self) -> f64 {
+        match &self.curve {
+            Some((segs, _)) => segs.last().map_or(0.0, |s| s.x0 + s.len),
+            None => keystone_core::distance(self.a, self.b),
+        }
+    }
+
+    /// The segment holding position `x` along a curved frame.
+    fn segment(&self, x: f64) -> Option<&FrameSegment> {
+        let (segs, _) = self.curve.as_ref()?;
+        let k = segs.partition_point(|s| s.x0 + s.len < x).min(segs.len() - 1);
+        Some(&segs[k])
+    }
+
+    /// The point at distance `x` along the frame.
+    fn point_at(&self, x: f64) -> [f64; 3] {
+        match self.segment(x) {
+            Some(s) => lerp(s.a, s.b, if s.len > 0.0 { ((x - s.x0) / s.len).clamp(0.0, 1.0) } else { 0.0 }),
+            None => {
+                let len = self.length();
+                lerp(self.a, self.b, if len > 0.0 { x / len } else { 0.0 })
+            }
+        }
+    }
+
+    /// Local axes at distance `x` along the frame (the segment's on a curved frame).
+    fn axes_at(&self, model: &Model, x: f64) -> Option<Mat3> {
+        match self.segment(x) {
+            Some(s) => local_axes(s.a, s.b, s.angle),
+            None => local_axes(self.a, self.b, model.frames[self.id].local_angle(self.a, self.b)),
+        }
+    }
+
+    /// The frame's line on screen: its ends, with the segment points of a curved frame.
+    fn screen_line(&self) -> Vec<Pos2> {
+        match &self.curve {
+            Some((_, pts)) => pts.clone(),
+            None => vec![self.sa, self.sb],
+        }
+    }
+}
+
+/// Every point of frame `id` (its segment points when curved) lies in `view`'s plane.
+pub(crate) fn frame_in_view(model: &Model, view: ViewPlane, id: FrameId, tol: f64) -> bool {
+    if view == ViewPlane::ThreeD {
+        return true;
+    }
+    if model.frame_is_curved(id) {
+        return model.frame_points(id).iter().all(|&p| view.contains(&model.grid, p, tol));
+    }
+    let (a, b) = model.frame_endpoints(id);
+    view.contains(&model.grid, a, tol) && view.contains(&model.grid, b, tol)
 }
 
 fn add(a: [f64; 3], b: [f64; 3], s: f64) -> [f64; 3] {
@@ -273,11 +364,11 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                 return None;
             }
             let (a, b) = model.frame_endpoints(id);
-            if !(view.contains(&model.grid, a, tol) && view.contains(&model.grid, b, tol)) || !filter.frame(id, a, b) {
+            if !frame_in_view(model, view, id, tol) || !filter.frame(id, a, b) {
                 return None;
             }
             if in_front(a) && in_front(b) {
-                return Some(FrameGeom { id, a, b, sa: project(a), sb: project(b) });
+                return Some(FrameGeom::of(model, id, project));
             }
             let (a, b) = clip.clip_segment(a, b).unwrap_or((a, b));
             if let Some((sa, sb)) = cam.project_segment(rect, a, b) {
@@ -540,22 +631,27 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             Some((a, b)) if clip.is_active() => (project(a), project(b)),
             _ => (f.sa, f.sb),
         };
+        // A curved frame is drawn along its segments.
+        let line = if f.curve.is_some() { f.screen_line() } else { vec![la, lb] };
         if solid {
             // Drawn on the GPU.
         } else if selected {
-            painter.add(Shape::dashed_line(&[la, lb], Stroke::new(3.0, pal.selected), 8.0, 4.0));
-        } else {
+            painter.add(Shape::dashed_line(&line, Stroke::new(3.0, pal.selected), 8.0, 4.0));
+        } else if line.len() == 2 {
             painter.line_segment([la, lb], Stroke::new(width, color));
+        } else {
+            painter.add(Shape::line(line.clone(), Stroke::new(width, color)));
         }
         if frame.releases.any() && !showing_results {
-            let dir = (f.sb - f.sa).normalized();
-            for (end, flags, base) in [(f.sa, frame.releases.i, 1.0f32), (f.sb, frame.releases.j, -1.0)] {
+            let n = line.len();
+            let (dir_i, dir_j) = ((line[1] - line[0]).normalized(), (line[n - 1] - line[n - 2]).normalized());
+            for (end, flags, dir) in [(line[0], frame.releases.i, dir_i), (line[n - 1], frame.releases.j, -dir_j)] {
                 if flags[4] || flags[5] {
-                    painter.circle_stroke(end + dir * 9.0 * base, 3.0, Stroke::new(1.2, pal.text));
+                    painter.circle_stroke(end + dir * 9.0, 3.0, Stroke::new(1.2, pal.text));
                 }
             }
         }
-        let mid = f.sa + (f.sb - f.sa) * 0.5;
+        let mid = if f.curve.is_some() { project(f.point_at(0.5 * f.length())) } else { f.sa + (f.sb - f.sa) * 0.5 };
         let mut label = String::new();
         if state.display.frame_labels {
             label.push_str(&frame.name);
@@ -570,8 +666,8 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             painter.text(mid + vec2(0.0, -8.0), Align2::CENTER_BOTTOM, label, FontId::proportional(11.0), pal.text);
         }
         if state.display.local_axes {
-            if let Some(rot) = local_axes(f.a, f.b, frame.local_angle(f.a, f.b)) {
-                let pm = lerp(f.a, f.b, 0.5);
+            if let Some(rot) = f.axes_at(model, 0.5 * f.length()) {
+                let pm = f.point_at(0.5 * f.length());
                 let size = 22.0 / cam.scale;
                 let colors = [Color32::from_rgb(230, 70, 70), Color32::from_rgb(70, 200, 90), Color32::from_rgb(80, 140, 255)];
                 for (k, c) in colors.into_iter().enumerate() {
@@ -721,11 +817,28 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             painter.add(Shape::dashed_line(&[project(from), sp], Stroke::new(1.5, pal.selected), 6.0, 4.0));
         }
         draw_aid_feedback(&painter, state, rect, hover);
+        if state.tool == Tool::DrawCurvedFrame {
+            let n = state.area_draft.len();
+            let prompt = state.curve.method.prompt(n);
+            state.status.push_str(&format!(" — {prompt}"));
+            if n >= 2 {
+                if let Err(e) = crate::drawing::curve_from(state, p) {
+                    state.status.push_str(&format!(" ({e})"));
+                }
+            }
+            let pts: Vec<Pos2> = crate::drawing::curve_preview(state, p).into_iter().map(project).collect();
+            if pts.len() >= 2 {
+                painter.add(Shape::dashed_line(&pts, Stroke::new(1.5, pal.selected), 6.0, 4.0));
+            }
+            for q in &state.area_draft {
+                painter.circle_filled(project(*q), 3.5, pal.selected);
+            }
+        }
         if matches!(state.tool, Tool::DrawArea | Tool::DrawOpening) {
             let n = state.area_draft.len();
             let what = if state.tool == Tool::DrawArea { "area" } else { "opening" };
-            if state.tool == Tool::DrawOpening && state.opening_rect {
-                state.status.push_str(if n == 0 { " — opening: first corner of the rectangle" } else { " — opening: opposite corner" });
+            if (state.tool == Tool::DrawOpening && state.opening_rect) || (state.tool == Tool::DrawArea && state.area_rect) {
+                state.status.push_str(&if n == 0 { format!(" — {what}: first corner of the rectangle") } else { format!(" — {what}: opposite corner") });
             } else {
                 state.status.push_str(&format!(" — {what} corner {}", n + 1));
                 if n >= 3 {
@@ -778,9 +891,9 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
 
     if state.drafting_polygon() {
         let mut pts: Vec<Pos2> = state.area_draft.iter().map(|p| project(*p)).collect();
-        if state.tool == Tool::DrawOpening && state.opening_rect {
-            // The rectangle to the snapped point.
-            if let Some(c) = snap.and_then(|p| crate::drawing::rectangle_corners(state.area_draft[0], p, tol)) {
+        if (state.tool == Tool::DrawOpening && state.opening_rect) || (state.tool == Tool::DrawArea && state.area_rect) {
+            // The rectangle to the snapped point, along the drawing plane.
+            if let Some(c) = snap.and_then(|p| crate::drawing::tool_rectangle(state, state.area_draft[0], p)) {
                 pts = c.iter().map(|p| project(*p)).collect();
             }
         } else if let Some(h) = snap.map(project).or(hover) {
@@ -806,6 +919,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     let chain_active = picking
         || (state.tool == Tool::Select && state.select_shape == SelectShape::Polygon && !state.select_line && !state.draw_cut)
         || (state.tool == Tool::DrawFrame && state.draw_from.is_some())
+        || (state.tool == Tool::DrawCurvedFrame && !state.area_draft.is_empty())
         || state.drafting_polygon()
         || (state.tool == Tool::DrawLoadArea && !state.floor.draft.is_empty());
     if response.secondary_clicked() && !chain_active && !flying {
@@ -959,6 +1073,16 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             }
             if response.secondary_clicked() {
                 state.draw_from = None;
+            }
+        }
+        Some(Tool::DrawCurvedFrame) => {
+            if response.clicked_by(PointerButton::Primary) {
+                if let Some(p) = snap {
+                    crate::drawing::place_point(state, p);
+                }
+            }
+            if response.secondary_clicked() {
+                state.area_draft.clear();
             }
         }
         Some(Tool::DrawJoint) => {

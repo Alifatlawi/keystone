@@ -34,6 +34,7 @@ pub fn place_point(state: &mut State, p: [f64; 3]) {
                 }
             }
         },
+        Tool::DrawCurvedFrame => super::curve::place_curve_point(state, p),
         Tool::DrawJoint => state.drawing(|state| {
             state.edit("Added joint", |m| {
                 let tol = m.merge_tolerance();
@@ -54,12 +55,24 @@ pub fn place_point(state: &mut State, p: [f64; 3]) {
         Tool::DrawOpening if state.opening_rect => match state.area_draft.first() {
             None => state.area_draft.push(p),
             Some(&a) if crate::util::same_point(a, p, tol) => {}
-            Some(&a) => match rectangle_corners(a, p, tol) {
+            Some(&a) => match super::curve::tool_rectangle(state, a, p) {
                 Some(corners) => {
                     state.area_draft.clear();
                     state.add_opening(&corners);
                 }
                 None => state.status = "Opening: the two corners must differ in two directions".into(),
+            },
+        },
+        // Rectangular areas: two opposite corners on the drawing plane.
+        Tool::DrawArea if state.area_rect => match state.area_draft.first() {
+            None => state.area_draft.push(p),
+            Some(&a) if crate::util::same_point(a, p, tol) => {}
+            Some(&a) => match super::curve::tool_rectangle(state, a, p) {
+                Some(corners) => {
+                    state.area_draft = corners;
+                    state.finish_area();
+                }
+                None => state.status = "Area: the two corners must differ along both sides of the drawing plane".into(),
             },
         },
         Tool::DrawArea | Tool::DrawOpening => {
@@ -102,6 +115,18 @@ fn pick_point(state: &mut State, p: [f64; 3]) {
     let points = match picking {
         Picking::Guide(v) | Picking::WorkPlane(v) | Picking::SelectPlane(v) => v,
         Picking::Measure(..) | Picking::Dimension(..) => return crate::dimensions::pick_point(state, p),
+        Picking::GridOrigin(_) => {
+            match state.model.joint_at(p, tol) {
+                Some(j) => {
+                    let at = state.model.joints[j].position;
+                    state.aids.picked_origin = Some(at);
+                    state.aids.picking = None;
+                    state.status = format!("Grid origin at joint {}: Apply in the grid window to use it", state.model.joints[j].name);
+                }
+                None => state.status = "Grid origin: pick a joint (Esc cancels)".into(),
+            }
+            return;
+        }
     };
     if points.iter().any(|q| crate::util::same_point(*q, p, tol)) {
         return;
@@ -130,7 +155,7 @@ fn pick_point(state: &mut State, p: [f64; 3]) {
         Picking::SelectPlane(v) => state.status = format!("Select in plane: pick point {} of 3 (Esc cancels)", v.len() + 1),
         Picking::Guide(_) => state.status = "Guide line: pick the second point".into(),
         Picking::WorkPlane(v) => state.status = format!("Work plane: pick point {} of 3", v.len() + 1),
-        Picking::Measure(..) | Picking::Dimension(..) => {}
+        Picking::Measure(..) | Picking::Dimension(..) | Picking::GridOrigin(_) => {}
     }
 }
 

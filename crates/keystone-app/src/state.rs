@@ -63,6 +63,8 @@ pub const DEFAULT_BACKGROUND: egui::Color32 = egui::Color32::BLACK;
 pub enum Tool {
     Select,
     DrawFrame,
+    /// Curved frames: arcs by three points or about a centre ([`State::curve`]).
+    DrawCurvedFrame,
     DrawJoint,
     DrawArea,
     /// Openings: a polygon of corners, or a rectangle from two opposite
@@ -70,7 +72,7 @@ pub enum Tool {
     DrawOpening,
     /// Floor load areas: pick cells bounded by frames, or corner joints.
     DrawLoadArea,
-    /// Quick draw on the grid of a plan or elevation (see [`QuickTool`]).
+    /// Quick draw on the grid of a plan or elevation, or on the work plane in 3D (see [`QuickTool`]).
     QuickDraw,
 }
 
@@ -509,6 +511,11 @@ pub struct State {
     pub area_draft: Vec<[f64; 3]>,
     /// The opening tool draws rectangles (two opposite corners) instead of polygons.
     pub opening_rect: bool,
+    /// The area tool draws rectangles (two opposite corners, sides along the
+    /// drawing plane's axes) instead of polygons.
+    pub area_rect: bool,
+    /// Options of the curved frame tool (its picked points are in `area_draft`).
+    pub curve: crate::drawing::CurveTool,
     pub fit_requested: bool,
     /// Screen rectangle of the model view in the last frame.
     pub viewport_rect: egui::Rect,
@@ -627,6 +634,8 @@ impl State {
             active_shell_section,
             area_draft: Vec::new(),
             opening_rect: false,
+            area_rect: false,
+            curve: Default::default(),
             fit_requested: true,
             viewport_rect: egui::Rect::NOTHING,
             display_mode: DisplayMode::Extruded,
@@ -764,10 +773,7 @@ impl State {
             .model
             .frames
             .iter()
-            .filter(|(id, _)| {
-                let (a, b) = s.model.frame_endpoints(*id);
-                view.contains(grid, a, tol) && view.contains(grid, b, tol)
-            })
+            .filter(|(id, _)| crate::viewport::frame_in_view(&s.model, view, *id, tol))
             .map(|(id, _)| id)
             .collect();
         s.selection.areas = s

@@ -62,6 +62,10 @@ pub fn top(ui: &mut Ui, app: &mut KeystoneApp) {
         }
         // Drawing section of the active tool (wraps as one unit).
         let s = &mut app.state;
+        if s.tool == Tool::DrawCurvedFrame {
+            ui.separator();
+            crate::drawing::ui::curve_tool_options(ui, s);
+        }
         if s.tool == Tool::DrawFrame {
             ui.separator();
             ui.horizontal(|ui| {
@@ -78,6 +82,11 @@ pub fn top(ui: &mut Ui, app: &mut KeystoneApp) {
         }
         if s.tool == Tool::DrawArea {
             ui.separator();
+            ui.horizontal(|ui| {
+                if ui.radio_value(&mut s.area_rect, false, "Polygon").changed() || ui.radio_value(&mut s.area_rect, true, "Rectangle").changed() {
+                    s.area_draft.clear();
+                }
+            });
             if s.model.shell_sections.is_empty() {
                 if ui.button("Define shell section…").clicked() {
                     app.dialogs.shell_sections.open = true;
