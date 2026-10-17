@@ -6,7 +6,7 @@ _Last updated: 2026-10-17._
 
 ## Where we stopped
 
-- **Branch `phase8`** at `90cb725` (pushed to GitHub). Phase 8 work happens here; `main` holds the last approved checkpoint (Phases 1–7, the restructure and early Phase 8, merged as `bece1f4`). Merge `phase8` into `main` only with the owner's approval.
+- **Branch `phase8`** (pushed to GitHub). Phase 8 work happens here. `main` holds the last approved checkpoint: on 2026-10-17 the owner approved fast-forwarding `main` to `phase8` at `e392b34` (tester readiness T-A…T-K and the breadth batches; code at `90cb725`). Merge `phase8` into `main` again only with the owner's approval.
 - **Tester readiness (T-A…T-K): done.** The first tester (a practising structural engineer who prefers RFEM 6) found the floor/grid input and the materials too weak; the whole track that followed is complete:
   - T-A project standards (Eurocode / US / Saudi and Egyptian as framework only) chosen in New model, driving materials, combinations, design codes, seismic mass, spectra and units; readable units everywhere (mm, cm⁴, no e-notation).
   - T-B material library; T-C section tables flow, type-ahead names, section drawing, root-radius fillets; T-D floors and the RFEM-style grid table (labels, spacings, "3*6, 7.5" patterns, rotated and cylindrical grids); T-E combinations; T-F load input windows; T-G support and hinge types, partial fixity, cracked-stiffness presets; T-H dynamics (modes to a mass target, mass presets, EC8 spectra); T-I design inputs (cover, imperfections); T-J results display (labels with units, extremes, Σ loads = Σ reactions, results tree); T-K OK/Cancel/Apply in every editor and EN or SAP terminology per project standard.
