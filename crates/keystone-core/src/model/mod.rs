@@ -909,6 +909,9 @@ impl Model {
             if !(s.thickness > 0.0) {
                 err(format!("shell section '{}': thickness must be positive", s.name));
             }
+            if let Some(Err(e)) = s.ribs.as_ref().map(|r| r.validate(s.thickness)) {
+                err(format!("shell section '{}': {e}", s.name));
+            }
         }
         if let Some(p) = self.options.area_mesh.method.problem() {
             err(format!("default area mesh: {p}"));

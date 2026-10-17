@@ -351,7 +351,7 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
             let (a, c) = net_polygon(model, id, &points);
             // The area's weight modifier, as the analysis applies it to every element.
             let weight = area.modifiers.as_ref().map_or(1.0, |m| m.weight);
-            r.force_at(c, [0.0, 0.0, -material.unit_weight * section.thickness * weight * a * sw]);
+            r.force_at(c, [0.0, 0.0, -section.weight_per_area(material) * weight * a * sw]);
         }
     }
     if let Some(n) = pattern.notional {

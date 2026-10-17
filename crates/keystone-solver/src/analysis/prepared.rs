@@ -1,7 +1,7 @@
 //! The prepared model: joints, analysis elements, shells and equation numbering.
 
 use crate::elements::frame::{Foundation, FrameElement, Mat12, SectionMaterial, VaryingSection, element_props, local_axes};
-use crate::elements::shell::{ShellElement, ShellProps};
+use crate::elements::shell::{OrthoProps, ShellElement, ShellProps};
 use crate::error::AnalysisError;
 use crate::linalg::skyline::Skyline;
 use crate::linalg::sparse::{SparsePattern, SparseSymbolic, SparseSymmetric};
@@ -313,6 +313,26 @@ impl<'a> Prepared<'a> {
                 alpha: material.alpha,
                 unit_mass: material.unit_mass,
                 unit_weight: material.unit_weight,
+                ortho: None,
+            };
+            // A ribbed, waffle or hollow-block section: orthotropic stiffness
+            // turned from the rib axes into the element axes.
+            let props = match &section.ribs {
+                Some(r) => {
+                    let k = r.stiffness(section.thickness, material.e, material.nu).rotated(r.angle.to_radians());
+                    ShellProps {
+                        thickness: section.depth(),
+                        ortho: Some(OrthoProps {
+                            membrane: k.membrane,
+                            bending: k.bending,
+                            shear: k.shear,
+                            mass_per_area: section.mass_per_area(material),
+                            weight_per_area: section.weight_per_area(material),
+                        }),
+                        ..props
+                    }
+                }
+                None => props,
             };
             let start = shells.len();
             // Area stiffness, mass and weight modifiers (on every element of a meshed area).

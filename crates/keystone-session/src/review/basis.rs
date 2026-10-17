@@ -238,6 +238,22 @@ pub(super) fn build(session: &Session) -> DesignBasis {
             num(x.membrane_modifier),
             num(x.bending_modifier)
         ));
+        if let (Some(r), Some(m)) = (&x.ribs, model.materials.get(x.material)) {
+            let spacing = if r.is_waffle() {
+                format!("{} × {}", quantity(u, Quantity::Length, r.spacing), quantity(u, Quantity::Length, r.spacing_2()))
+            } else {
+                quantity(u, Quantity::Length, r.spacing)
+            };
+            lines.push(format!(
+                "  {}: topping {}, ribs {} deep, {} wide (top) / {} (bottom) at {spacing}; self-weight {} per area (orthotropic stiffness from one rib module)",
+                r.kind.label(),
+                quantity(u, Quantity::Length, x.thickness),
+                quantity(u, Quantity::Length, r.rib_depth),
+                quantity(u, Quantity::Length, r.width_top),
+                quantity(u, Quantity::Length, r.width_bottom),
+                quantity(u, Quantity::Pressure, x.weight_per_area(m)),
+            ));
+        }
     }
     if model.sections.is_empty() {
         table = None;
