@@ -785,8 +785,12 @@ pub struct SceneMeshes {
     /// One batch per section in use, in section order (a tapered section:
     /// one per frame length and end offsets).
     pub batches: Vec<SectionBatch>,
-    /// Frame instances sorted by section (then frame id).
+    /// Frame instances sorted by section (then frame id). A curved frame
+    /// has one instance per straight segment.
     pub frame_instances: Vec<FrameInstance>,
+    /// Per frame instance: where it starts along its frame object (0 except
+    /// for the segments of curved frames).
+    pub frame_starts: Vec<f64>,
     pub slab: Prototype,
     pub area_instances: Vec<AreaInstance>,
     /// Joint order used by [`AreaInstance::joint_idx`]; indices past its end
@@ -823,13 +827,28 @@ pub fn build_scene_meshed(model: &Model, origin: DVec3, style: &SceneStyle, mesh
     // A tapered section's drawing depends on the frame's length and end
     // offsets (absolute segments, the clear length): one batch per
     // combination (lengths to 0.1 mm), after the section's own place.
-    let mut by_section: BTreeMap<(SectionId, Option<[i64; 3]>), Vec<FrameInstance>> = BTreeMap::new();
+    // (instance, where it starts along its object) per batch key.
+    type Batched = BTreeMap<(SectionId, Option<[i64; 3]>), Vec<(FrameInstance, f64)>>;
+    let mut by_section: Batched = BTreeMap::new();
     for (id, f) in model.frames.iter() {
         if model.sections.get(f.section).is_none() || !style.frames {
             continue;
         }
         let (Some(pi), Some(pj)) = (pos(f.joint_i), pos(f.joint_j)) else { continue };
         let color = style.frame_color(model, over, id, f.section);
+        // A curved frame: one instance per straight segment, local axes
+        // carried along the arc (as analysed); drawn on its axis.
+        if f.curve.is_some() && model.frame_is_curved(id) {
+            let mut start = 0.0;
+            for (a, b, angle) in model.frame_segments(id) {
+                let (a, b) = (DVec3::from_array(a), DVec3::from_array(b));
+                if let Some(inst) = FrameInstance::new(id, a, b, angle, origin, color) {
+                    by_section.entry((f.section, None)).or_default().push((inst, start));
+                }
+                start += (b - a).length();
+            }
+            continue;
+        }
         // The section at its true position (insertion point, joint offsets)
         // and orientation (advanced local axes).
         let (pi, pj, angle) = if f.insertion.is_eccentric() || f.axes_reference.is_some() {
@@ -843,14 +862,18 @@ pub fn build_scene_meshed(model: &Model, origin: DVec3, style: &SceneStyle, mesh
                 let q = |v: f64| (v * 1.0e4).round() as i64;
                 [q(model.frame_length(id)), q(f.offsets.i.max(0.0)), q(f.offsets.j.max(0.0))]
             });
-            by_section.entry((f.section, key)).or_default().push(inst);
+            by_section.entry((f.section, key)).or_default().push((inst, 0.0));
         }
     }
     let mut batches = Vec::with_capacity(by_section.len());
     let mut frame_instances = Vec::new();
+    let mut frame_starts = Vec::new();
     for ((section, key), insts) in by_section {
         let start = frame_instances.len() as u32;
-        frame_instances.extend(insts);
+        for (inst, s) in insts {
+            frame_instances.push(inst);
+            frame_starts.push(s);
+        }
         let prototype = match key {
             None => section_prototype(&model.sections[section].shape.profile(), FRAME_SEGMENTS),
             Some([l, oi, oj]) => {
@@ -954,7 +977,7 @@ pub fn build_scene_meshed(model: &Model, origin: DVec3, style: &SceneStyle, mesh
         area_elements.push(NO_ELEMENT);
     }
 
-    SceneMeshes { origin, batches, frame_instances, slab: slab_prototype(), area_instances, joints, area_elements, generated }
+    SceneMeshes { origin, batches, frame_instances, frame_starts, slab: slab_prototype(), area_instances, joints, area_elements, generated }
 }
 
 /// Triangles (corner positions, counter-clockwise seen from the area's
@@ -998,6 +1021,12 @@ pub fn area_triangles(model: &Model, id: AreaId) -> Vec<[[f64; 3]; 3]> {
 /// (`length`), linearly interpolated between result stations. The fourth
 /// component is padding for `vec4` storage-buffer alignment.
 pub fn resample_deflections(frame_result: &FrameResult, length: f64, k: usize) -> Vec<[f32; 4]> {
+    resample_deflections_from(frame_result, 0.0, length, k)
+}
+
+/// [`resample_deflections`] over the part of the object from `start` to
+/// `start + length` (a segment of a curved frame).
+pub fn resample_deflections_from(frame_result: &FrameResult, start: f64, length: f64, k: usize) -> Vec<[f32; 4]> {
     let st = &frame_result.stations;
     let d = &frame_result.deflections;
     let m = st.len().min(d.len());
@@ -1018,7 +1047,7 @@ pub fn resample_deflections(frame_result: &FrameResult, length: f64, k: usize) -
     };
     (0..k)
         .map(|i| {
-            let x = if k > 1 { length * i as f64 / (k - 1) as f64 } else { 0.0 };
+            let x = start + if k > 1 { length * i as f64 / (k - 1) as f64 } else { 0.0 };
             let v = sample(x);
             [v[0] as f32, v[1] as f32, v[2] as f32, 0.0]
         })
@@ -1071,6 +1100,34 @@ mod tests {
         m.frames[f].angle = angle;
         (m, f)
     }
+
+    #[test]
+    fn curved_frames_are_drawn_segment_by_segment() {
+        use keystone_core::{CurveSegments, FrameCurve};
+        let (mut m, _) = one_beam([0.0, 0.0, 10.0], [1.0, 0.0, 10.0], 0.0);
+        let sec = m.sections.first_id().unwrap();
+        // A half-circle arch in XZ: local 2 points out of the arch on every segment.
+        let c = FrameCurve { rise: [0.0, 0.0, 3.0], segments: CurveSegments::Count(6) };
+        let f = keystone_core::edit::add_curved_frame(&mut m, [0.0; 3], [6.0, 0.0, 0.0], c, sec).unwrap();
+        let scene = build_scene(&m, DVec3::ZERO);
+        let arch: Vec<usize> = (0..scene.frame_instances.len()).filter(|&k| scene.frame_instances[k].object == f.0).collect();
+        assert_eq!(arch.len(), 6);
+        let chord = 6.0 * (PI_6 / 2.0).sin();
+        for (n, &k) in arch.iter().enumerate() {
+            let inst = scene.frame_instances[k];
+            assert!((inst.length as f64 - chord).abs() < 1e-6);
+            assert!((scene.frame_starts[k] - n as f64 * chord).abs() < 1e-6, "{:?}", scene.frame_starts);
+            let mid = Vec3::from(inst.origin) + Vec3::from(inst.e1) * (0.5 * inst.length);
+            let out = (mid - Vec3::new(3.0, 0.0, 0.0)).normalize();
+            assert!(Vec3::from(inst.e2).dot(out) > 0.999, "segment {n}: e2 {:?}", inst.e2);
+        }
+        // Deflections are sampled over each segment's part of the object.
+        let r = FrameResult { stations: vec![0.0, 6.0 * chord], forces: vec![[0.0; 6]; 2], deflections: vec![[0.0; 3], [6.0, 0.0, 0.0]] };
+        let s = resample_deflections_from(&r, 2.0 * chord, chord, 3);
+        assert!((s[0][0] - 2.0).abs() < 1e-5 && (s[2][0] - 3.0).abs() < 1e-5, "{s:?}");
+    }
+
+    const PI_6: f64 = std::f64::consts::PI / 6.0;
 
     /// Local coordinates (x = t, y, z) of a prototype vertex for a unit length.
     fn local(v: &ProtoVertex) -> DVec3 {

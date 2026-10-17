@@ -73,6 +73,8 @@ pub struct GpuScene {
     pub n_areas: u32,
     frame_ids: Vec<FrameId>,
     frame_lengths: Vec<f64>,
+    /// Where each frame instance starts along its object (segments of curved frames).
+    frame_starts: Vec<f64>,
     area_ids: Vec<AreaId>,
     area_elements: Vec<u32>,
     joints: Vec<JointId>,
@@ -178,6 +180,7 @@ impl GpuScene {
             n_areas,
             frame_ids: mesh_builder::instance_frames(&meshes).collect(),
             frame_lengths: meshes.frame_instances.iter().map(|i| i.length as f64).collect(),
+            frame_starts: meshes.frame_starts.clone(),
             area_ids: mesh_builder::instance_areas(&meshes).collect(),
             area_elements: meshes.area_elements,
             joints: meshes.joints,
@@ -226,9 +229,9 @@ impl GpuScene {
         self.results_key = Some(results.key);
         if let Some(r) = results.deform {
             let mut data: Vec<[f32; 4]> = Vec::with_capacity(self.frame_ids.len() * FRAME_SAMPLES);
-            for (id, &len) in self.frame_ids.iter().zip(&self.frame_lengths) {
+            for ((id, &len), &start) in self.frame_ids.iter().zip(&self.frame_lengths).zip(&self.frame_starts) {
                 match r.frames.get(id) {
-                    Some(fr) => data.extend(mesh_builder::resample_deflections(fr, len, FRAME_SAMPLES)),
+                    Some(fr) => data.extend(mesh_builder::resample_deflections_from(fr, start, len, FRAME_SAMPLES)),
                     None => data.extend(std::iter::repeat_n([0.0; 4], FRAME_SAMPLES)),
                 }
             }
