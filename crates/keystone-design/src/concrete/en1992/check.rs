@@ -96,6 +96,10 @@ pub struct Ec2ColumnDesign {
     pub shear_2: Option<Governed<Ec2ShearDesign>>,
     pub shear_3: Option<Governed<Ec2ShearDesign>>,
     pub torsion_required: bool,
+    /// Torsion reinforcement where 6.31 is exceeded (6.3.2): the design with
+    /// the largest longitudinal torsion steel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub torsion: Option<Governed<Ec2TorsionDesign>>,
     /// Section and design actions for the interaction diagram (not serialised).
     #[serde(skip)]
     pub interaction: Option<ColumnInteraction>,
@@ -754,17 +758,23 @@ pub(crate) fn source_demands(
     out
 }
 
-/// Torsion threshold of a column (6.31 with the larger of the two shear terms).
+/// Torsion of a column (6.3.2): the threshold 6.31 with the larger of the
+/// two shear terms and, when it is exceeded, the torsion reinforcement of
+/// the equivalent thin-walled section: the strut-crushing interaction
+/// TEd/TRd,max + VEd/VRd,max <= 1 (6.29, 6.30) with the strut angle of that
+/// shear (6.3.2(2)), closed links Ast/s = TEd/(2 Ak fywd cot θ) per leg and
+/// the longitudinal steel ΣAsl = TEd uk cot θ/(2 Ak fyd) (6.28).
 pub(crate) fn column_torsion(
     setup: &Ec2ColumnSetup,
     params: &ConcreteDesignParams,
     mat: &Ec2Material,
+    ndp: &Ec2Ndp,
     t_ed: f64,
     shear: &[Ec2ShearDesign; 2],
     tr: &mut crate::concrete::aci318::trace::Rec,
-) -> bool {
+) -> (bool, Option<Ec2TorsionDesign>) {
     let edge = params.cover_side;
-    let (tef, ak) = match setup.base.shape {
+    let (tef, ak, uk) = match setup.base.shape {
         ColumnShape::Rectangle { h, b } => {
             let (tef, ak, _) = thin_wall(b, h, edge);
             let tef = tr.value(
@@ -777,19 +787,19 @@ pub(crate) fn column_torsion(
                 U::Length,
             );
             let ak = tr.value(ec2!("6.3.2(1)"), "Area enclosed by the wall centre line", "Ak", "({b} − {tef})·({h} − {tef})", &[("b", b, U::Length), ("h", h, U::Length), ("tef", tef, U::Length)], ak, U::Area);
-            (tef, ak)
+            (tef, ak, 2.0 * (b + h - 2.0 * tef))
         }
         ColumnShape::Circle { d } => {
             let t = (d / 4.0).max(2.0 * edge).min(0.45 * d);
             let tef = tr.value(ec2!("6.3.2(1)"), "Effective wall thickness", "tef", "max({D}/4, 2·{c})", &[("D", d, U::Length), ("c", edge, U::Length)], t, U::Length);
             let ak = tr.value(ec2!("6.3.2(1)"), "Area enclosed by the wall centre line", "Ak", "π·({D} − {tef})²/4", &[("D", d, U::Length), ("tef", tef, U::Length)], PI * (d - tef).powi(2) / 4.0, U::Area);
-            (tef, ak)
+            (tef, ak, PI * (d - tef))
         }
     };
     let t_rd_c = tr.value(ec2!("6.3.2(5)"), "Torsional cracking moment (τt = fctd)", "TRd,c", "2·{Ak}·{tef}·{fctd}", &[("Ak", ak, U::Area), ("tef", tef, U::Length), ("fctd", mat.fctd, U::Stress)], 2.0 * ak * tef * mat.fctd, U::Moment);
     if t_ed == 0.0 {
         tr.note(|| "no torsion at this point".into());
-        return false;
+        return (false, None);
     }
     let v = |s: &Ec2ShearDesign| if s.v_rd_c > 0.0 { s.v_ed / s.v_rd_c } else { f64::INFINITY };
     let vr = if v(&shear[0]) >= v(&shear[1]) { &shear[0] } else { &shear[1] };
@@ -802,14 +812,62 @@ pub(crate) fn column_torsion(
         t_ed.abs() / t_rd_c + v(vr),
         U::Dimensionless,
     );
-    if crack > 1.0 {
-        tr.note(|| "6.31 is exceeded: torsion must be designed for; torsion reinforcement is not designed for columns".into());
-        true
-    } else {
+    if !(crack > 1.0) {
         tr.check(ec2!("6.3.2(5)"), "Only minimum reinforcement is required", "TEd/TRd,c + VEd/VRd,c", crack, Comparison::LessOrEqual, 1.0);
-        false
+        return (false, None);
     }
+    tr.note(|| "6.31 is exceeded: torsion reinforcement is designed (6.3.2)".into());
+    let t_ed = t_ed.abs();
+    let uk = tr.given(ec2!("6.3.2(3)"), "Perimeter of the area Ak", "uk", uk, U::Length);
+    let cot = tr.given(ec2!("6.3.2(2)"), "Strut inclination (as for the governing shear)", "cot θ", vr.cot_theta, U::Dimensionless);
+    let nu = mat.nu(ndp);
+    let t_rd_max = tr.value(
+        ec2!("6.3.2(4) (6.30)"),
+        "Largest torsion limited by strut crushing",
+        "TRd,max",
+        "2·{ν}·{αcw}·{fcd}·{Ak}·{tef}·{cot θ}/(1 + {cot θ}²)",
+        &[("ν", nu, U::Dimensionless), ("αcw", vr.alpha_cw, U::Dimensionless), ("fcd", mat.fcd, U::Stress), ("Ak", ak, U::Area), ("tef", tef, U::Length), ("cot θ", cot, U::Dimensionless)],
+        2.0 * nu * vr.alpha_cw * mat.fcd * ak * tef * cot / (1.0 + cot * cot),
+        U::Moment,
+    );
+    let interaction = tr.value(
+        ec2!("6.3.2(4) (6.29)"),
+        "Torsion and shear crushing interaction",
+        "TEd/TRd,max + VEd/VRd,max",
+        "{TEd}/{TRd,max} + {VEd}/{VRd,max}",
+        &[("TEd", t_ed, U::Moment), ("TRd,max", t_rd_max, U::Moment), ("VEd", vr.v_ed, U::Force), ("VRd,max", vr.v_rd_max, U::Force)],
+        t_ed / t_rd_max + vr.v_ed / vr.v_rd_max,
+        U::Dimensionless,
+    );
+    tr.check(ec2!("6.3.2(4)"), "Strut crushing under torsion and shear", "TEd/TRd,max + VEd/VRd,max", interaction, Comparison::LessOrEqual, 1.0);
+    let ast_s = tr.value(
+        ec2!("6.3.2(3) (6.28)"),
+        "Closed links per leg for torsion (added to the shear links)",
+        "Ast/s",
+        "{TEd}/(2·{Ak}·{fywd}·{cot θ})",
+        &[("TEd", t_ed, U::Moment), ("Ak", ak, U::Area), ("fywd", mat.fywd, U::Stress), ("cot θ", cot, U::Dimensionless)],
+        t_ed / (2.0 * ak * mat.fywd * cot),
+        U::AreaPerLength,
+    );
+    let asl = tr.value(
+        ec2!("6.3.2(3) (6.28)"),
+        "Longitudinal torsion steel, distributed round uk",
+        "ΣAsl",
+        "{TEd}·{uk}·{cot θ}/(2·{Ak}·{fyd})",
+        &[("TEd", t_ed, U::Moment), ("uk", uk, U::Length), ("cot θ", cot, U::Dimensionless), ("Ak", ak, U::Area), ("fyd", mat.fyd, U::Stress)],
+        t_ed * uk * cot / (2.0 * ak * mat.fyd),
+        U::Area,
+    );
+    tr.note(|| {
+        "interaction with the longitudinal steel (6.3.2(3)): ΣAsl is taken from the column bars, which carry N–M with \
+         the rest (As − ΣAsl, in equal parts per bar); the reduction allowed in compressive chords is not used"
+            .into()
+    });
+    let failure = (interaction > 1.0 + 1e-9).then(|| format!("torsion and shear crushing interaction {interaction:.2} > 1.0 (6.29); section too small"));
+    let design = Ec2TorsionDesign { t_ed, tef, ak, uk, t_rd_c, required: true, cot_theta: cot, t_rd_max, interaction, ast_s, asl, failure };
+    (true, Some(design))
 }
+
 
 /// Shear about both axes and the torsion threshold for the forces `f`.
 pub(crate) fn column_shear(
@@ -820,7 +878,7 @@ pub(crate) fn column_shear(
     section: &ColumnSection,
     f: &[f64; 6],
     mut trace: Option<&mut CheckTrace>,
-) -> ([Ec2ShearDesign; 2], bool) {
+) -> ([Ec2ShearDesign; 2], bool, Option<Ec2TorsionDesign>) {
     let n_ed = -f[0];
     let ac = setup.base.ag;
     let mut shear = |v: f64, (bw, d): (f64, f64), k: usize, heading: &str, note: &str| {
@@ -842,11 +900,11 @@ pub(crate) fn column_shear(
     let s2 = shear(f[1], setup.shear_geometry[0], 0, "Shear V2 (with axial force)", note2);
     let s3 = shear(f[2], setup.shear_geometry[1], 1, "Shear V3 (with axial force)", note3);
     let shears = [s2, s3];
-    let required = {
-        let mut tr = rec(&mut trace, "Torsion threshold");
-        column_torsion(setup, params, mat, f[3], &shears, &mut tr)
+    let (required, torsion) = {
+        let mut tr = rec(&mut trace, "Torsion");
+        column_torsion(setup, params, mat, ndp, f[3], &shears, &mut tr)
     };
-    (shears, required)
+    (shears, required, torsion)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -882,10 +940,20 @@ fn design_column(
             .flat_map(|&(source, side, fr)| source_demands(&setup, params, mat, ndp, as_total, source, side, fr))
             .collect::<Vec<_>>()
     };
+    // The bars that carry N–M: all of them less the longitudinal torsion
+    // steel ΣAsl (6.3.2(3)), in equal parts per bar.
+    let effective = |sec: &ColumnSection, asl_t: f64| {
+        if asl_t > 0.0 {
+            sec.with_bar_area(((sec.steel_area() - asl_t) / n_bars as f64).max(0.0))
+        } else {
+            sec.clone()
+        }
+    };
     // Governing ratio (and demands) for a section.
-    let evaluate = |sec: &ColumnSection| {
-        let demands = demands_for(sec.steel_area());
-        let surface = sec.surface();
+    let evaluate = |sec: &ColumnSection, asl_t: f64| {
+        let eff = effective(sec, asl_t);
+        let demands = demands_for(eff.steel_area());
+        let surface = eff.surface();
         let mut best: Option<(f64, usize, CapacityRatio)> = None;
         let mut ratios = Vec::with_capacity(demands.len());
         for (k, d) in demands.iter().enumerate() {
@@ -897,57 +965,70 @@ fn design_column(
         }
         (best, demands, ratios)
     };
-    let (final_section, (best, demands, ratios)) = match params.column_mode {
-        ColumnMode::Check => {
-            let ast = section.steel_area();
-            if ast < as_min - 1e-12 {
-                out.notes.push(format!("As = {:.0} mm² is below As,min = {:.0} mm² (9.5.2(2))", ast * 1e6, as_min * 1e6));
+    // The steel of the design or check, with notes.
+    let select = |asl_t: f64| {
+        let mut notes = Vec::new();
+        let picked = match params.column_mode {
+            ColumnMode::Check => {
+                let ast = section.steel_area();
+                if ast < as_min - 1e-12 {
+                    notes.push(format!("As = {:.0} mm² is below As,min = {:.0} mm² (9.5.2(2))", ast * 1e6, as_min * 1e6));
+                }
+                if ast > as_max + 1e-12 {
+                    notes.push(format!("As = {:.0} mm² exceeds As,max = {:.0} mm² (9.5.2(3))", ast * 1e6, as_max * 1e6));
+                }
+                (section.clone(), evaluate(section, asl_t))
             }
-            if ast > as_max + 1e-12 {
-                out.notes.push(format!("As = {:.0} mm² exceeds As,max = {:.0} mm² (9.5.2(3))", ast * 1e6, as_max * 1e6));
-            }
-            (section.clone(), evaluate(section))
-        }
-        ColumnMode::Design => {
-            let with_area = |a: f64| section.with_bar_area(a / n_bars as f64);
-            let lo_sec = with_area(as_min.min(as_max));
-            let lo = evaluate(&lo_sec);
-            if lo.0.as_ref().is_none_or(|b| b.0 <= 1.0) {
-                (lo_sec, lo)
-            } else {
-                let hi_sec = with_area(as_max);
-                let hi = evaluate(&hi_sec);
-                if hi.0.as_ref().is_some_and(|b| b.0 > 1.0) {
-                    out.notes.push(format!("As,max = {:.1} %·Ac (9.5.2(3)) is not sufficient", 100.0 * ndp.col_as_max));
-                    (hi_sec, hi)
+            ColumnMode::Design => {
+                let with_area = |a: f64| section.with_bar_area(a / n_bars as f64);
+                let lo_sec = with_area(as_min.min(as_max));
+                let lo = evaluate(&lo_sec, asl_t);
+                if lo.0.as_ref().is_none_or(|b| b.0 <= 1.0) {
+                    (lo_sec, lo)
                 } else {
-                    let (mut a, mut b) = (as_min.min(as_max), as_max);
-                    let mut best = (hi_sec, hi);
-                    while b - a > 1.0e-5 * ac {
-                        let mid = 0.5 * (a + b);
-                        let sec = with_area(mid);
-                        let r = evaluate(&sec);
-                        if r.0.as_ref().is_none_or(|x| x.0 <= 1.0) {
-                            b = mid;
-                            best = (sec, r);
-                        } else {
-                            a = mid;
+                    let hi_sec = with_area(as_max);
+                    let hi = evaluate(&hi_sec, asl_t);
+                    if hi.0.as_ref().is_some_and(|b| b.0 > 1.0) {
+                        notes.push(format!("As,max = {:.1} %·Ac (9.5.2(3)) is not sufficient", 100.0 * ndp.col_as_max));
+                        (hi_sec, hi)
+                    } else {
+                        let (mut a, mut b) = (as_min.min(as_max), as_max);
+                        let mut best = (hi_sec, hi);
+                        while b - a > 1.0e-5 * ac {
+                            let mid = 0.5 * (a + b);
+                            let sec = with_area(mid);
+                            let r = evaluate(&sec, asl_t);
+                            if r.0.as_ref().is_none_or(|x| x.0 <= 1.0) {
+                                b = mid;
+                                best = (sec, r);
+                            } else {
+                                a = mid;
+                            }
                         }
+                        best
                     }
-                    best
                 }
             }
-        }
+        };
+        (picked, notes)
     };
+    let ((mut final_section, (mut best, mut demands, mut ratios)), mut select_notes) = select(0.0);
 
     // Shear (6.2) with the axial force and the torsion threshold.
     let mut shear_2: Option<Governed<Ec2ShearDesign>> = None;
     let mut shear_3: Option<Governed<Ec2ShearDesign>> = None;
     let mut shear_failure: Option<(String, ConcreteGoverning)> = None;
     let mut torsion_required = false;
+    let mut torsion: Option<Governed<Ec2TorsionDesign>> = None;
     for &(source, side, fr) in &sides {
         for (&x, f) in fr.stations.iter().zip(&fr.forces) {
-            let ([s2, s3], tors) = column_shear(&setup, params, mat, ndp, &final_section, f, None);
+            let ([s2, s3], tors, td) = column_shear(&setup, params, mat, ndp, &final_section, f, None);
+            if let Some(td) = td {
+                if let (Some(m), None) = (&td.failure, &shear_failure) {
+                    shear_failure = Some((m.clone(), ConcreteGoverning { source, side, station: x, item: "torsion + shear".into(), forces: *f, design: [-f[0], f[4], f[5]] }));
+                }
+                keep_larger(&mut torsion, Governed { source, side, value: td }, |t| t.asl);
+            }
             for (sd, slot, item) in [(s2, &mut shear_2, "shear V2"), (s3, &mut shear_3, "shear V3")] {
                 if let (Some(m), None) = (&sd.failure, &shear_failure) {
                     shear_failure = Some((m.clone(), ConcreteGoverning { source, side, station: x, item: item.into(), forces: *f, design: [-f[0], f[4], f[5]] }));
@@ -957,9 +1038,19 @@ fn design_column(
             torsion_required |= tors;
         }
     }
-    if torsion_required {
-        out.notes.push("torsion exceeds the cracking threshold (6.31); torsion reinforcement is not designed for columns".into());
+    // Longitudinal torsion steel taken from the bars: N–M again with the rest.
+    let asl_t = torsion.as_ref().map_or(0.0, |t| t.value.asl);
+    if asl_t > 0.0 {
+        ((final_section, (best, demands, ratios)), select_notes) = select(asl_t);
+        let t = &torsion.as_ref().expect("torsion").value;
+        out.notes.push(format!(
+            "torsion reinforcement (6.3.2): closed links Ast/s = {:.0} mm²/m per leg in addition to the shear links, \
+             ΣAsl = {:.0} mm² taken from the column bars, which carry N–M with the rest (6.3.2(3))",
+            t.ast_s * 1e6,
+            t.asl * 1e6
+        ));
     }
+    out.notes.extend(select_notes);
     let lambda_max = setup.axis3.l0 / (setup.axis3.ig / ac).sqrt();
     let lambda_max = lambda_max.max(setup.axis2.l0 / (setup.axis2.ig / ac).sqrt());
     if demands.iter().any(|d| d.slenderness.iter().any(|m| m.slender)) {
@@ -1006,8 +1097,9 @@ fn design_column(
         shear_2,
         shear_3,
         torsion_required,
+        torsion: torsion.clone(),
         interaction: Some(ColumnInteraction {
-            section: final_section.clone(),
+            section: effective(&final_section, asl_t),
             demands: demands
                 .iter()
                 .zip(&ratios)
@@ -1051,7 +1143,17 @@ fn design_column(
              demand of the designed result sources"
                 .to_string()
         });
-        out.trace = Some(column_trace(model, results, out.frame, &setup, params, mat, ndp, &final_section, &demands[k], cap, Some(&g.item), note));
+        let note = match (note, asl_t > 0.0) {
+            (n, false) => n,
+            (n, true) => Some(format!(
+                "{}the bars carry N–M less the longitudinal torsion steel ΣAsl = {:.0} mm² (6.3.2(3)): {} bars of {:.0} mm² each",
+                n.map_or(String::new(), |n| format!("{n}; ")),
+                asl_t * 1e6,
+                n_bars,
+                effective(&final_section, asl_t).bar_area * 1e6
+            )),
+        };
+        out.trace = Some(column_trace(model, results, out.frame, &setup, params, mat, ndp, &effective(&final_section, asl_t), &demands[k], cap, Some(&g.item), note));
     }
     out.column = Some(col);
     out

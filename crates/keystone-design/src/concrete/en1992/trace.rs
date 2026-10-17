@@ -425,6 +425,25 @@ pub fn trace_frame_at(
                     )
                 }
             };
+            // Longitudinal torsion steel of this result taken from the bars (6.3.2(3)).
+            let asl_t = fr
+                .forces
+                .iter()
+                .filter_map(|f| column_shear(&setup, params, &mat, ndp, &section, f, None).2)
+                .map(|t| t.asl)
+                .fold(0.0, f64::max);
+            let (section, note) = if asl_t > 0.0 {
+                let n_bars = section.bars.len() as f64;
+                let eff = section.with_bar_area(((section.steel_area() - asl_t) / n_bars).max(0.0));
+                let text = format!(
+                    "the bars carry N–M less the longitudinal torsion steel ΣAsl = {:.0} mm² of this result (6.3.2(3)): {:.0} mm² per bar",
+                    asl_t * 1e6,
+                    eff.bar_area * 1e6
+                );
+                (eff, Some(note.map_or(text.clone(), |n| format!("{n}; {text}"))))
+            } else {
+                (section, note)
+            };
             let demands = source_demands(&setup, params, &mat, ndp, section.steel_area(), source, side, fr);
             let n = fr.forces.len();
             let surface = section.surface();

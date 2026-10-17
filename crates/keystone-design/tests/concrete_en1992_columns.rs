@@ -78,3 +78,85 @@ fn nominal_stiffness_with_transverse_load_uses_beta_one_and_detects_instability(
     let low = nominal_stiffness(&input, 1500.0e3, 60.0e3, 30.0e3, false, false, true, 0.0002, 2.0, &m, &ndp);
     assert!(low.stiffness.is_none() && low.curvature > 0.0);
 }
+
+// ---- torsion of columns (6.3.2) ---------------------------------------------------------------
+
+use keystone_core::{AnalysisOptions, FrameSection, Material, Model, PatternType, ResultSource, SectionShape, restraint};
+use keystone_design::concrete::aci318::{ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType};
+
+/// 400 × 400 cantilever column 3 m high (C30/37) under NEd = 1000 kN and a
+/// torque `t` at the top.
+fn torsion_column(t: f64) -> (Model, ResultSource) {
+    let mut m = Model::new("Torsion column");
+    m.options.active_dofs = AnalysisOptions::SPACE_FRAME;
+    let mut c30 = Material::concrete("C30", 30.0e6);
+    c30.e = 33.0e9;
+    let conc = m.materials.insert(c30);
+    let sec = m.sections.insert(FrameSection::new("C400", conc, SectionShape::Rectangle { depth: 0.4, width: 0.4 }));
+    let (p, c) = m.add_pattern_with_case("DEAD", PatternType::Dead, 0.0);
+    let base = m.add_joint([0.0, 0.0, 0.0]);
+    let top = m.add_joint([0.0, 0.0, 3.0]);
+    m.joints[base].restraint = restraint::FIXED;
+    m.add_frame(base, top, sec);
+    m.add_joint_load(p, top, [0.0, 0.0, -1000.0e3, 0.0, 0.0, t]);
+    (m, ResultSource::Case(c))
+}
+
+fn column_params() -> ConcreteDesignParams {
+    ConcreteDesignParams {
+        member_type: ConcreteMemberType::Column,
+        nominal_cover: None,
+        cover_top: 0.06,
+        cover_bottom: 0.06,
+        cover_side: 0.06,
+        bar_diameter: 0.020,
+        fy: 500.0e6,
+        fyt: 500.0e6,
+        column_layout: Some(ColumnLayout::Rectangular { bars_along_3: 3, bars_along_2: 3 }),
+        column_mode: ColumnMode::Check,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn column_torsion_reinforcement_and_interaction_with_the_bars() {
+    // tef = max(A/u = 160 000/1600 = 100, 2·c = 120) = 120 mm (≤ 0.45·400);
+    // Ak = 280² = 78 400 mm², uk = 4·280 = 1120 mm;
+    // fctd = 0.7·2.8965/1.5 = 1.35170 MPa, TRd,c = 2·78 400·120·1.35170 = 25.433 kN·m < TEd = 30 kN·m.
+    // With cot θ of the shear (VEd = 0):
+    // Ast/s = 30e6/(2·78 400·434.783·cot θ), ΣAsl = 30e6·1120·cot θ/(2·78 400·434.783).
+    let (m, src) = torsion_column(30.0e3);
+    let r = keystone_solver::analyze(&m).unwrap();
+    let frame = m.frames.first_id().unwrap();
+    let ndp = Ec2Ndp::default();
+    let d = keystone_design::concrete::en1992::design_frame(&m, frame, &r, &[src], &column_params(), &ndp);
+    let col = d.column.as_ref().unwrap();
+    assert!(col.torsion_required);
+    let t = &col.torsion.as_ref().expect("torsion design").value;
+    close(t.tef, 0.12, 1e-12, "tef");
+    close(t.ak, 0.0784, 1e-12, "Ak");
+    close(t.uk, 1.12, 1e-12, "uk");
+    close(t.t_rd_c, 25.433e3, 1e-4, "TRd,c");
+    let cot = t.cot_theta;
+    assert!((1.0..=2.5).contains(&cot));
+    let fyd = 500.0e6 / 1.15;
+    close(t.ast_s, 30.0e3 / (2.0 * 0.0784 * fyd * cot), 1e-12, "Ast/s");
+    close(t.asl, 30.0e3 * 1.12 * cot / (2.0 * 0.0784 * fyd), 1e-12, "ΣAsl");
+    assert!(t.interaction < 1.0 && t.failure.is_none());
+    // N–M with the bars less ΣAsl equals a column without torsion whose eight
+    // bars have that smaller area.
+    let reduced = (8.0 * std::f64::consts::PI * 0.0001 - t.asl) / 8.0;
+    let (m0, src0) = torsion_column(0.0);
+    let r0 = keystone_solver::analyze(&m0).unwrap();
+    let p0 = ConcreteDesignParams { bar_diameter: (4.0 * reduced / std::f64::consts::PI).sqrt(), ..column_params() };
+    let d0 = keystone_design::concrete::en1992::design_frame(&m0, frame, &r0, &[src0], &p0, &ndp);
+    close(d.ratio.unwrap(), d0.ratio.unwrap(), 1e-6, "N–M ratio with the torsion share of the bars");
+    assert!(d.notes.iter().any(|n| n.contains("ΣAsl")), "{:?}", d.notes);
+    let tr = d.trace.as_ref().unwrap();
+    assert!(format!("{tr:?}").contains("Ast/s"));
+    // Below the threshold nothing is designed.
+    let (m1, src1) = torsion_column(20.0e3);
+    let r1 = keystone_solver::analyze(&m1).unwrap();
+    let d1 = keystone_design::concrete::en1992::design_frame(&m1, frame, &r1, &[src1], &column_params(), &ndp);
+    assert!(d1.column.as_ref().unwrap().torsion.is_none());
+}
