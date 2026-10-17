@@ -118,6 +118,10 @@ impl CoordSystemsDialog {
             apply_renames(m, &renames);
             m.grid.coordinate_systems = systems;
         });
+        // The status bar's system may be gone.
+        if state.aids.csys >= state.model.grid.csys_names().len() {
+            state.aids.csys = 0;
+        }
         self.loaded = false;
         true
     }

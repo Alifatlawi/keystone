@@ -194,3 +194,37 @@ fn ui_coordinate_systems() {
     click(&mut h, "Cancel");
     shot(&mut h, "ucs_02_loads_in_user_systems");
 }
+
+/// An inclined roof grid (20° about its Y'): the grid window, the 3D view
+/// with the grid on its lowest level, and the view of its upper level.
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn ui_inclined_grid() {
+    let mut h = harness(model(), true);
+    h.get_by_label("One window").click();
+    h.run_steps(2);
+    {
+        let s = h.state_mut().state_mut();
+        let mut roof = GridDef::cartesian("Roof", &[0.0, 4.0, 8.0, 12.0], &[0.0, 5.0], &[0.0, 1.5]);
+        roof.origin = [0.0, 0.0, 3.5];
+        roof.tilt = [-20.0, 0.0];
+        roof.dimensions = true;
+        s.edit("roof grid", move |m| m.grid.systems.push(roof));
+        s.view = ViewPlane::ThreeD;
+        s.fit_requested = true;
+    }
+    execute(&mut h, Cmd::Grid);
+    {
+        let (g, _) = h.state_mut().grid_window();
+        g.selected = 1;
+    }
+    shot(&mut h, "ucs_03_inclined_grid_window");
+    click(&mut h, "Cancel");
+    shot(&mut h, "ucs_04_inclined_grid_3d");
+    {
+        let s = h.state_mut().state_mut();
+        s.view = ViewPlane::SystemLine { system: 1, axis: 2, line: 1 };
+        s.fit_requested = true;
+    }
+    shot(&mut h, "ucs_05_inclined_level_view");
+}

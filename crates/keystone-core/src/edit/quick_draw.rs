@@ -132,13 +132,14 @@ impl LinePlane {
 
     /// The plane of line `k` in direction `axis` of a further grid system:
     /// a plan level (Z line; Cartesian systems only: a cylindrical plan has
-    /// no rectangular cells), or the vertical plane along an X or Y line or
+    /// no rectangular cells; an inclined system's levels are inclined), or the plane along an X or Y line (vertical unless the system is inclined) or
     /// a radial line (its cells are bounded by the lines crossing it and the
     /// levels). `None` for circles and missing lines.
     pub fn system(def: &GridDef, axis: usize, k: usize) -> Option<Self> {
         let ord = def.lines.get(axis)?.get(k)?.ordinate;
         let visible = |a: usize| sorted(&def.lines[a].iter().filter(|l| l.visible).map(|l| l.ordinate).collect::<Vec<_>>());
-        let up = [0.0, 0.0, 1.0];
+        // Up in the vertical planes: the system's Z (global Z unless inclined).
+        let up = def.z_dir();
         match (def.kind, axis) {
             (GridKind::Cartesian, 2) => {
                 Some(Self { origin: def.cartesian_to_global([0.0, 0.0, ord]), u: def.x_dir(), v: def.y_dir(), us: visible(0), vs: visible(1) })

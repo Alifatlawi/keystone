@@ -48,6 +48,16 @@ impl CoordSystem {
         UserAxes { origin: self.origin, axes: system_rotation(self.angles) }
     }
 
+    /// The system as a grid system without lines (an inclined one when it
+    /// turns about more than Z): for the cursor position and typed points.
+    pub fn as_grid(&self) -> super::GridDef {
+        let mut d = super::GridDef::cartesian(self.name.clone(), &[], &[], &[]);
+        d.origin = self.origin;
+        d.rotation = self.angles[0];
+        d.tilt = [self.angles[1], self.angles[2]];
+        d
+    }
+
     /// Checks the inputs (a name, finite numbers).
     pub fn validate(&self) -> Result<(), String> {
         if self.name.trim().is_empty() {

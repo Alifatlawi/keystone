@@ -128,7 +128,13 @@ fn plan_z(state: &State) -> Option<f64> {
 
 /// Lines and dimension strings of a grid system in a plan at elevation `z`.
 fn plan_of(out: &mut ViewGrid, state: &State, def: &GridDef, z: f64, ext: f64) {
-    for l in def.plan_lines(z, ext) {
+    level_of(out, state, def, z - def.origin[2], ext);
+}
+
+/// Lines and dimension strings of a grid system on its level `zl` (its own
+/// Z: a plan, or the inclined plane of an inclined system).
+fn level_of(out: &mut ViewGrid, state: &State, def: &GridDef, zl: f64, ext: f64) {
+    for l in def.level_lines(zl, ext) {
         let label = match &l.shape {
             LineShape::Arc { .. } if l.shape.is_full_circle() => {
                 // On the circle between the first two radial lines.
@@ -139,7 +145,7 @@ fn plan_of(out: &mut ViewGrid, state: &State, def: &GridDef, z: f64, ext: f64) {
                     _ => (t[0] + t[1]) / 2.0,
                 };
                 let r = def.lines[0][l.index].ordinate;
-                if l.bubble == BubbleEnd::None { LineLabel::None } else { LineLabel::OnCircle(l.label.clone(), def.to_global([r, a, z - def.origin[2]])) }
+                if l.bubble == BubbleEnd::None { LineLabel::None } else { LineLabel::OnCircle(l.label.clone(), def.to_global([r, a, zl])) }
             }
             _ => LineLabel::Bubble(l.label.clone(), l.bubble),
         };
@@ -148,7 +154,6 @@ fn plan_of(out: &mut ViewGrid, state: &State, def: &GridDef, z: f64, ext: f64) {
     if !def.dimensions {
         return;
     }
-    let zl = z - def.origin[2];
     let xs: Vec<f64> = visible(def, 0).iter().map(|(_, l)| l.ordinate).collect();
     let ys: Vec<f64> = visible(def, 1).iter().map(|(_, l)| l.ordinate).collect();
     match def.kind {
@@ -207,7 +212,9 @@ fn elevation_of(out: &mut ViewGrid, state: &State, def: &GridDef, axis: usize, k
         let off = 0.35 * ext;
         if us.len() >= 2 {
             let ticks = us.iter().map(|&u| point(u, z0)).collect();
-            out.dims.push(DimChain { texts: spacing_texts(state, &us), ticks, away: DOWN, shift: 20.0 });
+            // Down the system's Z (global −Z unless inclined).
+            let down = if def.is_inclined() { def.z_dir().map(|c| -c) } else { DOWN };
+            out.dims.push(DimChain { texts: spacing_texts(state, &us), ticks, away: down, shift: 20.0 });
         }
         let zs: Vec<f64> = levels.iter().map(|(_, l)| l.ordinate + def.origin[2]).collect();
         if zs.len() >= 2 {
@@ -282,12 +289,15 @@ pub(crate) fn view_grid(state: &State) -> ViewGrid {
     match state.view {
         ViewPlane::SystemLine { .. } => {
             if let Some((def, axis, k)) = state.view.system_line(g) {
-                if axis == 2 {
+                if axis == 2 && def.is_inclined() {
+                    // An inclined system's level: only its own lines lie in it.
+                    level_of(&mut out, state, &def, def.lines[2][k].ordinate, ext);
+                } else if axis == 2 {
                     let z = def.origin[2] + def.lines[2][k].ordinate;
                     if global.visible && !global.lines.iter().all(|l| l.is_empty()) && applies_at(state, &global, z) {
                         plan_of(&mut out, state, &global, z, ext);
                     }
-                    for d in g.systems.iter().filter(|d| d.visible && applies_at(state, d, z)) {
+                    for d in g.systems.iter().filter(|d| d.visible && !d.is_inclined() && applies_at(state, d, z)) {
                         plan_of(&mut out, state, d, z, ext);
                     }
                 } else {
@@ -299,10 +309,18 @@ pub(crate) fn view_grid(state: &State) -> ViewGrid {
             if global.visible && !global.lines.iter().all(|l| l.is_empty()) {
                 global_of(&mut out, state, &global, ext);
             }
-            // Further systems: in plans at the plan's elevation, in 3D at their lowest level.
+            // Further systems: in plans at the plan's elevation, in 3D at their
+            // lowest level (inclined systems only in 3D, on their own lowest level).
             let plan = plan_z(state);
             if plan.is_some() || state.view == ViewPlane::ThreeD {
                 for d in g.systems.iter().filter(|d| d.visible) {
+                    if d.is_inclined() {
+                        if plan.is_none() {
+                            let zl = d.lines[2].iter().find(|l| l.visible).map_or(0.0, |l| l.ordinate);
+                            level_of(&mut out, state, d, zl, ext);
+                        }
+                        continue;
+                    }
                     let z = plan.unwrap_or_else(|| storey_range(state, d).map_or(d.levels()[0], |r| r.0));
                     if applies_at(state, d, z) {
                         plan_of(&mut out, state, d, z, ext);
@@ -323,7 +341,8 @@ pub(crate) fn grid_points(state: &State) -> Vec<[f64; 3]> {
     let mut out = Vec::new();
     for def in g.all().into_iter().filter(|d| d.visible) {
         let mut def = def;
-        if let (Some(z), true) = (plan, def.lines[2].iter().all(|l| !l.visible)) {
+        // (An inclined system's points lie on its own levels only.)
+        if let (Some(z), true) = (plan, !def.is_inclined() && def.lines[2].iter().all(|l| !l.visible)) {
             def.lines[2] = vec![keystone_core::GridLine::new(z - def.origin[2], "")];
         }
         out.extend(def.points().into_iter().filter(|p| state.view.contains(g, *p, tol) && applies_at(state, &def, p[2])));
