@@ -569,6 +569,62 @@ pub fn section_cut_forces(model: &Model, cuts: &[post::CutResult], u: impl Into<
     Table { name: "Section cut forces", headers, rows: rows.finish() }
 }
 
+/// Unit labels and quantities of a result line quantity: (values, integral).
+pub fn line_quantity_units(q: LineQuantity, u: &UnitSystem) -> ((String, Quantity), Option<(String, Quantity)>) {
+    let moment_per_length = format!("{}-{}/{}", u.force.label(), u.length.label(), u.length.label());
+    match q.kind() {
+        LineQuantityKind::ForcePerLength => ((u.label(Quantity::ForcePerLength), Quantity::ForcePerLength), Some((u.label(Quantity::Force), Quantity::Force))),
+        LineQuantityKind::MomentPerLength => ((moment_per_length, Quantity::Force), Some((u.label(Quantity::Moment), Quantity::Moment))),
+        LineQuantityKind::Displacement => ((u.label(Quantity::Displacement), Quantity::Displacement), None),
+    }
+}
+
+/// Result lines: per line, output case and step, the length over areas, the
+/// integral of the line's quantity along it (forces and moments per unit
+/// length; none for displacements), its mean (integral / length) and the
+/// largest and smallest value.
+pub fn result_line_values(model: &Model, lines: &[post::LineResult], u: impl Into<TableFmt>) -> Table {
+    let t: TableFmt = u.into();
+    let u = &t.units;
+    let l = u.label(Quantity::Length);
+    let headers = vec![
+        "Line".to_string(),
+        "Result".into(),
+        "Output case".into(),
+        "Step".into(),
+        "Integral unit".into(),
+        format!("Length over areas ({l})"),
+        "Integral".into(),
+        "Mean".into(),
+        "Max".into(),
+        "Min".into(),
+    ];
+    let mut rows = NumRows::new(t);
+    for line in lines {
+        let ((vu, vq), int) = line_quantity_units(line.quantity, u);
+        let result = format!("{} ({vu})", line.quantity.label());
+        let g = match &line.geometry {
+            Ok(g) => g,
+            Err(e) => {
+                rows.push(u, vec![line.name.clone(), result, String::new(), format!("not resolved: {e}"), String::new()], &[], &[]);
+                continue;
+            }
+        };
+        for d in &line.diagrams {
+            let name = model.source_name(d.source).to_string();
+            let mean = d.integral.map(|v| v / g.covered);
+            let integral = if int.is_some() { d.integral } else { None };
+            let values = [g.covered, integral.unwrap_or(f64::NAN), mean.unwrap_or(f64::NAN), d.max, d.min];
+            let iq = int.as_ref().map_or(Quantity::Force, |i| i.1);
+            let iu = int.as_ref().map_or(String::new(), |i| i.0.clone());
+            rows.push(u, vec![line.name.clone(), result.clone(), name, d.step.to_string(), iu], &values, &[Quantity::Length, iq, vq, vq, vq]);
+        }
+    }
+    let mut table = Table { name: "Result lines", headers, rows: rows.finish() };
+    blank_missing(&mut table);
+    table
+}
+
 /// Storey shears, overturning moments, drifts (max on the column lines and
 /// at the centre of mass), the centre of mass's displacement and the storey
 /// stiffness per storey and output case (top storey first, as storey tables
@@ -744,6 +800,9 @@ pub fn all_tables_in(model: &Model, results: &AnalysisResults, t: TableFmt) -> V
     let mut post_tables = Vec::new();
     if !model.section_cuts.is_empty() {
         post_tables.push(section_cut_forces(model, &post::section_cut_results(model, results), u));
+    }
+    if !model.result_lines.is_empty() {
+        post_tables.push(result_line_values(model, &post::result_line_results(model, results), u));
     }
     if !model.storeys.is_empty() {
         let rigidity = keystone_solver::storey_centres_of_rigidity(model).ok();
@@ -939,5 +998,41 @@ mod post_tests {
         assert_eq!(props.rows.len(), 2);
         assert_eq!(props.rows[1][2], "3.5");
         assert_eq!(props.rows[1][10], "6", "six column lines");
+        assert_eq!(&props.headers[11..], ["CR from", "Floor at CM"]);
+        assert_eq!(props.rows[1][11], "Floor made rigid", "no diaphragm: the floor made rigid for the centre of rigidity");
+        assert_eq!(props.rows[1][12], "Mass-weighted mean");
+        assert!(st.headers.iter().any(|h| h == "Drift X at CM (m)"));
+    }
+
+    #[test]
+    fn result_line_table() {
+        let mut m = templates::space_frame(1, 6.0, 1, 5.0, 1, 3.5);
+        let mat = m.materials.first_id().unwrap();
+        let sec = m.shell_sections.insert(ShellSection::new("SLAB", mat, ShellKind::Shell, 0.2));
+        let top: Vec<JointId> = m.joints.iter().filter(|(_, j)| j.position[2] > 1.0).map(|(id, _)| id).collect();
+        let mut corners: Vec<JointId> = top.clone();
+        corners.sort_by(|&a, &b| {
+            let (pa, pb) = (m.joints[a].position, m.joints[b].position);
+            pa[1].total_cmp(&pb[1]).then(if pa[1] < 1.0 { pa[0].total_cmp(&pb[0]) } else { pb[0].total_cmp(&pa[0]) })
+        });
+        m.add_area(corners, sec);
+        let mut line = ResultLine::new("RL1", [0.0, 2.5, 3.5], [6.0, 2.5, 3.5], ProjectionAxis::Z);
+        line.quantity = LineQuantity::Mn;
+        m.result_lines.insert(line.clone());
+        line.name = "RL2".into();
+        line.quantity = LineQuantity::Uz;
+        m.result_lines.insert(line);
+        let r = analyze(&m).unwrap();
+        let tables = all_tables(&m, &r, &UnitSystem::KN_M_C);
+        let t = tables.iter().find(|t| t.name == "Result lines").unwrap();
+        assert!(t.to_csv().starts_with("Line,Result,Output case,Step,Integral unit,Length over areas (m),Integral,Mean,Max,Min"));
+        let sources: usize = static_sources(&m, &r).iter().map(|(s, _)| if r.is_envelope(*s) { 2 } else { 1 }).sum();
+        assert_eq!(t.rows.len(), 2 * sources);
+        assert_eq!(t.rows[0][1], "Mn (kN-m/m)");
+        assert_eq!(t.rows[0][4], "kN-m");
+        assert_eq!(t.rows[0][5], "6");
+        let disp = t.rows.iter().find(|r| r[0] == "RL2").unwrap();
+        assert_eq!(disp[4], "", "no integral of a displacement");
+        assert_eq!(disp[6], "");
     }
 }

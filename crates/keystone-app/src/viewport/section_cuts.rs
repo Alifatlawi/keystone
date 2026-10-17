@@ -5,7 +5,7 @@
 use super::*;
 
 /// The result source the windows show, if any.
-fn shown_source(state: &State) -> Option<ResultSource> {
+pub(crate) fn shown_source(state: &State) -> Option<ResultSource> {
     match state.result_view {
         ResultView::Deformed(s) | ResultView::Forces(s, _) | ResultView::Reactions(s) | ResultView::AreaForces(s, _) => Some(s),
         _ => None,

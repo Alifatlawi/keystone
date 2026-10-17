@@ -484,7 +484,7 @@ fn frame_forces_at(r: &crate::results::FrameResult, x: f64, length: f64) -> Opti
 }
 
 /// Shape function values of a 3- or 4-joint area at point `p` (in its plane).
-fn area_weights(pts: &[V3], rot: &nalgebra::Matrix3<f64>, p: V3) -> Vec<f64> {
+pub(crate) fn area_weights(pts: &[V3], rot: &nalgebra::Matrix3<f64>, p: V3) -> Vec<f64> {
     let n = pts.len();
     if n != 4 {
         return vec![1.0 / n as f64; n];

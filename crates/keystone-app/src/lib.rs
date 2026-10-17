@@ -26,6 +26,7 @@ pub use dialogs::named_sets::{NamedSetsDialog, SetKind};
 pub use dialogs::select_by::{Property, SelectBy, SelectByDialog};
 pub use dialogs::selection_rules::RulesDialog;
 pub use dialogs::section_cuts::SectionCutsDialog;
+pub use dialogs::result_lines::ResultLinesDialog;
 pub use dialogs::storey_plot::StoreyPlot;
 pub use dialogs::floor_stack::{FloorStackInput, StackMode};
 pub use dialogs::storeys::{Pending as StoreyAction, SourcePick, StoreysDialog};

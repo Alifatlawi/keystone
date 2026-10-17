@@ -42,6 +42,7 @@ define_ids!(
     TimeFunctionId, SectionListId, MemberSetId, LoadAreaId, GroupId, SelectionRuleId, StoreyId, SectionCutId,
     OpeningId,
     ConstraintId,
+    ResultLineId,
     SupportTypeId,
     ReleaseTypeId,
     FrameModifierSetId,

@@ -94,7 +94,7 @@ pub(super) fn level_tol(model: &Model) -> f64 {
 /// Moves every elevation the model holds besides the storeys through `f`:
 /// joints (when `joints`), Z grid lines, section cut planes and points,
 /// explicit seismic and wind levels and base elevations, frame axes
-/// reference points.
+/// reference points, result line end points.
 fn map_elevations(model: &mut Model, f: &dyn Fn(f64) -> f64, joints: bool) {
     if joints {
         let ids: Vec<JointId> = model.joints.ids().collect();
@@ -125,6 +125,14 @@ fn map_elevations(model: &mut Model, f: &dyn Fn(f64) -> f64, joints: bool) {
         }
     }
     map_grid_z(model, f);
+    let ids: Vec<ResultLineId> = model.result_lines.ids().collect();
+    for id in ids {
+        let (a, b) = (f(model.result_lines[id].start[2]), f(model.result_lines[id].end[2]));
+        if [a, b] != [model.result_lines[id].start[2], model.result_lines[id].end[2]] {
+            model.result_lines[id].start[2] = a;
+            model.result_lines[id].end[2] = b;
+        }
+    }
     let ids: Vec<SectionCutId> = model.section_cuts.ids().collect();
     for id in ids {
         let mut cut = model.section_cuts[id].clone();

@@ -359,6 +359,8 @@ pub struct DisplayOptions {
     pub show_mesh: bool,
     /// Section cuts are drawn, with their forces while results are shown.
     pub show_section_cuts: bool,
+    /// Result lines are drawn, with their diagrams while results are shown.
+    pub show_result_lines: bool,
 }
 
 /// How frames and areas are coloured in the model windows.
@@ -491,6 +493,7 @@ impl Default for DisplayOptions {
             tributary_map: false,
             show_mesh: false,
             show_section_cuts: true,
+            show_result_lines: true,
         }
     }
 }
@@ -559,6 +562,9 @@ pub struct State {
     /// Draw › Section cut: the next drag in a plan or elevation window draws
     /// a line through which a planar section cut is made.
     pub draw_cut: bool,
+    /// Draw › Result line: the next drag in a plan or elevation window draws
+    /// a result line.
+    pub draw_result_line: bool,
     /// Section cut and storey results of the current results (on demand).
     pub post: crate::building::PostCache,
     /// Signature of the saved views, guides and work plane last written into
@@ -699,6 +705,7 @@ impl State {
             quick: QuickTool::default(),
             select_line: false,
             draw_cut: false,
+            draw_result_line: false,
             post: Default::default(),
             workspace_signature: None,
             floor_scope: Default::default(),

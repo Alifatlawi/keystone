@@ -271,12 +271,13 @@ pub fn run(app: &mut KeystoneApp, nav: &mut Navigator, cmd: MenuCommand, entry: 
                 app.dialogs.joint_patterns.open();
                 nav.current = Some(item);
             }
-            Entry::Item(item @ (Item::Seismic | Item::Wind | Item::Storey(_) | Item::SectionCut(_))) => {
+            Entry::Item(item @ (Item::Seismic | Item::Wind | Item::Storey(_) | Item::SectionCut(_) | Item::ResultLine(_))) => {
                 match item {
                     Item::Seismic => app.dialogs.seismic.open(),
                     Item::Wind => app.dialogs.wind.open(),
                     Item::Storey(_) => app.dialogs.storeys.open(),
                     Item::SectionCut(id) => app.dialogs.section_cuts.open_at(&app.state, Some(id)),
+                    Item::ResultLine(id) => app.dialogs.result_lines.open_at(&app.state, Some(id)),
                     _ => {}
                 }
                 nav.current = Some(item);
@@ -392,6 +393,7 @@ fn new_object(app: &mut KeystoneApp, entry: Entry) {
             Some(Class::WindLoads) => app.dialogs.wind.open(),
             Some(Class::Storeys) => app.dialogs.storeys.open(),
             Some(Class::SectionCuts) => app.dialogs.section_cuts.open_at(&app.state, None),
+            Some(Class::ResultLines) => app.dialogs.result_lines.open_at(&app.state, None),
             Some(Class::Supports) => app.state.status = "Select joints, then Assign › Joint › Restraints (or the support buttons)".into(),
             Some(Class::Releases) => app.state.status = "Select frames, then Assign › Frame › Releases".into(),
             Some(Class::Loads) => match entry {

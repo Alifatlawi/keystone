@@ -188,6 +188,7 @@ pub(crate) fn analysis_unchanged(a: &Model, b: &Model) -> bool {
     a.storeys = b.storeys.clone();
     a.section_cuts = b.section_cuts.clone();
     a.storey_stiffness = b.storey_stiffness;
+    a.result_lines = b.result_lines.clone();
     a.groups = b.groups.clone();
     a.selection_rules = b.selection_rules.clone();
     a == *b

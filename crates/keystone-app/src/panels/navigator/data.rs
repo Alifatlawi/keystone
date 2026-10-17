@@ -158,6 +158,7 @@ fn row_text(state: &State, row: &Row) -> (String, String, String) {
                     keystone_core::CutDefinition::Group { group, .. } => format!("by group {}", m.groups.name_of(group)),
                     keystone_core::CutDefinition::Plane { .. } => "by plane".to_string(),
                 }),
+                Item::ResultLine(id) => m.result_lines.get(id).map(|l| format!("{}, L = {}", l.quantity.label(), len(l.length()))),
             };
             let label = format!("{} {name}", item.noun());
             (name, detail.unwrap_or_default(), label)

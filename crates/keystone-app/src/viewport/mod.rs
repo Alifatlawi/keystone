@@ -29,6 +29,7 @@ pub(crate) mod quick_draw;
 pub(crate) mod region_select;
 mod result_labels;
 mod results;
+pub(crate) mod result_lines;
 pub(crate) mod section_cuts;
 pub(crate) mod value_labels;
 pub(crate) use colors::*;
@@ -801,6 +802,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     {
         let project_checked = |p: [f64; 3]| in_front(p).then(|| project(p));
         section_cuts::draw(&painter, state, &project_checked, &pal);
+        result_lines::draw(&painter, state, &project_checked, &pal);
         region_select::draw_find_marker(&painter, state, &project_checked, &pal);
     }
     let legend = if result_view == ResultView::None && !design_view {
@@ -936,7 +938,8 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         || (state.tool == Tool::Select
             && (state.select_shape == SelectShape::Polygon || state.select_shape.click_shape().is_some())
             && !state.select_line
-            && !state.draw_cut)
+            && !state.draw_cut
+            && !state.draw_result_line)
         || (state.tool == Tool::DrawFrame && state.draw_from.is_some())
         || (state.tool == Tool::DrawCurvedFrame && !state.area_draft.is_empty())
         || state.drafting_polygon()
@@ -965,9 +968,9 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             if response.drag_started_by(PointerButton::Primary) {
                 vp.box_start = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos());
                 let lasso = modifiers.alt || state.select_shape == SelectShape::Lasso;
-                vp.lasso = (lasso && !state.select_line && !state.draw_cut).then(|| vp.box_start.into_iter().collect());
+                vp.lasso = (lasso && !state.select_line && !state.draw_cut && !state.draw_result_line).then(|| vp.box_start.into_iter().collect());
             }
-            let line = state.select_line || state.draw_cut;
+            let line = state.select_line || state.draw_cut || state.draw_result_line;
             if let (true, true, Some(start), Some(now)) = (state.draw_cut, line, vp.box_start, response.interact_pointer_pos().or(hover)) {
                 // Draw > Section cut: the line through which a planar cut is made.
                 painter.add(Shape::dashed_line(&[start, now], Stroke::new(2.0, Color32::from_rgb(196, 64, 170)), 8.0, 4.0));
@@ -984,6 +987,23 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                         _ => state.status = "Draw section cuts in a plan or elevation window".into(),
                     }
                     state.draw_cut = false;
+                    vp.box_start = None;
+                }
+            } else if let (true, Some(start), Some(now)) = (state.draw_result_line, vp.box_start, response.interact_pointer_pos().or(hover)) {
+                // Draw > Result line.
+                painter.add(Shape::dashed_line(&[start, now], Stroke::new(2.0, result_lines::COLOR), 10.0, 3.0));
+                if response.drag_stopped_by(PointerButton::Primary) {
+                    match (plane_point(state, rect, start), plane_point(state, rect, now)) {
+                        (Some(a), Some(b)) => match result_lines::line_through(state, a, b) {
+                            Some(line) => {
+                                let r = state.session.add_result_line(line);
+                                state.apply(r);
+                            }
+                            None => state.status = "The line is too short for a result line".into(),
+                        },
+                        _ => state.status = "Draw result lines in a plan or elevation window".into(),
+                    }
+                    state.draw_result_line = false;
                     vp.box_start = None;
                 }
             } else if let (true, Some(start), Some(now)) = (line, vp.box_start, response.interact_pointer_pos().or(hover)) {

@@ -233,6 +233,11 @@ impl KeystoneApp {
         (&mut d.storeys, &mut d.section_cuts, &mut d.storey_plot, &mut self.state)
     }
 
+    /// The Result lines window, with the state.
+    pub fn result_lines_window(&mut self) -> (&mut crate::ResultLinesDialog, &mut State) {
+        (&mut self.dialogs.result_lines, &mut self.state)
+    }
+
     pub fn table_editor(&self) -> &TableEditor {
         &self.table_editor
     }
@@ -353,6 +358,7 @@ impl KeystoneApp {
         self.state.tool = tool;
         self.state.select_line = false;
         self.state.draw_cut = false;
+        self.state.draw_result_line = false;
         self.state.draw_from = None;
         self.state.area_draft.clear();
         self.state.floor.draft.clear();

@@ -162,6 +162,8 @@ pub struct DisplayFile {
     pub tributary_map: bool,
     pub show_mesh: bool,
     pub show_section_cuts: bool,
+    #[serde(skip_serializing_if = "is_true")]
+    pub show_result_lines: bool,
 }
 
 impl Default for DisplayFile {
@@ -221,6 +223,7 @@ impl From<&DisplayOptions> for DisplayFile {
             tributary_map: d.tributary_map,
             show_mesh: d.show_mesh,
             show_section_cuts: d.show_section_cuts,
+            show_result_lines: d.show_result_lines,
         }
     }
 }
@@ -251,6 +254,7 @@ impl From<&DisplayFile> for DisplayOptions {
             tributary_map: d.tributary_map,
             show_mesh: d.show_mesh,
             show_section_cuts: d.show_section_cuts,
+            show_result_lines: d.show_result_lines,
         }
     }
 }

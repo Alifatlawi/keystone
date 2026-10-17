@@ -57,6 +57,7 @@ pub mod profile;
 pub mod recovery;
 pub mod review;
 mod seismic;
+mod result_lines;
 mod selection;
 mod snow;
 mod storeys;

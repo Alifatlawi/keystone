@@ -23,6 +23,7 @@ mod joint;
 mod joint_patterns;
 mod options;
 mod openings;
+pub mod result_lines;
 pub mod section_cuts;
 pub mod standards;
 pub mod storeys;
@@ -38,6 +39,7 @@ pub use grid::*;
 pub use joint::*;
 pub use options::*;
 pub use openings::{NetArea, Opening};
+pub use result_lines::{LineQuantity, LineQuantityKind, ProjectionAxis, ResultLine};
 pub use section_cuts::{CutAxes, CutDefinition, CutOrigin, SectionCut};
 pub use standards::{AxisNaming, ProjectStandards, Region, SpectrumStandard, UnitTemplate};
 pub use storeys::{Storey, StoreySource, StoreyStiffnessBasis};
@@ -125,6 +127,10 @@ pub struct Model {
     /// [`storeys::StoreyStiffnessBasis`]). Left out of the file at its default.
     #[serde(default, skip_serializing_if = "storeys::StoreyStiffnessBasis::is_default")]
     pub storey_stiffness: storeys::StoreyStiffnessBasis,
+    /// Result lines: shell results along a line across areas (see
+    /// [`result_lines`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub result_lines: Arena<ResultLineId, ResultLine>,
     /// Openings: polygons of joints cut out of every area they overlap (see
     /// [`Opening`]). Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Arena::is_empty")]
@@ -218,6 +224,7 @@ impl Model {
             storeys: Arena::new(),
             section_cuts: Arena::new(),
             storey_stiffness: Default::default(),
+            result_lines: Arena::new(),
             openings: Arena::new(),
             constraints: Arena::new(),
             combination_settings: None,

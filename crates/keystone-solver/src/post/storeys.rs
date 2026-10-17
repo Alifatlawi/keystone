@@ -267,7 +267,7 @@ impl StoreyResults {
 }
 
 /// (step, result) pairs of a source: one for a static case, Max and Min for envelopes.
-fn sides(results: &AnalysisResults, src: ResultSource) -> Vec<(&'static str, &StaticResult)> {
+pub(crate) fn sides(results: &AnalysisResults, src: ResultSource) -> Vec<(&'static str, &StaticResult)> {
     match results.envelope(src) {
         Some((max, min)) if results.is_envelope(src) => vec![("Max", max), ("Min", min)],
         Some((r, _)) => vec![("", r)],

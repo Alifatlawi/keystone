@@ -47,6 +47,7 @@ pub(crate) mod performance;
 mod plots;
 pub(crate) mod project_standards;
 pub(crate) mod recovery;
+pub(crate) mod result_lines;
 pub(crate) mod section_cuts;
 pub(crate) mod section_designer;
 pub(crate) mod section_drawing;
@@ -142,6 +143,8 @@ pub struct Dialogs {
     pub storeys: storeys::StoreysDialog,
     /// Define › Section cuts… window.
     pub section_cuts: section_cuts::SectionCutsDialog,
+    /// Define › Result lines… window.
+    pub result_lines: result_lines::ResultLinesDialog,
     /// Display › Storey response plot window.
     pub storey_plot: storey_plot::StoreyPlot,
     /// Define › Project standards… window.
@@ -218,6 +221,7 @@ impl Dialogs {
         self.rules.show(ctx, state);
         self.storeys.show(ctx, state);
         self.section_cuts.show(ctx, state);
+        self.result_lines.show(ctx, state);
         self.storey_plot.show(ctx, state);
         self.project_standards.show(ctx, state);
         self.units.show(ctx, state);

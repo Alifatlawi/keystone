@@ -116,6 +116,11 @@ pub fn objects(m: &Model, entry: Entry) -> Selection {
                     from_objects(&mut s, m, &m.group_objects(group));
                 }
             }
+            Item::ResultLine(id) => {
+                if let Some(l) = m.result_lines.get(id) {
+                    s.areas = l.areas.iter().copied().collect();
+                }
+            }
             Item::Section(_)
             | Item::ShellSection(_)
             | Item::Case(_)
@@ -286,7 +291,7 @@ pub(crate) fn delete(state: &mut State, entry: Entry) {
                 state.status = format!("Deleted {n} unused item(s); {kept} in use kept");
             }
         }
-        Entry::Item(item @ (Item::LoadArea(_) | Item::Seismic | Item::Wind | Item::Storey(_) | Item::SectionCut(_))) => delete_definition(state, item),
+        Entry::Item(item @ (Item::LoadArea(_) | Item::Seismic | Item::Wind | Item::Storey(_) | Item::SectionCut(_) | Item::ResultLine(_))) => delete_definition(state, item),
         Entry::Item(Item::FreeLoad(k)) => state.edit(&format!("Deleted free load {}", k + 1), |m| {
             if k < m.free_loads.len() {
                 m.free_loads.remove(k);
@@ -348,7 +353,7 @@ fn remove(m: &mut Model, item: Item) {
             m.selection_rules.remove(id);
         }
         // Deleted through their session commands (see `delete`).
-        Item::LoadArea(_) | Item::Seismic | Item::Wind | Item::Storey(_) | Item::SectionCut(_) | Item::FreeLoad(_) => {}
+        Item::LoadArea(_) | Item::Seismic | Item::Wind | Item::Storey(_) | Item::SectionCut(_) | Item::ResultLine(_) | Item::FreeLoad(_) => {}
         Item::JointPattern(id) => m.delete_joint_pattern(id),
         Item::Pattern(id) => m.delete_pattern(id),
         Item::Case(id) => m.delete_case(id),
@@ -379,6 +384,11 @@ fn delete_definition(state: &mut State, item: Item) {
         }
         Item::SectionCut(id) => {
             let r = state.session.delete_section_cuts(&[id]);
+            state.apply(r);
+            return;
+        }
+        Item::ResultLine(id) => {
+            let r = state.session.delete_result_lines(&[id]);
             state.apply(r);
             return;
         }

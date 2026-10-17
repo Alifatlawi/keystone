@@ -297,7 +297,7 @@ impl TableEditor {
                 let kinds = vec![ColKind::Fixed; h.len()];
                 (h, kinds, rows)
             }
-            TableId::Result(rt @ (ResultTable::SectionCuts | ResultTable::StoreyResults | ResultTable::StoreyProperties)) => {
+            TableId::Result(rt @ (ResultTable::SectionCuts | ResultTable::StoreyResults | ResultTable::StoreyProperties | ResultTable::ResultLines)) => {
                 let (h, rows) = results::post(state, &units, rt);
                 let kinds = vec![ColKind::Fixed; h.len()];
                 (h, kinds, rows)

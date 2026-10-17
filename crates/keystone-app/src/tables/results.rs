@@ -26,6 +26,7 @@ pub fn available(m: &Model, r: &AnalysisResults) -> Vec<ResultTable> {
             ResultTable::JointTimeHistories => any(&|c| r.time_history(c).is_some()),
             ResultTable::SectionCuts => has_static && !m.section_cuts.is_empty(),
             ResultTable::StoreyResults | ResultTable::StoreyProperties => has_static && !m.storeys.is_empty(),
+            ResultTable::ResultLines => has_static && !m.result_lines.is_empty(),
             // Needs the design runs: see `available_in`.
             ResultTable::Design => false,
         })
@@ -48,6 +49,7 @@ pub fn post(state: &crate::state::State, u: &UnitSystem, t: ResultTable) -> (Vec
     let u = tables::TableFmt::display(u);
     let table = match t {
         ResultTable::SectionCuts => tables::section_cut_forces(m, &state.post.cuts(&state.session), u),
+        ResultTable::ResultLines => tables::result_line_values(m, &state.post.lines(&state.session), u),
         ResultTable::StoreyResults | ResultTable::StoreyProperties => match state.post.storeys(&state.session).as_ref() {
             Some(sr) if t == ResultTable::StoreyResults => tables::storey_forces(m, sr, u),
             Some(sr) => tables::storey_properties(m, sr, u),
@@ -187,7 +189,7 @@ pub fn build_with(
         ResultTable::ModalParticipation => (tables::modal_participation_in(m, r, style), None),
         ResultTable::SpectrumModes => (tables::spectrum_modes_in(m, r, style), None),
         ResultTable::JointTimeHistories => (tables::joint_time_histories(m, r, None, u), Some(2)),
-        ResultTable::Design | ResultTable::SectionCuts | ResultTable::StoreyResults | ResultTable::StoreyProperties => {
+        ResultTable::Design | ResultTable::SectionCuts | ResultTable::StoreyResults | ResultTable::StoreyProperties | ResultTable::ResultLines => {
             (tables::Table { name: "", headers: Vec::new(), rows: Vec::new() }, None)
         }
     };

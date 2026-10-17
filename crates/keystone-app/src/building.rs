@@ -1,14 +1,15 @@
-//! Building tools in the desktop app: the section cut and storey results of
+//! Building tools in the desktop app: the section cut, result line and storey results of
 //! the current analysis, computed on demand and kept until the model or the
 //! results change (storey results need one more factorisation for the
 //! centres of rigidity, so they are not recomputed every frame), and the
 //! Σ loads = Σ reactions check of each case and combination.
 
-use keystone_core::{Model, SectionCutId};
+use keystone_core::{Model, ResultLineId, SectionCutId};
 use keystone_session::Session;
 use keystone_session::review::balance::LoadBalance;
 use keystone_solver::post::section_cuts::{self, CutGeometry};
-use keystone_solver::post::{CutResult, StoreyResults};
+use keystone_solver::post::result_lines::{self, LineGeometry};
+use keystone_solver::post::{CutResult, LineResult, StoreyResults};
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -17,11 +18,16 @@ type Keyed<T> = RefCell<Option<((u64, u64), Arc<T>)>>;
 /// Resolved cuts of the model, for drawing.
 pub type CutGeometries = Vec<(SectionCutId, Result<CutGeometry, String>)>;
 
+/// Resolved result lines of the model, for drawing.
+pub type LineGeometries = Vec<(ResultLineId, Result<LineGeometry, String>)>;
+
 #[derive(Default)]
 pub struct PostCache {
     cuts: Keyed<Vec<CutResult>>,
     storeys: Keyed<Option<StoreyResults>>,
     geometry: Keyed<CutGeometries>,
+    lines: Keyed<Vec<LineResult>>,
+    line_geometry: Keyed<LineGeometries>,
     balance: Keyed<Vec<LoadBalance>>,
 }
 
@@ -40,6 +46,23 @@ impl PostCache {
     /// Forces of every section cut (empty without results).
     pub fn cuts(&self, s: &Session) -> Arc<Vec<CutResult>> {
         Self::get(&self.cuts, (s.model_rev, s.results_rev), || s.section_cut_results().unwrap_or_default())
+    }
+
+    /// Diagrams of every result line (empty without results).
+    pub fn lines(&self, s: &Session) -> Arc<Vec<LineResult>> {
+        Self::get(&self.lines, (s.model_rev, s.results_rev), || s.result_line_results().unwrap_or_default())
+    }
+
+    /// Every result line resolved against the model (for drawing; no results needed).
+    pub fn line_geometry(&self, s: &Session) -> Arc<LineGeometries> {
+        Self::get(&self.line_geometry, (s.model_rev, 0), || {
+            let m = &s.model;
+            if m.result_lines.is_empty() {
+                return Vec::new();
+            }
+            let mesh = keystone_solver::analysis_mesh(m).unwrap_or_default();
+            m.result_lines.iter().map(|(id, l)| (id, result_lines::prepare(m, &mesh, l))).collect()
+        })
     }
 
     /// Storey results (`None` without results or storeys).

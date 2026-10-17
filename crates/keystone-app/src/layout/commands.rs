@@ -110,6 +110,7 @@ pub enum Cmd {
     NamedSets,
     Groups,
     SectionCuts,
+    ResultLines,
     Parameters,
     // Draw
     ToolSelect,
@@ -122,6 +123,7 @@ pub enum Cmd {
     ToolOpeningRect,
     ToolLoadArea,
     DrawSectionCut,
+    DrawResultLine,
     SnapJoints,
     SnapGrid,
     SnapEndsMid,
@@ -220,6 +222,7 @@ pub enum Cmd {
     TimeHistoryPlot,
     StoreyPlot,
     SectionCutTable,
+    ResultLineTable,
     StoreyTable,
     ShowJoints,
     JointLabels,
@@ -230,6 +233,7 @@ pub enum Cmd {
     TributaryMap,
     ShowMesh,
     ShowSectionCuts,
+    ShowResultLines,
     // Design
     SteelPreferences,
     SteelCombos,
@@ -423,6 +427,9 @@ fn has_storey_results(s: &State) -> bool {
 }
 fn has_cut_results(s: &State) -> bool {
     s.results.is_some() && !s.model.section_cuts.is_empty()
+}
+fn has_line_results(s: &State) -> bool {
+    s.results.is_some() && !s.model.result_lines.is_empty()
 }
 fn has_shell_results(s: &State) -> bool {
     has_static_results(s) && !s.model.areas.is_empty()
@@ -721,6 +728,7 @@ pub static COMMANDS: &[Command] = &[
     c(NamedSets, "Named property sets…", "Named sets of frame and area property modifiers, assigned to the selection; objects that carry a set follow its edits").run(|a, _| a.dialogs.named_sets.open()),
     c(Groups, "Groups…", "Named groups of objects: create from the selection, rename, colour, select, show or hide").run(|a, _| a.dialogs.groups.open_at(None)),
     c(SectionCuts, "Section cuts…", "Resultant forces through a cut by group or by plane, for every load case and combination").run(|a, _| a.dialogs.section_cuts.open_at(&a.state, None)),
+    c(ResultLines, "Result lines…", "Lines across areas showing a shell result (moments, shears, membrane forces, displacements) as a diagram with its integral").run(|a, _| a.dialogs.result_lines.open_at(&a.state, None)),
     c(Parameters, "Parameters…", "Named numbers usable in numeric fields, e.g. span/2 + 0.3").run(|a, _| a.aids.parameters = true),
     // ---- Draw ----
     c(ToolSelect, "Select objects", "Select objects by clicking or dragging a window").short("Select").tool_key(Key::S).icon(Icon::Select).check(|a| a.state.tool == Tool::Select).run(|a, _| a.set_tool(Tool::Select)),
@@ -755,6 +763,14 @@ pub static COMMANDS: &[Command] = &[
         a.state.draw_cut = on;
         if on {
             a.state.status = "Drag a line across the objects to cut; the side summed is to the left of the line's direction".into();
+        }
+    }),
+    c(DrawResultLine, "Draw result line", "Drag a line across areas in a plan or elevation window: a result line showing a shell result along it (on the areas in the window's plane: a plan's slabs, an elevation's walls)").when(is_2d_view).check(|a| a.state.draw_result_line).run(|a, _| {
+        let on = !a.state.draw_result_line;
+        a.set_tool(Tool::Select);
+        a.state.draw_result_line = on;
+        if on {
+            a.state.status = "Drag a line across the areas: the result is shown along it (edit it in Define › Result lines…)".into();
         }
     }),
     c(SnapJoints, "Snap to joints", "Drawing tools snap to existing joints").short("Snap to joints").icon(Icon::SnapJoints).check(|a| a.state.snap.joints).run(|a, _| a.state.snap.joints = !a.state.snap.joints),
@@ -947,6 +963,7 @@ pub static COMMANDS: &[Command] = &[
     c(TimeHistoryPlot, "Time history plot…", "Plot responses of a time history case").when(has_time_history).run(|a, _| a.dialogs.time_history_plot.open = true),
     c(StoreyPlot, "Storey response plot…", "Storey shear and drift ratio against height for a load case or combination").when(has_storey_results).run(|a, _| a.dialogs.storey_plot.open = true),
     c(SectionCutTable, "Section cut forces", "Forces of every section cut for every load case and combination, in the table editor").when(has_cut_results).run(|a, _| open_table(a, crate::tables::schema::TableId::Result(crate::tables::schema::ResultTable::SectionCuts))),
+    c(ResultLineTable, "Result lines", "Integral, mean, largest and smallest value of every result line for every load case and combination, in the table editor").when(has_line_results).run(|a, _| open_table(a, crate::tables::schema::TableId::Result(crate::tables::schema::ResultTable::ResultLines))),
     c(StoreyTable, "Storey results", "Storey shears, overturning moments, drifts and stiffness, and storey masses with centres of mass and rigidity, in the table editor").when(has_storey_results).run(|a, _| open_table(a, crate::tables::schema::TableId::Result(crate::tables::schema::ResultTable::StoreyResults))),
     c(ShowJoints, "Joints", "Draw joints as dots").check(|a| a.state.display.show_joints).run(|a, _| a.state.display.show_joints = !a.state.display.show_joints),
     c(JointLabels, "Joint labels", "Show joint names").check(|a| a.state.display.joint_labels).run(|a, _| a.state.display.joint_labels = !a.state.display.joint_labels),
@@ -967,6 +984,7 @@ pub static COMMANDS: &[Command] = &[
         }
     }),
     c(ShowSectionCuts, "Section cuts", "Draw the section cuts, labelled with their forces while a result is shown").check(|a| a.state.display.show_section_cuts).run(|a, _| a.state.display.show_section_cuts = !a.state.display.show_section_cuts),
+    c(ShowResultLines, "Result lines", "Draw the result lines, with their diagrams and integrals while a result is shown").check(|a| a.state.display.show_result_lines).run(|a, _| a.state.display.show_result_lines = !a.state.display.show_result_lines),
     // ---- Design ----
     c(SteelPreferences, "Steel design preferences…", "Steel design code (AISC 360-16 LRFD/ASD, EN 1993-1-1 with NDPs) and default member parameters").run(|a, _| design::windows::open_preferences(&mut a.state, DesignKind::Steel)),
     c(SteelCombos, "Select steel design combinations…", "Load combinations the steel design checks").run(|a, _| design::windows::open_combinations(&mut a.state, DesignKind::Steel)),

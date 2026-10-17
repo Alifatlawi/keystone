@@ -18,12 +18,14 @@ pub enum ResultTable {
     StoreyResults,
     /// Storey masses, centres of mass and rigidity.
     StoreyProperties,
+    /// Result lines: integral, mean, max and min per line and output case.
+    ResultLines,
     /// Steel and concrete design results (one row per designed member).
     Design,
 }
 
 impl ResultTable {
-    pub const ALL: [ResultTable; 13] = [
+    pub const ALL: [ResultTable; 14] = [
         Self::JointDisplacements,
         Self::JointReactions,
         Self::BaseReactions,
@@ -36,6 +38,7 @@ impl ResultTable {
         Self::SectionCuts,
         Self::StoreyResults,
         Self::StoreyProperties,
+        Self::ResultLines,
         Self::Design,
     ];
 
@@ -53,6 +56,7 @@ impl ResultTable {
             Self::SectionCuts => "Section cuts",
             Self::StoreyResults => "Storey results",
             Self::StoreyProperties => "Storey mass and rigidity",
+            Self::ResultLines => "Result lines",
             Self::Design => "Design",
         }
     }

@@ -311,7 +311,7 @@ pub(crate) fn results_tree(model: &Model, res: &keystone_solver::AnalysisResults
             item(&mut rows, name.to_string(), &plural(n as u32, "mode"), ResultTarget::Mode(id));
         }
     }
-    if has_static && (!model.storeys.is_empty() || !model.section_cuts.is_empty()) {
+    if has_static && (!model.storeys.is_empty() || !model.section_cuts.is_empty() || !model.result_lines.is_empty()) {
         folder(&mut rows, "Building");
         if !model.storeys.is_empty() {
             item(&mut rows, "Storey response plot".into(), "window", ResultTarget::StoreyPlot);
@@ -319,6 +319,9 @@ pub(crate) fn results_tree(model: &Model, res: &keystone_solver::AnalysisResults
         }
         if !model.section_cuts.is_empty() {
             item(&mut rows, "Section cut forces".into(), "table", ResultTarget::Table(ResultTable::SectionCuts));
+        }
+        if !model.result_lines.is_empty() {
+            item(&mut rows, "Result lines".into(), "table", ResultTarget::Table(ResultTable::ResultLines));
         }
     }
     if has_design {

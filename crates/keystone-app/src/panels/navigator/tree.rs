@@ -54,7 +54,7 @@ impl Category {
                 Class::SeismicLoads,
                 Class::WindLoads,
             ],
-            Category::Building => &[Class::Storeys, Class::SectionCuts],
+            Category::Building => &[Class::Storeys, Class::SectionCuts, Class::ResultLines],
             Category::Functions => &[Class::Spectra, Class::TimeFunctions],
             Category::Design => &[Class::SteelDesign, Class::ConcreteDesign, Class::MemberSets, Class::DesignOverwrites, Class::DesignUnsupported],
             Category::Organisation => &[Class::Groups, Class::SavedSelections],
@@ -66,7 +66,7 @@ impl Category {
     pub fn is_shown(self, m: &Model) -> bool {
         match self {
             Category::Organisation => !m.groups.is_empty() || !m.selection_rules.is_empty(),
-            Category::Building => !m.storeys.is_empty() || !m.section_cuts.is_empty(),
+            Category::Building => !m.storeys.is_empty() || !m.section_cuts.is_empty() || !m.result_lines.is_empty(),
             _ => true,
         }
     }
@@ -117,6 +117,7 @@ pub enum Class {
     WindLoads,
     Storeys,
     SectionCuts,
+    ResultLines,
     /// Supported joints by support type (restraints, springs).
     Supports,
     /// Frames with end releases, by release type.
@@ -157,6 +158,7 @@ impl Class {
             Class::WindLoads => "Wind loads",
             Class::Storeys => "Storeys",
             Class::SectionCuts => "Section cuts",
+            Class::ResultLines => "Result lines",
             Class::Supports => "Supports",
             Class::Releases => "Member releases",
             Class::Loads => "Loads by pattern",
@@ -199,6 +201,7 @@ impl Class {
             Class::WindLoads => Icon::LoadPatterns,
             Class::Storeys => Icon::GridUp,
             Class::SectionCuts => Icon::Divide,
+            Class::ResultLines => Icon::ForceDiagram,
             Class::Supports => Icon::SupportFixed,
             Class::Releases => Icon::SupportFree,
             Class::Loads => Icon::ForceDiagram,
@@ -267,6 +270,7 @@ impl Class {
             Class::WindLoads => usize::from(m.wind.is_some()),
             Class::Storeys => m.storeys.len(),
             Class::SectionCuts => m.section_cuts.len(),
+            Class::ResultLines => m.result_lines.len(),
             Class::Supports => m.joints.values().filter(|j| support_key(j).is_some()).count(),
             Class::Releases => m.frames.values().filter(|f| release_key(f) != 0).count(),
             Class::Loads => m.joint_loads.len() + m.joint_displacements.len() + m.frame_loads.len() + m.area_loads.len(),
@@ -326,6 +330,7 @@ pub enum Item {
     Wind,
     Storey(StoreyId),
     SectionCut(SectionCutId),
+    ResultLine(ResultLineId),
 }
 
 impl Item {
@@ -356,6 +361,7 @@ impl Item {
             Item::Wind => Class::WindLoads,
             Item::Storey(_) => Class::Storeys,
             Item::SectionCut(_) => Class::SectionCuts,
+            Item::ResultLine(_) => Class::ResultLines,
         }
     }
 
@@ -391,6 +397,7 @@ impl Item {
             Item::Wind => m.wind.as_ref()?.code.label(),
             Item::Storey(id) => &m.storeys.get(id)?.name,
             Item::SectionCut(id) => &m.section_cuts.get(id)?.name,
+            Item::ResultLine(id) => &m.result_lines.get(id)?.name,
         };
         Some(name)
     }
@@ -423,6 +430,7 @@ impl Item {
             Item::Wind => "Wind loads",
             Item::Storey(_) => "Storey",
             Item::SectionCut(_) => "Section cut",
+            Item::ResultLine(_) => "Result line",
         }
     }
 
@@ -452,7 +460,8 @@ impl Item {
             | Item::Seismic
             | Item::Wind
             | Item::Storey(_)
-            | Item::SectionCut(_) => return None,
+            | Item::SectionCut(_)
+            | Item::ResultLine(_) => return None,
         })
     }
 }
@@ -609,6 +618,7 @@ pub(crate) fn class_groups(m: &Model, class: Class, needle: &str) -> Groups {
         // Storeys from the bottom up.
         Class::Storeys => flat(m.storeys_bottom_up().into_iter().filter(|(_, s)| hit(&s.name)).map(|(id, _)| (Item::Storey(id), 0)).collect()),
         Class::SectionCuts => flat(m.section_cuts.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::SectionCut(id), 0)).collect()),
+        Class::ResultLines => flat(m.result_lines.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::ResultLine(id), 0)).collect()),
         Class::Supports => {
             let mut by_kind: BTreeMap<u8, Vec<(Item, u32)>> = BTreeMap::new();
             for (id, j) in m.joints.iter() {
