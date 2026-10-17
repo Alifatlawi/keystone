@@ -138,6 +138,7 @@ impl CasesDialog {
                                     modal_combination: ModalCombination::Cqc,
                                     directional_combination: DirectionalCombination::Srss,
                                     damping: 0.05,
+                                    rules: default_spectrum_rules(&state.model),
                                 }));
                             }
                         }
@@ -219,7 +220,7 @@ impl CasesDialog {
                                     participation_readout(ui, r, target.as_ref(), state.model.options.active_dofs);
                                 }
                             }
-                            LoadCaseKind::ResponseSpectrum { modal_case, loads, modal_combination, directional_combination, damping } => {
+                            LoadCaseKind::ResponseSpectrum { modal_case, loads, modal_combination, directional_combination, damping, rules } => {
                                 egui::Grid::new("rs_settings").num_columns(2).show(ui, |ui| {
                                     ui.label("Modal case");
                                     let name = state.model.cases.name_of(*modal_case).to_string();
@@ -296,6 +297,9 @@ impl CasesDialog {
                                         loads.push(SpectrumLoad { direction, function: f, scale: 1.0 });
                                     }
                                 }
+                                ui.separator();
+                                let result = self.selected.and_then(|id| state.results.as_ref()?.spectrum(id)).and_then(|r| r.rules.as_ref());
+                                spectrum_rules_editor(ui, &state.model, rules, loads, result);
                             }
                             LoadCaseKind::LinearTimeHistory { method, loads, steps, dt } => {
                                 let helper = self.rayleigh_helper.get_or_insert([0.05, 1.0, 0.1]);
@@ -602,4 +606,120 @@ fn participation_readout(ui: &mut Ui, result: &keystone_solver::ModalResult, tar
             format!("{text} Below {} % in {}: raise the (maximum) number of modes before using this case for a response spectrum.", fmt_num(100.0 * ratio), short.join(", ")),
         );
     }
+}
+
+/// Code rules for a new response spectrum case from the project standards:
+/// ASCE 7-22 (US, and Saudi projects, which apply the US base standards)
+/// scales to 100 % of the static base shear (12.9.1.4) and adds accidental
+/// torsion (12.9.1.5); EN 1998-1 adds accidental torsion (4.3.3.3.3) but has
+/// no scaling rule; without standards (or for Egypt) nothing is applied.
+pub(crate) fn default_spectrum_rules(model: &Model) -> SpectrumRules {
+    use keystone_core::model::standards::Region;
+    match model.standards.as_ref().map(|s| s.region) {
+        Some(Region::Us | Region::Saudi) => SpectrumRules::for_code(true),
+        Some(Region::Eurocode) => SpectrumRules::for_code(false),
+        _ => SpectrumRules::default(),
+    }
+}
+
+/// The code rules of a response spectrum case: scaling to the static base
+/// shear per direction and accidental torsion, with what the last analysis
+/// did.
+fn spectrum_rules_editor(ui: &mut Ui, model: &Model, rules: &mut SpectrumRules, loads: &[SpectrumLoad], result: Option<&keystone_solver::SpectrumRulesResult>) {
+    let u = &model.display_units;
+    let force = |v: f64| format!("{} {}", fmt_num(u.to_display(Quantity::Force, v)), Quantity::Force.label(u));
+    let seismic = model.seismic.as_ref();
+    let horizontal: Vec<usize> = (0..2).filter(|d| loads.iter().any(|l| l.direction == *d)).collect();
+    ui.label(RichText::new("Code rules").strong());
+    let mut scale = rules.scaling.is_some();
+    ui.checkbox(&mut scale, "Scale to the static base shear where the spectrum gives less").on_hover_text(
+        "ASCE 7-22 12.9.1.4.1: where the spectrum base shear Vt of a direction is below the equivalent lateral force base shear V, its forces are multiplied by V/Vt (never reduced). EN 1998-1 has no such rule (4.3.3.3): leave it off for Eurocode projects unless the National Annex asks for it.",
+    );
+    if scale != rules.scaling.is_some() {
+        rules.scaling = scale.then(BaseShearScaling::default);
+    }
+    if let Some(s) = &mut rules.scaling {
+        egui::Grid::new("rs_scaling").num_columns(3).show(ui, |ui| {
+            for &d in &horizontal {
+                let dl = ["X", "Y"][d];
+                ui.label(format!("Static base shear V, {dl}"));
+                let mut given = s.base_shear[d].is_some();
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut given, false, "From the seismic loads");
+                    ui.radio_value(&mut given, true, "Given");
+                });
+                if given != s.base_shear[d].is_some() {
+                    let from_definition = seismic.and_then(|x| x.generated_direction(d)).map_or(1.0e6, |g| g.base_shear);
+                    s.base_shear[d] = given.then_some(from_definition);
+                }
+                match &mut s.base_shear[d] {
+                    Some(v) => {
+                        widgets::quantity(ui, v, Quantity::Force, u);
+                    }
+                    None => match seismic.and_then(|x| x.generated_direction(d)) {
+                        Some(g) => {
+                            ui.label(format!("{} ({})", force(g.base_shear), seismic.map_or("", |x| x.code.label())));
+                        }
+                        None => {
+                            ui.colored_label(ui.visuals().warn_fg_color, format!("none generated in {dl}: Define › Seismic loads…"));
+                        }
+                    },
+                }
+                ui.end_row();
+            }
+            ui.label("Share of V to reach");
+            let mut pct = s.ratio * 100.0;
+            ui.add(egui::DragValue::new(&mut pct).range(1.0..=200.0).speed(1.0).suffix(" %")).on_hover_text("100 % in ASCE 7-22 12.9.1.4.1; other codes ask for other shares");
+            s.ratio = pct / 100.0;
+            ui.end_row();
+            ui.label("Displacements");
+            egui::ComboBox::from_id_salt("rs_disp_scaling").selected_text(s.displacements.label()).width(260.0).show_ui(ui, |ui| {
+                for o in DisplacementScaling::ALL {
+                    ui.selectable_value(&mut s.displacements, o, o.label());
+                }
+            });
+            ui.end_row();
+        });
+    }
+    ui.checkbox(&mut rules.torsion, "Add the accidental torsion of the seismic loads").on_hover_text(
+        "ASCE 7-22 12.9.1.5 with 12.8.4.2, EN 1998-1 4.3.3.3.3: the effects of the static storey moments Mt = e·Fi (e = ±5 % of the plan dimension, Fi of the static distribution; with Ax where the seismic loads amplify it) are added to the spectrum results of each direction with either sign. They come from the torsion patterns of the seismic loads.",
+    );
+    if rules.torsion {
+        let names: Vec<String> = horizontal
+            .iter()
+            .map(|&d| match seismic.and_then(|x| x.generated_direction(d)).and_then(|g| g.torsion).and_then(|p| model.patterns.get(p)) {
+                Some(p) => p.name.clone(),
+                None => format!("{} missing", ["X", "Y"][d]),
+            })
+            .collect();
+        let missing = names.iter().any(|n| n.ends_with("missing"));
+        let text = format!("Torsion patterns: {}", names.join(", "));
+        if missing {
+            ui.colored_label(ui.visuals().warn_fg_color, format!("{text}. Generate the seismic loads with accidental torsion and 'Torsion patterns for response spectrum cases'."));
+        } else {
+            ui.label(RichText::new(text).small().weak());
+        }
+    }
+    let Some(r) = result else { return };
+    ui.label(RichText::new("Last analysis").strong());
+    egui::Grid::new("rs_rules_result").num_columns(6).striped(true).show(ui, |ui| {
+        for h in ["", "Vt", "V", "Forces ×", "Displacements ×", "Torsion"] {
+            ui.strong(h);
+        }
+        ui.end_row();
+        for d in &r.directions {
+            ui.label(["X", "Y", "Z"][d.direction.min(2)]);
+            ui.label(force(d.spectrum_base_shear));
+            ui.label(d.static_base_shear.map_or("—".to_string(), force));
+            ui.label(RichText::new(format!("{:.4}", d.force_factor)).monospace());
+            ui.label(RichText::new(format!("{:.4}", d.displacement_factor)).monospace());
+            ui.label(d.torsion.clone().unwrap_or_else(|| "—".into()));
+            ui.end_row();
+        }
+    });
+    egui::CollapsingHeader::new("Calculation trace").id_salt("rs_rules_trace").show(ui, |ui| {
+        for line in &r.trace {
+            ui.label(RichText::new(line).small());
+        }
+    });
 }
