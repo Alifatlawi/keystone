@@ -1,6 +1,6 @@
 //! Area loads.
 
-use crate::ids::{PatternId, AreaId};
+use crate::ids::{AreaId, JointPatternId, PatternId};
 use serde::{Deserialize, Serialize};
 use super::frame::LoadDirection;
 
@@ -20,6 +20,82 @@ pub enum AreaLoadKind {
     /// is γ (N/m³, times K₀ for soil); positive pressure acts along
     /// `direction` (normally `Local3`).
     Hydrostatic { direction: LoadDirection, level: f64, unit_weight: f64 },
+    /// Temperature difference through the thickness: `delta` = T(+3 face)
+    /// − T(−3 face). The free curvature α·ΔT/t about both in-plane axes
+    /// (the hotter +3 face lengthens); a restrained plate gets the moments
+    /// −D·(1 + ν)·α·ΔT/t (SAP2000 shell temperature gradient, RFEM
+    /// surface temperature ΔT).
+    TemperatureGradient { delta: f64 },
+    /// An imposed strain in the area's local axes (SAP2000 shell strain
+    /// loads, RFEM axial strain and precamber of surfaces): see
+    /// [`ShellStrain`] for the components and their signs. A free plate
+    /// deforms without forces; a restrained one gets the stresses of the
+    /// opposite sign (σ = −E·ε/(1 − ν) under equal strains both ways).
+    Strain { strain: ShellStrain, value: f64 },
+}
+
+/// The components of an imposed strain on an area (local axes 1, 2 in the
+/// plane, 3 normal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShellStrain {
+    /// Membrane strain ε11 (positive lengthens along local 1).
+    E11,
+    /// Membrane strain ε22.
+    E22,
+    /// Membrane shear strain γ12 (engineering shear, the change of the right
+    /// angle between local 1 and 2).
+    G12,
+    /// Curvature κ11 (1/m) with the sign of the curvature a positive M11
+    /// causes (the +3 face lengthens along 1).
+    K11,
+    /// Curvature κ22 (1/m), likewise with M22.
+    K22,
+    /// Twist κ12 (1/m, engineering: the curvature a positive M12 causes).
+    K12,
+}
+
+impl ShellStrain {
+    pub const ALL: [ShellStrain; 6] = [Self::E11, Self::E22, Self::G12, Self::K11, Self::K22, Self::K12];
+
+    /// Index in the vector [ε11, ε22, γ12, κ11, κ22, κ12].
+    pub fn index(self) -> usize {
+        match self {
+            Self::E11 => 0,
+            Self::E22 => 1,
+            Self::G12 => 2,
+            Self::K11 => 3,
+            Self::K22 => 4,
+            Self::K12 => 5,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::E11 => "Strain ε11",
+            Self::E22 => "Strain ε22",
+            Self::G12 => "Shear strain γ12",
+            Self::K11 => "Curvature κ11",
+            Self::K22 => "Curvature κ22",
+            Self::K12 => "Twist κ12",
+        }
+    }
+
+    /// Short symbol for tables and labels.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Self::E11 => "ε11",
+            Self::E22 => "ε22",
+            Self::G12 => "γ12",
+            Self::K11 => "κ11",
+            Self::K22 => "κ22",
+            Self::K12 => "κ12",
+        }
+    }
+
+    /// True for the curvatures (1/m); false for the dimensionless strains.
+    pub fn is_curvature(self) -> bool {
+        matches!(self, Self::K11 | Self::K22 | Self::K12)
+    }
 }
 
 impl AreaLoadKind {
@@ -30,14 +106,28 @@ impl AreaLoadKind {
             Self::Temperature { .. } => "Temperature",
             Self::Linear { .. } => "Linear",
             Self::Hydrostatic { .. } => "Hydrostatic",
+            Self::TemperatureGradient { .. } => "Temperature gradient",
+            Self::Strain { strain, .. } => {
+                if strain.is_curvature() {
+                    "Curvature strain"
+                } else {
+                    "Membrane strain"
+                }
+            }
         }
+    }
+
+    /// True for the kinds a joint pattern can scale: uniform pressures,
+    /// temperatures, temperature gradients and strains.
+    pub fn takes_joint_pattern(&self) -> bool {
+        matches!(self, Self::Uniform { .. } | Self::Temperature { .. } | Self::TemperatureGradient { .. } | Self::Strain { .. })
     }
 
     /// The direction of a force load (`None` for temperature).
     pub fn direction(&self) -> Option<LoadDirection> {
         match self {
             Self::Uniform { direction, .. } | Self::Linear { direction, .. } | Self::Hydrostatic { direction, .. } => Some(*direction),
-            Self::Temperature { .. } => None,
+            Self::Temperature { .. } | Self::TemperatureGradient { .. } | Self::Strain { .. } => None,
         }
     }
 
@@ -46,7 +136,7 @@ impl AreaLoadKind {
     pub fn value_at(&self, p: [f64; 3]) -> Option<f64> {
         match self {
             Self::Uniform { value, .. } => Some(*value),
-            Self::Temperature { .. } => None,
+            Self::Temperature { .. } | Self::TemperatureGradient { .. } | Self::Strain { .. } => None,
             Self::Linear { points, values, .. } => {
                 let g = linear_gradient(points, values)?;
                 let d = [p[0] - points[0][0], p[1] - points[0][1], p[2] - points[0][2]];
@@ -86,11 +176,16 @@ pub struct AreaLoad {
     /// local directions and temperature. Not written to files when unset.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub projected: bool,
+    /// The value is a multiplier of this joint pattern's value at each
+    /// point (pressure, temperature or strain "by joint pattern"; see
+    /// [`crate::loads::JointPattern`]). Not written to files when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint_pattern: Option<JointPatternId>,
 }
 
 impl AreaLoad {
     pub fn new(pattern: PatternId, area: AreaId, kind: AreaLoadKind) -> Self {
-        Self { pattern, area, kind, projected: false }
+        Self { pattern, area, kind, projected: false, joint_pattern: None }
     }
 
     /// Factor from the stored intensity to the intensity per true area for

@@ -50,6 +50,8 @@ fn grid_model(n: usize, stories: usize) -> Model {
             generated: None,
             absolute: false,
             projected: false,
+            joint_pattern: None,
+            list: None,
         });
     };
     for i in 0..=n {

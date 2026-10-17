@@ -26,7 +26,11 @@ pub(crate) fn draw(painter: &egui::Painter, state: &State, pattern: PatternId, a
     let stroke = Stroke::new(1.5, pal.load);
     let thin = Stroke::new(1.0, pal.load);
     for l in m.free_loads.iter().filter(|l| l.pattern == pattern && l.problem().is_none()) {
-        let targets: Vec<FreeTarget> = l.targets(m).into_iter().filter(|t| shown.contains(&t.area)).collect();
+        let mut targets: Vec<FreeTarget> = l.targets(m).into_iter().filter(|t| shown.contains(&t.area)).collect();
+        // Floor load areas it acts on (carried to their beams).
+        if state.display.show_load_areas {
+            targets.extend(l.load_areas.iter().filter_map(|&id| l.load_area_target(m, id)));
+        }
         let mut label_at: Option<Pos2> = None;
         // Arrow on screen ending at `p3` along the load (length ∝ value).
         let arrow = |t: &FreeTarget, p3: [f64; 3], value: f64, peak: f64, len: f32| {
@@ -41,6 +45,27 @@ pub(crate) fn draw(painter: &egui::Painter, state: &State, pattern: PatternId, a
         };
         for t in &targets {
             match &l.shape {
+                FreeShape::Point { at } if l.is_moment() => {
+                    if !on_area(t, *at, tol) {
+                        continue;
+                    }
+                    // A double-headed arrow along the moment's axis (right-hand rule).
+                    let p3 = t.lift(l.plane, *at);
+                    let axis = l.moment_vector(t.normal);
+                    let d = super::diagrams::screen_dir(cam, rect, p3, axis.map(|c| c / l.values[0].abs().max(f64::MIN_POSITIVE)));
+                    let tip = cam.project(rect, p3);
+                    painter.circle_filled(tip, 2.5, pal.load);
+                    if d.length() > 0.2 {
+                        let d = d.normalized();
+                        painter.arrow(tip, d * 30.0, stroke);
+                        painter.arrow(tip, d * 24.0, stroke);
+                        label_at.get_or_insert(tip + d * 34.0);
+                    } else {
+                        // Seen along its axis: a circle.
+                        painter.circle_stroke(tip, 9.0, stroke);
+                        label_at.get_or_insert(tip + vec2(0.0, -12.0));
+                    }
+                }
                 FreeShape::Point { at } => {
                     if !on_area(t, *at, tol) {
                         continue;
@@ -104,6 +129,7 @@ pub(crate) fn draw(painter: &egui::Painter, state: &State, pattern: PatternId, a
         }
         if let Some(at) = label_at {
             let q = match l.shape {
+                FreeShape::Point { .. } if l.is_moment() => Quantity::Moment,
                 FreeShape::Point { .. } => Quantity::Force,
                 FreeShape::Line { .. } => Quantity::ForcePerLength,
                 _ => Quantity::Pressure,

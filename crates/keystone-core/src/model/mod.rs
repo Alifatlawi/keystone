@@ -20,6 +20,7 @@ pub mod curve;
 mod frame;
 mod grid;
 mod joint;
+mod joint_patterns;
 mod options;
 mod openings;
 pub mod section_cuts;
@@ -152,6 +153,11 @@ pub struct Model {
     /// Named area modifier sets. Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Arena::is_empty")]
     pub area_modifier_sets: Arena<AreaModifierSetId, crate::properties::AreaModifierSet>,
+    /// Joint patterns: named values per joint (a formula `A·x + B·y + C·z
+    /// + D` and joints' own values) that loads "by joint pattern" scale
+    /// with (see [`crate::loads::JointPattern`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub joint_patterns: Arena<JointPatternId, JointPattern>,
 }
 
 impl Default for Model {
@@ -215,6 +221,7 @@ impl Model {
             release_types: Arena::new(),
             frame_modifier_sets: Arena::new(),
             area_modifier_sets: Arena::new(),
+            joint_patterns: Arena::new(),
         }
     }
 
@@ -469,6 +476,7 @@ impl Model {
         }
         self.joint_loads.retain(|l| !ids.contains(&l.joint));
         self.joint_displacements.retain(|l| !ids.contains(&l.joint));
+        self.forget_joint_pattern_values(ids);
         self.prune_groups();
     }
 
@@ -712,6 +720,19 @@ impl Model {
         for id in ids {
             self.load_areas.remove(*id);
         }
+        if self.free_loads.iter().any(|l| l.load_areas.iter().any(|a| ids.contains(a))) {
+            // A free load that acted only on these load areas goes with them.
+            let doomed: Vec<bool> =
+                self.free_loads.iter().map(|l| !l.load_areas.is_empty() && l.load_areas.iter().all(|a| ids.contains(a)) && l.areas.is_empty()).collect();
+            for l in self.free_loads.iter_mut() {
+                l.load_areas.retain(|a| !ids.contains(a));
+            }
+            let mut k = 0;
+            self.free_loads.retain(|_| {
+                k += 1;
+                !doomed[k - 1]
+            });
+        }
         if let Some(s) = &mut self.snow {
             s.retain_objects(|_| true, |a| !ids.contains(&a), |_| true);
         }
@@ -740,7 +761,10 @@ impl Model {
         if !self.free_loads.iter().any(|l| l.areas.iter().any(|a| ids.contains(a))) {
             return;
         }
-        let doomed: Vec<bool> = self.free_loads.iter().map(|l| !l.areas.is_empty() && l.areas.iter().all(|a| ids.contains(a))).collect();
+        // A load listing only these areas would load every area; one that
+        // also lists floor load areas keeps acting on those.
+        let doomed: Vec<bool> =
+            self.free_loads.iter().map(|l| !l.areas.is_empty() && l.areas.iter().all(|a| ids.contains(a)) && l.load_areas.is_empty()).collect();
         for l in self.free_loads.iter_mut() {
             l.areas.retain(|a| !ids.contains(a));
         }

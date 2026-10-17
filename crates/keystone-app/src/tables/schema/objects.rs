@@ -19,6 +19,7 @@ pub enum RowKey {
     FrameLoad(usize),
     AreaLoad(usize),
     LoadArea(LoadAreaId),
+    FreeLoad(usize),
     Case(CaseId),
     Combo(ComboId),
     Storey(StoreyId),
@@ -78,6 +79,7 @@ pub enum Obj {
     FrameLoad(FrameLoad),
     AreaLoad(AreaLoad),
     LoadArea(LoadArea),
+    FreeLoad(FreeLoad),
     Case(LoadCase),
     Combo(Combination),
     Storey(Storey),
@@ -102,6 +104,8 @@ pub struct Ctx<'a> {
     joints: OnceCell<HashMap<&'a str, JointId>>,
     frames: OnceCell<HashMap<&'a str, FrameId>>,
     areas: OnceCell<HashMap<&'a str, AreaId>>,
+    /// Frame loads by list number (loads on a list of frames).
+    frame_lists: OnceCell<HashMap<u32, Vec<usize>>>,
 }
 
 fn index<I: EntityId, T: Named>(arena: &Arena<I, T>) -> HashMap<&str, I> {
@@ -120,7 +124,28 @@ impl<'a> Ctx<'a> {
             joints: OnceCell::new(),
             frames: OnceCell::new(),
             areas: OnceCell::new(),
+            frame_lists: OnceCell::new(),
         }
+    }
+
+    /// The frames a frame load acts on: its own, or those of its list
+    /// (the copies with the same contents).
+    pub fn load_frames(&self, l: &FrameLoad) -> Vec<FrameId> {
+        let Some(list) = l.list else { return vec![l.frame] };
+        let lists = self.frame_lists.get_or_init(|| {
+            let mut map: HashMap<u32, Vec<usize>> = HashMap::new();
+            for (k, x) in self.model.frame_loads.iter().enumerate() {
+                if let Some(n) = x.list {
+                    map.entry(n).or_default().push(k);
+                }
+            }
+            map
+        });
+        let frames: Vec<FrameId> = lists
+            .get(&list)
+            .map(|v| v.iter().map(|&k| &self.model.frame_loads[k]).filter(|x| x.same_contents(l)).map(|x| x.frame).collect())
+            .unwrap_or_default();
+        if frames.is_empty() { vec![l.frame] } else { frames }
     }
 
     pub fn joint(&self, name: &str) -> Option<JointId> {
@@ -191,6 +216,7 @@ pub fn table_of(key: RowKey) -> Option<TableId> {
         RowKey::FrameLoad(_) => TableId::FrameLoads,
         RowKey::AreaLoad(_) => TableId::AreaLoads,
         RowKey::LoadArea(_) => TableId::LoadAreas,
+        RowKey::FreeLoad(_) => TableId::FreeLoads,
         RowKey::Case(_) => TableId::Cases,
         RowKey::Combo(_) => TableId::Combos,
         RowKey::Storey(_) => TableId::Storeys,
@@ -215,6 +241,7 @@ pub fn get(m: &Model, key: RowKey) -> Option<Obj> {
         RowKey::FrameLoad(k) => Obj::FrameLoad(m.frame_loads.get(k)?.clone()),
         RowKey::AreaLoad(k) => Obj::AreaLoad(m.area_loads.get(k)?.clone()),
         RowKey::LoadArea(id) => Obj::LoadArea(m.load_areas.get(id)?.clone()),
+        RowKey::FreeLoad(k) => Obj::FreeLoad(m.free_loads.get(k)?.clone()),
         RowKey::Case(id) => Obj::Case(m.cases.get(id)?.clone()),
         RowKey::Combo(id) => Obj::Combo(m.combos.get(id)?.clone()),
         RowKey::Storey(id) => Obj::Storey(m.storeys.get(id)?.clone()),
@@ -254,9 +281,14 @@ pub fn put(m: &mut Model, key: RowKey, obj: Obj) {
         (RowKey::Shell(id), Obj::Shell(v)) => set(m.shell_sections.get_mut(id), v),
         (RowKey::Pattern(id), Obj::Pattern(v)) => set(m.patterns.get_mut(id), v),
         (RowKey::JointLoad(k), Obj::JointLoad(v)) => set(m.joint_loads.get_mut(k), v),
-        (RowKey::FrameLoad(k), Obj::FrameLoad(v)) => set(m.frame_loads.get_mut(k), v),
+        (RowKey::FrameLoad(k), Obj::FrameLoad(v)) => match m.frame_load_entry_of(k) {
+            // A load on a list of frames: every copy takes the edit, each on its own frame.
+            Some(e) if e.members.len() > 1 => m.edit_frame_load_entry(&e, |l| *l = FrameLoad { frame: l.frame, ..v.clone() }),
+            _ => set(m.frame_loads.get_mut(k), v),
+        },
         (RowKey::AreaLoad(k), Obj::AreaLoad(v)) => set(m.area_loads.get_mut(k), v),
         (RowKey::LoadArea(id), Obj::LoadArea(v)) => set(m.load_areas.get_mut(id), v),
+        (RowKey::FreeLoad(k), Obj::FreeLoad(v)) => set(m.free_loads.get_mut(k), v),
         (RowKey::Case(id), Obj::Case(v)) => set(m.cases.get_mut(id), v),
         (RowKey::Combo(id), Obj::Combo(v)) => set(m.combos.get_mut(id), v),
         (RowKey::Storey(id), Obj::Storey(v)) => set(m.storeys.get_mut(id), v),
@@ -290,6 +322,10 @@ pub fn insert(m: &mut Model, obj: Obj) -> RowKey {
             RowKey::AreaLoad(m.area_loads.len() - 1)
         }
         Obj::LoadArea(v) => RowKey::LoadArea(m.load_areas.insert(v)),
+        Obj::FreeLoad(v) => {
+            m.free_loads.push(v);
+            RowKey::FreeLoad(m.free_loads.len() - 1)
+        }
         Obj::Case(v) => RowKey::Case(m.cases.insert(v)),
         Obj::Combo(v) => RowKey::Combo(m.combos.insert(v)),
         Obj::Storey(v) => RowKey::Storey(m.storeys.insert(v)),
@@ -342,6 +378,7 @@ pub fn obj_name(m: &Model, obj: &Obj) -> String {
             m.patterns.name_of(l.pattern),
             m.frames.name_of(l.frame)
         ),
+        Obj::FreeLoad(l) => format!("{}/{}", m.patterns.name_of(l.pattern), l.type_label().to_lowercase()),
         Obj::AreaLoad(l) => format!(
             "{}/{}",
             m.patterns.name_of(l.pattern),
@@ -367,7 +404,7 @@ pub(crate) fn set_name(obj: &mut Obj, name: String) {
         Obj::Combo(v) => v.name = name,
         Obj::Storey(v) => v.name = name,
         Obj::SectionCut(v) => v.name = name,
-        Obj::JointLoad(_) | Obj::FrameLoad(_) | Obj::AreaLoad(_) | Obj::Seismic(_) | Obj::Wind(_) => {}
+        Obj::JointLoad(_) | Obj::FrameLoad(_) | Obj::AreaLoad(_) | Obj::FreeLoad(_) | Obj::Seismic(_) | Obj::Wind(_) => {}
     }
 }
 

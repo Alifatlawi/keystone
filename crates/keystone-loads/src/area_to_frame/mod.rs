@@ -53,6 +53,7 @@
 
 pub mod cells;
 pub mod distribute;
+pub mod free;
 pub mod generate;
 pub mod geometry;
 pub mod layout;

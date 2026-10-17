@@ -41,15 +41,23 @@ impl ShellElement {
 
     /// Membrane stiffness/fixed-end forces condensed over the incompatible modes,
     /// plus the recovery operators a = -(X u + y).
-    pub(super) fn membrane(&self, delta_t: f64) -> (SMatrix<f64, 8, 8>, SVector<f64, 8>, SMatrix<f64, 4, 8>, SVector<f64, 4>) {
+    pub(super) fn membrane(&self, loads: &ShellLoads) -> (SMatrix<f64, 8, 8>, SVector<f64, 8>, SMatrix<f64, 4, 8>, SVector<f64, 4>) {
         let mut kcc = SMatrix::<f64, 8, 8>::zeros();
         let mut kci = SMatrix::<f64, 8, 4>::zeros();
         let mut kii = SMatrix::<f64, 4, 4>::zeros();
         let mut fc = SVector::<f64, 8>::zeros();
         let mut fi = SVector::<f64, 4>::zeros();
-        let eps = self.thermal_strain(delta_t);
+        let thermal = self.thermal_strain(loads.delta_t);
+        let varying = loads.has_membrane_strain();
         for &(xi, eta) in &GAUSS_POINTS {
-            let (_, dx, dy, det) = self.cartesian(xi, eta);
+            let (n, dx, dy, det) = self.cartesian(xi, eta);
+            // Imposed membrane strain: temperature plus the strain loads.
+            let eps = if varying {
+                let e = loads.strain_at(&n);
+                thermal + SVector::<f64, 3>::new(e[0], e[1], e[2])
+            } else {
+                thermal
+            };
             let bc = Self::membrane_b(&dx, &dy);
             let dbc = self.dm * bc;
             kcc += bc.transpose() * dbc * det;

@@ -189,12 +189,12 @@ fn loads(s: &State, p: Picked, pattern: PatternId) -> Vec<(String, String)> {
         }
         Picked::Frame(fr) => {
             for l in m.frame_loads.iter().filter(|l| l.pattern == pattern && l.frame == fr) {
-                out.push(crate::dialogs::loads::frame_load_summary(l, &u, crate::terms::naming(&s.model)));
+                out.push(crate::dialogs::loads::frame_load_line(m, l, &u));
             }
         }
         Picked::Area(a) => {
             for l in m.area_loads.iter().filter(|l| l.pattern == pattern && l.area == a) {
-                out.push(crate::dialogs::loads::area_load_summary(l, &u, crate::terms::naming(&s.model)));
+                out.push(crate::dialogs::loads::area_load_line(m, l, &u));
             }
         }
     }

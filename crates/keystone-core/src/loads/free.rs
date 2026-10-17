@@ -26,11 +26,19 @@
 //! over the target areas (net of openings) as point forces, independently of
 //! the analysis mesh, for the model review's load totals.
 //!
-//! All values are SI: forces N, line loads N/m, surface loads Pa,
-//! coordinates m.
+//! A rectangle may be turned in its plane by [`FreeLoad::rotation`]
+//! (about its centre; RFEM's rotation of the rectangle). A concentrated load
+//! may be a moment ([`FreeLoad::moment`], RFEM's free concentrated moment)
+//! about a global axis or the surface normal. Free loads can also act on
+//! floor load areas ([`FreeLoad::load_areas`]): they are carried to the
+//! beams with the floor load area's distribution
+//! (`keystone_loads::area_to_frame`), not by the analysis.
+//!
+//! All values are SI: forces N, moments N·m, line loads N/m, surface loads
+//! Pa, coordinates m, the rotation in degrees.
 
 use super::frame::LoadDirection;
-use crate::ids::{AreaId, PatternId};
+use crate::ids::{AreaId, LoadAreaId, PatternId};
 use crate::polygon::{self, P2, P3};
 use serde::{Deserialize, Serialize};
 
@@ -174,7 +182,29 @@ pub struct FreeLoad {
     /// A note shown in tables and the viewport ("crane wheel", "drift").
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub comment: String,
+    /// Rectangles: the rotation in the load plane about the rectangle's
+    /// centre (degrees, positive by the right-hand rule about the positive
+    /// projection axis Z, X or Y). Not written when zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rotation: f64,
+    /// Concentrated loads: the value is a moment (N·m) about `direction`
+    /// (a global axis, or the surface normal for `Local3`) instead of a
+    /// force. Not written when unset.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moment: bool,
+    /// Floor load areas the load acts on (carried to their beams). The load
+    /// acts on the listed areas and load areas; with both lists empty, on
+    /// every area its projection hits. Not written when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub load_areas: Vec<LoadAreaId>,
 }
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// The axes a free moment can turn about.
+pub const FREE_MOMENT_AXES: [LoadDirection; 4] = [LoadDirection::GlobalX, LoadDirection::GlobalY, LoadDirection::GlobalZ, LoadDirection::Local3];
 
 /// An area a free load acts on, projected on the load's plane.
 #[derive(Debug, Clone, PartialEq)]
@@ -343,12 +373,45 @@ pub fn triangulate(poly: &[P2]) -> Vec<[P2; 3]> {
 
 impl FreeLoad {
     pub fn new(pattern: PatternId, plane: FreePlane, shape: FreeShape, values: [f64; 2], direction: LoadDirection) -> Self {
-        Self { pattern, plane, shape, values, variation: FreeVariation::Uniform, direction, projected: false, areas: Vec::new(), range: None, comment: String::new() }
+        Self {
+            pattern,
+            plane,
+            shape,
+            values,
+            variation: FreeVariation::Uniform,
+            direction,
+            projected: false,
+            areas: Vec::new(),
+            range: None,
+            comment: String::new(),
+            rotation: 0.0,
+            moment: false,
+            load_areas: Vec::new(),
+        }
     }
 
-    /// "Free rectangular", …
+    /// "Free rectangular", "Free concentrated moment", …
     pub fn type_label(&self) -> String {
+        if self.is_moment() {
+            return "Free concentrated moment".into();
+        }
         format!("Free {}", self.shape.label().to_lowercase())
+    }
+
+    /// True for a concentrated moment.
+    pub fn is_moment(&self) -> bool {
+        self.moment && matches!(self.shape, FreeShape::Point { .. })
+    }
+
+    /// True when the load acts on shell areas (listed, or every area hit).
+    pub fn acts_on_areas(&self) -> bool {
+        !self.areas.is_empty() || self.load_areas.is_empty()
+    }
+
+    /// The moment vector of a concentrated moment on a surface with unit
+    /// normal `normal` (N·m).
+    pub fn moment_vector(&self, normal: P3) -> P3 {
+        self.direction.global_vector().unwrap_or(normal).map(|c| c * self.values[0])
     }
 
     /// What is wrong with the definition, if anything.
@@ -357,8 +420,18 @@ impl FreeLoad {
         if !self.values.iter().all(|v| v.is_finite()) {
             return Some("the load values must be numbers".into());
         }
-        if !FREE_DIRECTIONS.contains(&self.direction) {
+        if self.is_moment() {
+            if !FREE_MOMENT_AXES.contains(&self.direction) {
+                return Some("a free moment turns about a global axis X, Y, Z or the surface normal (local 3)".into());
+            }
+        } else if !FREE_DIRECTIONS.contains(&self.direction) {
             return Some("a free load acts in a global direction or normal to the surface (local 3)".into());
+        }
+        if self.moment && !matches!(self.shape, FreeShape::Point { .. }) {
+            return Some("only a concentrated load can be a moment".into());
+        }
+        if !self.rotation.is_finite() {
+            return Some("the rotation must be a number".into());
         }
         if let Some(r) = self.range {
             if !(r[0].is_finite() && r[1].is_finite()) {
@@ -448,7 +521,16 @@ impl FreeLoad {
             FreeShape::Rectangle { from, to } => {
                 let (u0, u1) = (from[0].min(to[0]), from[0].max(to[0]));
                 let (v0, v1) = (from[1].min(to[1]), from[1].max(to[1]));
-                vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]]
+                let corners = vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+                if self.rotation == 0.0 {
+                    return corners;
+                }
+                let c = [0.5 * (u0 + u1), 0.5 * (v0 + v1)];
+                let (s, k) = self.plane_angle().sin_cos();
+                corners.into_iter().map(|p| {
+                    let d = [p[0] - c[0], p[1] - c[1]];
+                    [c[0] + k * d[0] - s * d[1], c[1] + s * d[0] + k * d[1]]
+                }).collect()
             }
             FreeShape::Circle { centre, radius } => {
                 let n = CIRCLE_SIDES as f64;
@@ -461,6 +543,17 @@ impl FreeLoad {
             }
             FreeShape::Polygon { points } => ccw(points),
         }
+    }
+
+    /// The rotation as an angle from u towards v (radians): the right-hand
+    /// rule about the positive projection axis, whichever way u × v points.
+    pub fn plane_angle(&self) -> f64 {
+        let sign = match self.plane {
+            FreePlane::XY | FreePlane::YZ => 1.0,
+            // u × v = X × Z = −Y.
+            FreePlane::XZ => -1.0,
+        };
+        sign * self.rotation.to_radians()
     }
 
     /// Bounding box of the shape in plane coordinates.
@@ -565,7 +658,13 @@ impl FreeLoad {
     pub fn targets(&self, model: &crate::Model) -> Vec<FreeTarget> {
         let (lo, hi) = self.bounds();
         let slack = model.merge_tolerance();
-        let ids: Vec<AreaId> = if self.areas.is_empty() { model.areas.ids().collect() } else { self.areas.iter().copied().filter(|&a| model.areas.contains(a)).collect() };
+        let ids: Vec<AreaId> = if !self.acts_on_areas() {
+            Vec::new()
+        } else if self.areas.is_empty() {
+            model.areas.ids().collect()
+        } else {
+            self.areas.iter().copied().filter(|&a| model.areas.contains(a)).collect()
+        };
         let mut out = Vec::new();
         for id in ids {
             let Some(pts) = model.areas[id].joints.iter().map(|&j| model.joints.get(j).map(|x| x.position)).collect::<Option<Vec<_>>>() else { continue };
@@ -692,6 +791,7 @@ impl FreeLoad {
             out.push((t.area, t.lift(self.plane, q), d.map(|c| c * magnitude)));
         };
         match &self.shape {
+            FreeShape::Point { .. } if self.is_moment() => {}
             FreeShape::Point { at } => {
                 for k in self.point_hits(&targets, tol) {
                     push(&targets[k], *at, self.values[0]);
@@ -732,6 +832,106 @@ impl FreeLoad {
     }
 }
 
+impl FreeLoad {
+    /// A concentrated moment as moment vectors on the areas that take it
+    /// (for load totals; empty for other loads).
+    pub fn applied_moments(&self, model: &crate::Model) -> Vec<(AreaId, P3)> {
+        if !self.is_moment() {
+            return Vec::new();
+        }
+        let targets = self.targets(model);
+        self.point_hits(&targets, model.merge_tolerance()).into_iter().map(|k| (targets[k].area, self.moment_vector(targets[k].normal))).collect()
+    }
+
+    /// Floor load area `id` projected on the load's plane, when the load
+    /// lists it and may reach it (not edge-on, within the acting range).
+    /// Its `area` field is a placeholder (`AreaId(u32::MAX)`).
+    pub fn load_area_target(&self, model: &crate::Model, id: LoadAreaId) -> Option<FreeTarget> {
+        if !self.load_areas.contains(&id) {
+            return None;
+        }
+        let la = model.load_areas.get(id)?;
+        let pts = la.joints.iter().map(|&j| model.joints.get(j).map(|x| x.position)).collect::<Option<Vec<_>>>()?;
+        let pl = polygon::PolygonPlane::of_polygon(&pts)?;
+        let w = self.plane.axes()[2];
+        let cos = pl.n[w].abs();
+        if cos < EDGE_ON {
+            return None;
+        }
+        if let Some([r0, r1]) = self.range {
+            let slack = model.merge_tolerance();
+            let (w0, w1) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p[w]), b.max(p[w])));
+            if w1 < r0.min(r1) - slack || w0 > r0.max(r1) + slack {
+                return None;
+            }
+        }
+        let outline = ccw(&pts.iter().map(|&p| self.plane.to2(p)).collect::<Vec<_>>());
+        Some(FreeTarget { area: AreaId(u32::MAX), outline, holes: Vec::new(), origin: pl.origin, normal: pl.n, cos })
+    }
+
+    /// The load on floor load area `id` as point forces (position, force
+    /// vector) at quadrature points, in the same way [`FreeLoad::applied_forces`]
+    /// gives them on areas (openings are not taken out here). Empty when the
+    /// load does not list the load area, misses it or is a moment.
+    pub fn load_area_forces(&self, model: &crate::Model, id: LoadAreaId) -> Vec<(P3, P3)> {
+        if self.is_moment() || self.problem().is_some() {
+            return Vec::new();
+        }
+        let Some(t) = self.load_area_target(model, id) else { return Vec::new() };
+        let tol = model.merge_tolerance();
+        let d = self.force_direction(t.normal);
+        let mut out = Vec::new();
+        let mut push = |q: P2, magnitude: f64| out.push((t.lift(self.plane, q), d.map(|c| c * magnitude)));
+        let targets = std::slice::from_ref(&t);
+        match &self.shape {
+            FreeShape::Point { at } => {
+                if !self.point_hits(targets, tol).is_empty() {
+                    push(*at, self.values[0]);
+                }
+            }
+            FreeShape::Line { from, to } => {
+                let dir = [to[0] - from[0], to[1] - from[1]];
+                let factor = if self.projected { 1.0 } else { t.length_factor(self.plane, dir) };
+                for (_, t0, t1) in self.line_pieces(targets, tol) {
+                    // Pieces short enough that the samples follow the beams' tributary regions.
+                    let n = 8;
+                    for i in 0..n {
+                        let (a, b) = (t0 + (t1 - t0) * i as f64 / n as f64, t0 + (t1 - t0) * (i + 1) as f64 / n as f64);
+                        for (q, w) in self.line_samples(a, b) {
+                            push(q, w * factor);
+                        }
+                    }
+                }
+            }
+            _ => {
+                let factor = if self.projected { 1.0 } else { 1.0 / t.cos };
+                for tri in triangulate(&t.outline) {
+                    for piece in subdivide(&tri, 3) {
+                        for (q, w) in self.surface_samples(&piece).0 {
+                            push(q, w * factor);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Splits a triangle into 4^levels similar triangles (counter-clockwise).
+fn subdivide(t: &[P2; 3], levels: u32) -> Vec<Vec<P2>> {
+    let mut tris = vec![*t];
+    for _ in 0..levels {
+        let mut next = Vec::with_capacity(tris.len() * 4);
+        for [a, b, c] in tris {
+            let (ab, bc, ca) = (lerp2(a, b, 0.5), lerp2(b, c, 0.5), lerp2(c, a, 0.5));
+            next.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
+        }
+        tris = next;
+    }
+    tris.into_iter().map(|t| t.to_vec()).collect()
+}
+
 /// Quadrature samples (point, weight = area share) of a triangle.
 fn tri_samples(t: &[P2; 3]) -> impl Iterator<Item = (P2, f64)> + '_ {
     let a = polygon::signed_area(t).abs();
@@ -752,6 +952,30 @@ mod tests {
 
     fn total(forces: &[(AreaId, P3, P3)]) -> P3 {
         forces.iter().fold([0.0; 3], |s, f| [s[0] + f.2[0], s[1] + f.2[1], s[2] + f.2[2]])
+    }
+
+    #[test]
+    fn rotated_rectangles_turn_by_the_right_hand_rule() {
+        let near = |a: P2, b: P2| (a[0] - b[0]).abs() < 1e-12 && (a[1] - b[1]).abs() < 1e-12;
+        // XY: +90° about +Z turns X into Y: the corner (0, 0) of the square about (1, 1) goes to (2, 0).
+        let mut l = FreeLoad::new(PatternId(0), FreePlane::XY, FreeShape::Rectangle { from: [0.0, 0.0], to: [2.0, 2.0] }, [1.0, 0.0], LoadDirection::Gravity);
+        l.rotation = 90.0;
+        assert!(near(l.outline()[0], [2.0, 0.0]), "{:?}", l.outline());
+        // XZ (u = X, v = Z): +90° about +Y turns X into −Z: (0, 0) goes to (0, 2).
+        l.plane = FreePlane::XZ;
+        assert!(near(l.outline()[0], [0.0, 2.0]), "{:?}", l.outline());
+        // The area and the total do not change.
+        assert!((l.plane_area() - 4.0).abs() < 1e-12 && (l.nominal_total() - 4.0).abs() < 1e-12);
+        // A moment is a concentrated load only.
+        let mut bad = l.clone();
+        bad.moment = true;
+        assert!(bad.problem().is_some());
+        let mut mo = FreeLoad::new(PatternId(0), FreePlane::XY, FreeShape::Point { at: [0.0, 0.0] }, [1.0, 0.0], LoadDirection::Gravity);
+        mo.moment = true;
+        assert!(mo.problem().is_some(), "gravity is no axis");
+        mo.direction = LoadDirection::Local3;
+        assert!(mo.problem().is_none() && mo.type_label() == "Free concentrated moment");
+        assert_eq!(mo.moment_vector([0.0, 0.0, 1.0]), [0.0, 0.0, 1.0]);
     }
 
     #[test]

@@ -157,6 +157,53 @@ mod tests {
     }
 
     #[test]
+    fn list_loads_are_one_row_and_free_loads_are_edited() {
+        let mut m = model();
+        let p = m.patterns.first_id().unwrap();
+        let frames: BTreeSet<FrameId> = m.frames.ids().take(3).collect();
+        let before = build_rows(&Ctx::new(&m), TableId::FrameLoads).len();
+        let load = FrameLoad::new(p, FrameId(0), FrameLoadKind::uniform(LoadDirection::Gravity, 1.0e3));
+        m.assign_frame_loads_listed(&frames, p, std::slice::from_ref(&load), AssignMode::Add);
+        let ctx = Ctx::new(&m);
+        let rows = build_rows(&ctx, TableId::FrameLoads);
+        assert_eq!(rows.len(), before + 1, "three copies, one row");
+        let row = rows.last().unwrap();
+        let names: Vec<&str> = frames.iter().map(|&f| m.frames.name_of(f)).collect();
+        assert_eq!(row.cells[1], keystone_core::frame_list_text(&m, &frames.iter().copied().collect::<Vec<_>>()), "{names:?}");
+        // Editing the row's value edits every copy.
+        let mut obj = get(&m, row.key).unwrap();
+        set_cell(&ctx, TableId::FrameLoads, Some(row.key), &mut obj, 6, "2", None).unwrap();
+        let mut m2 = m.clone();
+        put(&mut m2, row.key, obj);
+        let edited = m2.frame_loads.iter().filter(|l| l.list.is_some()).map(|l| l.kind.clone()).collect::<Vec<_>>();
+        assert_eq!(edited.len(), 3);
+        assert!(edited.windows(2).all(|w| w[0] == w[1]) && edited[0] != load.kind);
+        // Deleting the row deletes all three.
+        delete_rows(&mut m2, &[row.key]);
+        assert!(m2.frame_loads.iter().all(|l| l.list.is_none()));
+
+        // Free loads: a table of their own; values, rotation and comment edit.
+        let mut l = FreeLoad::new(p, FreePlane::XY, FreeShape::Rectangle { from: [0.0, 0.0], to: [2.0, 1.0] }, [3.0e3, 0.0], LoadDirection::Gravity);
+        l.comment = "pad".into();
+        m.free_loads.push(l);
+        let ctx = Ctx::new(&m);
+        assert!(TableId::FreeLoads.is_shown(&m) && !TableId::FreeLoads.can_add());
+        let rows = build_rows(&ctx, TableId::FreeLoads);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].cells.len(), columns(TableId::FreeLoads).len());
+        let mut obj = get(&m, rows[0].key).unwrap();
+        set_cell(&ctx, TableId::FreeLoads, Some(rows[0].key), &mut obj, 7, "30", None).unwrap();
+        set_cell(&ctx, TableId::FreeLoads, Some(rows[0].key), &mut obj, 10, "equipment", None).unwrap();
+        assert!(set_cell(&ctx, TableId::FreeLoads, Some(rows[0].key), &mut obj, 5, "1", None).is_err(), "a uniform load has one value");
+        validate(&ctx, &obj).unwrap();
+        put(&mut m, rows[0].key, obj);
+        assert_eq!(m.free_loads[0].rotation, 30.0);
+        assert_eq!(m.free_loads[0].comment, "equipment");
+        delete_rows(&mut m, &[rows[0].key]);
+        assert!(m.free_loads.is_empty());
+    }
+
+    #[test]
     fn frame_edits_are_validated() {
         let m = model();
         let ctx = Ctx::new(&m);

@@ -17,6 +17,15 @@
 //! settlement). Frame loads also take imposed strains (axial strain,
 //! axial displacement or lack of fit, curvature about local 2 or 3).
 //!
+//! Temperatures, temperature gradients and strains of frames and areas,
+//! and uniform area pressures, can be given "by joint pattern": the value
+//! is then a multiplier of the pattern's value at each point (Define ›
+//! Joint patterns…). Areas also take a temperature gradient through the
+//! thickness and imposed strains (ε11, ε22, γ12, κ11, κ22, κ12). Several
+//! selected frames get one load on the list of frames by default (shown
+//! once in the tables and the properties; RFEM's member load on a list of
+//! members, each member loaded separately).
+//!
 //! Assign › Free loads… (`super::free_loads`) enters loads that are not
 //! attached to objects: concentrated, line, rectangular, circular and
 //! polygon loads projected onto areas.
@@ -188,6 +197,10 @@ struct FrameForm {
     strains: [f64; 4],
     /// Shortest selected frame (m), to warn about absolute distances beyond it.
     shortest: f64,
+    /// Temperatures, gradients and strains by joint pattern (the value is a multiplier).
+    joint_pattern: Option<JointPatternId>,
+    /// Several frames get one load on the list of frames.
+    as_list: bool,
 }
 
 impl FrameForm {
@@ -197,6 +210,7 @@ impl FrameForm {
             let mut l = FrameLoad::new(PatternId(0), FrameId(0), kind);
             l.absolute = self.absolute && self.kind.has_distances();
             l.projected = self.projected && self.direction.is_global() && matches!(self.kind, FrameType::Uniform | FrameType::Trapezoidal);
+            l.joint_pattern = self.joint_pattern.filter(|_| l.kind.takes_joint_pattern());
             l
         };
         let positions = || -> Result<Vec<f64>, String> {
@@ -237,6 +251,15 @@ impl FrameForm {
         })
     }
 
+    /// True when the current type can be given by joint pattern.
+    fn takes_joint_pattern(&self) -> bool {
+        match self.kind {
+            FrameType::Temperature | FrameType::Gradient => true,
+            FrameType::Strain => self.strain != FrameStrain::Elongation,
+            _ => false,
+        }
+    }
+
     /// Largest absolute distance asked for (to compare with the frames).
     fn farthest(&self, units: &UnitSystem) -> f64 {
         if !self.absolute || !self.kind.has_distances() {
@@ -260,10 +283,12 @@ pub enum AreaType {
     Linear,
     Hydrostatic,
     Temperature,
+    Gradient,
+    Strain,
 }
 
 impl AreaType {
-    const ALL: [AreaType; 4] = [Self::Uniform, Self::Linear, Self::Hydrostatic, Self::Temperature];
+    const ALL: [AreaType; 6] = [Self::Uniform, Self::Linear, Self::Hydrostatic, Self::Temperature, Self::Gradient, Self::Strain];
 
     fn label(self) -> &'static str {
         match self {
@@ -271,7 +296,19 @@ impl AreaType {
             Self::Linear => "Linear (3 points)",
             Self::Hydrostatic => "Hydrostatic",
             Self::Temperature => "Temperature",
+            Self::Gradient => "Temperature gradient",
+            Self::Strain => "Strain",
         }
+    }
+
+    /// Loads with a direction (forces).
+    fn is_force(self) -> bool {
+        matches!(self, Self::Uniform | Self::Linear | Self::Hydrostatic)
+    }
+
+    /// Types a joint pattern can scale.
+    fn takes_joint_pattern(self) -> bool {
+        matches!(self, Self::Uniform | Self::Temperature | Self::Gradient | Self::Strain)
     }
 }
 
@@ -286,6 +323,12 @@ struct AreaForm {
     level: f64,
     unit_weight: f64,
     delta_t: f64,
+    /// ΔT = T(+3 face) − T(−3 face) through the thickness.
+    gradient: f64,
+    strain: ShellStrain,
+    /// A value per strain component (ε, γ dimensionless; κ in 1/m).
+    strains: [f64; 6],
+    joint_pattern: Option<JointPatternId>,
 }
 
 impl AreaForm {
@@ -300,15 +343,46 @@ impl AreaForm {
             }
             AreaType::Hydrostatic => AreaLoadKind::Hydrostatic { direction: self.direction, level: self.level, unit_weight: self.unit_weight },
             AreaType::Temperature => AreaLoadKind::Temperature { delta: self.delta_t },
+            AreaType::Gradient => AreaLoadKind::TemperatureGradient { delta: self.gradient },
+            AreaType::Strain => AreaLoadKind::Strain { strain: self.strain, value: self.strains[self.strain.index()] },
         };
         let mut l = AreaLoad::new(PatternId(0), AreaId(0), kind);
-        l.projected = self.projected && self.kind != AreaType::Temperature && self.direction.is_global();
+        l.projected = self.projected && self.kind.is_force() && self.direction.is_global();
+        l.joint_pattern = self.joint_pattern.filter(|_| self.kind.takes_joint_pattern());
         Ok(l)
     }
 }
 
 fn strain_index(s: FrameStrain) -> usize {
     FrameStrain::ALL.iter().position(|&k| k == s).unwrap_or(0)
+}
+
+/// "By joint pattern" choice: none (the value as given) or a pattern whose
+/// value at each point the load's value multiplies.
+fn joint_pattern_row(ui: &mut Ui, salt: &str, selected: &mut Option<JointPatternId>, m: &Model) {
+    ui.label("Distribution");
+    ui.horizontal(|ui| {
+        let current = selected.and_then(|id| m.joint_patterns.get(id)).map_or("uniform (as given)".to_string(), |p| format!("by joint pattern {}", p.name));
+        egui::ComboBox::from_id_salt(salt).selected_text(current).show_ui(ui, |ui| {
+            ui.selectable_value(selected, None, "uniform (as given)");
+            for (id, p) in m.joint_patterns.iter() {
+                ui.selectable_value(selected, Some(id), format!("by joint pattern {}", p.name));
+            }
+        })
+        .response
+        .on_hover_text("By joint pattern: the value is a multiplier of the pattern's value at each point (interpolated from the joints). Define › Joint patterns…");
+        if m.joint_patterns.is_empty() {
+            ui.label(RichText::new("(no joint patterns defined)").small().weak());
+        }
+    });
+    ui.end_row();
+}
+
+/// A plain multiplier (of a joint pattern's values).
+fn multiplier_row(ui: &mut Ui, label: &str, value: &mut f64) {
+    ui.label(label);
+    widgets::formula_value(ui, value, "", 0.01);
+    ui.end_row();
 }
 
 /// Corner positions of area `id`.
@@ -369,6 +443,8 @@ impl LoadDialogs {
                     strain: FrameStrain::Axial,
                     strains: [1.0e-4, 0.005, 1.0e-3, 1.0e-3],
                     shortest,
+                    joint_pattern: None,
+                    as_list: true,
                 });
             }
         }
@@ -390,6 +466,10 @@ impl LoadDialogs {
                 level: if top.is_finite() { top } else { 0.0 },
                 unit_weight: 9.81e3,
                 delta_t: 20.0,
+                gradient: 10.0,
+                strain: ShellStrain::E11,
+                strains: [1.0e-4, 1.0e-4, 1.0e-4, 1.0e-3, 1.0e-3, 1.0e-3],
+                joint_pattern: None,
             });
         }
     }
@@ -576,6 +656,10 @@ impl LoadDialogs {
                     });
                     ui.end_row();
                 }
+                if form.takes_joint_pattern() {
+                    joint_pattern_row(ui, "frame_joint_pattern", &mut form.joint_pattern, &state.model);
+                }
+                let by_pattern = form.joint_pattern.is_some() && form.takes_joint_pattern();
                 if form.kind.has_distances() {
                     ui.label("Distances");
                     ui.horizontal(|ui| {
@@ -618,8 +702,14 @@ impl LoadDialogs {
                             widgets::quantity_row(ui, "Moment M", &mut form.moment, Quantity::Moment, &units);
                         }
                     }
+                    FrameType::Temperature if by_pattern => multiplier_row(ui, "ΔT = × pattern", &mut form.delta_t),
                     FrameType::Temperature => {
                         widgets::quantity_row(ui, "ΔT", &mut form.delta_t, Quantity::TemperatureChange, &units);
+                    }
+                    FrameType::Gradient if by_pattern => multiplier_row(ui, "ΔT = × pattern", &mut form.gradient),
+                    FrameType::Strain if by_pattern => {
+                        let k = strain_index(form.strain);
+                        multiplier_row(ui, "Value = × pattern", &mut form.strains[k]);
                     }
                     FrameType::Gradient => {
                         let a = naming.member_axis(if form.gradient_axis == LoadDirection::Local3 { 3 } else { 2 });
@@ -677,6 +767,11 @@ impl LoadDialogs {
                     ),
                 );
             }
+            if frames.len() > 1 {
+                ui.checkbox(&mut form.as_list, format!("One load on the list of {} frames", frames.len())).on_hover_text(
+                    "Shown once in the tables and the properties, edited and deleted as one; each frame is loaded separately (positions along each frame). Off: a separate load on each frame.",
+                );
+            }
             if let Err(e) = &loads {
                 ui.colored_label(ui.visuals().error_fg_color, e);
             }
@@ -685,7 +780,14 @@ impl LoadDialogs {
         if b.apply {
             if let (Some(pattern), Ok(loads)) = (form.common.pattern, loads) {
                 let mode = form.common.mode;
-                state.edit("Assigned frame loads", |m| m.assign_frame_loads(&frames, pattern, &loads, mode));
+                let listed = form.as_list && frames.len() > 1;
+                state.edit("Assigned frame loads", |m| {
+                    if listed {
+                        m.assign_frame_loads_listed(&frames, pattern, &loads, mode)
+                    } else {
+                        m.assign_frame_loads(&frames, pattern, &loads, mode)
+                    }
+                });
                 state.display.loads = Some(pattern);
                 form.common.status = format!("{} {} {} load(s) on {} frame(s).", mode_word(mode), loads.len(), form.kind.label().to_lowercase(), frames.len());
             }
@@ -714,7 +816,11 @@ impl LoadDialogs {
             });
             area_sketch(ui, form, &units);
             egui::Grid::new("area_load_values").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
-                if form.kind != AreaType::Temperature {
+                if form.kind.takes_joint_pattern() {
+                    joint_pattern_row(ui, "area_joint_pattern", &mut form.joint_pattern, &state.model);
+                }
+                let by_pattern = form.joint_pattern.is_some() && form.kind.takes_joint_pattern();
+                if form.kind.is_force() {
                     ui.label("Direction");
                     let dir = |d| crate::terms::area_direction(naming, d);
                     egui::ComboBox::from_id_salt("area_load_dir").selected_text(dir(form.direction)).show_ui(ui, |ui| {
@@ -735,8 +841,34 @@ impl LoadDialogs {
                     ui.end_row();
                 }
                 match form.kind {
+                    AreaType::Uniform if by_pattern => multiplier_row(ui, "p = × pattern", &mut form.value),
+                    AreaType::Temperature if by_pattern => multiplier_row(ui, "ΔT = × pattern", &mut form.delta_t),
+                    AreaType::Gradient if by_pattern => multiplier_row(ui, "ΔT = × pattern", &mut form.gradient),
                     AreaType::Uniform => {
                         widgets::quantity_row(ui, "Load p", &mut form.value, Quantity::Pressure, &units);
+                    }
+                    AreaType::Gradient => {
+                        let a = naming.local_axis(3);
+                        widgets::quantity_row(ui, &format!("ΔT = T(+{a}) − T(−{a})"), &mut form.gradient, Quantity::TemperatureChange, &units);
+                    }
+                    AreaType::Strain => {
+                        ui.label("Component");
+                        egui::ComboBox::from_id_salt("area_strain").selected_text(form.strain.label()).show_ui(ui, |ui| {
+                            for c in ShellStrain::ALL {
+                                ui.selectable_value(&mut form.strain, c, c.label());
+                            }
+                        });
+                        ui.end_row();
+                        let k = form.strain.index();
+                        if by_pattern {
+                            multiplier_row(ui, "Value = × pattern", &mut form.strains[k]);
+                        } else if form.strain.is_curvature() {
+                            widgets::quantity_row(ui, form.strain.symbol(), &mut form.strains[k], Quantity::Curvature, &units);
+                        } else {
+                            ui.label(form.strain.symbol());
+                            widgets::formula_value(ui, &mut form.strains[k], "", 1e-5);
+                            ui.end_row();
+                        }
                     }
                     AreaType::Linear => {
                         for k in 0..3 {
@@ -768,6 +900,20 @@ impl LoadDialogs {
                         }
                     });
                     ui.label(RichText::new("The load varies linearly through the plane of the three points (they may lie outside the area).").small().weak());
+                }
+                AreaType::Gradient => {
+                    ui.label(
+                        RichText::new("Free curvature α·ΔT/t in both directions (the hotter face lengthens): a restrained plate gets M = −E·t²·α·ΔT/(12·(1 − ν)) per unit width, a free one only curls.")
+                            .small()
+                            .weak(),
+                    );
+                }
+                AreaType::Strain => {
+                    ui.label(
+                        RichText::new("In the area's local axes. Membrane strains: positive lengthens (shrinkage negative); a restrained area gets the opposite stress, −E·ε/(1 − ν) under equal strains both ways. Curvatures with the sign of the moment that would cause them.")
+                            .small()
+                            .weak(),
+                    );
                 }
                 AreaType::Hydrostatic => {
                     ui.horizontal(|ui| {
@@ -1041,6 +1187,29 @@ fn area_sketch(ui: &mut Ui, f: &AreaForm, units: &UnitSystem) {
             p.line_segment([pos2(rect.left() + 30.0, y), pos2(rect.right() - 30.0, y)], Stroke::new(3.0, ink));
             p.text(pos2(rect.center().x, y - 10.0), Align2::CENTER_BOTTOM, format!("ΔT = {}", fmt(Quantity::TemperatureChange, f.delta_t)), font, col);
         }
+        AreaType::Gradient | AreaType::Strain => {
+            // The plate edge-on, curled (gradient, curvature) or stretched (membrane strain).
+            let y = rect.center().y + 10.0;
+            let (x0, x1) = (rect.left() + 40.0, rect.right() - 40.0);
+            let curl = f.kind == AreaType::Gradient || f.strain.is_curvature();
+            let pts: Vec<Pos2> = (0..=20)
+                .map(|k| {
+                    let t = k as f32 / 20.0;
+                    let x = x0 + (x1 - x0) * t;
+                    let bow = if curl { 18.0 * (4.0 * t * (1.0 - t)) } else { 0.0 };
+                    pos2(x, y + 9.0 - bow)
+                })
+                .collect();
+            p.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(3.0, ink.gamma_multiply(0.4)));
+            p.add(egui::Shape::line(pts, Stroke::new(2.0, col)));
+            let text = if f.kind == AreaType::Gradient {
+                format!("ΔT = {} (+3 face hotter)", fmt(Quantity::TemperatureChange, f.gradient))
+            } else {
+                let q = if f.strain.is_curvature() { Quantity::Curvature } else { Quantity::Dimensionless };
+                format!("{} = {}", f.strain.symbol(), fmt(q, f.strains[f.strain.index()]))
+            };
+            p.text(pos2(rect.center().x, rect.top() + 8.0), Align2::CENTER_TOP, text, font, col);
+        }
         AreaType::Uniform | AreaType::Linear => {
             let y = rect.bottom() - 26.0;
             let (x0, x1) = (rect.left() + 30.0, rect.right() - 30.0);
@@ -1126,7 +1295,64 @@ pub(crate) fn area_load_summary(l: &AreaLoad, u: &UnitSystem, naming: AxisNaming
             format!("Hydrostatic, {}{projected}", dir(*direction)),
             format!("γ = {} below Z = {}", fmt_q(u, Quantity::UnitWeight, *unit_weight), fmt_q(u, Quantity::Length, *level)),
         ),
+        AreaLoadKind::TemperatureGradient { delta } => ("Temperature gradient through the thickness".into(), fmt_q(u, Quantity::TemperatureChange, *delta)),
+        AreaLoadKind::Strain { strain, value } => {
+            let q = if strain.is_curvature() { Quantity::Curvature } else { Quantity::Dimensionless };
+            (strain.label().into(), fmt_q(u, q, *value))
+        }
     }
+}
+
+/// A load's summary when its value multiplies a joint pattern: the value is
+/// a plain multiplier and the pattern is named.
+fn with_joint_pattern(m: &Model, pattern: Option<JointPatternId>, takes: bool, (kind, value): (String, String), raw: f64) -> (String, String) {
+    match pattern.filter(|_| takes) {
+        Some(id) => (format!("{kind}, by joint pattern '{}'", m.joint_patterns.name_of(id)), format!("{} × pattern", crate::util::fmt_num(raw))),
+        None => (kind, value),
+    }
+}
+
+/// The scalar a joint pattern multiplies (temperatures, strains, pressures).
+fn pattern_multiplier_frame(k: &FrameLoadKind) -> f64 {
+    match *k {
+        FrameLoadKind::Temperature { delta } | FrameLoadKind::TemperatureGradient { delta, .. } => delta,
+        FrameLoadKind::Strain { value, .. } => value,
+        _ => 0.0,
+    }
+}
+
+fn pattern_multiplier_area(k: &AreaLoadKind) -> f64 {
+    match *k {
+        AreaLoadKind::Uniform { value, .. } | AreaLoadKind::Strain { value, .. } => value,
+        AreaLoadKind::Temperature { delta } | AreaLoadKind::TemperatureGradient { delta } => delta,
+        _ => 0.0,
+    }
+}
+
+/// (type, value) of a frame load for lists, naming its joint pattern and,
+/// for a load on a list of frames, the frames.
+pub(crate) fn frame_load_line(m: &Model, l: &FrameLoad, u: &UnitSystem) -> (String, String) {
+    let (kind, value) = with_joint_pattern(
+        m,
+        l.joint_pattern,
+        l.kind.takes_joint_pattern(),
+        frame_load_summary(l, u, crate::terms::naming(m)),
+        pattern_multiplier_frame(&l.kind),
+    );
+    if l.list.is_none() {
+        return (kind, value);
+    }
+    let frames = crate::tables::schema::Ctx::new(m).load_frames(l);
+    if frames.len() > 1 {
+        (format!("{kind} (on frames {})", keystone_core::frame_list_text(m, &frames)), value)
+    } else {
+        (kind, value)
+    }
+}
+
+/// (type, value) of an area load for lists, naming its joint pattern.
+pub(crate) fn area_load_line(m: &Model, l: &AreaLoad, u: &UnitSystem) -> (String, String) {
+    with_joint_pattern(m, l.joint_pattern, l.kind.takes_joint_pattern(), area_load_summary(l, u, crate::terms::naming(m)), pattern_multiplier_area(&l.kind))
 }
 
 #[cfg(test)]
@@ -1154,7 +1380,52 @@ mod tests {
             strain: FrameStrain::Axial,
             strains: [1.0e-4, 0.005, 1.0e-3, 2.0e-3],
             shortest: 6.0,
+            joint_pattern: None,
+            as_list: true,
         }
+    }
+
+    #[test]
+    fn area_strains_gradients_and_joint_patterns_from_the_dialog() {
+        let mut f = AreaForm {
+            common: Common { pattern: None, mode: AssignMode::Add, status: String::new() },
+            kind: AreaType::Strain,
+            direction: LoadDirection::Gravity,
+            projected: true,
+            value: 2.0,
+            points: [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            values: [0.0; 3],
+            level: 0.0,
+            unit_weight: 0.0,
+            delta_t: 20.0,
+            gradient: 15.0,
+            strain: ShellStrain::K22,
+            strains: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            joint_pattern: Some(JointPatternId(1)),
+        };
+        let l = f.load().unwrap();
+        assert_eq!(l.kind, AreaLoadKind::Strain { strain: ShellStrain::K22, value: 5.0 });
+        assert!(!l.projected && l.joint_pattern == Some(JointPatternId(1)));
+        f.kind = AreaType::Gradient;
+        assert_eq!(f.load().unwrap().kind, AreaLoadKind::TemperatureGradient { delta: 15.0 });
+        // A linear load takes no joint pattern; a uniform one does.
+        f.kind = AreaType::Linear;
+        f.values = [1.0, 2.0, 3.0];
+        assert_eq!(f.load().unwrap().joint_pattern, None);
+        f.kind = AreaType::Uniform;
+        let l = f.load().unwrap();
+        assert!(l.joint_pattern.is_some() && l.projected);
+        let m = Model::new("t");
+        let (kind, value) = area_load_line(&m, &l, &UnitSystem::default());
+        assert!(kind.contains("by joint pattern") && value.contains("× pattern"), "{kind} {value}");
+        // Frames: temperature by joint pattern; an elongation takes none.
+        let mut ff = frame_form();
+        ff.kind = FrameType::Temperature;
+        ff.joint_pattern = Some(JointPatternId(1));
+        assert_eq!(ff.loads(&UnitSystem::default()).unwrap()[0].joint_pattern, Some(JointPatternId(1)));
+        ff.kind = FrameType::Strain;
+        ff.strain = FrameStrain::Elongation;
+        assert_eq!(ff.loads(&UnitSystem::default()).unwrap()[0].joint_pattern, None);
     }
 
     #[test]

@@ -147,6 +147,11 @@ fn row_text(state: &State, row: &Row) -> (String, String, String) {
                     Err(_) => format!("{}, not continuous", plural(row.count, "frame")),
                 }),
                 Item::LoadArea(id) => m.load_areas.get(id).map(|a| format!("{}, {}", a.distribution.label(), plural(row.count, "load"))),
+                Item::FreeLoad(k) => m.free_loads.get(k).map(|l| format!("{}: {}", m.patterns.name_of(l.pattern), crate::dialogs::free_loads::summary(l, &u))),
+                Item::JointPattern(id) => m.joint_patterns.get(id).map(|p| {
+                    let f = p.formula.map_or("0".to_string(), |f| f.describe());
+                    format!("{f}; {} own, {}", plural(p.values.len() as u32, "joint value"), plural(row.count, "load"))
+                }),
                 Item::Seismic | Item::Wind => Some(format!("generated: {}", plural(row.count, "pattern"))),
                 Item::Storey(id) => m.storeys.get(id).map(|s| format!("Z = {}, h = {}", len(s.elevation), len(s.height))),
                 Item::SectionCut(id) => m.section_cuts.get(id).map(|c| match c.definition {

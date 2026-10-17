@@ -245,14 +245,20 @@ fn joint_load_rows(state: &State, joints: &BTreeSet<JointId>, units: &UnitSystem
 
 fn frame_load_rows(state: &State, frames: &BTreeSet<FrameId>, units: &UnitSystem) -> Vec<(String, String, String)> {
     let m = &state.model;
-    m.frame_loads
-        .iter()
-        .filter(|l| frames.contains(&l.frame))
-        .map(|l| {
-            let (kind, value) = crate::dialogs::loads::frame_load_summary(l, units, crate::terms::naming(&state.model));
-            (m.patterns.name_of(l.pattern).to_string(), generated_kind(m, kind, m.load_owner(l.pattern, l.generated)), value)
-        })
-        .collect()
+    // A load on a list of frames is listed once, however many of its frames are selected.
+    let mut seen: BTreeSet<(u32, usize)> = BTreeSet::new();
+    let mut rows = Vec::new();
+    for (k, l) in m.frame_loads.iter().enumerate().filter(|(_, l)| frames.contains(&l.frame)) {
+        if let Some(list) = l.list {
+            let first = m.frame_load_entry_of(k).map_or(k, |e| e.first());
+            if !seen.insert((list, first)) {
+                continue;
+            }
+        }
+        let (kind, value) = crate::dialogs::loads::frame_load_line(m, l, units);
+        rows.push((m.patterns.name_of(l.pattern).to_string(), generated_kind(m, kind, m.load_owner(l.pattern, l.generated)), value));
+    }
+    rows
 }
 
 fn area_load_rows(state: &State, areas: &BTreeSet<AreaId>, units: &UnitSystem) -> Vec<(String, String, String)> {
@@ -261,7 +267,7 @@ fn area_load_rows(state: &State, areas: &BTreeSet<AreaId>, units: &UnitSystem) -
         .iter()
         .filter(|l| areas.contains(&l.area))
         .map(|l| {
-            let (kind, value) = crate::dialogs::loads::area_load_summary(l, units, crate::terms::naming(&state.model));
+            let (kind, value) = crate::dialogs::loads::area_load_line(m, l, units);
             (m.patterns.name_of(l.pattern).to_string(), generated_kind(m, kind, m.pattern_owner(l.pattern)), value)
         })
         .collect()

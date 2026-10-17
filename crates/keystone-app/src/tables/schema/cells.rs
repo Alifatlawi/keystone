@@ -297,8 +297,32 @@ pub(crate) fn strain_quantity(s: FrameStrain) -> Quantity {
 pub(crate) fn area_load_quantity(k: &AreaLoadKind) -> Quantity {
     match k {
         AreaLoadKind::Uniform { .. } | AreaLoadKind::Linear { .. } => Q::Pressure,
-        AreaLoadKind::Temperature { .. } => Q::TemperatureChange,
+        AreaLoadKind::Temperature { .. } | AreaLoadKind::TemperatureGradient { .. } => Q::TemperatureChange,
         AreaLoadKind::Hydrostatic { .. } => Q::UnitWeight,
+        AreaLoadKind::Strain { strain, .. } if strain.is_curvature() => Q::Curvature,
+        AreaLoadKind::Strain { .. } => Q::Dimensionless,
+    }
+}
+
+/// The unit of a free load's values: a force, moment, line load or pressure.
+pub(crate) fn free_load_quantity(l: &FreeLoad) -> Quantity {
+    match l.shape {
+        FreeShape::Point { .. } if l.is_moment() => Q::Moment,
+        FreeShape::Point { .. } => Q::Force,
+        FreeShape::Line { .. } => Q::ForcePerLength,
+        _ => Q::Pressure,
+    }
+}
+
+/// The type cell of an area load (an index into `AREA_LOAD_TYPES`).
+pub(crate) fn area_load_type_index(k: &AreaLoadKind) -> usize {
+    match k {
+        AreaLoadKind::Uniform { .. } => 0,
+        AreaLoadKind::Temperature { .. } => 1,
+        AreaLoadKind::Linear { .. } => 2,
+        AreaLoadKind::Hydrostatic { .. } => 3,
+        AreaLoadKind::TemperatureGradient { .. } => 4,
+        AreaLoadKind::Strain { strain, .. } => 5 + strain.index(),
     }
 }
 
@@ -336,7 +360,7 @@ pub(crate) fn with_owner(text: String, owner: Option<LoadOwner>, m: &Model) -> S
 }
 
 /// The "Options" cell of a frame load: absolute distances, projected length.
-pub(crate) fn frame_load_options(l: &FrameLoad) -> String {
+pub(crate) fn frame_load_options(l: &FrameLoad, m: &Model) -> String {
     let mut o = Vec::new();
     if l.absolute {
         o.push("absolute distances");
@@ -344,17 +368,24 @@ pub(crate) fn frame_load_options(l: &FrameLoad) -> String {
     if l.uses_projection() {
         o.push("per projected length");
     }
+    let mut o: Vec<String> = o.into_iter().map(String::from).collect();
+    if let Some(p) = l.joint_pattern.filter(|_| l.kind.takes_joint_pattern()) {
+        o.push(format!("× joint pattern '{}'", m.joint_patterns.name_of(p)));
+    }
     o.join(", ")
 }
 
 /// The "Options" cell of an area load: the hydrostatic level, projected area.
-pub(crate) fn area_load_options(l: &AreaLoad, u: &UnitSystem) -> String {
+pub(crate) fn area_load_options(l: &AreaLoad, u: &UnitSystem, m: &Model) -> String {
     let mut o = Vec::new();
     if let AreaLoadKind::Hydrostatic { level, .. } = l.kind {
         o.push(format!("level Z = {}", fmt_quantity(level, Q::Length, u)));
     }
     if l.projected && l.kind.direction().is_some_and(|d| d.is_global()) {
         o.push("per projected area".into());
+    }
+    if let Some(p) = l.joint_pattern.filter(|_| l.kind.takes_joint_pattern()) {
+        o.push(format!("× joint pattern '{}'", m.joint_patterns.name_of(p)));
     }
     o.join(", ")
 }
@@ -599,10 +630,11 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
             c
         }
         Obj::FrameLoad(l) => {
-            let q = frame_load_quantity(&l.kind);
+            let q = if l.joint_pattern.is_some() && l.kind.takes_joint_pattern() { Q::Dimensionless } else { frame_load_quantity(&l.kind) };
+            let frames = ctx.load_frames(l);
             let mut c = vec![
                 m.patterns.name_of(l.pattern).to_string(),
-                m.frames.name_of(l.frame).to_string(),
+                if frames.len() > 1 { frame_list_text(m, &frames) } else { m.frames.name_of(l.frame).to_string() },
                 frame_load_type(&l.kind).into(),
             ];
             // Relative distances whichever way the load stores them.
@@ -671,11 +703,53 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                 ]),
             }
             c.push(q.label(u));
-            c.push(with_owner(frame_load_options(l), m.load_owner(l.pattern, l.generated), m));
+            c.push(with_owner(frame_load_options(l, m), m.load_owner(l.pattern, l.generated), m));
             c
         }
+        Obj::FreeLoad(l) => {
+            let q = free_load_quantity(l);
+            let names = l.plane.axis_names();
+            let pt = |p: [f64; 2]| format!("({}, {})", f(p[0], Q::Length), f(p[1], Q::Length));
+            let position = match &l.shape {
+                FreeShape::Point { at } => format!("{} {}", names[0..2].join(","), pt(*at)),
+                FreeShape::Line { from, to } | FreeShape::Rectangle { from, to } => format!("{} to {}", pt(*from), pt(*to)),
+                FreeShape::Circle { centre, radius } => format!("{}, r = {}", pt(*centre), f(*radius, Q::Length)),
+                FreeShape::Polygon { points } => points.iter().map(|p| pt(*p)).collect::<Vec<_>>().join(" "),
+            };
+            let second = matches!(l.shape, FreeShape::Line { .. }) || (l.shape.is_surface() && !l.variation.is_uniform());
+            let on = match (l.areas.len(), l.load_areas.len()) {
+                (0, 0) => "every area hit".to_string(),
+                _ => {
+                    let mut parts: Vec<String> = Vec::new();
+                    if !l.areas.is_empty() {
+                        parts.push(format!("areas {}", l.areas.iter().map(|&a| m.areas.name_of(a)).collect::<Vec<_>>().join(", ")));
+                    }
+                    if !l.load_areas.is_empty() {
+                        parts.push(format!("floor load areas {}", l.load_areas.iter().map(|&a| m.load_areas.name_of(a)).collect::<Vec<_>>().join(", ")));
+                    }
+                    parts.join("; ")
+                }
+            };
+            let mut type_label = l.type_label();
+            if l.projected && !matches!(l.shape, FreeShape::Point { .. }) {
+                type_label.push_str(" (projected)");
+            }
+            vec![
+                m.patterns.name_of(l.pattern).to_string(),
+                type_label,
+                ["XY", "YZ", "XZ"][FreePlane::ALL.iter().position(|&p| p == l.plane).unwrap_or(0)].to_string(),
+                position,
+                f(l.values[0], q),
+                if second { f(l.values[1], q) } else { String::new() },
+                l.direction.label().into(),
+                if matches!(l.shape, FreeShape::Rectangle { .. }) { f(l.rotation, Q::Angle) } else { String::new() },
+                on,
+                q.label(u),
+                l.comment.clone(),
+            ]
+        }
         Obj::AreaLoad(l) => {
-            let q = area_load_quantity(&l.kind);
+            let q = if l.joint_pattern.is_some() && l.kind.takes_joint_pattern() { Q::Dimensionless } else { area_load_quantity(&l.kind) };
             let mut c = vec![
                 m.patterns.name_of(l.pattern).to_string(),
                 m.areas.name_of(l.area).to_string(),
@@ -700,9 +774,14 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                     direction.label().into(),
                     f(unit_weight, q),
                 ]),
+                AreaLoadKind::TemperatureGradient { delta } | AreaLoadKind::Strain { value: delta, .. } => c.extend([
+                    AREA_LOAD_TYPES[area_load_type_index(&l.kind)].into(),
+                    String::new(),
+                    f(delta, q),
+                ]),
             }
             c.push(q.label(u));
-            c.push(with_owner(area_load_options(l, u), m.pattern_owner(l.pattern), m));
+            c.push(with_owner(area_load_options(l, u, m), m.pattern_owner(l.pattern), m));
             c
         }
         Obj::Group(g) => {
@@ -826,11 +905,17 @@ pub fn build_rows(ctx: &Ctx, t: TableId) -> Vec<Row> {
             .enumerate()
             .map(|(k, v)| row(RowKey::JointLoad(k), Obj::JointLoad(v.clone())))
             .collect(),
+        // A load on a list of frames is one row (its first copy).
         TableId::FrameLoads => m
-            .frame_loads
+            .frame_load_entries()
+            .into_iter()
+            .map(|e| row(RowKey::FrameLoad(e.first()), Obj::FrameLoad(m.frame_loads[e.first()].clone())))
+            .collect(),
+        TableId::FreeLoads => m
+            .free_loads
             .iter()
             .enumerate()
-            .map(|(k, v)| row(RowKey::FrameLoad(k), Obj::FrameLoad(v.clone())))
+            .map(|(k, v)| row(RowKey::FreeLoad(k), Obj::FreeLoad(v.clone())))
             .collect(),
         TableId::AreaLoads => m
             .area_loads

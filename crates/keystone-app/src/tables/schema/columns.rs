@@ -228,6 +228,20 @@ const LOAD_AREA_COLS: &[Col] = &[
     Col { title: "Loads", kind: ColKind::Text, q: Some(Q::Pressure) },
     fixed("Area", Some(Q::Area)),
 ];
+
+const FREE_LOAD_COLS: &[Col] = &[
+    choice("Pattern"),
+    fixed("Type", None),
+    fixed("Plane", None),
+    fixed("Position", None),
+    value("Value 1"),
+    value("Value 2"),
+    choice("Direction"),
+    num("Rotation", Q::Angle),
+    fixed("Acts on", None),
+    fixed("Unit", None),
+    text("Comment"),
+];
 const CASE_COLS: &[Col] = &[name(), fixed("Type", None), fixed("Details", None)];
 const COMBO_COLS: &[Col] = &[name(), choice("Type"), text("Items")];
 const STOREY_COLS: &[Col] = &[name(), num("Elevation", Q::Length), num("Height", Q::Length), choice("Diaphragm")];
@@ -268,6 +282,7 @@ pub fn columns(t: TableId) -> &'static [Col] {
         TableId::FrameLoads => FRAME_LOAD_COLS,
         TableId::AreaLoads => AREA_LOAD_COLS,
         TableId::LoadAreas => LOAD_AREA_COLS,
+        TableId::FreeLoads => FREE_LOAD_COLS,
         TableId::Cases => CASE_COLS,
         TableId::Combos => COMBO_COLS,
         TableId::Storeys => STOREY_COLS,
@@ -300,7 +315,19 @@ pub(crate) const SHAPES: [&str; 10] = [
 ];
 pub(crate) const FRAME_LOAD_TYPES: [&str; 8] =
     ["Distributed", "Point", "Temperature", "Point moment", "Temperature gradient", "Axial strain", "Axial displacement", "Curvature strain"];
-pub(crate) const AREA_LOAD_TYPES: [&str; 4] = ["Uniform", "Temperature", "Linear", "Hydrostatic"];
+pub(crate) const AREA_LOAD_TYPES: [&str; 11] = [
+    "Uniform",
+    "Temperature",
+    "Linear",
+    "Hydrostatic",
+    "Temperature gradient",
+    "Strain e11",
+    "Strain e22",
+    "Shear strain g12",
+    "Curvature k11",
+    "Curvature k22",
+    "Twist k12",
+];
 pub(crate) const CUT_TYPES: [&str; 2] = ["Group", "Plane"];
 pub(crate) const LOAD_AREA_DISTRIBUTIONS: [&str; 3] = ["Two-way", "One-way", "Tributary"];
 
@@ -346,7 +373,8 @@ pub fn choices(m: &Model, t: TableId, col: usize) -> Vec<String> {
         (TableId::FrameSections, 2) => SHAPES.map(String::from).to_vec(),
         (TableId::ShellSections, 2) => labels(&ShellKind::ALL, ShellKind::label),
         (TableId::Patterns, 1) => labels(&PatternType::ALL, PatternType::label),
-        (TableId::JointLoads | TableId::FrameLoads | TableId::AreaLoads, 0) => names(&m.patterns),
+        (TableId::JointLoads | TableId::FrameLoads | TableId::AreaLoads | TableId::FreeLoads, 0) => names(&m.patterns),
+        (TableId::FreeLoads, 6) => labels(&LoadDirection::ALL, LoadDirection::label),
         (TableId::FrameLoads, 2) => FRAME_LOAD_TYPES.map(String::from).to_vec(),
         (TableId::AreaLoads, 2) => AREA_LOAD_TYPES.map(String::from).to_vec(),
         (TableId::FrameLoads | TableId::AreaLoads, 3) => {

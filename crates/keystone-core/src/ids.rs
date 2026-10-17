@@ -46,6 +46,7 @@ define_ids!(
     ReleaseTypeId,
     FrameModifierSetId,
     AreaModifierSetId,
+    JointPatternId,
 );
 
 /// Entities with a user-visible, unique name.

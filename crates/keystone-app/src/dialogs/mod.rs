@@ -23,6 +23,7 @@ pub(crate) mod edit_dialogs;
 pub(crate) mod find;
 pub(crate) mod disconnect;
 pub(crate) mod floor_loads;
+pub(crate) mod joint_patterns;
 pub(crate) mod free_loads;
 pub(crate) mod floor_stack;
 mod frame_sections;
@@ -110,6 +111,8 @@ pub struct Dialogs {
     pub floor_loads: FloorLoadsDialog,
     /// Define › Disconnect generated loads….
     pub disconnect: disconnect::DisconnectDialog,
+    /// Define › Joint patterns… and Assign › Joint › Joint patterns….
+    pub joint_patterns: joint_patterns::JointPatternsDialog,
     pub options: OptionsDialog,
     pub area_mesh: AreaMeshDialog,
     /// Edit › Edit areas › Add opening to selected areas….
@@ -182,6 +185,7 @@ impl Dialogs {
         }
         self.shell_sections.show(ctx, state);
         self.diaphragms.show(ctx, state);
+        self.joint_patterns.show(ctx, state);
         self.patterns.show(ctx, state);
         self.cases.show(ctx, state);
         self.combos.show(ctx, state);

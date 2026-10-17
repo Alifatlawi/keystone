@@ -104,6 +104,7 @@ pub enum Cmd {
     SnowLoads,
     FloorLoadAreas,
     DisconnectGenerated,
+    JointPatterns,
     Spectra,
     TimeFunctions,
     NamedSets,
@@ -198,6 +199,7 @@ pub enum Cmd {
     FrameLoads,
     AreaLoads,
     FreeLoads,
+    AssignJointPatterns,
     FloorAreasFromSelection,
     GroupBrush,
     // Analyze
@@ -713,6 +715,7 @@ pub static COMMANDS: &[Command] = &[
     c(SnowLoads, "Snow loads…", "Generate snow load patterns on roofs (areas, floor load areas, rafters) by EN 1991-1-3 or ASCE 7-22 Chapter 7").run(|a, _| a.dialogs.snow.open()),
     c(FloorLoadAreas, "Floor load areas…", "Floor loads carried to the beams around each area (one-way, two-way or tributary), for floors modelled without shells").run(|a, _| a.dialogs.floor_loads.open()),
     c(DisconnectGenerated, "Disconnect generated loads…", "Turn loads made by floor load areas or the snow, wind and seismic generators into ordinary loads you can edit").run(|a, _| a.dialogs.disconnect.open = true),
+    c(JointPatterns, "Joint patterns…", "Named values per joint (A·x + B·y + C·z + D, or given per joint) that pressures, temperatures and strains can vary by: water pressure on a tank wall, a temperature field").run(|a, _| a.dialogs.joint_patterns.open()),
     c(Spectra, "Response spectrum functions…", "Define response spectrum functions").short("Response spectra").icon(Icon::Spectrum).run(|a, _| a.dialogs.spectra.open = true),
     c(TimeFunctions, "Time functions…", "Define time functions and ground motion records").run(|a, _| a.dialogs.time_functions.open()),
     c(NamedSets, "Named property sets…", "Named sets of frame and area property modifiers, assigned to the selection; objects that carry a set follow its edits").run(|a, _| a.dialogs.named_sets.open()),
@@ -890,6 +893,7 @@ pub static COMMANDS: &[Command] = &[
     c(FrameLoads, "Frame loads…", "Distributed, point, moment and temperature loads on the selected frames, with relative or absolute distances and loads per projected length").when(has_frames_selected).run(|a, _| a.dialogs.loads.open_frame(&a.state)),
     c(AreaLoads, "Area loads…", "Uniform, linear, hydrostatic and temperature loads on the selected areas, per true or projected area").when(has_areas_selected).run(|a, _| a.dialogs.loads.open_area(&a.state)),
     c(FreeLoads, "Free loads…", "Concentrated, line, rectangular, circular and polygon loads at any position, projected onto the selected areas or every area they hit").run(|a, _| a.dialogs.loads.open_free(&a.state)),
+    c(AssignJointPatterns, "Joint pattern values…", "Give the selected joints values of a joint pattern from its formula (replace, add or clear their own values)").when(has_joints_selected).run(|a, _| a.dialogs.joint_patterns.open()),
     c(FloorAreasFromSelection, "Floor load areas in cells of selected frames", "Create a floor load area in every closed cell the selected frames bound (with the floor load tool's distribution and loads)").when(has_frames_selected).run(|a, _| {
         let frames = a.state.selection.frames.clone();
         let (cells, msgs) = keystone_loads::area_to_frame::cells_of_frames(&a.state.model, &frames);

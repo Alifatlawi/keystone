@@ -110,6 +110,8 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
             generated: None,
             absolute: false,
             projected: false,
+            joint_pattern: None,
+            list: None,
         }),
         TableId::AreaLoads => Obj::AreaLoad(AreaLoad {
             pattern: first_pattern()?,
@@ -119,6 +121,7 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
                 value: 0.0,
             },
             projected: false,
+            joint_pattern: None,
         }),
         // Corners come from the selection (Add row) or the Joints cell.
         TableId::LoadAreas => Obj::LoadArea(LoadArea::new(m.load_areas.next_numeric_name(), Vec::new(), Distribution::TwoWay, Vec::new())),
@@ -136,6 +139,9 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
         TableId::SectionCuts => Obj::SectionCut(SectionCut::horizontal(m.section_cuts.unique_name("SCUT"), 0.0)),
         TableId::GeneratedLoads => {
             return Err("seismic and wind loads are generated in Define › Seismic loads… and Wind loads…".into());
+        }
+        TableId::FreeLoads => {
+            return Err("free loads are added in Assign › Free loads…".into());
         }
         TableId::Cases | TableId::Result(_) => {
             return Err("rows cannot be added to this table".into());
@@ -297,6 +303,8 @@ pub fn rows_to_add(
                             generated: None,
                             absolute: false,
                             projected: false,
+                            joint_pattern: None,
+                            list: None,
                         })
                     })
                     .collect(),
@@ -312,6 +320,7 @@ pub fn rows_to_add(
                                 value: 0.0,
                             },
                             projected: false,
+                            joint_pattern: None,
                         })
                     })
                     .collect(),
@@ -355,6 +364,7 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
     let mut areas = BTreeSet::new();
     let mut load_areas = BTreeSet::new();
     let mut loads: [Vec<usize>; 3] = Default::default();
+    let mut loads: [Vec<usize>; 4] = Default::default();
     for &k in keys {
         match k {
             RowKey::Joint(id) => {
@@ -370,8 +380,13 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
                 load_areas.insert(id);
             }
             RowKey::JointLoad(i) => loads[0].push(i),
-            RowKey::FrameLoad(i) => loads[1].push(i),
+            // A load on a list of frames is one row: delete all of its copies.
+            RowKey::FrameLoad(i) => match m.frame_load_entry_of(i) {
+                Some(e) => loads[1].extend(e.members),
+                None => loads[1].push(i),
+            },
             RowKey::AreaLoad(i) => loads[2].push(i),
+            RowKey::FreeLoad(i) => loads[3].push(i),
             _ => {}
         }
     }
@@ -384,11 +399,12 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
             !drop.contains(&(k - 1))
         });
     }
-    let [jl, fl, al] = &mut loads;
+    let [jl, fl, al, fr] = &mut loads;
     remove(&mut m.joint_loads, jl);
     remove(&mut m.frame_loads, fl);
     remove(&mut m.area_loads, al);
     m.delete_load_areas(&load_areas);
+    remove(&mut m.free_loads, fr);
     m.delete_areas(&areas);
     m.delete_frames(&frames);
     m.delete_joints(&joints);

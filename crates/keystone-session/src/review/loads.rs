@@ -305,6 +305,9 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
         for (_, p, f) in l.applied_forces(model) {
             r.force_at(p, f);
         }
+        for (_, m) in l.applied_moments(model) {
+            r.couple(m);
+        }
     }
     for l in model.area_loads.iter().filter(|l| l.pattern == pid) {
         let Some(dir) = l.kind.direction() else { continue };
@@ -312,8 +315,10 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
         let Some(rot) = shell_axes(&points) else { continue };
         let d = direction(dir, &rot);
         let factor = l.intensity_factor(row(&rot, 2));
+        // A pressure by joint pattern: the value times the pattern's value.
+        let by_pattern = l.joint_pattern.filter(|id| l.kind.takes_joint_pattern() && model.joint_patterns.contains(*id));
         match l.kind {
-            AreaLoadKind::Uniform { value, .. } => {
+            AreaLoadKind::Uniform { value, .. } if by_pattern.is_none() => {
                 let (area, c) = net_polygon(model, l.area, &points);
                 r.force_at(c, d.map(|v| v * value * factor * area));
             }
@@ -322,6 +327,7 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
             _ => {
                 for (p, a) in fan_samples(&points) {
                     let Some(q) = l.kind.value_at(p) else { break };
+                    let q = q * by_pattern.map_or(1.0, |id| model.joint_pattern_on_area(id, l.area, p));
                     r.force_at(p, d.map(|v| v * q * factor * a));
                 }
             }
@@ -530,7 +536,7 @@ pub(super) fn check(model: &Model, ctx: &LoadContext, opts: &ReviewOptions, out:
                 .frame_loads
                 .iter()
                 .any(|l| l.pattern == pid && matches!(l.kind, FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } | FrameLoadKind::Strain { .. }))
-                || model.area_loads.iter().any(|l| l.pattern == pid && matches!(l.kind, AreaLoadKind::Temperature { .. }))
+                || model.area_loads.iter().any(|l| l.pattern == pid && matches!(l.kind, AreaLoadKind::Temperature { .. } | AreaLoadKind::TemperatureGradient { .. } | AreaLoadKind::Strain { .. }))
                 || model.joint_displacements.iter().any(|l| l.pattern == pid);
             if !has_temperature {
                 out.push(ReviewItem::new(cat, id("empty"), Status::Warn, title, "The pattern applies no load (no loads assigned and no self weight)."));

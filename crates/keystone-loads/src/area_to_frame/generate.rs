@@ -162,6 +162,21 @@ pub fn compute(model: &Model) -> Generation {
                 }
                 out.frame_loads.extend(frames);
                 out.joint_loads.extend(joints);
+                // Free loads listing this load area, carried by its distribution.
+                let free = super::free::free_loads(model, id, &dist);
+                report.warnings.extend(free.warnings);
+                let mag = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                for (pattern, applied, distributed) in free.totals {
+                    match report.totals.iter_mut().find(|t| t.pattern == pattern) {
+                        Some(t) => {
+                            t.applied += mag(applied);
+                            t.distributed += mag(distributed);
+                        }
+                        None => report.totals.push(PatternTotal { pattern, applied: mag(applied), distributed: mag(distributed) }),
+                    }
+                }
+                out.frame_loads.extend(free.frame_loads);
+                out.joint_loads.extend(free.joint_loads);
                 out.distributions.insert(id, dist);
             }
         }
