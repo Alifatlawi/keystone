@@ -388,5 +388,41 @@ mod tests {
         m.set_area_edge(a, [j0, j1], EdgeChange::Hinge(None));
         assert!(m.areas[a].edges.is_empty());
         let s = LineSupport { dofs: [DofSupport::Fixed, DofSupport::Free, DofSupport::Spring(1e6), DofSupport::Free, DofSupport::Free, DofSupport::Free], axes: EdgeAxes::Edge };
-        assert_eq!(s.describe(), "U1 fixed, U3 spring");    }
+        assert_eq!(s.describe(), "U1 fixed, U3 spring");
+    }
+
+    /// Divide areas, replicate and merge keep the assignments on the right edges.
+    #[test]
+    fn edges_follow_edits() {
+        use crate::edit::mesh::divide_area;
+        use crate::edit::{ReplicateOptions, Selection, merge_joints, replicate_linear};
+        let mut m = templates::slab_building(1, 6.0, 1, 6.0, 1, 3.0, 1);
+        let a = m.areas.ids().next().unwrap();
+        let [j0, j1] = m.area_edge_joints(a)[0];
+        m.set_area_edge(a, [j0, j1], EdgeChange::Support(Some(LineSupportPreset::Hinged.support())));
+        // Replicated: the copy has the edge between the copied joints.
+        let sel = Selection { areas: [a].into(), ..Default::default() };
+        let out = replicate_linear(&mut m, &sel, [0.0, 0.0, 3.0], 1, &ReplicateOptions::default());
+        let copy = *out.areas.iter().next().unwrap();
+        let e = m.areas[copy].edges[0];
+        assert_eq!(m.joints[e.joints[0]].position[2], m.joints[j0].position[2] + 3.0);
+        assert!(m.area_edge_joints(copy).iter().any(|x| e.is(x[0], x[1])));
+        // Divided 3 × 2: the three pieces along the edge get it, the others not.
+        let pieces = divide_area(&mut m, a, 3, 2);
+        assert_eq!(pieces.len(), 6);
+        assert_eq!(pieces.iter().filter(|p| !m.areas[**p].edges.is_empty()).count(), 3);
+        assert!(pieces.iter().all(|p| m.areas[*p].edges.iter().all(|e| m.area_edge_joints(*p).iter().any(|x| e.is(x[0], x[1])))));
+        // A duplicate joint merged into an edge joint is repointed.
+        let mut map = BTreeMap::new();
+        let dup = m.add_joint(m.joints[j0].position);
+        map.insert(j0, dup);
+        let p = pieces.iter().copied().find(|p| m.areas[*p].edges.iter().any(|e| e.joints.contains(&j0))).unwrap();
+        for j in m.areas[p].joints.iter_mut().filter(|j| **j == j0) {
+            *j = dup;
+        }
+        m.areas[p].remap_edge_joints(&map);
+        assert!(m.areas[p].edges.iter().any(|e| e.joints.contains(&dup)));
+        assert!(merge_joints(&mut m, 1e-6) >= 1);
+        assert!(m.areas.values().all(|ar| ar.edges.iter().all(|e| ar.joints.contains(&e.joints[0]) && ar.joints.contains(&e.joints[1]))));
+    }
 }
