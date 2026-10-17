@@ -188,6 +188,9 @@ fn loads(s: &State, p: Picked, pattern: PatternId) -> Vec<(String, String)> {
         Picked::Joint(j) => {
             for l in m.joint_loads.iter().filter(|l| l.pattern == pattern && l.joint == j) {
                 let names = if l.local { ["F1", "F2", "F3", "M1", "M2", "M3"] } else { ["Fx", "Fy", "Fz", "Mx", "My", "Mz"] };
+                if let Some(sys) = l.system.as_deref().filter(|_| !l.local) {
+                    out.push(("Coordinate system".into(), sys.to_string()));
+                }
                 for (k, n) in names.iter().enumerate() {
                     if l.values[k] != 0.0 {
                         out.push((n.to_string(), f(if k < 3 { Quantity::Force } else { Quantity::Moment }, l.values[k])));

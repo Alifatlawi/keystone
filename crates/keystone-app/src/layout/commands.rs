@@ -86,6 +86,7 @@ pub enum Cmd {
     // Define
     ProjectStandards,
     Grid,
+    CoordSystems,
     Materials,
     FrameSections,
     SectionDesigner,
@@ -710,6 +711,7 @@ pub static COMMANDS: &[Command] = &[
     // ---- Define ----
     c(ProjectStandards, "Project standards…", "Standards of the project (Eurocode with National Annex, US, Saudi, Egyptian): combination standard, design codes and editions, seismic mass, spectra, axis naming").run(|a, _| a.dialogs.project_standards.open(&a.state)),
     c(Grid, "Grid systems…", "The grid lines (labels, spacings, bubbles, dimensions) and further grid systems: rotated, offset or cylindrical, also used as coordinate systems").run(|a, _| a.dialogs.grid.open()),
+    c(CoordSystems, "Coordinate systems…", "Named coordinate systems (origin and three angles) that joint, frame, area and free loads can be entered in; grid systems are coordinate systems too").run(|a, _| a.dialogs.coord_systems.open()),
     c(Materials, "Materials…", "Define materials").short("Materials").icon(Icon::Materials).run(|a, _| a.dialogs.materials.open = true),
     c(FrameSections, "Frame sections…", "Define frame sections").short("Frame sections").icon(Icon::FrameSections).run(|a, _| a.dialogs.sections.open = true),
     c(SectionDesigner, "Section Designer…", "Draw a frame section from polygons and standard shapes (built-up, composite, odd shapes) with openings and bars: properties, principal axes, J, shear centre and Cw").run(|a, _| a.dialogs.section_designer.open_new(&a.state)),

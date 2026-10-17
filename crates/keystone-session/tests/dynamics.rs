@@ -69,7 +69,7 @@ fn storey_with_loads() -> (Model, PatternId, PatternId) {
     assert_eq!(top.len(), 4);
     for &j in &top {
         for (p, f) in [(g, 100.0e3), (q, 50.0e3)] {
-            m.joint_loads.push(JointLoad { pattern: p, joint: j, values: [0.0, 0.0, -f, 0.0, 0.0, 0.0], generated: None, local: false });
+            m.joint_loads.push(JointLoad { pattern: p, joint: j, values: [0.0, 0.0, -f, 0.0, 0.0, 0.0], generated: None, local: false, system: None });
         }
     }
     (m, g, q)

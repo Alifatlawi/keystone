@@ -17,6 +17,7 @@ pub mod area_edges;
 pub mod axes;
 mod area_mesh;
 pub mod constraints;
+pub mod coord_system;
 pub mod curve;
 mod frame;
 mod grid;
@@ -35,6 +36,7 @@ pub use area_edges::{AreaEdge, EdgeAxes, EdgeChange, LineHinge, LineHingePreset,
 pub use axes::{AxesPlane, AxesReference, AxesTarget, CardinalPoint, InsertionPoint, LOCAL_DOF_LABELS};
 pub use area_mesh::*;
 pub use constraints::{AreaSpring, AutoAxis, ConstraintAxis, ConstraintKind, JointConstraint, LineSpring};
+pub use coord_system::{Axes3, CoordSystem, IDENTITY_AXES, UserAxes, system_label, system_rotation};
 pub use curve::{Arc, CurveSegments, FrameCurve};
 pub use frame::*;
 pub use grid::*;
@@ -1265,6 +1267,17 @@ impl Model {
         }
         if !self.openings.is_empty() {
             issues.extend(self.opening_warnings().into_iter().map(|message| Issue { severity: Severity::Warning, message }));
+        }
+        // Loads in a user coordinate system that no longer exists.
+        for (name, n) in self.missing_load_systems() {
+            let loads = if n == 1 { "1 load is".to_string() } else { format!("{n} loads are") };
+            issues.push(Issue { severity: Severity::Error, message: format!("{loads} entered in coordinate system '{name}', which does not exist") });
+        }
+        if let Err(e) = self.grid.check_system_names() {
+            issues.push(Issue { severity: Severity::Warning, message: e });
+        }
+        if let Some(e) = self.grid.coordinate_systems.iter().find_map(|c| c.validate().err()) {
+            issues.push(Issue { severity: Severity::Error, message: e });
         }
         issues
     }

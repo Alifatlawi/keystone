@@ -461,10 +461,10 @@ pub fn command_bar(ui: &mut Ui, s: &mut State) {
     if !drawing {
         return;
     }
-    let csys = (s.aids.csys > 0).then(|| s.model.grid.get(s.aids.csys)).flatten();
+    let csys = (s.aids.csys > 0).then(|| s.model.grid.csys(s.aids.csys)).flatten();
     let xyz = match &csys {
-        Some(d) if d.kind == keystone_core::GridKind::Cylindrical => format!("r, θ (°), z in grid system {}", d.name),
-        Some(d) => format!("x, y, z in grid system {}", d.name),
+        Some(d) if d.kind == keystone_core::GridKind::Cylindrical => format!("r, θ (°), z in system {}", d.name),
+        Some(d) => format!("x, y, z in system {}", d.name),
         None => "x, y, z".to_string(),
     };
     let hint = if s.view == ViewPlane::ThreeD { format!("{xyz}  or  @dx, dy, dz") } else { format!("{xyz}  or  @dx, dy, dz  (or 2 values in the view plane)") };

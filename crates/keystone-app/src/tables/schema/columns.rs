@@ -200,8 +200,8 @@ const PATTERN_COLS: &[Col] = &[
     choice("Type"),
     num("Self-weight factor", Q::Dimensionless),
 ];
-/// The choices of the joint loads' Axes column (index 1: joint local axes;
-/// the values are then F1 … M3).
+/// The first choices of the joint loads' Axes column (index 1: joint local
+/// axes, the values are then F1 … M3); the user coordinate systems follow.
 pub const JOINT_LOAD_AXES: [&str; 2] = ["Global", "Joint local"];
 const JOINT_LOAD_COLS: &[Col] = &[
     choice("Pattern"),
@@ -399,7 +399,8 @@ pub fn choices(m: &Model, t: TableId, col: usize) -> Vec<String> {
         (TableId::Patterns, 1) => labels(&PatternType::ALL, PatternType::label),
         (TableId::JointLoads | TableId::FrameLoads | TableId::AreaLoads | TableId::FreeLoads, 0) => names(&m.patterns),
         (TableId::FreeLoads, 6) => labels(&LoadDirection::ALL, LoadDirection::label),
-        (TableId::JointLoads, 8) => JOINT_LOAD_AXES.map(String::from).to_vec(),
+        // Global, joint local, then the user systems (grid and coordinate systems).
+        (TableId::JointLoads, 8) => JOINT_LOAD_AXES.iter().map(|s| s.to_string()).chain(m.grid.load_system_names().into_iter().skip(1)).collect(),
         (TableId::FrameLoads, 2) => FRAME_LOAD_TYPES.map(String::from).to_vec(),
         (TableId::AreaLoads, 2) => AREA_LOAD_TYPES.map(String::from).to_vec(),
         (TableId::FrameLoads | TableId::AreaLoads, 3) => {

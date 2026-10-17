@@ -174,3 +174,67 @@ fn quick_draw_frames_braces_beams_and_areas() {
     assert!(quick_area(&mut m, &pc, ss).is_some());
     assert!(quick_area(&mut m, &pc, ss).is_none());
 }
+
+/// Copies of loads entered in a user system keep the system and turn with
+/// the copy: a load along X′ of a system turned 90° about Z (global Y)
+/// copied by a 90° turn about Z points along global −X, which is +Y′.
+#[test]
+fn replicated_loads_in_a_user_system() {
+    use crate::loads::{FrameLoad, FrameLoadKind, JointLoad, LoadDirection};
+    let (mut m, sec, _) = base();
+    m.grid.coordinate_systems.push(crate::model::CoordSystem::new("S", [0.0; 3], [90.0, 0.0, 0.0]));
+    let (p, _) = m.add_pattern_with_case("Q", PatternType::Live, 0.0);
+    let a = m.add_joint([1.0, 0.0, 0.0]);
+    let b = m.add_joint([4.0, 0.0, 0.0]);
+    let f = m.add_frame(a, b, sec);
+    let mut fl = FrameLoad::new(p, f, FrameLoadKind::uniform(LoadDirection::GlobalX, 2.0));
+    fl.system = Some("S".into());
+    m.frame_loads.push(fl);
+    let mut jl = JointLoad::new(p, b, [3.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    jl.system = Some("S".into());
+    m.joint_loads.push(jl);
+    let sel = Selection { joints: [b].into(), frames: [f].into(), ..Default::default() };
+    let out = replicate_radial(&mut m, &sel, [0.0; 3], Axis::Z, 90.0, 1, &ReplicateOptions::default());
+    let nf = *out.frames.iter().next().unwrap();
+    let copy: Vec<&FrameLoad> = m.frame_loads.iter().filter(|l| l.frame == nf).collect();
+    assert_eq!(copy.len(), 1);
+    assert_eq!(copy[0].system.as_deref(), Some("S"));
+    match copy[0].kind {
+        FrameLoadKind::Distributed { direction: LoadDirection::GlobalY, value_start, .. } => assert!((value_start - 2.0).abs() < 1e-12),
+        ref k => panic!("{k:?}"),
+    }
+    // The joint copy at (0, 4, 0): 3 along global −X = +3 along Y′.
+    let nb = m.joint_at([0.0, 4.0, 0.0], 1e-9).unwrap();
+    let jc = m.joint_loads.iter().find(|l| l.joint == nb).unwrap();
+    assert_eq!(jc.system.as_deref(), Some("S"));
+    let g = m.joint_load_values(jc);
+    assert!((g[0] + 3.0).abs() < 1e-12 && g[1].abs() < 1e-12, "{g:?}");
+    assert!(jc.values[0].abs() < 1e-12 && (jc.values[1] - 3.0).abs() < 1e-12, "{:?}", jc.values);
+}
+
+/// Renaming a system renames it in the loads; the count of users tells
+/// whether it may be deleted.
+#[test]
+fn load_system_rename_and_users() {
+    use crate::loads::{JointLoad, LoadDirection};
+    let (mut m, _, ss) = base();
+    m.grid.coordinate_systems.push(crate::model::CoordSystem::new("S", [0.0; 3], [10.0, 0.0, 0.0]));
+    let (p, _) = m.add_pattern_with_case("Q", PatternType::Live, 0.0);
+    let js: Vec<JointId> = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]].iter().map(|&q| m.add_joint(q)).collect();
+    let area = m.add_area(js.clone(), ss);
+    let mut jl = JointLoad::new(p, js[0], [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    jl.system = Some("S".into());
+    m.joint_loads.push(jl);
+    let mut al = crate::loads::AreaLoad::new(p, area, AreaLoadKind::Uniform { direction: LoadDirection::GlobalX, value: 1.0 });
+    al.system = Some("S".into());
+    m.area_loads.push(al);
+    assert_eq!(m.load_system_users("S"), 2);
+    assert_eq!(m.rename_load_system("S", "Roof"), 2);
+    assert_eq!(m.load_system_users("S"), 0);
+    assert!(m.missing_load_systems().iter().any(|(n, k)| n == "Roof" && *k == 2));
+    m.grid.coordinate_systems[0].name = "Roof".into();
+    assert!(m.missing_load_systems().is_empty());
+    // Names must differ from the grid systems' and from Global.
+    m.grid.coordinate_systems.push(crate::model::CoordSystem::new("global", [0.0; 3], [0.0; 3]));
+    assert!(m.grid.check_system_names().is_err());
+}

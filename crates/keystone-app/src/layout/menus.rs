@@ -96,6 +96,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(ProjectStandards),
             Sep,
             C(Grid),
+            C(CoordSystems),
             C(Materials),
             C(FrameSections),
             C(SectionDesigner),
@@ -352,6 +353,7 @@ fn grid_line_views(ui: &mut Ui, app: &mut KeystoneApp) {
                     continue;
                 }
                 let title = match (def.kind, axis) {
+                    (_, 2) if def.is_inclined() => "Inclined levels".to_string(),
                     (_, 2) => "Plans".to_string(),
                     (keystone_core::GridKind::Cylindrical, _) => "Elevations along radial lines".to_string(),
                     _ => format!("Elevations along {} lines", names[axis]),

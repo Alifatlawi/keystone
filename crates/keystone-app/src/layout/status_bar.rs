@@ -64,7 +64,7 @@ pub fn show(ui: &mut Ui, app: &mut KeystoneApp) {
             }
             ui.separator();
             crate::drawing::ui::command_bar(ui, &mut app.state);
-            let names = app.state.model.grid.names();
+            let names = app.state.model.grid.csys_names();
             if app.state.aids.csys >= names.len() {
                 app.state.aids.csys = 0;
             }
@@ -77,12 +77,12 @@ pub fn show(ui: &mut Ui, app: &mut KeystoneApp) {
                     }
                 })
                 .response
-                .on_hover_text("Coordinate system of the cursor position and of typed points (the grid systems of Define › Grid systems…)");
+                .on_hover_text("Coordinate system of the cursor position and of typed points (the grid systems of Define › Grid systems… and the systems of Define › Coordinate systems…)");
                 app.state.aids.csys = k;
             } else {
-                ui.label(RichText::new("Global").weak()).on_hover_text("Coordinate system of the cursor position (add rotated or cylindrical grid systems in Define › Grid systems…)");
+                ui.label(RichText::new("Global").weak()).on_hover_text("Coordinate system of the cursor position (add grid systems in Define › Grid systems… or coordinate systems in Define › Coordinate systems…)");
             }
-            let def = (csys > 0).then(|| app.state.model.grid.get(csys)).flatten();
+            let def = (csys > 0).then(|| app.state.model.grid.csys(csys)).flatten();
             let cursor = cursor_text_in(app.state.cursor, &app.state.units(), def.as_ref());
             ui.add_sized([250.0, ui.available_height()], egui::Label::new(RichText::new(cursor).monospace()).truncate())
                 .on_hover_text("Pointer position: in plan and elevation the point on the view plane, in 3D the snap point or the point on the work plane");

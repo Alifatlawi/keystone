@@ -40,6 +40,9 @@ pub struct Draft {
     pub origin: [f64; 3],
     /// Degrees about Z.
     pub rotation: f64,
+    /// Inclination: degrees about the turned Y', then the turned X''
+    /// (Cartesian systems only).
+    pub tilt: [f64; 2],
     pub visible: bool,
     pub dimensions: bool,
     /// The storeys the system applies to (all when `None`).
@@ -64,6 +67,7 @@ impl Draft {
             kind: def.kind,
             origin: def.origin,
             rotation: def.rotation,
+            tilt: def.tilt,
             visible: def.visible,
             dimensions: def.dimensions,
             storeys: def.storeys.clone(),
@@ -82,6 +86,7 @@ impl Draft {
             kind,
             origin: [0.0; 3],
             rotation: 0.0,
+            tilt: [0.0; 2],
             visible: true,
             dimensions: false,
             storeys: None,
@@ -132,6 +137,7 @@ impl Draft {
             visible: self.visible,
             dimensions: self.dimensions,
             storeys: self.storeys.clone(),
+            tilt: if self.kind == GridKind::Cartesian { self.tilt } else { [0.0; 2] },
         }
     }
 
@@ -365,6 +371,9 @@ impl GridDialog {
         if let Some(w) = names.windows(2).find(|w| w[0] == w[1]) {
             return Err(format!("Two grid systems are named {}", w[0]));
         }
+        // Grid systems are also load coordinate systems: renames follow in
+        // the loads, systems loads use stay (see `coord_systems.rs`).
+        let renames = super::coord_systems::grid_renames(&self.drafts.iter().skip(1).map(|d| (d.loaded.as_ref().map(|l| l.name.clone()), d.name.trim().to_string())).collect::<Vec<_>>(), &state.model)?;
         let glue: Vec<(GridDef, keystone_core::LineMoves)> = if self.glue {
             self.drafts.iter().filter_map(|d| Some((d.loaded.clone()?, d.moves()))).filter(|(_, m)| m.iter().any(|v| !v.is_empty())).collect()
         } else {
@@ -373,6 +382,7 @@ impl GridDialog {
         let old = state.model.grid.clone();
         let mut moved = 0;
         let f = |m: &mut Model| {
+            super::coord_systems::apply_renames(m, &renames);
             m.grid.set_all(&defs);
             for (def, mv) in &glue {
                 moved += keystone_core::glue_joints(m, def, mv);
@@ -393,7 +403,7 @@ impl GridDialog {
         if state.view != crate::state::ViewPlane::ThreeD && state.view.plane(&state.model.grid).is_none() {
             state.view = crate::state::ViewPlane::ThreeD;
         }
-        if state.aids.csys >= defs.len() {
+        if state.aids.csys >= state.model.grid.csys_names().len() {
             state.aids.csys = 0;
         }
         state.fit_requested = true;
@@ -565,6 +575,23 @@ impl GridDialog {
                 .response
                 .on_hover_text("About Z, counter-clockwise from global X")
                 .on_disabled_hover_text("The global grid is not rotated");
+            ui.end_row();
+            // Inclined grid (Cartesian): then about its turned Y' and X''.
+            let cartesian = d.kind == GridKind::Cartesian;
+            ui.label("Inclination");
+            ui.add_enabled_ui(!global && cartesian, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("about Y'");
+                    widgets::formula_value(ui, &mut d.tilt[0], "°", 1.0);
+                    ui.label("then about X''");
+                    widgets::formula_value(ui, &mut d.tilt[1], "°", 1.0);
+                });
+            })
+            .response
+            .on_hover_text("An inclined grid: after the rotation about Z the system turns about its own Y', then about its own X'' (right-hand rule). Its levels are planes normal to its Z; plans and elevations along its lines are inclined views.")
+            .on_disabled_hover_text(if global { "The global grid is not rotated" } else { "A cylindrical grid turns about Z only" });
+            ui.label("");
+            ui.label("");
             ui.end_row();
             ui.label("Show");
             ui.horizontal(|ui| {
@@ -796,6 +823,9 @@ fn preview_note(d: &Draft) -> String {
     if d.rotation.abs() > 1e-9 {
         s.push_str(&format!("; turned {}° in the model", fmt_num(d.rotation)));
     }
+    if d.kind == GridKind::Cartesian && d.tilt != [0.0, 0.0] {
+        s.push_str(&format!("; inclined {}° about Y', {}° about X''", fmt_num(d.tilt[0]), fmt_num(d.tilt[1])));
+    }
     s
 }
 
@@ -822,6 +852,7 @@ fn preview(ui: &mut Ui, d: &Draft, axis: usize, units: &UnitSystem, hover: Optio
     let mut def = d.to_def();
     def.origin = [0.0; 3];
     def.rotation = 0.0;
+    def.tilt = [0.0; 2];
     // Extent of the lines first, then the scale, then the extension (in pixels).
     let probe = def.plan_lines(0.0, 0.0);
     let pts: Vec<[f64; 3]> = probe.iter().flat_map(|l| l.shape.polyline(48)).collect();

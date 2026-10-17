@@ -62,6 +62,16 @@ impl Xform {
         add(add(self.origin, self.vector(d)), self.t)
     }
 
+    /// The transform's linear part seen in a user system with axes `a`
+    /// (rows): directions and joint load components given along the
+    /// system's axes map with A·M·Aᵀ (positions are not used).
+    pub(super) fn in_system(&self, a: Option<&crate::model::Axes3>) -> Self {
+        let Some(a) = a else { return *self };
+        let am: M3 = std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| a[r][k] * self.m[k][c]).sum()));
+        let m: M3 = std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| am[r][k] * a[c][k]).sum()));
+        Self { m, ..*self }
+    }
+
     pub(super) fn is_translation(&self) -> bool {
         !self.reflects && self.m == Xform::translate([0.0; 3]).m
     }
@@ -140,10 +150,13 @@ pub(super) fn xform_frame_kind(kind: &FrameLoadKind, xf: &Xform) -> Vec<FrameLoa
     }
 }
 
-pub(super) fn xform_area_kind(kind: &AreaLoadKind, xf: &Xform) -> Vec<AreaLoadKind> {
+/// `axes`: the load's user system (directions map in it; the points and
+/// levels of linear and hydrostatic loads are global and map with `xf`).
+pub(super) fn xform_area_kind(kind: &AreaLoadKind, xf: &Xform, axes: Option<&crate::model::Axes3>) -> Vec<AreaLoadKind> {
+    let dx = xf.in_system(axes);
     match kind {
         // Mirrored areas have their joint order reversed, so Local3 needs no flip.
-        AreaLoadKind::Uniform { direction, value } => xf
+        AreaLoadKind::Uniform { direction, value } => dx
             .direction(*direction, false)
             .into_iter()
             .map(|(d, s)| AreaLoadKind::Uniform { direction: d, value: value * s })
@@ -152,7 +165,7 @@ pub(super) fn xform_area_kind(kind: &AreaLoadKind, xf: &Xform) -> Vec<AreaLoadKi
         // Thickness gradients and strains are in the copy's own local axes
         // (the reversed joint order of a mirrored area keeps its +3 face).
         AreaLoadKind::TemperatureGradient { .. } | AreaLoadKind::Strain { .. } => vec![kind.clone()],
-        AreaLoadKind::Linear { direction, points, values } => xf
+        AreaLoadKind::Linear { direction, points, values } => dx
             .direction(*direction, false)
             .into_iter()
             .map(|(d, s)| AreaLoadKind::Linear { direction: d, points: points.map(|p| xf.point(p)), values: values.map(|v| v * s) })
@@ -160,7 +173,7 @@ pub(super) fn xform_area_kind(kind: &AreaLoadKind, xf: &Xform) -> Vec<AreaLoadKi
         // The free surface moves with the copy (exact for copies that keep Z vertical).
         AreaLoadKind::Hydrostatic { direction, level, unit_weight } => {
             let level = xf.point([0.0, 0.0, *level])[2];
-            xf.direction(*direction, false)
+            dx.direction(*direction, false)
                 .into_iter()
                 .map(|(d, s)| AreaLoadKind::Hydrostatic { direction: d, level, unit_weight: unit_weight * s })
                 .collect()
@@ -364,8 +377,10 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
                 let jl: Vec<JointLoad> = model.joint_loads.iter().filter(|l| l.joint == old && l.generated.is_none()).cloned().collect();
                 for l in jl {
                     // Joint local axes are copied unchanged, so local loads are too.
-                    let values = if l.local { l.values } else { xf.joint_values(l.values) };
-                    model.joint_loads.push(JointLoad { local: l.local, ..JointLoad::new(l.pattern, id, values) });
+                    // Loads in a user system keep it, their components mapped in it.
+                    let axes = model.load_axes(l.system.as_deref()).map(|s| s.axes);
+                    let values = if l.local { l.values } else { xf.in_system(axes.as_ref()).joint_values(l.values) };
+                    model.joint_loads.push(JointLoad { local: l.local, system: l.system.clone(), ..JointLoad::new(l.pattern, id, values) });
                 }
                 let jd: Vec<JointDisplacement> =
                     model.joint_displacements.iter().filter(|l| l.joint == old).cloned().collect();
@@ -427,7 +442,8 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
                 let fl: Vec<_> = model.frame_loads.iter().filter(|l| l.frame == fid && l.generated.is_none()).cloned().collect();
                 for l in fl {
                     let list = l.list.map(|x| *lists.entry(x).or_insert_with(|| model.next_frame_load_list()));
-                    for kind in xform_frame_kind(&l.kind, xf) {
+                    let axes = model.load_axes(l.system.as_deref()).map(|s| s.axes);
+                    for kind in xform_frame_kind(&l.kind, &xf.in_system(axes.as_ref())) {
                         model.frame_loads.push(crate::loads::FrameLoad { frame: nf, kind, list, ..l.clone() });
                     }
                 }
@@ -471,7 +487,8 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
             if opts.copy_loads {
                 let al: Vec<_> = model.area_loads.iter().filter(|l| l.area == aid).cloned().collect();
                 for l in al {
-                    for kind in xform_area_kind(&l.kind, xf) {
+                    let axes = model.load_axes(l.system.as_deref()).map(|s| s.axes);
+                    for kind in xform_area_kind(&l.kind, xf, axes.as_ref()) {
                         model.area_loads.push(crate::loads::AreaLoad { area: na, kind, ..l.clone() });
                     }
                 }

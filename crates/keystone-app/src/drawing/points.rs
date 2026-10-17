@@ -265,15 +265,15 @@ pub fn parse_point(state: &State, text: &str) -> Result<[f64; 3], String> {
     };
     let units = state.units();
     let raw = crate::drawing::expr::eval_list(body, &state.model.parameters)?;
-    let csys = (state.aids.csys > 0).then(|| state.model.grid.get(state.aids.csys)).flatten();
+    let csys = (state.aids.csys > 0).then(|| state.model.grid.csys(state.aids.csys)).flatten();
     let angle_axis = |k: usize| !relative && raw.len() == 3 && csys.as_ref().is_some_and(|d| d.kind.is_angle(k));
     let vals: Vec<f64> = raw.iter().enumerate().map(|(k, &v)| if angle_axis(k) { v } else { units.from_display(Quantity::Length, v) }).collect();
     let plane = crate::drawing::view_plane(state);
     let p = match (vals.len(), plane) {
         (3, _) => match &csys {
             Some(d) if relative => {
-                let (x, y) = (v3(d.x_dir()), v3(d.y_dir()));
-                x * vals[0] + y * vals[1] + DVec3::Z * vals[2]
+                let (x, y, z) = (v3(d.x_dir()), v3(d.y_dir()), v3(d.z_dir()));
+                x * vals[0] + y * vals[1] + z * vals[2]
             }
             Some(d) => v3(d.to_global([vals[0], vals[1], vals[2]])),
             None => DVec3::new(vals[0], vals[1], vals[2]),

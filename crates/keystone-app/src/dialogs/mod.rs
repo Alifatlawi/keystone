@@ -17,6 +17,7 @@ mod area_mesh;
 pub(crate) mod background;
 mod combinations;
 pub(crate) mod constraints;
+pub(crate) mod coord_systems;
 pub(crate) mod combo_wizard;
 mod diaphragms;
 pub(crate) mod dimensions;
@@ -100,6 +101,8 @@ pub use time_history_plot::*;
 pub struct Dialogs {
     pub new_model: NewModelDialog,
     pub grid: GridDialog,
+    /// Define › Coordinate systems… window.
+    pub coord_systems: coord_systems::CoordSystemsDialog,
     pub materials: MaterialsDialog,
     pub sections: SectionsDialog,
     /// Define › Section Designer… window.
@@ -183,6 +186,7 @@ impl Dialogs {
     pub fn show(&mut self, ctx: &Context, state: &mut State) -> Option<Model> {
         let created = self.new_model.show(ctx, state);
         self.grid.show(ctx, state);
+        self.coord_systems.show(ctx, state);
         self.materials.show(ctx, state);
         self.sections.show(ctx, state);
         if let Some(target) = self.sections.open_designer.take() {

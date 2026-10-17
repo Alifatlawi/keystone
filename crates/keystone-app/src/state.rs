@@ -226,6 +226,7 @@ impl ViewPlane {
         if let Some((def, axis, line)) = self.system_line(grid) {
             let l = &def.lines[axis][line];
             return match axis {
+                2 if def.is_inclined() => format!("Inclined plane  {} {}  z = {} {len}", def.name, l.label, fmt(l.ordinate)),
                 2 => format!("Plan  {} {}  Z = {} {len}", def.name, l.label, fmt(def.origin[2] + l.ordinate)),
                 _ => format!("Elevation  {}  {} {}", def.name, def.kind.axis_names()[axis], l.label),
             };
@@ -246,6 +247,7 @@ impl ViewPlane {
         if let Some((def, axis, line)) = self.system_line(&model.grid) {
             let l = &def.lines[axis][line];
             return match axis {
+                2 if def.is_inclined() => format!("Inclined plane {} {} z={} {}", def.name, l.label, fmt(l.ordinate), units.length.label()),
                 2 => format!("Plan {} {} Z={} {}", def.name, l.label, fmt(def.origin[2] + l.ordinate), units.length.label()),
                 _ => format!("Elevation {} {} {}", def.name, def.kind.axis_names()[axis], l.label),
             };
@@ -295,6 +297,15 @@ impl ViewPlane {
             Self::ElevationYZ(_) => Some((0.0, 0.0)),
             Self::SystemLine { system, axis, .. } => {
                 let def = grid.systems.get((*system as usize).checked_sub(1)?)?;
+                if def.is_inclined() {
+                    // Looking at the inclined plane along its normal (the
+                    // camera on the normal's side; straight down: by its u).
+                    let pl = self.plane(grid)?;
+                    let n = pl.normal;
+                    let pitch = n[2].clamp(-1.0, 1.0).asin().to_degrees();
+                    let yaw = if n[0].hypot(n[1]) > 1e-6 { n[1].atan2(n[0]).to_degrees() } else { pl.u[1].atan2(pl.u[0]).to_degrees() - 90.0 };
+                    return Some((yaw, pitch));
+                }
                 if *axis == 2 {
                     return Some((def.rotation - 90.0, 90.0));
                 }

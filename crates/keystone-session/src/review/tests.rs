@@ -147,3 +147,47 @@ fn opening_loads_are_summed_and_balance_the_reactions() {
         assert!((s.base_reaction[3 + k] + r.moment[k]).abs() < 1e-6 * 3.84e3 * 6.0, "M{k}: {:?} vs {:?}", s.base_reaction, r.moment);
     }
 }
+
+/// Loads entered in a user coordinate system (turned 30° about Z and 20°
+/// about X″) are summed along the system's axes and balance the reactions.
+#[test]
+fn loads_in_a_user_system_are_summed_and_balance_the_reactions() {
+    let mut m = templates::slab_building(1, 6.0, 1, 5.0, 1, 3.5, 2);
+    m.grid.coordinate_systems.push(CoordSystem::new("S", [1.0, 2.0, 0.0], [30.0, 0.0, 20.0]));
+    let (p, case) = m.add_pattern_with_case("UCS", PatternType::Live, 0.0);
+    let sys = Some("S".to_string());
+    let top = m.joint_at([6.0, 5.0, 3.5], 1e-6).unwrap();
+    m.joint_loads.push(JointLoad { system: sys.clone(), ..JointLoad::new(p, top, [2.0e3, -1.0e3, 3.0e3, 0.0, 0.0, 1.5e3]) });
+    let beam = m.frames.ids().find(|&f| {
+        let (a, b) = m.frame_endpoints(f);
+        a[2] > 3.0 && b[2] > 3.0
+    });
+    let beam = beam.unwrap();
+    m.frame_loads.push(FrameLoad { system: sys.clone(), ..FrameLoad::new(p, beam, FrameLoadKind::uniform(LoadDirection::GlobalY, 2.0e3)) });
+    m.frame_loads.push(FrameLoad { system: sys.clone(), projected: true, ..FrameLoad::new(p, beam, FrameLoadKind::uniform(LoadDirection::GlobalZ, 1.0e3)) });
+    m.frame_loads.push(FrameLoad { system: sys.clone(), ..FrameLoad::new(p, beam, FrameLoadKind::PointMoment { direction: LoadDirection::GlobalX, at: 0.4, value: 3.0e3 }) });
+    let slab = m.areas.first_id().unwrap();
+    m.area_loads.push(AreaLoad { system: sys.clone(), ..AreaLoad::new(p, slab, AreaLoadKind::Uniform { direction: LoadDirection::GlobalX, value: 0.5e3 }) });
+    let mut free = FreeLoad::new(p, FreePlane::XY, FreeShape::Rectangle { from: [0.5, 0.5], to: [2.0, 1.5] }, [1.0e3, 0.0], LoadDirection::GlobalZ);
+    free.system = sys.clone();
+    m.free_loads.push(free);
+    let r = pattern_resultant(&m, p);
+    let results = keystone_solver::analyze(&m).unwrap();
+    let keystone_solver::CaseResult::Static(s) = &results.cases[&case] else { panic!() };
+    let scale = r.force.iter().fold(0.0f64, |a, v| a.max(v.abs())).max(1.0e3);
+    for k in 0..3 {
+        assert!((s.base_reaction[k] + r.force[k]).abs() < 1e-6 * scale, "F{k}: {:?} vs {:?}", s.base_reaction, r.force);
+        assert!((s.base_reaction[3 + k] + r.moment[k]).abs() < 1e-6 * scale * 6.0, "M{k}: {:?} vs {:?}", s.base_reaction, r.moment);
+    }
+    // The joint force alone, by hand along X′, Y′, Z′ of S.
+    let mut only = m.clone();
+    only.frame_loads.clear();
+    only.area_loads.clear();
+    only.free_loads.clear();
+    let rj = pattern_resultant(&only, p);
+    let a = system_rotation([30.0, 0.0, 20.0]);
+    for k in 0..3 {
+        let want = 2.0e3 * a[0][k] - 1.0e3 * a[1][k] + 3.0e3 * a[2][k];
+        assert!(close(rj.force[k], want), "{:?}", rj.force);
+    }
+}

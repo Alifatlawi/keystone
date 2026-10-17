@@ -286,3 +286,73 @@ fn systems_round_trip_through_all() {
     assert_eq!(back, g);
     assert_eq!(back.all(), g.all());
 }
+
+/// An inclined grid: not turned about Z, then 30° about Y′ (right-hand
+/// rule: X′ dips below the horizontal). By hand X′ = (cos 30, 0, −sin 30),
+/// Y′ = Y, Z′ = (sin 30, 0, cos 30); the local point (2, 0, 1) at origin
+/// (1, 2, 3) is (1 + 2 cos 30 + sin 30, 2, 3 − 2 sin 30 + cos 30).
+#[test]
+fn inclined_grid_axes_points_planes_and_glue() {
+    let (s, c) = 30f64.to_radians().sin_cos();
+    let mut d = GridDef::cartesian("Roof", &[0.0, 2.0, 4.0], &[0.0, 3.0], &[0.0, 1.0]);
+    d.origin = [1.0, 2.0, 3.0];
+    d.tilt = [30.0, 0.0];
+    assert!(d.is_inclined());
+    assert!(close3(d.x_dir(), [c, 0.0, -s]) && close3(d.y_dir(), [0.0, 1.0, 0.0]) && close3(d.z_dir(), [s, 0.0, c]));
+    let p = d.to_global([2.0, 0.0, 1.0]);
+    assert!(close3(p, [1.0 + 2.0 * c + s, 2.0, 3.0 - 2.0 * s + c]), "{p:?}");
+    assert!(close3(d.to_grid(p), [2.0, 0.0, 1.0]));
+    // Level lines lie in the level plane (local z = 1), every intersection on a level.
+    for l in d.level_lines(1.0, 0.5) {
+        let (a, b) = l.shape.ends();
+        assert!((d.to_grid(a)[2] - 1.0).abs() < 1e-9 && (d.to_grid(b)[2] - 1.0).abs() < 1e-9);
+    }
+    assert_eq!(d.points().len(), 3 * 2 * 2);
+    assert!(d.points().iter().all(|q| { let g = d.to_grid(*q); g[2].abs() < 1e-9 || (g[2] - 1.0).abs() < 1e-9 }));
+    // Planes: the level normal to Z′, the X lines' planes normal to X′ with Z′ as their second direction.
+    let lv = d.line_plane(2, 1).unwrap();
+    assert!(close3(lv.normal, d.z_dir()) && close3(lv.u, d.x_dir()) && lv.distance(p).abs() < 1e-9);
+    let xp = d.line_plane(0, 1).unwrap();
+    assert!(close3(xp.normal, d.x_dir()) && close3(xp.v(), d.z_dir()));
+    assert!(xp.distance(d.to_global([2.0, 7.0, -4.0])).abs() < 1e-9);
+    let yp = d.line_plane(1, 1).unwrap();
+    assert!(close3(yp.v(), d.z_dir()) && yp.distance(d.to_global([9.0, 3.0, 5.0])).abs() < 1e-9);
+    // A level grid's planes are unchanged (v = global Z in elevations).
+    let level = GridDef::cartesian("L", &[0.0], &[0.0], &[0.0]);
+    assert!(close3(level.line_plane(0, 0).unwrap().v(), [0.0, 0.0, 1.0]));
+    // Glue: a joint on X line 2 moves with it along X′.
+    let mut moves: LineMoves = Default::default();
+    moves[0].push((2.0, 2.5));
+    let q = d.glued_position(&moves, d.to_global([2.0, 3.0, 1.0]), 1e-6).unwrap();
+    assert!(close3(q, d.to_global([2.5, 3.0, 1.0])));
+    // As a load system its axes are the same.
+    assert!(close3(d.user_axes().axes[2], d.z_dir()));
+    // Only Cartesian grids incline, and not with a storey range.
+    assert!(d.validate().is_ok());
+    let mut cyl = GridDef::cylindrical("C", &[1.0], &[0.0], &[]);
+    cyl.tilt = [10.0, 0.0];
+    assert!(cyl.validate().unwrap_err().contains("cylindrical"));
+    d.storeys = Some(StoreyRange { bottom: "1".into(), top: "2".into() });
+    assert!(d.validate().unwrap_err().contains("storey"));
+    // Written only when inclined.
+    let json = serde_json::to_string(&level).unwrap();
+    assert!(!json.contains("tilt"));
+}
+
+/// A coordinate system serves the status bar and typed points as a grid
+/// system without lines, with the same axes.
+#[test]
+fn coordinate_systems_as_cursor_systems() {
+    let mut g = GridSystem::new(vec![0.0], vec![0.0], vec![0.0]);
+    g.systems.push(GridDef::cartesian("Wing", &[0.0], &[0.0], &[]));
+    g.coordinate_systems.push(crate::model::CoordSystem::new("S", [1.0, 0.0, 0.0], [30.0, 0.0, 20.0]));
+    assert_eq!(g.csys_names(), ["Global", "Wing", "S"]);
+    let d = g.csys(2).unwrap();
+    let want = crate::model::system_rotation([30.0, 0.0, 20.0]);
+    for k in 0..3 {
+        assert!(close3(d.axes()[k], want[k]));
+    }
+    assert!(close3(d.to_global([1.0, 0.0, 0.0]), [1.0 + want[0][0], want[0][1], want[0][2]]));
+    assert_eq!(g.csys(1).unwrap().name, "Wing");
+    assert!(g.csys(3).is_none());
+}

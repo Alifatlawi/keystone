@@ -7,8 +7,11 @@
 //! [`LineStyle`] gives them another label, hides them or moves their
 //! bubble. Further **grid systems** ([`GridSystem::systems`], [`GridDef`])
 //! have a name, an origin, a rotation about Z and are Cartesian (X, Y, Z
-//! lines) or cylindrical (radii, angles in degrees, Z). Each grid system is
-//! also a user coordinate system: drawing coordinates can be entered in it.
+//! lines) or cylindrical (radii, angles in degrees, Z). A Cartesian system
+//! may also be inclined ([`GridDef::tilt`]: after the rotation about Z, turned
+//! about its Y′ and then its X″, RFEM's "inclined" grid); its levels are then
+//! planes normal to its own Z. Each grid system is also a user coordinate
+//! system: drawing coordinates and loads can be entered in it.
 //!
 //! Files without labels, styles or further systems are written exactly as
 //! before (`{"x": [...], "y": [...], "z": [...]}`).
@@ -131,6 +134,16 @@ pub struct GridDef {
     /// range); all storeys when unset. Left out of the file when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storeys: Option<StoreyRange>,
+    /// Inclination of a Cartesian system (degrees): after `rotation` about
+    /// Z, a turn about the turned Y′ and then about the turned X″ (right-hand
+    /// rule each; the order of [`super::CoordSystem::angles`]). Zero for a
+    /// level grid; not written then.
+    #[serde(default, skip_serializing_if = "is_level")]
+    pub tilt: [f64; 2],
+}
+
+fn is_level(t: &[f64; 2]) -> bool {
+    *t == [0.0, 0.0]
 }
 
 /// A range of storeys by name, from `bottom` up to `top` (both included):
@@ -185,6 +198,10 @@ pub struct GridSystem {
     /// the file then).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storeys: Option<StoreyRange>,
+    /// Named user coordinate systems (origin and three angles) besides the
+    /// grid systems. Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coordinate_systems: Vec<super::CoordSystem>,
 }
 
 fn yes() -> bool {
@@ -449,7 +466,8 @@ pub struct DrawnLine {
 /// A vertical or horizontal plane through a grid line (for plans and
 /// elevations): a point, the unit normal and the in-plane horizontal
 /// direction `u` (the second in-plane direction is global Z for vertical
-/// planes and `normal × u` for plans).
+/// planes and `normal × u` for plans; for the planes of an inclined system
+/// `normal × u` too: [`GridPlane::v`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GridPlane {
     pub point: [f64; 3],
@@ -458,6 +476,14 @@ pub struct GridPlane {
 }
 
 impl GridPlane {
+    /// The second in-plane direction, `normal × u` (global Z in vertical
+    /// planes, the system's Y in plans, its Z in the elevations of an
+    /// inclined system).
+    pub fn v(&self) -> [f64; 3] {
+        let (n, u) = (self.normal, self.u);
+        [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]]
+    }
+
     pub fn distance(&self, p: [f64; 3]) -> f64 {
         (0..3).map(|k| (p[k] - self.point[k]) * self.normal[k]).sum()
     }
@@ -472,7 +498,7 @@ impl GridDef {
     /// A Cartesian system with the given X, Y, Z ordinates and automatic labels.
     pub fn cartesian(name: impl Into<String>, x: &[f64], y: &[f64], z: &[f64]) -> Self {
         let lines = [x, y, z].map(|v| v.iter().enumerate().map(|(k, &o)| GridLine::new(o, auto_label(0, k))).collect::<Vec<_>>());
-        let mut d = Self { name: name.into(), kind: GridKind::Cartesian, origin: [0.0; 3], rotation: 0.0, lines, visible: true, dimensions: false, storeys: None };
+        let mut d = Self { name: name.into(), kind: GridKind::Cartesian, origin: [0.0; 3], rotation: 0.0, lines, visible: true, dimensions: false, storeys: None, tilt: [0.0; 2] };
         d.relabel_all();
         d
     }
@@ -502,30 +528,68 @@ impl GridDef {
         (r.cos(), r.sin())
     }
 
+    /// True for an inclined system (turned about more than Z).
+    pub fn is_inclined(&self) -> bool {
+        !is_level(&self.tilt)
+    }
+
+    /// The system's axes X, Y, Z (rows) in global coordinates.
+    pub fn axes(&self) -> super::Axes3 {
+        if self.is_inclined() {
+            super::system_rotation([self.rotation, self.tilt[0], self.tilt[1]])
+        } else {
+            let (c, s) = self.rot();
+            [[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]]
+        }
+    }
+
     /// Global direction of local X (and of the zero angle of a cylindrical grid).
     pub fn x_dir(&self) -> [f64; 3] {
+        if self.is_inclined() {
+            return self.axes()[0];
+        }
         let (c, s) = self.rot();
         [c, s, 0.0]
     }
 
     /// Global direction of local Y.
     pub fn y_dir(&self) -> [f64; 3] {
+        if self.is_inclined() {
+            return self.axes()[1];
+        }
         let (c, s) = self.rot();
         [-s, c, 0.0]
+    }
+
+    /// Global direction of local Z (global Z unless inclined).
+    pub fn z_dir(&self) -> [f64; 3] {
+        if self.is_inclined() { self.axes()[2] } else { [0.0, 0.0, 1.0] }
     }
 
     /// Global point of local Cartesian coordinates (x, y, z) of this system
     /// (also for cylindrical systems: their Cartesian axes).
     pub fn cartesian_to_global(&self, l: [f64; 3]) -> [f64; 3] {
+        if self.is_inclined() {
+            return self.user_axes().point_to_global(l);
+        }
         let (c, s) = self.rot();
         [self.origin[0] + c * l[0] - s * l[1], self.origin[1] + s * l[0] + c * l[1], self.origin[2] + l[2]]
     }
 
     /// Local Cartesian coordinates of a global point.
     pub fn global_to_cartesian(&self, p: [f64; 3]) -> [f64; 3] {
+        if self.is_inclined() {
+            return self.user_axes().point_to_local(p);
+        }
         let (c, s) = self.rot();
         let d = [p[0] - self.origin[0], p[1] - self.origin[1], p[2] - self.origin[2]];
         [c * d[0] + s * d[1], -s * d[0] + c * d[1], d[2]]
+    }
+
+    /// The system's origin and axes (X, Y, Z of the grid in global
+    /// coordinates): the coordinate system loads can be entered in.
+    pub fn user_axes(&self) -> super::UserAxes {
+        super::UserAxes { origin: self.origin, axes: self.axes() }
     }
 
     /// Global point of grid coordinates: (x, y, z) or (r, θ in degrees, z).
@@ -598,11 +662,18 @@ impl GridDef {
     }
 
     /// Grid lines of the plan at elevation `z` (global), drawn `ext` beyond
-    /// the outermost lines: X and Y lines (radial lines and circles).
+    /// the outermost lines: X and Y lines (radial lines and circles). For an
+    /// inclined system see [`GridDef::level_lines`].
     pub fn plan_lines(&self, z: f64, ext: f64) -> Vec<DrawnLine> {
+        self.level_lines(z - self.origin[2], ext)
+    }
+
+    /// The X and Y lines (radial lines and circles) on the system's level
+    /// `zl` (its own Z coordinate: the plane normal to its Z axis), drawn
+    /// `ext` beyond the outermost lines.
+    pub fn level_lines(&self, zl: f64, ext: f64) -> Vec<DrawnLine> {
         let mut out = Vec::new();
         let span = |v: &[f64]| -> (f64, f64) { if v.is_empty() { (0.0, 0.0) } else { (v[0], v[v.len() - 1]) } };
-        let zl = z - self.origin[2];
         match self.kind {
             GridKind::Cartesian => {
                 let (x0, x1) = span(&self.visible_ordinates(0));
@@ -642,6 +713,14 @@ impl GridDef {
     /// radial lines of a cylindrical grid; `None` for circles.
     pub fn line_plane(&self, axis: usize, k: usize) -> Option<GridPlane> {
         let l = self.lines.get(axis)?.get(k)?;
+        if self.is_inclined() {
+            // Planes normal to the system's own axes (Cartesian only).
+            return match axis {
+                2 => Some(GridPlane { point: self.cartesian_to_global([0.0, 0.0, l.ordinate]), normal: self.z_dir(), u: self.x_dir() }),
+                0 => Some(GridPlane { point: self.cartesian_to_global([l.ordinate, 0.0, 0.0]), normal: self.x_dir(), u: self.y_dir() }),
+                _ => Some(GridPlane { point: self.cartesian_to_global([0.0, l.ordinate, 0.0]), normal: self.y_dir().map(|c| -c), u: self.x_dir() }),
+            };
+        }
         match (self.kind, axis) {
             (_, 2) => Some(GridPlane { point: [self.origin[0], self.origin[1], self.origin[2] + l.ordinate], normal: [0.0, 0.0, 1.0], u: [1.0, 0.0, 0.0] }),
             (GridKind::Cartesian, 0) => Some(GridPlane { point: self.cartesian_to_global([l.ordinate, 0.0, 0.0]), normal: self.x_dir(), u: self.y_dir() }),
@@ -665,8 +744,14 @@ impl GridDef {
         if self.name.trim().is_empty() {
             return Err("A grid system needs a name".into());
         }
-        if !self.origin.iter().all(|v| v.is_finite()) || !self.rotation.is_finite() {
+        if !self.origin.iter().all(|v| v.is_finite()) || !self.rotation.is_finite() || !self.tilt.iter().all(|v| v.is_finite()) {
             return Err(format!("{}: the origin and rotation must be numbers", self.name));
+        }
+        if self.is_inclined() && self.kind == GridKind::Cylindrical {
+            return Err(format!("{}: a cylindrical grid turns about Z only (an inclined grid is Cartesian)", self.name));
+        }
+        if self.is_inclined() && self.storeys.is_some() {
+            return Err(format!("{}: an inclined grid applies to all storeys (a storey range needs a level grid)", self.name));
         }
         for (axis, lines) in self.lines.iter().enumerate() {
             let mut ords: Vec<(f64, &str)> = lines.iter().map(|l| (l.ordinate, l.label.as_str())).collect();
@@ -803,6 +888,7 @@ impl GridSystem {
             visible: !self.hidden,
             dimensions: self.dimensions,
             storeys: self.storeys.clone(),
+            tilt: [0.0; 2],
         }
     }
 
@@ -859,6 +945,59 @@ impl GridSystem {
             out.extend(d.points());
         }
         out
+    }
+
+    /// The origin and axes of the grid or coordinate system called `name`
+    /// (the global grid's are the global axes); `None` when there is none.
+    pub fn user_axes(&self, name: &str) -> Option<super::UserAxes> {
+        if name == GLOBAL_GRID {
+            return Some(super::UserAxes::GLOBAL);
+        }
+        self.systems
+            .iter()
+            .find(|d| d.name == name)
+            .map(GridDef::user_axes)
+            .or_else(|| self.coordinate_systems.iter().find(|c| c.name == name).map(super::CoordSystem::user_axes))
+    }
+
+    /// Names of every system a load can be entered in: Global, the further
+    /// grid systems, then the coordinate systems.
+    pub fn load_system_names(&self) -> Vec<String> {
+        let mut v = self.names();
+        v.extend(self.coordinate_systems.iter().map(|c| c.name.clone()));
+        v
+    }
+
+    /// Checks that grid and coordinate system names are given and unique
+    /// (they name the systems loads are entered in).
+    pub fn check_system_names(&self) -> Result<(), String> {
+        let mut seen: Vec<&str> = vec![GLOBAL_GRID];
+        for name in self.systems.iter().map(|d| d.name.as_str()).chain(self.coordinate_systems.iter().map(|c| c.name.as_str())) {
+            let n = name.trim();
+            if n.is_empty() {
+                return Err("Every grid and coordinate system needs a name".into());
+            }
+            if seen.iter().any(|s| s.eq_ignore_ascii_case(n)) {
+                return Err(format!("The name '{n}' is used twice: grid and coordinate systems need different names"));
+            }
+            seen.push(n);
+        }
+        Ok(())
+    }
+
+    /// The systems the cursor position and typed points can be given in:
+    /// Global, the further grid systems, then the coordinate systems.
+    pub fn csys_names(&self) -> Vec<String> {
+        self.load_system_names()
+    }
+
+    /// System `i` of [`GridSystem::csys_names`] as a grid system (a
+    /// coordinate system as one without lines).
+    pub fn csys(&self, i: usize) -> Option<GridDef> {
+        match i.checked_sub(1 + self.systems.len()) {
+            Some(k) => self.coordinate_systems.get(k).map(super::CoordSystem::as_grid),
+            None => self.get(i),
+        }
     }
 
     /// Names of the grid systems (also user coordinate systems), global first.

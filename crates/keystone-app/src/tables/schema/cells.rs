@@ -372,6 +372,9 @@ pub(crate) fn frame_load_options(l: &FrameLoad, m: &Model) -> String {
     if let Some(p) = l.joint_pattern.filter(|_| l.kind.takes_joint_pattern()) {
         o.push(format!("× joint pattern '{}'", m.joint_patterns.name_of(p)));
     }
+    if let Some(s) = &l.system {
+        o.push(format!("X, Y, Z of '{s}'"));
+    }
     o.join(", ")
 }
 
@@ -386,6 +389,9 @@ pub(crate) fn area_load_options(l: &AreaLoad, u: &UnitSystem, m: &Model) -> Stri
     }
     if let Some(p) = l.joint_pattern.filter(|_| l.kind.takes_joint_pattern()) {
         o.push(format!("× joint pattern '{}'", m.joint_patterns.name_of(p)));
+    }
+    if let Some(s) = &l.system {
+        o.push(format!("X, Y, Z of '{s}'"));
     }
     o.join(", ")
 }
@@ -665,7 +671,8 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                     .enumerate()
                     .map(|(k, &v)| f(v, if k < 3 { Q::Force } else { Q::Moment })),
             );
-            c.push(with_owner(super::columns::JOINT_LOAD_AXES[l.local as usize].into(), m.load_owner(l.pattern, l.generated), m));
+            // Global, joint local or the user system's name.
+            c.push(with_owner(l.axes_label().into(), m.load_owner(l.pattern, l.generated), m));
             c
         }
         Obj::FrameLoad(l) => {
@@ -776,7 +783,10 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
             vec![
                 m.patterns.name_of(l.pattern).to_string(),
                 type_label,
-                ["XY", "YZ", "XZ"][FreePlane::ALL.iter().position(|&p| p == l.plane).unwrap_or(0)].to_string(),
+                {
+                    let plane = ["XY", "YZ", "XZ"][FreePlane::ALL.iter().position(|&p| p == l.plane).unwrap_or(0)];
+                    l.system.as_ref().map_or(plane.to_string(), |s| format!("{plane} of {s}"))
+                },
                 position,
                 f(l.values[0], q),
                 if second { f(l.values[1], q) } else { String::new() },

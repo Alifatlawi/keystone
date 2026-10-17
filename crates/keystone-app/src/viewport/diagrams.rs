@@ -110,8 +110,13 @@ pub(crate) fn screen_dir(cam: &crate::viewport::camera::Camera, rect: Rect, at: 
     if v.length() < 1e-6 { Vec2::ZERO } else { v.normalized() }
 }
 
-fn global_direction(d: LoadDirection, rot: Option<&Mat3>) -> [f64; 3] {
+/// The global direction of `d` for an object with local axes `rot`; X, Y, Z
+/// along the axes of a load's user system `axes` (gravity stays −Z).
+fn global_direction(d: LoadDirection, rot: Option<&Mat3>, axes: Option<&keystone_core::Axes3>) -> [f64; 3] {
     let row = |k: usize| rot.map(|r| [r[(k, 0)], r[(k, 1)], r[(k, 2)]]).unwrap_or([0.0; 3]);
+    if let Some(v) = axes.and_then(|a| d.vector_in(Some(a))) {
+        return v;
+    }
     match d {
         LoadDirection::GlobalX => [1.0, 0.0, 0.0],
         LoadDirection::GlobalY => [0.0, 1.0, 0.0],
@@ -137,8 +142,8 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
             continue;
         }
         let at = cam.project(rect, j.position);
-        // Loads in joint local axes are drawn in their global direction.
-        let values = l.global_values(j);
+        // Loads in joint local axes or a user system are drawn in their global direction.
+        let values = m.joint_load_values(l);
         let f = [values[0], values[1], values[2]];
         let mag = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
         if mag > 0.0 {
@@ -180,8 +185,9 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
         let length = fg.length();
         let point = |t: f64| fg.point_at(t * length);
         let Some(rot) = fg.axes_at(m, 0.5 * length) else { continue };
-        let dir_at = |d: LoadDirection, t: f64| global_direction(d, fg.axes_at(m, t * length).as_ref().or(Some(&rot)));
-        let dir_of = |d: LoadDirection| global_direction(d, Some(&rot));
+        let axes = m.load_axes(l.system.as_deref()).map(|s| s.axes);
+        let dir_at = |d: LoadDirection, t: f64| global_direction(d, fg.axes_at(m, t * length).as_ref().or(Some(&rot)), axes.as_ref());
+        let dir_of = |d: LoadDirection| global_direction(d, Some(&rot), axes.as_ref());
         // Positions as fractions of the frame (absolute loads included).
         let kind = l.relative_kind(m.frame_length(l.frame));
         let projected = if l.uses_projection() { " (proj.)" } else { "" };
@@ -256,6 +262,7 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
     let mut per_area: HashMap<AreaId, usize> = HashMap::new();
     let mut placed = Vec::new();
     for l in m.area_loads.iter().filter(|l| l.pattern == pattern) {
+        let axes = m.load_axes(l.system.as_deref()).map(|s| s.axes);
         let Some(a) = visible.get(&l.area) else { continue };
         let index = per_area.entry(l.area).or_default();
         let c3 = a.centroid3();
@@ -268,7 +275,7 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
         let text = match l.kind {
             AreaLoadKind::Uniform { direction, value } if by_pattern.is_none() => {
                 let rot = shell_axes(&a.pts);
-                let d = screen_dir(cam, rect, c3, global_direction(direction, rot.as_ref())) * value.signum() as f32;
+                let d = screen_dir(cam, rect, c3, global_direction(direction, rot.as_ref(), axes.as_ref())) * value.signum() as f32;
                 if d.length() > 0.2 {
                     painter.arrow(c - d * 28.0, d * 26.0, stroke);
                 } else {
@@ -296,7 +303,7 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
                 // The pressure diagram: arrows at the corners and edge
                 // midpoints, as long as the load there, joined at their tails.
                 let rot = shell_axes(&a.pts);
-                let dir = global_direction(direction, rot.as_ref());
+                let dir = global_direction(direction, rot.as_ref(), axes.as_ref());
                 let n = a.pts.len();
                 let samples: Vec<[f64; 3]> = (0..n).flat_map(|k| [a.pts[k], lerp(a.pts[k], a.pts[(k + 1) % n], 0.5)]).collect();
                 let values: Vec<f64> = samples.iter().map(|&p| l.kind.value_at(p).unwrap_or(0.0) * factor(p)).collect();

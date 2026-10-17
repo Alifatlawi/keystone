@@ -689,8 +689,9 @@ fn copy_joint_loads_to_existing(model: &mut Model, joints: &BTreeSet<JointId>, x
             if model.joint_loads.iter().any(|x| x.joint == target && x.pattern == l.pattern && x.generated.is_none()) {
                 continue;
             }
-            let values = if l.local { l.values } else { xf.joint_values(l.values) };
-            model.joint_loads.push(JointLoad { local: l.local, ..JointLoad::new(l.pattern, target, values) });
+            let axes = model.load_axes(l.system.as_deref()).map(|s| s.axes);
+            let values = if l.local { l.values } else { xf.in_system(axes.as_ref()).joint_values(l.values) };
+            model.joint_loads.push(JointLoad { local: l.local, system: l.system.clone(), ..JointLoad::new(l.pattern, target, values) });
             out.insert(target);
         }
         let disps: Vec<JointDisplacement> = model.joint_displacements.iter().filter(|l| l.joint == j).cloned().collect();

@@ -77,7 +77,8 @@ pub fn grid_work_plane(state: &State) -> Option<Plane> {
     let def = grid.systems.get((system as usize).checked_sub(1)?)?;
     let u = if axis == 2 { v3(def.x_dir()) } else { v3(p.u) };
     let n = v3(p.normal);
-    let n = if axis == 2 { DVec3::Z } else { n };
+    // A level's normal is the system's Z (global Z unless inclined).
+    let n = if axis == 2 { v3(def.z_dir()) } else { n };
     Some(Plane { origin: v3(p.point), u, v: n.cross(u) })
 }
 

@@ -106,6 +106,7 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
             values: [0.0; 6],
             generated: None,
             local: false,
+            system: None,
         }),
         TableId::FrameLoads => Obj::FrameLoad(FrameLoad {
             pattern: first_pattern()?,
@@ -116,6 +117,7 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
             projected: false,
             joint_pattern: None,
             list: None,
+            system: None,
         }),
         TableId::AreaLoads => Obj::AreaLoad(AreaLoad {
             pattern: first_pattern()?,
@@ -126,6 +128,7 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
             },
             projected: false,
             joint_pattern: None,
+            system: None,
         }),
         // Corners come from the selection (Add row) or the Joints cell.
         TableId::LoadAreas => Obj::LoadArea(LoadArea::new(m.load_areas.next_numeric_name(), Vec::new(), Distribution::TwoWay, Vec::new())),
@@ -309,6 +312,7 @@ pub fn rows_to_add(
                             values: [0.0; 6],
                             generated: None,
                             local: false,
+                            system: None,
                         })
                     })
                     .collect(),
@@ -325,6 +329,7 @@ pub fn rows_to_add(
                             projected: false,
                             joint_pattern: None,
                             list: None,
+                            system: None,
                         })
                     })
                     .collect(),
@@ -341,6 +346,7 @@ pub fn rows_to_add(
                             },
                             projected: false,
                             joint_pattern: None,
+                            system: None,
                         })
                     })
                     .collect(),
