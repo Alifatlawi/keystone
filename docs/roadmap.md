@@ -10,6 +10,7 @@ Goal: the analysis depth and trustworthiness engineers expect from SAP2000, comb
 
 - [`verified-facts.md`](research/verified-facts.md): code timelines, technical changes, review expectations and SBC/ECP access checked in primary sources (corrects the file below).
 - [`future-research.md`](research/future-research.md): design-code editions and timelines, industry trends, how engineers work beyond the solver, and Middle East practice.
+- [`feature-gaps.md`](research/feature-gaps.md): 80 features the two reference programs offer that Keystone neither has nor plans, by area, with size, phase and the 15 most valuable marked ★ (2026-10-18; added to the phases below).
 - [`engineer-feedback.md`](research/engineer-feedback.md): what engineers praise and complain about in SAP2000, RFEM 6 and competitors, plus the Middle East market (thin evidence; confidence marked per finding).
 
 Items marked unverified there are leads, not facts. The best primary source is still practising engineers: ask experienced users for their top five pain points and favourite features in each program, and re-rank this list.
@@ -186,6 +187,20 @@ Reorganise the code for growth without changing behaviour; full plan in [`archit
 - [ ] Floors still open (questions for the engineer in the floors report): splice points and clear vs effective storey height; walls crossing an inserted level (divide them?); the seismic base with basements (today the storey base, i.e. the bottom of the basements, unless the seismic window's base elevation is set).
 - [ ] Building tools still open: section cuts for time history cases (needs per-step histories of member forces), diaphragm constraint forces in vertical cuts, centres of rigidity of flexible (non-diaphragm) storeys, storey drift at the centre of mass, cut by a polygon / result lines along slabs (RFEM result sections with diagrams), developed elevations. (Done: storeys, section cuts, floor load areas and the seismic and wind definitions in the navigator, editable Storeys and Section cuts tables that keep the results, a read-only Seismic and wind loads table.)
 
+**From the feature-gap review** ([`research/feature-gaps.md`](research/feature-gaps.md), 2026-10-18). These are new items for a follow-up batch after the current Phase 8 work; the owner decides whether they block closing Phase 8. ★ = among the 15 most valuable gaps.
+- [ ] ★ Accidental torsion in response spectrum cases (ASCE 7-22 12.9.1.5, EN 1998-1 4.3.3.3.3).
+- [ ] ★ Response spectrum results scaled to the static base shear automatically (ASCE 7-22 12.9.1.4), with the Cd/Ie displacement factor.
+- [ ] ★ Live load reduction (ASCE 7-22 4.7, EN 1991-1-1 6.3.1.2 αA/αn) per member, shown in the check sheets.
+- [ ] ★ Automatic pattern (skip) live loading of spans and panels (EN 1992-1-1 5.1.3, ACI 318-19 6.4).
+- [ ] ★ Earth and water pressure generator for basement and tank walls (at-rest, active, passive, surcharge, water table).
+- [ ] ★ User-coefficient seismic loads and user storey forces (a bridge to SBC, ECP and other codes until they are implemented); eccentricity overridden per diaphragm.
+- [ ] ★ Line supports (stiffness per length) and line hinges or releases along area edges (slab on wall, pinned slab-wall joints).
+- [ ] ★ Ribbed, waffle, hollow-block and hollow-core slab properties (orthotropic plate stiffness from the rib geometry); orthotropic elastic materials.
+- [ ] Area offsets (eccentric slabs) and variable thickness (linear or by joint pattern); separate bending thickness in shell sections.
+- [ ] Two-joint linear spring or link element; coupled 6×6 joint springs; support stiffness computed from the column or wall below.
+- [ ] Local mesh refinement around joints, along lines and in parts of areas; rigid areas and load-transfer (no-stiffness) areas; rib members with the slab's effective flange.
+- [ ] Additional line and area masses; acceleration loads (self-weight in X/Y/Z); fireproofing weight on steel members; parabolic and tabulated member loads; range combinations; material override per object; expand or shrink areas.
+
 ### Phase 9: Results, reporting and interoperability
 - **Results:** values on surfaces, result smoothing choices, result diagrams per member with a locked pointer, virtual work diagram, energy plots, parts list (quantities and weight).
 - **Reports:** a live report editor (structure tree, tables and views that refresh with the model, templates, per-chapter filters), check sheets with clause references, export to PDF and Word; Export picture (planned command), video export of animations.
@@ -193,6 +208,12 @@ Reorganise the code for growth without changing behaviour; full plan in [`archit
 - **Exchange:** DXF/DWG and IFC import and export; OBJ; SAP2000 `.s2k` text import for interoperability; links to common BIM tools later.
 - **Automation:** Python API driving the same command layer as the UI; script console (planned command); batch runs of several models.
 - **Workbench:** Set view angles (planned command), dock-layout persistence, extra OS windows for multi-monitor work, customisable shortcuts, a view cube, transparent render mode, Model Alive option (re-run linear analysis after every edit), lock model after analysis, autosave.
+- From the feature-gap review ([`research/feature-gaps.md`](research/feature-gaps.md)):
+  - [ ] ★ Wall piers and spandrels: integrated wall forces (P, V, T, M) along their height or length.
+  - [ ] ★ Peak moments averaged over column regions (EN 1992-1-1 5.3.2.2(4)).
+  - [ ] Generalized displacements; base reaction centroids; modal load participation ratios; equivalent stresses (von Mises, Tresca) and strains; top and bottom shell stresses with principal directions; assembled joint masses table.
+  - [ ] Project information block (project, client, engineer, checker) for reports and tables; stable object identifiers; user data fields on objects; plug-in commands through the Python API; table export to XML; an architectural IFC model as a background reference.
+  - [ ] More templates (dome, barrel vault, cylindrical tank, stairs, named trusses, core and flat-plate buildings); radial extrusion; select lines parallel to an axis or a picked line; an analysis-model display (generated joints, offsets, constraints).
 
 ### Phase 10: Stability and nonlinear analysis (SAP2000 "Advanced" scope)
 - **Stability:** linear buckling analysis (planned command), with critical load factors and effective lengths fed into design, shown per member with the derivation and always overridable (engineers dispute automatic effective lengths); imperfection cases (sway and bow) linked into combinations.
@@ -202,6 +223,7 @@ Reorganise the code for growth without changing behaviour; full plan in [`archit
 - **Links:** gap, hook, multilinear elastic and plastic, Wen plasticity, viscous and viscoelastic dampers, rubber and friction-pendulum isolators, frequency-dependent links.
 - **Nonlinear dynamics:** fast nonlinear analysis (FNA) and nonlinear direct integration; layered nonlinear shells; nonlinear materials (von Mises and others).
 - Structure modifications assigned per case or combination (RFEM style), hyperstatic case.
+- [ ] From the feature-gap review: per-mode and period-dependent damping in spectrum cases; signed spectrum results by the dominant mode; spectra from accelerograms; floor (in-structure) response spectra from time histories; several mass sources chosen per case; consistent mass; eigen shift and cut-off; material damping; cosine, triangular, sawtooth and periodic time functions, harmonic and rotating-machinery loads; imposed displacement along a line or member; undeformed geometry updated from a scaled deformed or mode shape.
 
 ### Phase 11: Construction and special structures (SAP2000 "Plus" / "Ultimate" scope)
 - Solid, plane-stress / plane-strain and axisymmetric elements.
@@ -210,12 +232,22 @@ Reorganise the code for growth without changing behaviour; full plan in [`archit
 - Staged construction with time-dependent creep, shrinkage and ageing.
 - Steady-state and power-spectral-density analysis; wave, current and buoyancy loads.
 - Later and optional: warping torsion (7th DOF), membrane form-finding, geotechnical soil solids.
+- [ ] From the feature-gap review: multi-support excitation; multi-step linear static cases; an external-results case (imported member forces used in combinations and design); combining the results of separate models; pipe content and internal pressure loads; temperature-dependent material properties.
 
 ### Phase 12: Regional codes and more design
 - Saudi SBC (loading, concrete, steel) and Egyptian ECP per the Regional track (after permission, R0), Eurocode national annexes, Canadian CSA, Indian IS, British BS, Australian AS.
 - Cold-formed steel, aluminium and timber design; floor-vibration checks.
 - Concrete slab and shell reinforcement design, punching shear, isolated and combined footings designed from the superstructure's reactions in the same model (engineers today chain SAP2000 → Excel → SAFE), crack width.
 - Steel connection design (RFEM steel joints) and fire design are long-term options.
+- From the feature-gap review ([`research/feature-gaps.md`](research/feature-gaps.md)):
+  - [ ] ★ Shear wall design (piers, spandrels, boundary elements; ACI 318-19 Ch. 11/18, EN 1992-1-1, EN 1998-1).
+  - [ ] ★ Beam-column joint shear and strong-column/weak-beam checks (ACI 318-19 18.8 and 18.7.3.2, EN 1998-1).
+  - [ ] ★ Cracked and long-term deflection of concrete beams and slabs (ACI 318-19 24.2, EN 1992-1-1 7.4.3).
+  - [ ] ★ General concrete sections in design (L, T, box, cross and Section Designer shapes as columns and walls).
+  - [ ] ★ Composite beam and column design (AISC 360-22 Ch. I, EN 1994-1-1), with filled, encased and deck-slab properties.
+  - [ ] Seismic detailing of concrete frames (ACI 318-19 Ch. 18, EN 1998-1 DCM/DCH); liquid-retaining structures (ACI 350, EN 1992-3); concrete members in fire (EN 1992-1-2); reinforcement proposals with curtailment, anchorage and laps.
+  - [ ] Mono-symmetric and built-up steel shapes with design (unequal-flange, cover-plated and hybrid I, double channel); open-web joists; elastic stress check of any steel section and of steel plates; Mcr from an eigenvalue analysis with load height; optimisation to drift and period targets.
+  - [ ] Auto loads and spectra for more codes (ASCE 7-16, IS 1893/IS 875, UBC 97, BS 6399, AS/NZS 1170, NBCC) and older design editions (ACI 318-14, AISC 360-10, IS 456/IS 800), each only after engineers confirm demand.
 
 ### Phase 13: Production hardening
 - **Performance:** finish the performance and algorithms track below (P4–P5), with published benchmark numbers.
