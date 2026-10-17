@@ -28,10 +28,17 @@
 //!   link across it) adds the force it passes from the summed side to the
 //!   rest: minus the sum of its constraint forces on the summed side's
 //!   joints ([`crate::StaticResult::constraint_forces`]; Local constraints,
-//!   whose forces balance only in each joint's own axes, are left out).
+//!   whose forces balance only in each joint's own axes, are left out);
+//! * a rigid floor diaphragm with nodes on both sides of a plane cut adds,
+//!   in the same way, minus the sum of its forces on the summed side's nodes
+//!   (model joints and mesh joints of areas on the floor,
+//!   [`crate::StaticResult::diaphragm_forces`]): a rigid floor passes its
+//!   in-plane forces through the constraint, not through the slab (whose
+//!   membrane forces are zero under a rigid motion), so a vertical cut
+//!   through it would miss them otherwise. Group cuts do not include them.
 //!
-//! Joint loads exactly at the cut and floor diaphragm forces are not
-//! internal element forces and are not part of a cut.
+//! Joint loads exactly at the cut are not internal forces and are not part
+//! of a cut.
 //!
 //! [`cut_forces`] evaluates a cut for a load case or combination: static
 //! cases directly, response spectrum cases mode by mode combined with the
@@ -91,6 +98,9 @@ pub enum Contribution {
     /// cut: minus its constraint force (what the constraint passes on to the
     /// rest).
     Constraint { constraint: ConstraintId, joint: JointId, point: V3 },
+    /// A node on the summed side of a rigid floor diaphragm that crosses the
+    /// cut: minus the diaphragm's force on it.
+    Diaphragm { diaphragm: DiaphragmId, node: MeshNodeId, point: V3 },
 }
 
 impl Contribution {
@@ -98,7 +108,7 @@ impl Contribution {
     /// the joint, or the middle of the area segment.
     pub fn point(&self) -> V3 {
         match self {
-            Self::Frame { point, .. } | Self::AreaJoint { point, .. } | Self::Constraint { point, .. } => *point,
+            Self::Frame { point, .. } | Self::AreaJoint { point, .. } | Self::Constraint { point, .. } | Self::Diaphragm { point, .. } => *point,
             Self::Area { a, b, .. } => lerp(*a, *b, 0.5),
         }
     }
@@ -407,6 +417,37 @@ fn by_plane(model: &Model, mesh: &AnalysisMesh, point: V3, normal: V3, negative:
         }
         notes.push(format!("Joint constraint {} crosses the cut: the force it passes across is included.", c.name));
     }
+    // Rigid floor diaphragms with nodes on both sides, mesh joints included.
+    let mut floors: BTreeMap<DiaphragmId, Vec<(MeshNodeId, V3)>> = BTreeMap::new();
+    for (id, j) in model.joints.iter() {
+        if let Some(d) = j.diaphragm {
+            floors.entry(d).or_default().push((MeshNodeId::Joint(id), j.position));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for (&aid, ma) in &mesh.areas {
+        // Mesh joints get the diaphragm all corners of their area share (first area wins).
+        let corners = &model.areas[aid].joints;
+        let Some(d) = corners.first().and_then(|&j| model.joints[j].diaphragm) else { continue };
+        if !corners.iter().all(|&j| model.joints[j].diaphragm == Some(d)) {
+            continue;
+        }
+        for (k, &node) in ma.nodes.iter().enumerate() {
+            if matches!(node, MeshNodeId::Generated(_)) && seen.insert(node) {
+                floors.entry(d).or_default().push((node, ma.positions[k]));
+            }
+        }
+    }
+    for (d, nodes) in floors {
+        let summed: Vec<&(MeshNodeId, V3)> = nodes.iter().filter(|(_, p)| dist(*p) > tol).collect();
+        if summed.is_empty() || summed.len() == nodes.len() || !nodes.iter().any(|(_, p)| within(*p)) {
+            continue;
+        }
+        for &&(node, point) in &summed {
+            out.push(Contribution::Diaphragm { diaphragm: d, node, point });
+        }
+        notes.push(format!("Diaphragm {} crosses the cut: the force the rigid floor passes across is included.", model.diaphragms.name_of(d)));
+    }
     Ok(out)
 }
 
@@ -523,6 +564,10 @@ impl CutGeometry {
                     let Some(f) = r.constraint_forces.get(joint) else { continue };
                     push(*point, [-f[0], -f[1], -f[2]], [-f[3], -f[4], -f[5]]);
                 }
+                Contribution::Diaphragm { node, point, .. } => {
+                    let Some(f) = r.diaphragm_forces.get(node) else { continue };
+                    push(*point, [-f[0], -f[1], -f[2]], [-f[3], -f[4], -f[5]]);
+                }
                 Contribution::AreaJoint { area, slot, reverse, point } => {
                     let Some(f) = r.areas.get(area).and_then(|ar| ar.nodal.get(*slot)) else { continue };
                     // The force on the element at the joint; the element exerts the opposite.
@@ -578,13 +623,21 @@ pub struct CutForces {
 /// history cases, combinations that include them, missing results).
 pub fn cut_forces(model: &Model, results: &AnalysisResults, geometry: &CutGeometry, source: ResultSource) -> Option<CutForces> {
     let mut memo = BTreeMap::new();
-    forces_of(model, results, geometry, source, &mut memo, &mut BTreeSet::new())
+    forces_of(model, results, &|r: &StaticResult| geometry.evaluate(model, r), source, &mut memo, &mut BTreeSet::new())
+}
+
+/// Six values that are linear in a static result (`eval`), for `source`:
+/// static cases directly, response spectrum cases mode by mode combined by
+/// the case's rules, combinations by their rules (as [`cut_forces`]).
+pub fn linear_response(model: &Model, results: &AnalysisResults, eval: &dyn Fn(&StaticResult) -> [f64; 6], source: ResultSource) -> Option<CutForces> {
+    let mut memo = BTreeMap::new();
+    forces_of(model, results, eval, source, &mut memo, &mut BTreeSet::new())
 }
 
 fn forces_of(
     model: &Model,
     results: &AnalysisResults,
-    g: &CutGeometry,
+    g: &dyn Fn(&StaticResult) -> [f64; 6],
     source: ResultSource,
     memo: &mut BTreeMap<ResultSource, Option<CutForces>>,
     visiting: &mut BTreeSet<ComboId>,
@@ -595,14 +648,14 @@ fn forces_of(
     let out = match source {
         ResultSource::Case(id) => match results.cases.get(&id)? {
             CaseResult::Static(s) => {
-                let v = g.evaluate(model, s);
+                let v = g(s);
                 Some(CutForces { max: v, min: v })
             }
             CaseResult::Spectrum(_) => {
                 let case = model.cases.get(id)?;
                 let LoadCaseKind::ResponseSpectrum { modal_case, .. } = &case.kind else { return None };
                 let modal = results.modal(*modal_case)?;
-                let shapes: Vec<Vec<f64>> = modal.modes.iter().map(|m| g.evaluate(model, &m.shape).to_vec()).collect();
+                let shapes: Vec<Vec<f64>> = modal.modes.iter().map(|m| g(&m.shape).to_vec()).collect();
                 let peak = crate::analysis::spectrum::spectrum_peaks(model, case, modal, &shapes).ok()?;
                 let max: [f64; 6] = std::array::from_fn(|k| peak.get(k).copied().unwrap_or(0.0));
                 Some(CutForces { max, min: max.map(|v| -v) })
@@ -706,7 +759,8 @@ pub fn section_cut_results(model: &Model, results: &AnalysisResults) -> Vec<CutR
             let forces = match &geometry {
                 Ok(g) => {
                     let mut memo = BTreeMap::new();
-                    sources.iter().map(|&s| (s, forces_of(model, results, g, s, &mut memo, &mut BTreeSet::new()))).collect()
+                    let eval = |r: &StaticResult| g.evaluate(model, r);
+                    sources.iter().map(|&s| (s, forces_of(model, results, &eval, s, &mut memo, &mut BTreeSet::new()))).collect()
                 }
                 Err(_) => Vec::new(),
             };

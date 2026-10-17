@@ -9,5 +9,5 @@
 pub mod section_cuts;
 pub mod storeys;
 
-pub use section_cuts::{CutForces, CutGeometry, CutResult, cut_forces, section_cut_results};
-pub use storeys::{DriftStats, StoreyInfo, StoreyResults, StoreyRow, storey_results};
+pub use section_cuts::{CutForces, CutGeometry, CutResult, cut_forces, linear_response, section_cut_results};
+pub use storeys::{DriftStats, FloorKind, FloorPoint, StoreyInfo, StoreyResults, StoreyRow, storey_results};

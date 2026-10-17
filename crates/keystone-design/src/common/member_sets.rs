@@ -261,6 +261,7 @@ impl SetMember {
                 generated_reactions: BTreeMap::new(),
                 constraint_forces: BTreeMap::new(),
                 frame_nodes: Vec::new(),
+                diaphragm_forces: BTreeMap::new(),
                 base_reaction: [0.0; 6],
             }
         };

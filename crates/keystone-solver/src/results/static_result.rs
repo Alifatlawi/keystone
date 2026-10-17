@@ -1,6 +1,6 @@
 //! Results of one static case: displacements, reactions and member and area forces.
 
-use super::mesh::MeshedAreaResult;
+use super::mesh::{MeshNodeId, MeshedAreaResult};
 use keystone_core::{AreaId, FrameId, JointId};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -76,6 +76,13 @@ pub struct StaticResult {
     /// result files.
     #[serde(skip)]
     pub frame_nodes: Vec<[f64; 6]>,
+    /// Floor diaphragm forces: the force each rigid floor diaphragm exerts
+    /// on its nodes (model joints and mesh joints), [Fx, Fy, 0, 0, 0, Mz] in
+    /// global axes. The forces of one diaphragm balance each other; vertical
+    /// section cuts through a diaphragm take the part on their side. Not
+    /// written to result files.
+    #[serde(skip)]
+    pub diaphragm_forces: BTreeMap<MeshNodeId, [f64; 6]>,
     /// Sum of reactions [Fx, Fy, Fz, Mx, My, Mz] about the global origin.
     pub base_reaction: [f64; 6],
 }
@@ -123,6 +130,9 @@ impl StaticResult {
         for d in &self.frame_nodes {
             v.extend_from_slice(d);
         }
+        for r in self.diaphragm_forces.values() {
+            v.extend_from_slice(r);
+        }
         v.extend_from_slice(&self.base_reaction);
         v
     }
@@ -164,6 +174,9 @@ impl StaticResult {
         for d in &mut out.frame_nodes {
             fill(d);
         }
+        for r in out.diaphragm_forces.values_mut() {
+            fill(r);
+        }
         fill(&mut out.base_reaction);
         out
     }
@@ -187,6 +200,10 @@ impl StaticResult {
         if !self.constraint_forces.is_empty() {
             chop(&mut self.constraint_forces.values_mut().flat_map(|r| r[..3].iter_mut()));
             chop(&mut self.constraint_forces.values_mut().flat_map(|r| r[3..].iter_mut()));
+        }
+        if !self.diaphragm_forces.is_empty() {
+            chop(&mut self.diaphragm_forces.values_mut().flat_map(|r| r[..3].iter_mut()));
+            chop(&mut self.diaphragm_forces.values_mut().flat_map(|r| r[3..].iter_mut()));
         }
         chop(&mut self.frames.values_mut().flat_map(|f| f.forces.iter_mut().flat_map(|s| s[..3].iter_mut())));
         chop(&mut self.frames.values_mut().flat_map(|f| f.forces.iter_mut().flat_map(|s| s[3..].iter_mut())));

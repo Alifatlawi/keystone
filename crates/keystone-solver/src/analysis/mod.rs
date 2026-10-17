@@ -27,4 +27,4 @@ mod time_history;
 
 pub(crate) use prepared::Prepared;
 pub use driver::{AnalysisInputs, analysis_mesh, analyze, analyze_with, gravity_joint_loads, joint_masses, pattern_joint_forces};
-pub use rigidity::{DiaphragmRigidity, centres_of_rigidity};
+pub use rigidity::{DiaphragmRigidity, RigidityBasis, StoreyRigidity, centres_of_rigidity, storey_centres_of_rigidity, storey_floor_diaphragm};

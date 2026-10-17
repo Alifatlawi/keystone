@@ -569,8 +569,10 @@ pub fn section_cut_forces(model: &Model, cuts: &[post::CutResult], u: impl Into<
     Table { name: "Section cut forces", headers, rows: rows.finish() }
 }
 
-/// Storey shears, overturning moments, drifts and stiffness per storey and
-/// output case (top storey first, as storey tables are read).
+/// Storey shears, overturning moments, drifts (max on the column lines and
+/// at the centre of mass), the centre of mass's displacement and the storey
+/// stiffness per storey and output case (top storey first, as storey tables
+/// are read).
 pub fn storey_forces(model: &Model, sr: &post::StoreyResults, u: impl Into<TableFmt>) -> Table {
     let t: TableFmt = u.into();
     let u = &t.units;
@@ -580,6 +582,14 @@ pub fn storey_forces(model: &Model, sr: &post::StoreyResults, u: impl Into<Table
     let dl = u.label(t.translation());
     headers.extend([format!("Drift X ({dl})"), format!("Drift Y ({dl})"), "Drift ratio X".into(), "Drift ratio Y".into(), "Max/avg X".into(), "Max/avg Y".into()]);
     headers.extend([format!("KX ({k})"), format!("KY ({k})")]);
+    headers.extend([
+        format!("UX at CM ({dl})"),
+        format!("UY at CM ({dl})"),
+        format!("Drift X at CM ({dl})"),
+        format!("Drift Y at CM ({dl})"),
+        "Drift ratio X at CM".into(),
+        "Drift ratio Y at CM".into(),
+    ]);
     let q = [
         Quantity::Force,
         Quantity::Force,
@@ -595,6 +605,12 @@ pub fn storey_forces(model: &Model, sr: &post::StoreyResults, u: impl Into<Table
         Quantity::Dimensionless,
         Quantity::TranslationalStiffness,
         Quantity::TranslationalStiffness,
+        t.translation(),
+        t.translation(),
+        t.translation(),
+        t.translation(),
+        Quantity::Dimensionless,
+        Quantity::Dimensionless,
     ];
     let mut rows = NumRows::new(t);
     let n = |v: Option<f64>| v.unwrap_or(f64::NAN);
@@ -623,6 +639,12 @@ pub fn storey_forces(model: &Model, sr: &post::StoreyResults, u: impl Into<Table
                 n(d(1).map(|x| x.max_over_avg)),
                 n(row.stiffness[0]),
                 n(row.stiffness[1]),
+                n(row.cm_displacement.map(|v| v[0])),
+                n(row.cm_displacement.map(|v| v[1])),
+                n(row.cm_drift.map(|v| v[0])),
+                n(row.cm_drift.map(|v| v[1])),
+                n(row.cm_drift_ratio(st.height).map(|v| v[0])),
+                n(row.cm_drift_ratio(st.height).map(|v| v[1])),
             ];
             let prefix = vec![st.name.clone(), t.si(Quantity::Length, st.elevation), model.source_name(src).to_string(), step.to_string()];
             rows.push(u, prefix, &values, &q);
@@ -633,7 +655,9 @@ pub fn storey_forces(model: &Model, sr: &post::StoreyResults, u: impl Into<Table
     table
 }
 
-/// Storey heights, masses, centres of mass and of rigidity (top storey first).
+/// Storey heights, masses, centres of mass and of rigidity, how the centre
+/// of rigidity was found and how the floor is read at the centre of mass
+/// (top storey first).
 pub fn storey_properties(model: &Model, sr: &post::StoreyResults, u: impl Into<TableFmt>) -> Table {
     let t: TableFmt = u.into();
     let u = &t.units;
@@ -650,6 +674,8 @@ pub fn storey_properties(model: &Model, sr: &post::StoreyResults, u: impl Into<T
         format!("XCR ({l})"),
         format!("YCR ({l})"),
         "Column lines".into(),
+        "CR from".into(),
+        "Floor at CM".into(),
     ];
     let q = [Quantity::Length, Quantity::Mass, Quantity::Mass, Quantity::Length, Quantity::Length, Quantity::Length, Quantity::Length];
     let mut rows = NumRows::new(t);
@@ -662,14 +688,34 @@ pub fn storey_properties(model: &Model, sr: &post::StoreyResults, u: impl Into<T
         let row = rows.rows.last_mut().expect("row just pushed");
         row.0.push(d);
         row.0.push(st.lines.to_string());
+        row.0.push(
+            match st.rigidity_basis {
+                Some(keystone_solver::RigidityBasis::Diaphragm) => "Rigid diaphragm",
+                Some(keystone_solver::RigidityBasis::FloorMadeRigid) => "Floor made rigid",
+                None => "",
+            }
+            .into(),
+        );
+        row.0.push(
+            match st.drift_point.map(|p| p.1) {
+                Some(post::FloorKind::RigidDiaphragm) => "Rigid motion",
+                Some(post::FloorKind::MassWeightedMean) => "Mass-weighted mean",
+                None => "",
+            }
+            .into(),
+        );
     }
     let mut table = Table { name: "Storey mass and rigidity", headers, rows: rows.finish() };
     // The diaphragm and line columns were kept with the text cells: move them into place.
     for r in &mut table.rows {
+        let floor = r.remove(5);
+        let basis = r.remove(4);
         let lines = r.remove(3);
         let diaphragm = r.remove(2);
         r.insert(3, diaphragm);
         r.push(lines);
+        r.push(basis);
+        r.push(floor);
     }
     blank_missing(&mut table);
     table
@@ -700,7 +746,7 @@ pub fn all_tables_in(model: &Model, results: &AnalysisResults, t: TableFmt) -> V
         post_tables.push(section_cut_forces(model, &post::section_cut_results(model, results), u));
     }
     if !model.storeys.is_empty() {
-        let rigidity = keystone_solver::centres_of_rigidity(model).ok();
+        let rigidity = keystone_solver::storey_centres_of_rigidity(model).ok();
         let sr = post::storey_results(model, results, rigidity.as_deref());
         post_tables.push(storey_forces(model, &sr, u));
         post_tables.push(storey_properties(model, &sr, u));

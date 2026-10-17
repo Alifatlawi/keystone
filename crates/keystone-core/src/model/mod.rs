@@ -40,7 +40,7 @@ pub use options::*;
 pub use openings::{NetArea, Opening};
 pub use section_cuts::{CutAxes, CutDefinition, CutOrigin, SectionCut};
 pub use standards::{AxisNaming, ProjectStandards, Region, SpectrumStandard, UnitTemplate};
-pub use storeys::{Storey, StoreySource};
+pub use storeys::{Storey, StoreySource, StoreyStiffnessBasis};
 pub use terms::{TermKind, sap_name};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -121,6 +121,10 @@ pub struct Model {
     /// Section cuts (see [`section_cuts`]). Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Arena::is_empty")]
     pub section_cuts: Arena<SectionCutId, SectionCut>,
+    /// What the storey results' storey stiffness divides the shear by (see
+    /// [`storeys::StoreyStiffnessBasis`]). Left out of the file at its default.
+    #[serde(default, skip_serializing_if = "storeys::StoreyStiffnessBasis::is_default")]
+    pub storey_stiffness: storeys::StoreyStiffnessBasis,
     /// Openings: polygons of joints cut out of every area they overlap (see
     /// [`Opening`]). Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Arena::is_empty")]
@@ -213,6 +217,7 @@ impl Model {
             selection_rules: Arena::new(),
             storeys: Arena::new(),
             section_cuts: Arena::new(),
+            storey_stiffness: Default::default(),
             openings: Arena::new(),
             constraints: Arena::new(),
             combination_settings: None,

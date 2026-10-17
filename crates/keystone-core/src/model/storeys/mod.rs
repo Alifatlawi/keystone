@@ -62,6 +62,31 @@ impl Storey {
     }
 }
 
+/// What the storey stiffness of the storey results divides the storey shear
+/// by. Left out of the file at its default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum StoreyStiffnessBasis {
+    /// The mean drift over the storey's column lines.
+    #[default]
+    MeanDrift,
+    /// The drift at the storey's centre of mass (the CSI programs' storey
+    /// stiffness).
+    CentreOfMassDrift,
+}
+
+impl StoreyStiffnessBasis {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MeanDrift => "Mean drift of the column lines",
+            Self::CentreOfMassDrift => "Drift at the centre of mass",
+        }
+    }
+}
+
 /// Where generated storeys come from.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum StoreySource {

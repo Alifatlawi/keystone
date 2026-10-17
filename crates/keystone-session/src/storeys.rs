@@ -267,6 +267,12 @@ impl Session {
         Ok(())
     }
 
+    /// Chooses what the storey stiffness divides the storey shear by (one
+    /// undo step; the analysis results stay).
+    pub fn set_storey_stiffness(&mut self, basis: keystone_core::StoreyStiffnessBasis) -> CommandResult {
+        Ok(self.edit_keeping_results(&format!("Storey stiffness from: {}", basis.label().to_lowercase()), |m| m.storey_stiffness = basis))
+    }
+
     /// Adds a section cut.
     pub fn add_section_cut(&mut self, cut: SectionCut) -> CommandResult {
         self.check_cut(&cut, None)?;
@@ -316,13 +322,14 @@ impl Session {
 
     /// Storey results of the current results (`None` without results or
     /// storeys). Centres of rigidity come from unit loads on the analysed
-    /// model's stiffness (one more factorisation).
+    /// model's stiffness (one more factorisation, and one per storey without
+    /// a rigid diaphragm).
     pub fn storey_results(&self) -> Option<StoreyResults> {
         let results = self.results.as_ref()?;
         if self.model.storeys.is_empty() {
             return None;
         }
-        let mut out = match keystone_solver::centres_of_rigidity(&self.model) {
+        let mut out = match keystone_solver::storey_centres_of_rigidity(&self.model) {
             Ok(r) => keystone_solver::post::storey_results(&self.model, results, Some(&r)),
             Err(e) => {
                 let mut s = keystone_solver::post::storey_results(&self.model, results, None);
@@ -330,8 +337,10 @@ impl Session {
                 s
             }
         };
-        if out.storeys.iter().all(|s| s.diaphragm.is_none()) {
-            out.notes.push("Centres of rigidity are found for storeys with a rigid diaphragm only.".into());
+        if out.storeys.iter().any(|s| s.rigidity_basis == Some(keystone_solver::RigidityBasis::FloorMadeRigid)) {
+            out.notes.push(
+                "Storeys without a rigid diaphragm: the centre of rigidity is found with the floor made rigid for this calculation only (the analysis keeps the flexible floor).".into(),
+            );
         }
         Some(out)
     }

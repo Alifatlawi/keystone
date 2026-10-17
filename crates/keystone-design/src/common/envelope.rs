@@ -211,6 +211,7 @@ pub fn envelope_basis(model: &Model, results: &AnalysisResults, sources: &[Resul
         areas: BTreeMap::new(),
         constraint_forces: BTreeMap::new(),
         frame_nodes: Vec::new(),
+        diaphragm_forces: BTreeMap::new(),
         generated_reactions: BTreeMap::new(),
         base_reaction: [0.0; 6],
     };

@@ -95,6 +95,36 @@ fn storey_results_against_seismic_forces_and_the_drift_check() {
     }
 }
 
+/// The storey stiffness basis is an undoable choice that keeps the results;
+/// the flexible verification building gets centres of rigidity with its
+/// floors made rigid and drifts at the centres of mass.
+#[test]
+fn storey_stiffness_basis_and_flexible_storeys() {
+    let mut s = building();
+    s.generate_storeys(&StoreySource::GridZ, None).unwrap();
+    s.analyze().unwrap();
+    let res = s.storey_results().unwrap();
+    assert!(res.storeys.iter().all(|st| st.rigidity_basis == Some(keystone_solver::RigidityBasis::FloorMadeRigid) && st.centre_of_rigidity.is_some()));
+    assert!(res.notes.iter().any(|n| n.contains("floor made rigid")));
+    let src = ResultSource::Case(s.model.cases.find("DEAD").unwrap());
+    let lat = s.model.cases.ids().find(|&c| res.rows_of(ResultSource::Case(c), "").first().is_some_and(|r| r.shear.unwrap()[0].abs() > 1.0));
+    let src = lat.map(ResultSource::Case).unwrap_or(src);
+    let before = res.rows_of(src, "").iter().map(|r| (r.stiffness, r.drift[0].map(|d| d.mean), r.cm_drift)).collect::<Vec<_>>();
+    let changed = s.set_storey_stiffness(StoreyStiffnessBasis::CentreOfMassDrift).unwrap().unwrap();
+    assert!(!changed.results_cleared, "a results option");
+    let after = s.storey_results().unwrap();
+    for (row, (_, mean, cm)) in after.rows_of(src, "").iter().zip(&before) {
+        let (Some(v), Some(cm)) = (row.shear, cm) else { continue };
+        if cm[0].abs() > 0.0 {
+            close(row.stiffness[0].unwrap(), v[0].abs() / cm[0].abs(), 1e-9 * v[0].abs() / cm[0].abs(), "V / drift at the centre of mass");
+        }
+        assert!(mean.is_some());
+    }
+    assert!(s.set_storey_stiffness(StoreyStiffnessBasis::CentreOfMassDrift).unwrap().is_none(), "no change, no undo step");
+    assert!(!s.undo().unwrap().results_cleared);
+    assert_eq!(s.model.storey_stiffness, StoreyStiffnessBasis::MeanDrift);
+}
+
 /// Two floors carried by joint masses only: the centre of mass is Σm·x/Σm;
 /// a rigid diaphragm on four cantilever columns gives the centre of rigidity.
 #[test]

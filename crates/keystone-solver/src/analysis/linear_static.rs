@@ -215,10 +215,17 @@ impl<'a> Prepared<'a> {
         let mut reactions = BTreeMap::new();
         let mut generated_reactions = BTreeMap::new();
         let mut constraint_forces = BTreeMap::new();
+        let mut diaphragm_forces = BTreeMap::new();
         let mut base = [0.0; 6];
         for j in 0..nj {
             let constrained = self.constrained.get(j).is_some_and(|c| c.iter().any(|&v| v));
-            if !self.reaction_dof[j].iter().any(|&r| r) && !constrained {
+            // DOFs (UX, UY, RZ) a floor diaphragm takes over at this node.
+            let floor: [bool; 6] = match (self.diaphragm(j), &self.joint_rot[j], self.slaved.get(j)) {
+                (Some(_), None, Some(s)) => std::array::from_fn(|d| matches!(d, 0 | 1 | 5) && s[d] && !self.constrained.get(j).is_some_and(|c| c[d])),
+                _ => [false; 6],
+            };
+            let in_floor = floor.iter().any(|&v| v);
+            if !self.reaction_dof[j].iter().any(|&r| r) && !constrained && !in_floor {
                 continue;
             }
             let mut r = [0.0; 6];
@@ -280,6 +287,12 @@ impl<'a> Prepared<'a> {
                     }
                 }
                 constraint_forces.insert(self.joint_ids[j], c);
+            }
+            if in_floor {
+                // The force the floor diaphragm exerts on the node.
+                let c: [f64; 6] = std::array::from_fn(|d| if floor[d] { nodal[j][d] - loads.joint[j][d] - r[d] } else { 0.0 });
+                let id = if j < nm { MeshNodeId::Joint(self.joint_ids[j]) } else { MeshNodeId::Generated((j - nm) as u32) };
+                diaphragm_forces.insert(id, c);
             }
             if !self.reaction_dof[j].iter().any(|&v| v) {
                 continue;
@@ -410,6 +423,7 @@ impl<'a> Prepared<'a> {
             generated_reactions,
             constraint_forces,
             frame_nodes: displacements[self.curve_node_start.min(displacements.len())..].to_vec(),
+            diaphragm_forces,
             base_reaction: base,
         }
     }
