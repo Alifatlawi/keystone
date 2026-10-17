@@ -79,6 +79,7 @@ impl Model {
         for id in ids {
             self.openings.remove(*id);
         }
+        self.drop_opening_loads(ids);
         self.prune_groups();
     }
 

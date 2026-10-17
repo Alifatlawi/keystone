@@ -117,6 +117,7 @@ pub struct Dialogs {
     pub area_mesh: AreaMeshDialog,
     /// Edit › Edit areas › Add opening to selected areas….
     pub add_opening: openings::AddOpeningDialog,
+    pub opening_loads: openings::OpeningLoadsDialog,
     /// Assign › Insertion point, Property modifiers, local axes; Edit › Align,
     /// Trim/extend, Change labels.
     pub modelling: modelling::ModellingDialogs,
@@ -202,6 +203,7 @@ impl Dialogs {
         self.options.show(ctx, state);
         self.area_mesh.show(ctx, state);
         self.add_opening.show(ctx, state);
+        self.opening_loads.show(ctx, state);
         self.modelling.show(ctx, state);
         self.constraints.show(ctx, state);
         self.loads.show(ctx, state);

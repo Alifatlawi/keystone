@@ -323,6 +323,7 @@ pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: Patter
         text_no_overlap(painter, &mut placed, text_at, Align2::CENTER_TOP, text, font.clone(), pal.load);
     }
     super::free_loads::draw(painter, state, pattern, areas, rect, pal, &mut placed);
+    super::openings::draw_loads(painter, state, pattern, rect, pal, &mut placed);
 }
 
 pub(crate) fn deformation_scale(state: &State, a: &StaticResult, b: &StaticResult) -> f64 {

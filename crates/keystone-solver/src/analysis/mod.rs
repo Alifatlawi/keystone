@@ -19,6 +19,7 @@ mod free_loads;
 mod linear_static;
 mod loads;
 mod modal;
+mod opening_loads;
 mod pdelta;
 mod prepared;
 mod rigidity;

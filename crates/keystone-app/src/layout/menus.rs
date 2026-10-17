@@ -209,6 +209,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(JointLoads),
             C(FrameLoads),
             C(AreaLoads),
+            C(OpeningLoads),
             C(FreeLoads),
             C(FloorAreasFromSelection),
             Sep,

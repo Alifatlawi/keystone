@@ -148,3 +148,53 @@ pub(crate) fn in_region(state: &State, rect: Rect, region: &render::screen::Regi
         })
         .collect()
 }
+
+/// Opening loads of the pattern shown: arrows along each opening's edges as
+/// long as the line load there (the trapezoids and triangles of the
+/// tributary split), joined at their tails, and a label with the pressure.
+pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: PatternId, rect: Rect, pal: &Palette, placed: &mut Vec<Rect>) {
+    let m = &state.model;
+    if !state.display.show_areas || !m.opening_loads.iter().any(|l| l.pattern == pattern) {
+        return;
+    }
+    let cam = &state.camera;
+    let u = state.units();
+    let thin = Stroke::new(1.0, pal.load);
+    for l in m.opening_loads.iter().filter(|l| l.pattern == pattern && l.problem(m).is_none()) {
+        let e = l.edge_loads(m);
+        let peak = e.pieces.iter().map(|p| p.wa.abs().max(p.wb.abs())).fold(0.0, f64::max);
+        if !(peak > 0.0) {
+            continue;
+        }
+        let mut tails: Vec<Pos2> = Vec::new();
+        for p in &e.pieces {
+            let steps = ((p.length() / 0.25).ceil() as usize).clamp(2, 12);
+            for k in 0..=steps {
+                let s = k as f64 / steps as f64;
+                let at: [f64; 3] = std::array::from_fn(|i| p.a[i] + (p.b[i] - p.a[i]) * s);
+                let w = p.wa + (p.wb - p.wa) * s;
+                let d = super::diagrams::screen_dir(cam, rect, at, p.dir) * w.signum() as f32;
+                let tip = cam.project(rect, at);
+                let len = 26.0 * (w.abs() / peak) as f32;
+                if len > 2.0 && k % 2 == 0 {
+                    painter.arrow(tip - d * len, d * (len - 1.0), thin);
+                }
+                tails.push(tip - d * len);
+            }
+        }
+        if let Some(&first) = tails.first() {
+            tails.push(first);
+            painter.add(Shape::line(tails, thin));
+        }
+        let Some(pts) = m.opening_points(l.opening) else { continue };
+        let c = pts.iter().fold([0.0; 3], |s, p| [s[0] + p[0], s[1] + p[1], s[2] + p[2]]).map(|v| v / pts.len() as f64);
+        let mut text = format!("opening {}", u.format_with_unit(Quantity::Pressure, l.value.abs()));
+        if l.projected {
+            text.push_str(" (proj.)");
+        }
+        if l.distribution == keystone_core::loads::OpeningDistribution::Constant {
+            text.push_str(" constant");
+        }
+        super::diagrams::text_no_overlap(painter, placed, cam.project(rect, c), Align2::CENTER_CENTER, text, FontId::proportional(10.5), pal.load);
+    }
+}

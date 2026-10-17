@@ -491,6 +491,16 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
             if let Some(no) = copy_opening(model, oid, &map, xf.reflects) {
                 out.openings.insert(no);
                 members.push((ObjectRef::Opening(oid), ObjectRef::Opening(no)));
+                if opts.copy_loads {
+                    // Global directions turn with the copy; local 3 keeps its
+                    // side (a mirrored opening's corners are reversed, as an area's).
+                    let ol: Vec<_> = model.opening_loads.iter().filter(|l| l.opening == oid).cloned().collect();
+                    for l in ol {
+                        for (direction, s) in xf.direction(l.direction, false) {
+                            model.opening_loads.push(crate::loads::OpeningLoad { opening: no, direction, value: l.value * s, ..l.clone() });
+                        }
+                    }
+                }
             }
         }
     }

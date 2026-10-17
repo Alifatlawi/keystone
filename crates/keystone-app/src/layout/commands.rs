@@ -199,6 +199,7 @@ pub enum Cmd {
     FrameLoads,
     AreaLoads,
     FreeLoads,
+    OpeningLoads,
     AssignJointPatterns,
     FloorAreasFromSelection,
     GroupBrush,
@@ -893,6 +894,7 @@ pub static COMMANDS: &[Command] = &[
     c(FrameLoads, "Frame loads…", "Distributed, point, moment and temperature loads on the selected frames, with relative or absolute distances and loads per projected length").when(has_frames_selected).run(|a, _| a.dialogs.loads.open_frame(&a.state)),
     c(AreaLoads, "Area loads…", "Uniform, linear, hydrostatic and temperature loads on the selected areas, per true or projected area").when(has_areas_selected).run(|a, _| a.dialogs.loads.open_area(&a.state)),
     c(FreeLoads, "Free loads…", "Concentrated, line, rectangular, circular and polygon loads at any position, projected onto the selected areas or every area they hit").run(|a, _| a.dialogs.loads.open_free(&a.state)),
+    c(OpeningLoads, "Opening loads…", "A pressure over the selected openings (a hatch or grating) carried to the opening edges as line loads").when(|s| !s.selection.openings.is_empty()).run(|a, _| a.dialogs.opening_loads.open()),
     c(AssignJointPatterns, "Joint pattern values…", "Give the selected joints values of a joint pattern from its formula (replace, add or clear their own values)").when(has_joints_selected).run(|a, _| a.dialogs.joint_patterns.open()),
     c(FloorAreasFromSelection, "Floor load areas in cells of selected frames", "Create a floor load area in every closed cell the selected frames bound (with the floor load tool's distribution and loads)").when(has_frames_selected).run(|a, _| {
         let frames = a.state.selection.frames.clone();

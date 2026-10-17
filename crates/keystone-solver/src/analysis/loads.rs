@@ -244,6 +244,9 @@ impl<'a> Prepared<'a> {
             for (k, l) in self.model.free_loads.iter().enumerate().filter(|(_, l)| l.pattern == pf.pattern) {
                 self.add_free_load(k, l, f, &mut out, warnings, case);
             }
+            for l in self.model.opening_loads.iter().filter(|l| l.pattern == pf.pattern) {
+                self.add_opening_load(l, f, &mut out, warnings, case);
+            }
             for l in self.model.area_loads.iter().filter(|l| l.pattern == pf.pattern) {
                 // The load of an area object applies to each of its elements.
                 if let AreaLoadKind::Linear { points, values, .. } = &l.kind {

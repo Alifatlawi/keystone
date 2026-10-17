@@ -77,6 +77,10 @@ pub struct Model {
     /// hit (see [`crate::loads::FreeLoad`]). Left out of the file when empty.
     #[serde(default, skip_serializing_if = "PVec::is_empty")]
     pub free_loads: PVec<FreeLoad>,
+    /// Opening loads: pressures over openings carried to their edges (see
+    /// [`crate::loads::OpeningLoad`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "PVec::is_empty")]
+    pub opening_loads: PVec<crate::loads::OpeningLoad>,
     pub cases: Arena<CaseId, LoadCase>,
     pub combos: Arena<ComboId, Combination>,
     #[serde(default)]
@@ -199,6 +203,7 @@ impl Model {
             frame_loads: PVec::new(),
             area_loads: PVec::new(),
             free_loads: PVec::new(),
+            opening_loads: PVec::new(),
             cases: Arena::new(),
             combos: Arena::new(),
             options: AnalysisOptions::default(),
@@ -512,6 +517,9 @@ impl Model {
         self.frame_loads.retain(|l| l.pattern != id);
         self.area_loads.retain(|l| l.pattern != id);
         self.free_loads.retain(|l| l.pattern != id);
+        if self.opening_loads.iter().any(|l| l.pattern == id) {
+            self.opening_loads.retain(|l| l.pattern != id);
+        }
         for (_, case) in self.cases.iter_mut() {
             match &mut case.kind {
                 LoadCaseKind::LinearStatic { loads, .. } => loads.retain(|pf| pf.pattern != id),
