@@ -24,8 +24,8 @@
 //!   the source, ΔH the largest drift (permitted alternative to the
 //!   load-weighted mean) and H/ΔH the storey stiffness of a lateral loading
 //!   ("any lateral loading that provides a representative value", user note
-//!   to A-8-7): the smallest H/ΔH of the first-order sources whose storey
-//!   shear is at least 1 % of the storey's vertical load. These analyses use
+//!   to A-8-7): H/ΔH of the first-order source with the largest storey
+//!   shear in that direction (at least 1 % of its vertical load). These analyses use
 //!   the nominal stiffness, so B2 is compared with 1.5 (the Commentary to
 //!   C2.2b and to Appendix 7 states 1.7 with reduced or 1.5 with unreduced
 //!   stiffness). RM = 1 − 0.15·Pmf/Pstory (A-8-8) is an input: 0.85, the
@@ -269,9 +269,11 @@ pub fn storey_amplification(model: &Model, results: &AnalysisResults, sources: &
     }
     let sr = storey_results(model, results, None);
     let tol = model.merge_tolerance();
-    // Storey stiffness H/ΔH per storey and direction for B2: the smallest of
-    // the first-order sources with a lateral storey shear of at least 1 % of
-    // the vertical load.
+    // Storey stiffness H/ΔH per storey and direction for B2, from the
+    // first-order source with the largest lateral storey shear in that
+    // direction (at least 1 % of its vertical load). A source loaded mainly in
+    // the other direction has a small shear here but drifts by torsion or
+    // coupling, which would give a near-zero stiffness.
     let mut stiffness: Vec<[Option<(f64, f64, f64)>; 2]> = vec![[None, None]; sr.storeys.len()]; // (H/ΔH, H, ΔH)
     for row in &sr.rows {
         if second_order(model, row.source, 0) != Some(false) {
@@ -283,7 +285,7 @@ pub fn storey_amplification(model: &Model, results: &AnalysisResults, sources: &
             if v[d].abs() >= 0.01 * p.abs() && v[d].abs() > 0.0 && dr.max > 0.0 {
                 let k = v[d].abs() / dr.max;
                 let slot = &mut stiffness[row.storey][d];
-                if slot.is_none_or(|s| k < s.0) {
+                if slot.is_none_or(|s| v[d].abs() > s.1) {
                     *slot = Some((k, v[d].abs(), dr.max));
                 }
             }
