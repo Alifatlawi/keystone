@@ -202,8 +202,8 @@ impl SnowDialog {
         ui.checkbox(&mut c.create_cases, "Create a linear static case per pattern");
         ui.label(
             RichText::new(
-                "Snow acts per horizontal projection. Areas get area loads (uniform or linear), floor load areas a uniform load carried to their beams, \
-                 rafters and purlins a line load of their tributary width.",
+                "Snow acts per horizontal projection. Areas and floor load areas get uniform or linear loads (free loads where the load changes inside them; \
+                 load areas carry theirs to their beams), rafters and purlins a line load of their tributary width.",
             )
             .small()
             .weak(),

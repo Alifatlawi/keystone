@@ -12,7 +12,7 @@
 use super::SnowOutcome;
 use keystone_core::snow::{SnowCode, SnowLoads};
 use keystone_core::{
-    ActionCategory, AreaLoad, CaseId, FrameLoad, FreeLoad, LoadAreaLoad, LoadCase, LoadCaseKind, LoadDirection, LoadPattern, Model, PatternFactor, PatternId,
+    ActionCategory, AreaLoad, CaseId, FrameLoad, FreeLoad, LoadAreaLoad, LoadCase, LoadCaseKind, LoadPattern, Model, PatternFactor, PatternId,
     PatternType,
 };
 
@@ -96,9 +96,9 @@ pub fn apply(model: &mut Model, def: &SnowLoads, outcome: &SnowOutcome) -> Appli
             model.area_loads.push(AreaLoad { projected: true, ..AreaLoad::new(pattern, *area, kind.clone()) });
             out.area_loads += 1;
         }
-        for &(la, value) in &loads.load_areas {
-            if let Some(a) = model.load_areas.get_mut(la) {
-                a.loads.push(LoadAreaLoad { projected: true, ..LoadAreaLoad::uniform(pattern, value, LoadDirection::Gravity) });
+        for (la, l) in &loads.load_areas {
+            if let Some(a) = model.load_areas.get_mut(*la) {
+                a.loads.push(LoadAreaLoad { pattern, projected: true, ..l.clone() });
                 out.load_area_loads += 1;
             }
         }
