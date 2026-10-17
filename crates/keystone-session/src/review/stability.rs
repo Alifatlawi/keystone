@@ -85,3 +85,30 @@ pub(super) fn check(model: &Model, results: Option<&AnalysisResults>, error: Opt
         ));
     }
 }
+
+/// The storey sidesway amplification of AISC 360 (C2.2b(d) with the direct
+/// analysis method, Appendix 7.2.1(b) otherwise), when it was computed.
+pub(super) fn sidesway(report: Option<&keystone_design::steel::aisc360::sidesway::SideswayReport>, out: &mut Vec<ReviewItem>) {
+    let Some(r) = report else { return };
+    let cat = Category::Stability;
+    let title = "Storey Δ2nd/Δ1st (AISC 360)";
+    let Some(g) = &r.governing else {
+        let why = r.notes.first().cloned().unwrap_or_else(|| "no storey with column lines and a lateral drift".into());
+        out.push(ReviewItem::new(cat, "stability.sidesway", Status::Note, title, format!("Not computed: {why}")));
+        return;
+    };
+    let status = if g.passes() { Status::Pass } else { Status::Fail };
+    let mut item = ReviewItem::new(
+        cat,
+        "stability.sidesway",
+        status,
+        title,
+        format!("{} Governing: {} ({}), {}.", r.conclusion(), g.storey, ["X", "Y"][g.direction], g.method.label()),
+    )
+    .value("Largest ratio", r.max_ratio().unwrap_or(g.ratio), keystone_core::Quantity::Dimensionless)
+    .value("Limit", g.limit, keystone_core::Quantity::Dimensionless);
+    if !r.notes.is_empty() {
+        item.message.push_str(&format!(" {} result(s) not evaluated (no first-order twin or not linear static).", r.notes.len()));
+    }
+    out.push(item);
+}

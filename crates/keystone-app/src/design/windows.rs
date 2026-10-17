@@ -235,6 +235,53 @@ pub(crate) fn aisc_fields(ui: &mut Ui, id: &str, p: &mut SteelDesignParams, aisc
                 }
             });
         });
+        row(ui, "Axial force and flexure", "H1 (H2 for single angles), or H2-1 with the signs of the stresses at the section corners for any shape", |ui| {
+            egui::ComboBox::from_id_salt((id, "interaction")).selected_text(p.interaction.label()).show_ui(ui, |ui| {
+                for m in keystone_design::InteractionMethod::ALL {
+                    ui.selectable_value(&mut p.interaction, m, m.label());
+                }
+            });
+        });
+        row(
+            ui,
+            "Torsion (H3)",
+            "Check torsion: H3.1/H3.2 for HSS; for other shapes the normal and shear stresses of H3.3 with warping torsion by AISC Design Guide 9 (I-shapes, channels) or pure torsion",
+            |ui| {
+                ui.checkbox(&mut p.torsion, "check");
+            },
+        );
+        if p.torsion {
+            row(ui, "Warping at the ends", "End restraint of warping of I-shapes and channels (twist is restrained at both ends)", |ui| {
+                egui::ComboBox::from_id_salt((id, "warping")).selected_text(p.warping.label()).show_ui(ui, |ui| {
+                    for w in keystone_design::WarpingRestraint::ALL {
+                        ui.selectable_value(&mut p.warping, w, w.label());
+                    }
+                });
+            });
+        }
+        row(
+            ui,
+            "Double-angle connectors (m)",
+            "E6: distance a between intermediate connectors of double angles (modified slenderness about the axis of symmetry); untick when the angles act as a unit",
+            |ui| {
+                ui.horizontal(|ui| {
+                    let mut on = p.connectors.is_some();
+                    if ui.checkbox(&mut on, "").changed() {
+                        p.connectors = on.then_some(keystone_design::Connectors { spacing: 1.0, kind: keystone_design::ConnectorKind::default() });
+                    }
+                    if let Some(c) = &mut p.connectors {
+                        ui.add(DragValue::new(&mut c.spacing).speed(0.01).range(0.01..=50.0).max_decimals(3));
+                        egui::ComboBox::from_id_salt((id, "connector_kind")).selected_text(c.kind.label()).show_ui(ui, |ui| {
+                            for k in keystone_design::ConnectorKind::ALL {
+                                ui.selectable_value(&mut c.kind, k, k.label());
+                            }
+                        });
+                    } else {
+                        ui.label(RichText::new("act as a unit").weak());
+                    }
+                });
+            },
+        );
         if aisc_22 {
             row(
                 ui,

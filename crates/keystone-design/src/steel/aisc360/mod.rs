@@ -2,8 +2,12 @@
 //! channels, rectangular and round HSS, solid bars, single angles, tees and
 //! double angles: local-buckling classification (B4.1), tension (D2, with the
 //! shear lag factor of D3), compression (E3, E4, E5, E7), flexure (F2 to F11),
-//! shear (G2 to G6) and combined forces (H1.1; H2 for single angles). Angles,
-//! tees and double angles are in [`angles`], which lists its assumptions.
+//! shear (G2 to G6), combined forces (H1.1; H2 for single angles, and for any
+//! other shape on request, [`h2`]) and torsion (H3, on request: H3.1/H3.2 for
+//! HSS, H3.3 with the stresses of AISC Design Guide 9, [`torsion`]). Angles,
+//! tees and double angles are in [`angles`], which lists its assumptions; the
+//! E6 modified slenderness of double angles with intermediate connectors is
+//! applied when the connectors are given.
 //!
 //! Every AISC 360-16 check also returns a calculation trace
 //! ([`crate::common::trace::CheckTrace`]) of its governing point: section properties,
@@ -25,13 +29,13 @@
 //! [`crate::steel::aisc360_22`]. The public functions of this module
 //! (`compression`, `flexure`, `check_frame`, …) are AISC 360-16.
 //!
-//! Not covered: general sections (reported as not supported), torsion,
-//! H1.2 / H1.3, H2 for shapes other than single angles, web local yielding and
-//! crippling (chapter J), stiffened webs, built-up I-shapes (flange limits of
-//! rolled shapes are used), channels with noncompact elements in major-axis
-//! flexure, rectangular HSS with slender webs in flexure, the E6 connector
-//! requirements of double angles, and the geometric-axis simplification of
-//! F10 for single angles (the principal-axis approach is used).
+//! Not covered: general sections (reported as not supported), H1.2 / H1.3,
+//! web local yielding and crippling (chapter J), stiffened webs, built-up
+//! I-shapes (flange limits of rolled shapes are used), channels with
+//! noncompact elements in major-axis flexure, rectangular HSS with slender
+//! webs in flexure, the geometric-axis simplification of F10 for single
+//! angles (the principal-axis approach is used), and second-order
+//! amplification of torsion.
 //!
 //! Nominal and available member strengths to AISC 360-16 chapters D, E, F and G.
 //!
@@ -79,10 +83,13 @@ pub mod compression;
 pub mod edition;
 pub mod shear_lag;
 pub mod flexure;
+pub mod h2;
 pub mod interaction;
 pub mod params;
 pub mod shear;
+pub mod sidesway;
 pub mod tension;
+pub mod torsion;
 pub mod trace;
 
 // The strength functions of chapters D to G, as the former `strength` module

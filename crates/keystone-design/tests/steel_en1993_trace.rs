@@ -157,8 +157,13 @@ fn evaluate(text: &str) -> f64 {
 /// formula reproduces its value, all numbers are finite, and the checks
 /// carry clause references.
 fn validate(t: &CheckTrace) {
+    validate_min(t, 8);
+}
+
+/// [`validate`] with at least `min` sections.
+fn validate_min(t: &CheckTrace, min: usize) {
     assert!(!t.title.is_empty());
-    assert!(t.sections.len() >= 8, "{} sections", t.sections.len());
+    assert!(t.sections.len() >= min, "{} sections", t.sections.len());
     for sec in &t.sections {
         assert!(!sec.heading.is_empty());
         for step in &sec.steps {
@@ -1028,14 +1033,16 @@ fn traces_are_consistent_for_every_shape_and_branch() {
 fn unsupported_members_have_no_trace() {
     let (mut m, source) = simple_beam();
     let steel = m.materials.find("S355").unwrap();
+    // A slender angle, class 4 in bending (effective moduli of angles are not
+    // implemented): refused, with no trace.
     let angle = m.sections.insert(FrameSection::new(
-        "L100",
+        "L200x5",
         steel,
         SectionShape::Angle {
-            depth: 0.1,
-            width: 0.1,
-            flange_thickness: 0.01,
-            web_thickness: 0.01,
+            depth: 0.2,
+            width: 0.2,
+            flange_thickness: 0.005,
+            web_thickness: 0.005,
             root_radius: 0.0,
         },
     ));
@@ -1057,4 +1064,60 @@ fn unsupported_members_have_no_trace() {
         )
         .is_none()
     );
+}
+
+/// Traces of single angles, tees and double angles: every formula reproduces
+/// its value, the checks carry EN 1993-1-1 clauses and the trace ratios equal
+/// the check results; the on-demand trace works at any station.
+#[test]
+fn angle_tee_and_double_angle_traces_are_consistent() {
+    let shapes = [
+        ("angle", SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01, root_radius: 0.012 }, 275.0, false, 0.0),
+        ("angle BB.1.2", SectionShape::Angle { depth: 0.1, width: 0.1, flange_thickness: 0.01, web_thickness: 0.01, root_radius: 0.012 }, 275.0, true, 0.0),
+        ("unequal angle", SectionShape::Angle { depth: 0.15, width: 0.09, flange_thickness: 0.01, web_thickness: 0.01, root_radius: 0.012 }, 275.0, false, 0.0),
+        ("class 4 angle", SectionShape::Angle { depth: 0.15, width: 0.15, flange_thickness: 0.01, web_thickness: 0.01, root_radius: 0.016 }, 355.0, false, 0.0),
+        ("tee", SectionShape::Tee { depth: 0.2, flange_width: 0.2, flange_thickness: 0.016, web_thickness: 0.01, root_radius: 0.0127 }, 275.0, false, 0.0),
+        ("double angle", SectionShape::DoubleAngle { depth: 0.12, width: 0.12, flange_thickness: 0.012, web_thickness: 0.012, separation: 0.01, root_radius: 0.013 }, 355.0, false, 1.0),
+    ];
+    for (name, shape, fy, bb, spacing) in shapes {
+        let mut m = Model::new(name);
+        let mut mat = Material::steel("S", fy * 1e6, 470.0e6);
+        mat.e = 210.0e9;
+        let st = m.materials.insert(mat);
+        let sec = m.sections.insert(FrameSection::new("S", st, shape));
+        let a = m.add_joint([0.0, 0.0, 0.0]);
+        let b = m.add_joint([3.0, 0.0, 0.0]);
+        m.joints[a].restraint = [true, true, true, true, false, false];
+        m.joints[b].restraint = [false, true, true, false, false, false];
+        let frame = m.add_frame(a, b, sec);
+        let (pattern, case) = m.add_pattern_with_case("LOADS", PatternType::Dead, 0.0);
+        m.add_joint_load(pattern, b, [-60.0e3, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        m.add_frame_load(pattern, frame, FrameLoadKind::uniform(LoadDirection::Gravity, 1.0e3));
+        m.options.output_stations = 9;
+        let results = keystone_solver::analyze(&m).unwrap();
+        let source = ResultSource::Case(case);
+        let params = Ec3Params { angle_web_member: bb, connector_spacing: spacing, ..Default::default() };
+        let c = en1993::check_frame(&m, frame, &results, &[source], &params);
+        assert!(matches!(c.status, CheckStatus::Pass | CheckStatus::Overstressed), "{name}: {:?}", c.status);
+        let t = c.trace.as_ref().unwrap_or_else(|| panic!("{name}: no trace"));
+        validate_min(t, 5);
+        assert!(t.title.contains("EN 1993-1-1"), "{name}");
+        // The trace ratios are those of the check.
+        let g = c.governing.as_ref().unwrap();
+        if g.check.starts_with("6.2") {
+            assert_close(check_of(t, "ratio(6.2)"), c.ratio, 1e-9, name);
+        } else {
+            assert_close(check_of(t, "ratio(6.3)"), c.ratio, 1e-9, name);
+        }
+        for k in 0..9 {
+            let t = en1993::trace_frame_at(&m, frame, &results, source, EnvelopeSide::Max, k, &params).unwrap();
+            validate_min(&t, 5);
+        }
+        if name == "class 4 angle" {
+            value_of(t, "Aeff");
+        }
+        if name.contains("BB.1.2") {
+            value_of(t, "λ̄eff,v");
+        }
+    }
 }
