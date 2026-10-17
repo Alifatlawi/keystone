@@ -1,6 +1,8 @@
 //! Define › Groups… window: create, rename, recolour and delete groups, add or
 //! remove the selection, select a group and show or hide it in the active
-//! window. Group edits are undo steps; selecting and showing are not.
+//! window, lock a group against edits and choose the current group that new
+//! drawn objects join. Group edits (locking too) are undo steps; selecting,
+//! showing and the current group are not.
 
 use super::*;
 use keystone_core::groups::{GROUP_COLORS, ObjectSet};
@@ -36,6 +38,29 @@ pub(crate) fn reveal(state: &mut State, objects: &ObjectSet, what: &str) {
     let set = crate::views::ObjectSet::from_objects(&state.session.model, objects);
     state.visibility.reveal(&state.session.model, &set);
     state.status = format!("Showing {what} again");
+}
+
+/// "locked", "current" or both, for lists of groups.
+pub(crate) fn group_flags(locked: bool, current: bool) -> &'static str {
+    match (locked, current) {
+        (true, true) => "locked, current",
+        (true, false) => "locked",
+        (false, true) => "current",
+        (false, false) => "",
+    }
+}
+
+/// Makes `id` the current group (`None`: none) and says so in the status line.
+pub(crate) fn set_current(state: &mut State, id: Option<GroupId>) {
+    match state.session.set_current_group(id) {
+        Ok(()) => {
+            state.status = match id {
+                Some(g) => format!("Current group: {} (new drawn objects join it)", state.model.groups.name_of(g)),
+                None => "No current group: new drawn objects join no group".into(),
+            }
+        }
+        Err(e) => state.status = e.to_string(),
+    }
 }
 
 /// A small filled square in a group's colour.
@@ -87,13 +112,15 @@ impl GroupsDialog {
         // ---- list ----
         let mut pick = None;
         egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
-            egui::Grid::new("groups_list").num_columns(3).striped(true).show(ui, |ui| {
+            let current = state.session.current_group();
+            egui::Grid::new("groups_list").num_columns(4).striped(true).show(ui, |ui| {
                 for (id, g) in state.model.groups.iter() {
                     swatch(ui, g.color);
                     if ui.selectable_label(self.selected == Some(id), &g.name).clicked() {
                         pick = Some(id);
                     }
                     ui.label(RichText::new(g.objects.summary()).weak());
+                    ui.label(RichText::new(group_flags(g.locked, current == Some(id))).weak());
                     ui.end_row();
                 }
             });
@@ -133,6 +160,25 @@ impl GroupsDialog {
                         let r = state.session.set_group_color(id, c);
                         state.apply(r);
                     }
+                }
+            });
+            ui.horizontal(|ui| {
+                let mut locked = g.locked;
+                if ui
+                    .checkbox(&mut locked, "Locked")
+                    .on_hover_text("Protect the group's objects: commands that would move, change or delete them are refused (loads by pattern and group membership stay editable)")
+                    .changed()
+                {
+                    let r = state.session.set_group_locked(id, locked);
+                    state.apply(r);
+                }
+                let mut current = state.session.current_group() == Some(id);
+                if ui
+                    .checkbox(&mut current, "Current group")
+                    .on_hover_text("New joints, frames, areas and floor load areas drawn from now on join this group (shown in the status bar)")
+                    .changed()
+                {
+                    set_current(state, current.then_some(id));
                 }
             });
             let what = format!("group {}", g.name);

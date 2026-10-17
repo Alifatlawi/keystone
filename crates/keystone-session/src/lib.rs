@@ -138,6 +138,13 @@ pub struct Session {
     /// `None` writes nothing, so files without one are unchanged. Set it
     /// with [`Session::set_workspace`].
     pub workspace: Option<serde_json::Value>,
+    /// The group that new drawn objects join (RFEM's current layer); `None`
+    /// adds them to no group. Not saved with the model. See
+    /// [`Session::set_current_group`].
+    pub current_group: Option<keystone_core::GroupId>,
+    /// The last edit refused because it would change objects of a locked
+    /// group (see [`Session::take_lock_refusal`]).
+    lock_refusal: Option<keystone_core::groups::LockViolation>,
 }
 
 impl Session {
@@ -160,6 +167,8 @@ impl Session {
             design: DesignSession::default(),
             autosave: Autosave::default(),
             workspace: None,
+            current_group: None,
+            lock_refusal: None,
         }
     }
 

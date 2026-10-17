@@ -19,6 +19,10 @@ pub enum MenuCommand {
     ColourByGroup,
     /// A group: assign to it by clicking (the group brush).
     GroupBrush,
+    /// A group: lock or unlock it.
+    ToggleLock,
+    /// A group: make it the current group, or stop.
+    ToggleCurrent,
 }
 
 /// Context-menu commands of the design nodes (and member sets).
@@ -300,6 +304,19 @@ pub fn run(app: &mut KeystoneApp, nav: &mut Navigator, cmd: MenuCommand, entry: 
             if let Entry::Item(Item::Group(id)) = entry {
                 app.set_tool(Tool::Select);
                 app.state.set_group_brush(Some(id));
+            }
+        }
+        MenuCommand::ToggleLock => {
+            if let Entry::Item(Item::Group(id)) = entry {
+                let locked = app.state.model.groups.get(id).is_some_and(|g| g.locked);
+                let r = app.state.session.set_group_locked(id, !locked);
+                app.state.apply(r);
+            }
+        }
+        MenuCommand::ToggleCurrent => {
+            if let Entry::Item(Item::Group(id)) = entry {
+                let next = (app.state.session.current_group() != Some(id)).then_some(id);
+                crate::dialogs::groups::set_current(&mut app.state, next);
             }
         }
     }

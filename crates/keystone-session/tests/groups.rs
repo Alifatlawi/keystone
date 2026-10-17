@@ -242,3 +242,96 @@ fn saved_selections_are_undoable_and_evaluated_live() {
     s.undo();
     assert_eq!(s.model.selection_rules.len(), 1);
 }
+
+#[test]
+fn locked_groups_refuse_edits_of_their_objects() {
+    let mut s = Session::new(templates::with_legacy_test_combinations(templates::portal_frame_2d(2, 6.0, 2, 3.5)));
+    let col = s.model.sections.find("COL").unwrap();
+    let cols = s.evaluate_rule(&SelectionRule::one(FRAMES, Condition::Section(col)));
+    s.create_group("COLS", &cols).unwrap();
+    let g = s.model.groups.find("COLS").unwrap();
+    s.analyze().unwrap();
+    let c = s.set_group_locked(g, true).unwrap().unwrap();
+    assert_eq!(c.description, "Locked group COLS");
+    assert!(s.results.is_some(), "locking keeps the results");
+    let steps = s.history().descriptions.len();
+
+    // Deleting a locked column through the selection is refused, with the group named.
+    let first = *cols.frames.iter().next().unwrap();
+    s.selection.frames = [first].into();
+    assert!(s.delete_selection().is_none());
+    assert!(s.model.frames.contains(first));
+    let v = s.take_lock_refusal().expect("refused");
+    assert_eq!(v.group, g);
+    assert!(v.message.contains("group COLS is locked"), "{}", v.message);
+    assert!(s.take_lock_refusal().is_none(), "read once");
+    // A named command refused this way changes nothing either.
+    let beam = s.model.sections.find("BEAM").unwrap();
+    assert!(s.assign_frame_section(&cols.frames, beam).is_none());
+    assert!(s.take_lock_refusal().is_some());
+    // Moving a column's joint would move the column.
+    let top = s.model.frames[first].joint_j;
+    assert!(s.edit("Move", |m| m.joints[top].position[0] += 1.0).is_none());
+    assert!(s.take_lock_refusal().is_some());
+    assert_eq!(s.history().descriptions.len(), steps, "no undo step");
+    assert!(s.results.is_some(), "a refused edit keeps the results");
+
+    // Other objects and the column's joints' supports stay editable.
+    let beams: BTreeSet<FrameId> = s.model.frames.ids().filter(|f| !cols.frames.contains(f)).collect();
+    assert!(s.assign_frame_section(&beams, col).is_some());
+    assert!(s.assign_restraint(&BTreeSet::from([top]), [true; 6], "fixed").is_some());
+    assert!(s.take_lock_refusal().is_none());
+
+    // Unlocked again, the edit goes through.
+    s.set_group_locked(g, false).unwrap();
+    s.selection.frames = [first].into();
+    assert!(s.delete_selection().is_some());
+    assert!(!s.model.frames.contains(first));
+}
+
+#[test]
+fn drawn_objects_join_the_current_group_in_the_same_step() {
+    let mut s = Session::new(templates::portal_frame_2d(1, 6.0, 1, 3.0));
+    s.create_group("NEW", &ObjectSet::default()).unwrap();
+    let g = s.model.groups.find("NEW").unwrap();
+    assert!(s.set_current_group(Some(GroupId(999))).is_err());
+    s.set_current_group(Some(g)).unwrap();
+    assert_eq!(s.current_group(), Some(g));
+    let mark = s.object_mark();
+    let section = s.model.sections.first_id().unwrap();
+    s.edit("Drew frame", |m| {
+        let a = m.joints.insert(Joint::new("N1", [0.0, 3.0, 0.0]));
+        let b = m.joints.insert(Joint::new("N2", [6.0, 3.0, 0.0]));
+        m.frames.insert(Frame::new("F9", a, b, section));
+    })
+    .unwrap();
+    let steps = s.history().descriptions.len();
+    let c = s.join_current_group(&mark).unwrap();
+    assert_eq!(c.description, "Drew frame (to group NEW)");
+    assert_eq!(s.history().descriptions.len(), steps, "joined in the drawing's step");
+    assert_eq!(s.model.groups[g].objects.summary(), "2 joints, 1 frame");
+    // Undo removes the frame and its membership together.
+    s.undo();
+    assert!(s.model.groups[g].objects.is_empty());
+    // Without new objects or a current group nothing happens.
+    let now = s.object_mark();
+    assert!(s.join_current_group(&now).is_none());
+    s.delete_groups(&[g]).unwrap();
+    assert_eq!(s.current_group(), None, "a deleted group is no longer current");
+}
+
+#[test]
+fn locked_flag_round_trips_through_the_model_file() {
+    let mut s = Session::new(templates::portal_frame_2d(1, 6.0, 1, 3.0));
+    let frames: BTreeSet<FrameId> = s.model.frames.ids().take(1).collect();
+    s.create_group("L", &ObjectSet { frames, ..Default::default() }).unwrap();
+    s.create_group("U", &ObjectSet::default()).unwrap();
+    let g = s.model.groups.find("L").unwrap();
+    s.set_group_locked(g, true).unwrap();
+    let text = s.to_document_string().unwrap();
+    assert_eq!(text.matches("\"locked\"").count(), 1, "only the locked group writes the flag");
+    let back = Session::from_document_str(&text).unwrap();
+    let lg = back.model.groups.find("L").unwrap();
+    assert!(back.model.groups[lg].locked);
+    assert!(!back.model.groups[back.model.groups.find("U").unwrap()].locked);
+}

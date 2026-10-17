@@ -780,7 +780,8 @@ impl State {
     }
 
     /// Runs a drawing command and copies what it drew to the floors of
-    /// [`State::floor_scope`], in the same undo step.
+    /// [`State::floor_scope`], in the same undo step; the new objects join
+    /// the current group (if any) in that step too.
     pub fn drawing(&mut self, f: impl FnOnce(&mut State)) {
         let mark = self.session.object_mark();
         let rev = self.session.model_rev;
@@ -789,6 +790,17 @@ impl State {
             if let Some(c) = self.session.copy_drawn_to_floors(&mark, self.floor_scope) {
                 self.after_change(c);
             }
+            if let Some(c) = self.session.join_current_group(&mark) {
+                self.after_change(c);
+            }
+        }
+    }
+
+    /// Shows why the last edit was refused (an object of a locked group)
+    /// in the status line. Called once per frame, after every window.
+    pub fn report_lock_refusal(&mut self) {
+        if let Some(v) = self.session.take_lock_refusal() {
+            self.status = v.message;
         }
     }
 
@@ -871,7 +883,7 @@ impl State {
     pub fn finish_floor_polygon(&mut self) {
         let corners = std::mem::take(&mut self.floor.draft);
         if corners.len() >= 3 {
-            self.add_floor_areas(&[corners]);
+            self.drawing(|s| s.add_floor_areas(&[corners]));
         }
     }
 

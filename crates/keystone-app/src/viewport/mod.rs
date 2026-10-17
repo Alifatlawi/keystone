@@ -590,12 +590,21 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     }
 
     if state.display.show_joints || !state.selection.joints.is_empty() {
+        // Colour by group: joints in the colour of their first shown group.
+        let by_group = crate::selection::group_colours(state);
+        let joint_colour = |id: JointId| match by_group.as_ref().and_then(|c| c.joint(id)) {
+            Some(c) => {
+                let [r, g, b, _] = c.to_le_bytes();
+                Color32::from_rgb(r, g, b)
+            }
+            None => pal.joint,
+        };
         for (id, p) in &joints {
             let joint = &model.joints[*id];
             let selected = state.selection.joints.contains(id);
             let r = if Some(*id) == hovered_joint { 4.5 } else { 3.0 };
             if state.display.show_joints || selected {
-                painter.circle_filled(*p, r, if selected { pal.selected } else { pal.joint });
+                painter.circle_filled(*p, r, if selected { pal.selected } else { joint_colour(*id) });
             }
             if state.display.show_supports {
                 draw_support(&painter, *p, joint, &pal);
@@ -698,8 +707,15 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         section_cuts::draw(&painter, state, &project_checked, &pal);
         region_select::draw_find_marker(&painter, state, &project_checked, &pal);
     }
-    if result_view == ResultView::None && !design_view {
-        region_select::draw_group_legend(&painter, state, rect, &pal);
+    let legend = if result_view == ResultView::None && !design_view {
+        region_select::draw_group_legend(&painter, state, rect, &pal, hover)
+    } else {
+        Vec::new()
+    };
+    // A click on a group in the colour-by-group legend selects the group.
+    let legend_hit = region_select::legend_group(&legend, hover);
+    if legend_hit.is_some() && response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
     // ---- interaction --------------------------------------------------------------------
@@ -926,6 +942,8 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                         );
                     }
                 }
+            } else if let (true, Some(g)) = (response.clicked_by(PointerButton::Primary), legend_hit) {
+                region_select::legend_click(state, g, modifiers);
             } else if response.clicked_by(PointerButton::Primary) {
                 let toggle = modifiers.shift || modifiers.command;
                 let picked = region_select::hovered_set(hovered_joint, hovered_frame, hovered_area, hovered_load_area);
@@ -972,7 +990,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             if response.clicked_by(PointerButton::Primary) {
                 if state.floor.cells {
                     match &floor_cell {
-                        Some(Ok(c)) => state.add_floor_areas(std::slice::from_ref(c)),
+                        Some(Ok(c)) => state.drawing(|s| s.add_floor_areas(std::slice::from_ref(c))),
                         Some(Err(e)) => state.status = format!("Floor load area: {e}"),
                         None => {}
                     }

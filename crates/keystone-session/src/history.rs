@@ -63,7 +63,7 @@ impl Session {
         }
         let before = self.model.clone();
         f(&mut self.model);
-        if self.model == before {
+        if self.model == before || self.refuse_locked(before.clone()) {
             return None;
         }
         self.history.truncate(self.position + 1);
@@ -76,7 +76,7 @@ impl Session {
     fn edit_with(&mut self, description: &str, f: impl FnOnce(&mut Model), post_only: bool) -> Option<Changed> {
         let before = self.model.clone();
         f(&mut self.model);
-        if self.model == before {
+        if self.model == before || self.refuse_locked(before.clone()) {
             return None;
         }
         // `before` also holds changes made outside `edit` (display units), so
@@ -91,6 +91,30 @@ impl Session {
         }
         let keep = post_only && analysis_unchanged(&self.history[self.position - 1].model, &self.model);
         Some(self.after_change(description.to_string(), keep))
+    }
+
+    /// Undoes the change from `before` and records why when it would move,
+    /// change or delete objects of a locked group (see
+    /// [`keystone_core::groups::lock`]). Returns true when it was refused.
+    fn refuse_locked(&mut self, before: Model) -> bool {
+        if !keystone_core::groups::any_locked(&before) {
+            return false;
+        }
+        match keystone_core::groups::lock_violation(&before, &self.model) {
+            Some(v) => {
+                self.model = before;
+                self.lock_refusal = Some(v);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The last edit refused because of a locked group (cleared by reading
+    /// it): front ends show its message. An edit or command refused this way
+    /// returns no change (`None` / `Ok(None)`).
+    pub fn take_lock_refusal(&mut self) -> Option<keystone_core::groups::LockViolation> {
+        self.lock_refusal.take()
     }
 
     /// Bookkeeping after the model changed: dirty flag, revision, selection

@@ -635,6 +635,7 @@ impl eframe::App for KeystoneApp {
         self.confirm_window(&ctx);
         self.recovery_window(&ctx);
         self.autosave(&ctx);
+        self.state.report_lock_refusal();
 
         if let Some(gfx) = &mut self.gfx {
             gfx.end_frame();

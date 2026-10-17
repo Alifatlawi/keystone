@@ -160,40 +160,65 @@ pub(crate) fn draw_find_marker(painter: &egui::Painter, state: &State, project: 
 }
 
 /// The legend of "colour by group" at the bottom left of the window.
-pub(crate) fn draw_group_legend(painter: &egui::Painter, state: &State, rect: Rect, pal: &Palette) {
+/// Returns the screen rectangle of each group's line (a click selects the
+/// group: see [`legend_click`]).
+pub(crate) fn draw_group_legend(painter: &egui::Painter, state: &State, rect: Rect, pal: &Palette, hover: Option<Pos2>) -> Vec<(Rect, GroupId)> {
     if state.display.color_mode != ColorMode::Group {
-        return;
+        return Vec::new();
     }
     let shown = crate::selection::coloured_groups(state);
-    let mut lines: Vec<(Color32, String)> = state
+    let mut lines: Vec<(Color32, String, Option<GroupId>)> = state
         .model
         .groups
         .iter()
         .filter(|(id, _)| shown.contains(id))
-        .map(|(_, g)| (Color32::from_rgb(g.color[0], g.color[1], g.color[2]), g.name.clone()))
+        .map(|(id, g)| (Color32::from_rgb(g.color[0], g.color[1], g.color[2]), g.name.clone(), Some(id)))
         .collect();
     const MAX: usize = 14;
     let more = lines.len().saturating_sub(MAX);
     lines.truncate(MAX);
     if more > 0 {
-        lines.push((Color32::TRANSPARENT, format!("… {more} more")));
+        lines.push((Color32::TRANSPARENT, format!("… {more} more"), None));
     }
     let [r, g, b, _] = render::mesh_builder::UNGROUPED.to_le_bytes();
-    lines.push((Color32::from_rgb(r, g, b), if state.model.groups.is_empty() { "No groups defined".into() } else { "In no shown group".into() }));
+    lines.push((Color32::from_rgb(r, g, b), if state.model.groups.is_empty() { "No groups defined".into() } else { "In no shown group".into() }, None));
     let font = FontId::proportional(11.0);
-    let galleys: Vec<_> = lines.iter().map(|(c, t)| (*c, painter.layout_no_wrap(t.clone(), font.clone(), pal.text))).collect();
-    let width = galleys.iter().map(|(_, g)| g.size().x).fold(0.0, f32::max) + 44.0;
+    let galleys: Vec<_> = lines.iter().map(|(c, t, id)| (*c, painter.layout_no_wrap(t.clone(), font.clone(), pal.text), *id)).collect();
+    let width = galleys.iter().map(|(_, g, _)| g.size().x).fold(0.0, f32::max) + 44.0;
     let line_h = 16.0;
     let height = galleys.len() as f32 * line_h + 30.0;
     let panel = Rect::from_min_size(pos2(rect.left() + 12.0, rect.bottom() - 40.0 - height), vec2(width.max(110.0), height));
     painter.rect(panel, 4.0, pal.background.gamma_multiply(0.92), Stroke::new(1.0, pal.grid), StrokeKind::Inside);
     painter.text(pos2(panel.left() + 10.0, panel.top() + 7.0), Align2::LEFT_TOP, "Groups", FontId::proportional(12.0), pal.text);
     let mut y = panel.top() + 26.0;
-    for (c, galley) in galleys {
+    let mut hits = Vec::new();
+    for (c, galley, id) in galleys {
+        let line = Rect::from_min_size(pos2(panel.left() + 4.0, y - 1.0), vec2(panel.width() - 8.0, line_h));
+        if let Some(id) = id {
+            if hover.is_some_and(|h| line.contains(h)) {
+                painter.rect_filled(line, 2.0, pal.selected.gamma_multiply(0.18));
+            }
+            hits.push((line, id));
+        }
         if c != Color32::TRANSPARENT {
             painter.rect_filled(Rect::from_min_size(pos2(panel.left() + 10.0, y + 2.0), vec2(16.0, 10.0)), 2.0, c);
         }
         painter.galley(pos2(panel.left() + 32.0, y), galley, pal.text);
         y += line_h;
     }
+    hits
+}
+
+/// The group under `at` in the colour-by-group legend (see [`draw_group_legend`]).
+pub(crate) fn legend_group(hits: &[(Rect, GroupId)], at: Option<Pos2>) -> Option<GroupId> {
+    let at = at?;
+    hits.iter().find(|(r, _)| r.contains(at)).map(|(_, id)| *id)
+}
+
+/// A click on a legend line selects the group's objects (Shift or Ctrl adds them).
+pub(crate) fn legend_click(state: &mut State, id: GroupId, modifiers: egui::Modifiers) {
+    let mode = if modifiers.shift || modifiers.command { SelectMode::Add } else { SelectMode::Replace };
+    let objects = state.model.group_objects(id);
+    let what = format!("group {}", state.model.groups.name_of(id));
+    crate::dialogs::groups::select(state, &objects, mode, &what);
 }

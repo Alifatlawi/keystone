@@ -870,7 +870,7 @@ pub static COMMANDS: &[Command] = &[
             a.state.status = msgs.first().map_or("The selected frames bound no closed cell".into(), |m| format!("No floor load area: {m}"));
             return;
         }
-        a.state.add_floor_areas(&cells);
+        a.state.drawing(|s| s.add_floor_areas(&cells));
         if !msgs.is_empty() {
             a.state.messages.extend(msgs.into_iter().map(|m| keystone_core::Message::warning(format!("Cell skipped: {m}")).linked(&a.state.session.model)));
             a.state.show_messages = true;
