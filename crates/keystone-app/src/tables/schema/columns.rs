@@ -182,6 +182,9 @@ const SHELL_COLS: &[Col] = &[
     num("Thickness", Q::Length),
     num("Membrane factor", Q::Dimensionless),
     num("Bending factor", Q::Dimensionless),
+    fixed("Slab", None),
+    fixed("Depth", Some(Q::Length)),
+    fixed("Self-weight", Some(Q::Pressure)),
 ];
 const PATTERN_COLS: &[Col] = &[
     name(),
@@ -257,6 +260,13 @@ const SECTION_CUT_COLS: &[Col] = &[
     num("Normal Y", Q::Dimensionless),
     num("Normal Z", Q::Dimensionless),
 ];
+const AREA_EDGE_COLS: &[Col] = &[
+    fixed("Area", None),
+    fixed("Edge", None),
+    fixed("Line support", None),
+    fixed("Support axes", None),
+    fixed("Line hinge", None),
+];
 const GENERATED_COLS: &[Col] = &[
     fixed("Loads", None),
     fixed("Code", None),
@@ -272,6 +282,7 @@ pub fn columns(t: TableId) -> &'static [Col] {
         TableId::Joints => JOINT_COLS,
         TableId::Frames => FRAME_COLS,
         TableId::Areas => AREA_COLS,
+        TableId::AreaEdges => AREA_EDGE_COLS,
         TableId::MemberSets => MEMBER_SET_COLS,
         TableId::Groups => GROUP_COLS,
         TableId::Materials => MATERIAL_COLS,

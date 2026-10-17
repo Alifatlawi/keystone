@@ -12,6 +12,7 @@ use crate::util::fmt_num;
 
 mod about;
 mod analysis_options;
+mod area_edges;
 mod area_mesh;
 pub(crate) mod background;
 mod combinations;
@@ -56,6 +57,7 @@ pub(crate) mod section_lists;
 pub(crate) mod select_by;
 pub(crate) mod selection_rules;
 mod seismic_loads;
+mod shell_ribs;
 mod shell_sections;
 mod snow_loads;
 pub(crate) mod storey_plot;
@@ -123,6 +125,8 @@ pub struct Dialogs {
     /// Define › Joint constraints, Assign › Joint › Constraints, line and
     /// area springs.
     pub constraints: constraints::ConstraintDialogs,
+    /// Assign › Area › Area edges… (line supports and hinges).
+    pub area_edges: area_edges::AreaEdgesDialog,
     pub spectra: SpectraDialog,
     pub time_functions: TimeFunctionsDialog,
     pub time_history_plot: TimeHistoryPlot,
@@ -204,6 +208,7 @@ impl Dialogs {
         self.add_opening.show(ctx, state);
         self.modelling.show(ctx, state);
         self.constraints.show(ctx, state);
+        self.area_edges.show(ctx, state);
         self.loads.show(ctx, state);
         self.supports.show(ctx, state);
         self.releases.show(ctx, state);

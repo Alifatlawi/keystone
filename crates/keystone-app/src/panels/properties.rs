@@ -901,6 +901,21 @@ fn area_group(ui: &mut Ui, model: &Model, areas: &[(AreaId, &Area)], changes: &m
                     "Elastic foundation per unit area (Assign › Area › Area springs…)",
                 );
             }
+            if areas.iter().any(|a| !a.1.edges.is_empty()) {
+                text_row(
+                    ui,
+                    "Area edges",
+                    areas.iter().map(|a| a.1.edges.iter().map(|e| e.summary(model)).collect::<Vec<_>>().join("; ")),
+                    "Line supports and line hinges along the area's edges (Assign › Area › Area edges…)",
+                );
+            }
+            if let Shared::One(sec) = s.section {
+                if let Some(x) = model.shell_sections.get(sec).filter(|x| x.ribs.is_some()) {
+                    ui.label("Slab");
+                    ui.label(format!("{}, depth {}", x.type_label(), units.format_with_unit(Quantity::SectionDimension, x.depth())));
+                    ui.end_row();
+                }
+            }
             read_only(ui, "Area", s.area, Quantity::Area, units);
             if s.n > 1 {
                 read_only(ui, "Total area", Shared::One(s.total_area), Quantity::Area, units);

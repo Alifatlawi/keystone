@@ -162,11 +162,19 @@ fn assignments(s: &State, p: Picked) -> Vec<(String, String)> {
         Picked::Area(a) => {
             let ar = &m.areas[a];
             let sec = m.shell_sections.get(ar.section);
-            vec![
+            let mut rows = vec![
                 ("Shell section".into(), m.shell_sections.name_of(ar.section).to_string()),
                 ("Thickness".into(), sec.map(|x| format!("{} {}", len(&u, x.thickness), u.length.label())).unwrap_or_default()),
                 ("Material".into(), sec.map(|x| m.materials.name_of(x.material).to_string()).unwrap_or_default()),
-            ]
+            ];
+            if let Some(x) = sec.filter(|x| x.ribs.is_some()) {
+                rows[1].0 = "Topping".into();
+                rows.push(("Slab".into(), format!("{}, depth {} {}", x.type_label(), len(&u, x.depth()), u.length.label())));
+            }
+            if !ar.edges.is_empty() {
+                rows.push(("Edges".into(), ar.edges.iter().map(|e| e.summary(m)).collect::<Vec<_>>().join("; ")));
+            }
+            rows
         }
     }
 }

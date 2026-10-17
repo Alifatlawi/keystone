@@ -14,6 +14,7 @@ use keystone_solver::StaticResult;
 use std::collections::HashMap;
 
 pub mod camera;
+mod area_edges;
 mod colors;
 mod diagrams;
 mod free_loads;
@@ -718,6 +719,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     if state.display.show_supports && !showing_results {
         draw_constraints(&painter, model, &joints);
         draw_distributed_springs(&painter, model, &frames, &areas, &pal);
+        area_edges::draw_area_edges(&painter, model, &areas, &pal);
     }
 
     if let Some(pattern) = state.display.loads.filter(|_| !showing_results) {

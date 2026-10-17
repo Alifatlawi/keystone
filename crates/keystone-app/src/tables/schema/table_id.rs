@@ -76,6 +76,9 @@ pub enum TableId {
     Joints,
     Frames,
     Areas,
+    /// Line supports and line hinges on area edges (made in Assign › Area ›
+    /// Area edges…; rows can be deleted here).
+    AreaEdges,
     /// Member sets (frames designed as one member).
     MemberSets,
     /// Groups: name, colour and members (edits keep the results).
@@ -129,7 +132,7 @@ impl Category {
     pub fn tables(self) -> &'static [TableId] {
         use TableId::*;
         match self {
-            Self::Geometry => &[Joints, Frames, Areas, MemberSets, Groups, Storeys, SectionCuts],
+            Self::Geometry => &[Joints, Frames, Areas, AreaEdges, MemberSets, Groups, Storeys, SectionCuts],
             Self::Properties => &[Materials, FrameSections, ShellSections],
             Self::Loads => &[Patterns, JointLoads, FrameLoads, AreaLoads, LoadAreas, FreeLoads, Cases, Combos, GeneratedLoads],
             Self::Results => &[],
@@ -143,6 +146,7 @@ impl TableId {
             Self::Joints => "Joints",
             Self::Frames => "Frames",
             Self::Areas => "Areas",
+            Self::AreaEdges => "Area edges",
             Self::MemberSets => "Member sets",
             Self::Groups => "Groups",
             Self::Materials => "Materials",
@@ -165,7 +169,7 @@ impl TableId {
 
     pub fn category(self) -> Category {
         match self {
-            Self::Joints | Self::Frames | Self::Areas | Self::MemberSets | Self::Groups | Self::Storeys | Self::SectionCuts => Category::Geometry,
+            Self::Joints | Self::Frames | Self::Areas | Self::AreaEdges | Self::MemberSets | Self::Groups | Self::Storeys | Self::SectionCuts => Category::Geometry,
             Self::Materials | Self::FrameSections | Self::ShellSections => Category::Properties,
             Self::Result(_) => Category::Results,
             _ => Category::Loads,
@@ -184,7 +188,7 @@ impl TableId {
 
     /// Rows can be added (button, or pasting unknown names).
     pub fn can_add(self) -> bool {
-        !matches!(self, Self::Cases | Self::GeneratedLoads | Self::FreeLoads | Self::Result(_))
+        !matches!(self, Self::Cases | Self::GeneratedLoads | Self::FreeLoads | Self::AreaEdges | Self::Result(_))
     }
 
     pub fn can_delete(self) -> bool {
@@ -199,6 +203,7 @@ impl TableId {
             Self::SectionCuts => !m.section_cuts.is_empty(),
             Self::GeneratedLoads => m.seismic.is_some() || m.wind.is_some(),
             Self::FreeLoads => !m.free_loads.is_empty(),
+            Self::AreaEdges => m.has_area_edges(),
             _ => true,
         }
     }

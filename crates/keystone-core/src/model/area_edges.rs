@@ -81,7 +81,7 @@ impl LineSupportPreset {
     pub fn label(self) -> &'static str {
         match self {
             Self::Hinged => "Hinged",
-            Self::Fixed => "Fixed",
+            Self::Fixed => "Fixed (clamped)",
             Self::Roller => "Roller (normal only)",
         }
     }
@@ -282,6 +282,21 @@ impl Model {
             EdgeChange::Hinge(h) => area.edges[k].hinge = h,
         }
         area.edges.retain(|e| !e.is_empty());
+    }
+
+    /// The edges of `areas` to assign to: with `joints` given, the edges
+    /// whose two joints are both among them (pick the edge's ends), else
+    /// every edge of the areas.
+    pub fn edge_targets(&self, areas: &std::collections::BTreeSet<AreaId>, joints: &std::collections::BTreeSet<JointId>) -> Vec<(AreaId, [JointId; 2])> {
+        let mut out = Vec::new();
+        for &a in areas {
+            for e in self.area_edge_joints(a) {
+                if joints.is_empty() || (joints.contains(&e[0]) && joints.contains(&e[1])) {
+                    out.push((a, e));
+                }
+            }
+        }
+        out
     }
 
     /// Whether any area has a line support or line hinge.

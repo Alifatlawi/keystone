@@ -204,7 +204,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             Sep,
             Sub("Joint", &[C(AssignConstraints), C(JointLocalAxes), C(AssignJointPatterns)]),
             Sub("Frame", &[C(LineSprings), C(InsertionPoint), C(FrameLocalAxes)]),
-            Sub("Area", &[C(AreaSprings), C(AreaMesh)]),
+            Sub("Area", &[C(AreaSprings), C(AreaEdges), C(AreaMesh)]),
             Sep,
             C(JointLoads),
             C(FrameLoads),

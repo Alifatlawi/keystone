@@ -9,6 +9,8 @@ pub enum RowKey {
     Joint(JointId),
     Frame(FrameId),
     Area(AreaId),
+    /// Edge assignment `.1` (its position in the area's list) of area `.0`.
+    AreaEdge(AreaId, u32),
     MemberSet(MemberSetId),
     Group(GroupId),
     Material(MaterialId),
@@ -69,6 +71,7 @@ pub enum Obj {
     Joint(Joint),
     Frame(Frame),
     Area(Area),
+    AreaEdge(AreaId, AreaEdge),
     MemberSet(MemberSet),
     Group(keystone_core::groups::Group),
     Material(Material),
@@ -206,6 +209,7 @@ pub fn table_of(key: RowKey) -> Option<TableId> {
         RowKey::Joint(_) => TableId::Joints,
         RowKey::Frame(_) => TableId::Frames,
         RowKey::Area(_) => TableId::Areas,
+        RowKey::AreaEdge(..) => TableId::AreaEdges,
         RowKey::MemberSet(_) => TableId::MemberSets,
         RowKey::Group(_) => TableId::Groups,
         RowKey::Material(_) => TableId::Materials,
@@ -231,6 +235,7 @@ pub fn get(m: &Model, key: RowKey) -> Option<Obj> {
         RowKey::Joint(id) => Obj::Joint(m.joints.get(id)?.clone()),
         RowKey::Frame(id) => Obj::Frame(m.frames.get(id)?.clone()),
         RowKey::Area(id) => Obj::Area(m.areas.get(id)?.clone()),
+        RowKey::AreaEdge(a, i) => Obj::AreaEdge(a, *m.areas.get(a)?.edges.get(i as usize)?),
         RowKey::MemberSet(id) => Obj::MemberSet(m.member_sets.get(id)?.clone()),
         RowKey::Group(id) => Obj::Group(m.groups.get(id)?.clone()),
         RowKey::Material(id) => Obj::Material(m.materials.get(id)?.clone()),
@@ -303,6 +308,12 @@ pub fn insert(m: &mut Model, obj: Obj) -> RowKey {
         Obj::Joint(v) => RowKey::Joint(m.joints.insert(v)),
         Obj::Frame(v) => RowKey::Frame(m.frames.insert(v)),
         Obj::Area(v) => RowKey::Area(m.areas.insert(v)),
+        // Edge assignments are not added in the tables (`TableId::can_add`).
+        Obj::AreaEdge(a, e) => {
+            m.set_area_edge(a, e.joints, EdgeChange::Support(e.support));
+            m.set_area_edge(a, e.joints, EdgeChange::Hinge(e.hinge));
+            RowKey::AreaEdge(a, m.areas.get(a).map_or(0, |x| x.edges.len().saturating_sub(1)) as u32)
+        }
         Obj::MemberSet(v) => RowKey::MemberSet(m.member_sets.insert(v)),
         Obj::Group(v) => RowKey::Group(m.groups.insert(v)),
         Obj::Material(v) => RowKey::Material(m.materials.insert(v)),
@@ -340,6 +351,7 @@ pub fn insert(m: &mut Model, obj: Obj) -> RowKey {
 pub fn obj_ref(key: RowKey, obj: &Obj) -> Option<ObjRef> {
     match (key, obj) {
         (RowKey::Joint(id), _) => Some(ObjRef::Joint(id)),
+        (RowKey::AreaEdge(a, _), _) => Some(ObjRef::Area(a)),
         (RowKey::Frame(id), _) => Some(ObjRef::Frame(id)),
         (RowKey::Area(id), _) => Some(ObjRef::Area(id)),
         (_, Obj::JointLoad(l)) => Some(ObjRef::Joint(l.joint)),
@@ -355,6 +367,7 @@ pub fn obj_name(m: &Model, obj: &Obj) -> String {
         Obj::Joint(v) => v.name.clone(),
         Obj::Frame(v) => v.name.clone(),
         Obj::Area(v) => v.name.clone(),
+        Obj::AreaEdge(a, e) => format!("{}/{}–{}", m.areas.name_of(*a), m.joints.name_of(e.joints[0]), m.joints.name_of(e.joints[1])),
         Obj::MemberSet(v) => v.name.clone(),
         Obj::Group(v) => v.name.clone(),
         Obj::Material(v) => v.name.clone(),
@@ -404,7 +417,7 @@ pub(crate) fn set_name(obj: &mut Obj, name: String) {
         Obj::Combo(v) => v.name = name,
         Obj::Storey(v) => v.name = name,
         Obj::SectionCut(v) => v.name = name,
-        Obj::JointLoad(_) | Obj::FrameLoad(_) | Obj::AreaLoad(_) | Obj::FreeLoad(_) | Obj::Seismic(_) | Obj::Wind(_) => {}
+        Obj::JointLoad(_) | Obj::FrameLoad(_) | Obj::AreaLoad(_) | Obj::FreeLoad(_) | Obj::Seismic(_) | Obj::Wind(_) | Obj::AreaEdge(..) => {}
     }
 }
 
