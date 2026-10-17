@@ -422,6 +422,7 @@ impl TableEditor {
                     (Some(set), Some(ObjRef::Joint(j))) => set.joints.contains(&j),
                     (Some(set), Some(ObjRef::Frame(f))) => set.frames.contains(&f),
                     (Some(set), Some(ObjRef::Area(a))) => set.areas.contains(&a),
+                    (Some(set), Some(ObjRef::Opening(o))) => set.openings.contains(&o),
                     // Tables not about objects are not filtered.
                     (Some(_), None) => !has_obj,
                 };
@@ -690,6 +691,7 @@ impl TableEditor {
             TableId::Joints => !sel.joints.is_empty(),
             TableId::Frames => !sel.frames.is_empty(),
             TableId::Areas => !sel.areas.is_empty(),
+            TableId::Openings => !sel.openings.is_empty(),
             TableId::Result(_) if self.cache.as_ref().is_some_and(|c| c.has_obj) => !sel.is_empty(),
             _ => !self.local_sel.is_empty(),
         }

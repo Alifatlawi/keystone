@@ -57,8 +57,11 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
                 mesh: None,
                 springs: None,
                 modifier_set: None,
+                curves: Vec::new(),
             })
         }
+        // Corners come from the selection (Add row) or the Joints cell.
+        TableId::Openings => Obj::Opening(Opening { name: m.openings.next_numeric_name(), joints: Vec::new() }),
         TableId::MemberSets => Obj::MemberSet(MemberSet {
             name: (1..)
                 .map(|n| format!("MS{n}"))
@@ -250,6 +253,18 @@ pub fn rows_to_add(
             }
             vec![a]
         }
+        TableId::Openings => {
+            let mut js: Vec<JointId> = sel.joints.iter().copied().collect();
+            if js.len() < 3 {
+                return Err("select the corner joints (3 or more) of the opening first, or draw it with Draw › Opening".into());
+            }
+            order_corners(m, &mut js);
+            let mut o = new_default(ctx, t, None)?;
+            if let Obj::Opening(op) = &mut o {
+                op.joints = js;
+            }
+            vec![o]
+        }
         TableId::MemberSets => {
             let chain = keystone_core::groups::member_set::order_chain(m, &sel.frames)
                 .map_err(|e| format!("select the frames of one continuous member: {e}"))?;
@@ -269,6 +284,7 @@ pub fn rows_to_add(
                     areas: sel.areas.clone(),
                     load_areas: sel.load_areas.clone(),
                     member_sets: Default::default(),
+                    openings: sel.openings.clone(),
                 };
             }
             vec![g]
@@ -363,6 +379,7 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
     let mut frames = BTreeSet::new();
     let mut areas = BTreeSet::new();
     let mut load_areas = BTreeSet::new();
+    let mut openings = BTreeSet::new();
     let mut loads: [Vec<usize>; 4] = Default::default();
     for &k in keys {
         match k {
@@ -377,6 +394,9 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
             }
             RowKey::LoadArea(id) => {
                 load_areas.insert(id);
+            }
+            RowKey::Opening(id) => {
+                openings.insert(id);
             }
             RowKey::JointLoad(i) => loads[0].push(i),
             // A load on a list of frames is one row: delete all of its copies.
@@ -403,6 +423,7 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
     remove(&mut m.frame_loads, fl);
     remove(&mut m.area_loads, al);
     m.delete_load_areas(&load_areas);
+    m.delete_openings(&openings);
     remove(&mut m.free_loads, fr);
     m.delete_areas(&areas);
     m.delete_frames(&frames);

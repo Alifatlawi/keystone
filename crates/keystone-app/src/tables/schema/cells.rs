@@ -548,7 +548,10 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                 .map(|&j| m.joints.name_of(j))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let area = if a.joints.iter().all(|&j| m.joints.contains(j)) {
+            let area = if a.is_curved() {
+                // With its arcs (the area of the model's object of that name).
+                m.areas.find(&a.name).filter(|&id| m.areas[id].joints == a.joints).map(|id| f(m.area_size(id), Q::Area)).unwrap_or_default()
+            } else if a.joints.iter().all(|&j| m.joints.contains(j)) {
                 let pts: Vec<[f64; 3]> = a.joints.iter().map(|&j| m.joints[j].position).collect();
                 f(polygon_area(&pts), Q::Area)
             } else {
@@ -560,6 +563,17 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                 m.shell_sections.name_of(a.section).to_string(),
                 area,
             ]
+        }
+        Obj::Opening(o) => {
+            let joints = o.joints.iter().map(|&j| m.joints.name_of(j)).collect::<Vec<_>>().join(", ");
+            let (shape, area, cuts) = match o.joints.iter().map(|&j| m.joints.get(j).map(|x| x.position)).collect::<Option<Vec<_>>>() {
+                Some(pts) if pts.len() >= 3 => {
+                    let cuts = m.openings.find(&o.name).map(|id| m.opening_areas(id)).unwrap_or_default();
+                    (opening_shape(&pts, u), f(polygon_area(&pts), Q::Area), cuts.iter().map(|&a| m.areas.name_of(a)).collect::<Vec<_>>().join(", "))
+                }
+                _ => (String::new(), String::new(), String::new()),
+            };
+            vec![o.name.clone(), joints, shape, area, cuts]
         }
         Obj::MemberSet(set) => {
             let frames = set.frames.iter().map(|&f| m.frames.name_of(f)).collect::<Vec<_>>().join(", ");
@@ -589,6 +603,12 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
         ],
         Obj::Section(s) => {
             let p = s.properties();
+            // A tapered section: start … end values (joint i … joint j).
+            let end = s.taper.as_ref().map(|t| t.end_shape(&s.shape).properties());
+            let both = |q: Quantity, a: f64, b: Option<f64>| match b {
+                Some(b) if fmt_quantity(a, q, u) != fmt_quantity(b, q, u) => format!("{} … {}", fmt_quantity(a, q, u), fmt_quantity(b, q, u)),
+                _ => fmt_quantity(a, q, u),
+            };
             let mut c = vec![
                 s.name.clone(),
                 m.materials.name_of(s.material).to_string(),
@@ -600,9 +620,10 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                     .map(|d| d.map(|v| f(v, Q::Length)).unwrap_or_default()),
             );
             c.extend([
-                f(p.area, Q::Area),
-                f(p.i33, Q::Inertia),
-                f(p.i22, Q::Inertia),
+                both(Q::Area, p.area, end.map(|e| e.area)),
+                both(Q::Inertia, p.i33, end.map(|e| e.i33)),
+                both(Q::Inertia, p.i22, end.map(|e| e.i22)),
+                taper_text(s, u),
             ]);
             c
         }
@@ -795,6 +816,7 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                 list(o.areas.iter().map(|&x| m.areas.name_of(x)).collect()),
                 list(o.load_areas.iter().map(|&x| m.load_areas.name_of(x)).collect()),
                 list(o.member_sets.iter().map(|&x| m.member_sets.name_of(x)).collect()),
+                list(o.openings.iter().map(|&x| m.openings.name_of(x)).collect()),
                 o.summary(),
             ]
         }
@@ -840,6 +862,44 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
     }
 }
 
+/// How a frame section varies along the member: "Uniform", or for a
+/// tapered section its shape at joint i and at joint j by their outline
+/// (depth × width) and the number of segments: "Tapered: 600 × 300 to 300 ×
+/// 300 mm (1 segment)" (the dimension columns show the shape at joint i).
+pub fn taper_text(s: &FrameSection, u: &UnitSystem) -> String {
+    let Some(t) = &s.taper else { return "Uniform".into() };
+    let q = Q::SectionDimension;
+    let dims = |shape: &SectionShape| {
+        let (d, w) = shape.outline();
+        format!("{} × {}", u.format(q, d), u.format(q, w))
+    };
+    let n = t.segments.len();
+    format!(
+        "Tapered: {} to {} {} ({} segment{})",
+        dims(&s.shape),
+        dims(t.end_shape(&s.shape)),
+        u.label(q),
+        n,
+        if n == 1 { "" } else { "s" }
+    )
+}
+
+/// How an opening's corners read: "Rectangle 1.200 × 0.800 m" for four
+/// corners at right angles, else "Polygon (n corners)".
+pub fn opening_shape(pts: &[[f64; 3]], u: &UnitSystem) -> String {
+    let d = |a: [f64; 3], b: [f64; 3]| [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    if pts.len() == 4 {
+        let sides: Vec<[f64; 3]> = (0..4).map(|k| d(pts[k], pts[(k + 1) % 4])).collect();
+        let len: Vec<f64> = sides.iter().map(|s| dot(*s, *s).sqrt()).collect();
+        let square = (0..4).all(|k| dot(sides[k], sides[(k + 1) % 4]).abs() <= 1e-9 * len[k] * len[(k + 1) % 4]);
+        if square {
+            return format!("Rectangle {} × {}", fmt_quantity(len[0], Q::Length, u), fmt_quantity(len[1], Q::Length, u));
+        }
+    }
+    format!("Polygon ({} corners)", pts.len())
+}
+
 /// A group colour as "#RRGGBB".
 pub fn group_colour_text(c: [u8; 3]) -> String {
     format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
@@ -868,6 +928,11 @@ pub fn build_rows(ctx: &Ctx, t: TableId) -> Vec<Row> {
             .areas
             .iter()
             .map(|(id, v)| row(RowKey::Area(id), Obj::Area(v.clone())))
+            .collect(),
+        TableId::Openings => m
+            .openings
+            .iter()
+            .map(|(id, v)| row(RowKey::Opening(id), Obj::Opening(v.clone())))
             .collect(),
         TableId::MemberSets => m
             .member_sets

@@ -38,10 +38,11 @@ pub fn add_points_to_area_edges(model: &mut Model, areas: &BTreeSet<AreaId>, joi
     while k < work.len() {
         let id = work[k];
         let corners: Vec<V3> = model.areas[id].joints.iter().map(|&j| model.joints[j].position).collect();
+        // Points go on straight edges only (an arc is not split here).
         let hit = joints
             .iter()
             .filter(|j| model.joints.contains(**j) && !model.areas[id].joints.contains(j))
-            .find_map(|&j| on_edge(&corners, model.joints[j].position, tol).map(|e| (j, e)));
+            .find_map(|&j| on_edge(&corners, model.joints[j].position, tol).filter(|&e| model.areas[id].curve(e).is_none()).map(|e| (j, e)));
         let Some((j, edge)) = hit else {
             k += 1;
             continue;
@@ -49,8 +50,12 @@ pub fn add_points_to_area_edges(model: &mut Model, areas: &BTreeSet<AreaId>, joi
         added += 1;
         let area = model.areas[id].clone();
         let n = area.joints.len();
-        if n < 4 || !model.area_mesh(id).method.is_none() {
+        if n < 4 || !model.area_mesh(id).method.is_none() || area.is_curved() {
             model.areas[id].joints.insert(edge + 1, j);
+            if area.is_curved() {
+                // The straight edge k splits into two straight edges.
+                model.areas[id].curves.insert(edge + 1, None);
+            }
             continue; // look at the same area again
         }
         // Quadrilateral a-b-c-d with the joint p on edge a-b.

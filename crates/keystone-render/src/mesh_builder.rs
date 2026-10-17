@@ -949,9 +949,9 @@ pub fn build_scene_meshed(model: &Model, origin: DVec3, style: &SceneStyle, mesh
         }
         let Some(section) = model.shell_sections.get(a.section) else { continue };
         let Some(points) = a.joints.iter().map(|&j| pos(j)).collect::<Option<Vec<_>>>() else { continue };
-        if n > 4 || (!model.openings.is_empty() && !model.area_openings(id).is_empty()) {
-            // A polygon area or an area with openings: triangles of the area
-            // less its openings.
+        if model.area_is_polygon(id) {
+            // A polygon area, an area with curved edges or with openings:
+            // triangles of the area less its openings.
             let color = style.area_color(model, over, id, a.section);
             let corner_idx: Vec<u32> = a.joints.iter().map(|j| joint_index[j]).collect();
             for t in area_triangles(model, id) {
@@ -998,9 +998,11 @@ pub fn build_scene_meshed(model: &Model, origin: DVec3, style: &SceneStyle, mesh
 /// polygon, concave too. Empty for a degenerate area.
 pub fn area_triangles(model: &Model, id: AreaId) -> Vec<[[f64; 3]; 3]> {
     let Some(a) = model.areas.get(id) else { return Vec::new() };
-    let Some(points) = a.joints.iter().map(|&j| model.joints.get(j).map(|x| x.position)).collect::<Option<Vec<_>>>() else {
+    if a.joints.iter().any(|&j| !model.joints.contains(j)) {
         return Vec::new();
-    };
+    }
+    // The outline with the points of curved edges.
+    let points = model.area_outline(id);
     let Some(plane) = keystone_core::polygon::PolygonPlane::of_polygon(&points) else { return Vec::new() };
     let outer: Vec<[f64; 2]> = points.iter().map(|&p| plane.to2(p)).collect();
     let cutters: Vec<Vec<[f64; 2]>> = model

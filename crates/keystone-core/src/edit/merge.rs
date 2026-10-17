@@ -93,6 +93,10 @@ pub fn merge_joints_in(model: &mut Model, tolerance: f64, only: Option<&BTreeSet
         if joints.len() < 3 || distinct.len() != joints.len() || polygon_area(&pts) <= tol * tol {
             dead_areas.insert(id);
         } else {
+            // Curved edges stay with their corners unless corners merged away.
+            if joints.len() != model.areas[id].joints.len() && model.areas[id].is_curved() {
+                model.areas[id].curves.clear();
+            }
             model.areas[id].joints = joints;
         }
     }

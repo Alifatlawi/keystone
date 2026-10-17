@@ -55,7 +55,7 @@ pub fn disconnect_joints(model: &mut Model, joints: &BTreeSet<JointId>) -> Vec<J
                     let joints: Vec<JointId> = model.load_areas[a].joints.iter().map(|&x| if x == j { nj } else { x }).collect();
                     model.load_areas[a].joints = joints;
                 }
-                ObjectRef::Joint(_) | ObjectRef::MemberSet(_) => {}
+                ObjectRef::Joint(_) | ObjectRef::MemberSet(_) | ObjectRef::Opening(_) => {}
             }
             created.push(nj);
         }

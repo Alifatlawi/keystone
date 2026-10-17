@@ -59,23 +59,53 @@ type M3 = [[f64; 3]; 3];
 /// Floor load areas are copied by replication
 /// ([`ReplicateOptions::copy_load_areas`]); they do not add their corners to
 /// [`Selection::all_joints`], so moving a selection never moves joints only
-/// because a selected load area uses them.
+/// because a selected load area uses them. Openings include their corners:
+/// a selected opening moves and is copied on its own (into whatever areas it
+/// then overlaps); [`Selection::with_area_openings`] adds the openings that
+/// travel with the selected areas.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Selection {
     pub joints: BTreeSet<JointId>,
     pub frames: BTreeSet<FrameId>,
     pub areas: BTreeSet<AreaId>,
     pub load_areas: BTreeSet<LoadAreaId>,
+    pub openings: BTreeSet<OpeningId>,
 }
 
 impl Selection {
     pub fn is_empty(&self) -> bool {
-        self.joints.is_empty() && self.frames.is_empty() && self.areas.is_empty() && self.load_areas.is_empty()
+        self.joints.is_empty() && self.frames.is_empty() && self.areas.is_empty() && self.load_areas.is_empty() && self.openings.is_empty()
     }
 
-    /// Every joint selected directly or used by a selected frame or area.
+    /// The selection with the openings of its areas added: with `any`, every
+    /// opening that cuts a selected area (copies: the copied area keeps its
+    /// holes, even those shared with an area left behind); otherwise only
+    /// openings all of whose areas are selected (moves: an area left behind
+    /// keeps its hole).
+    pub fn with_area_openings(&self, model: &Model, any: bool) -> Selection {
+        let mut out = self.clone();
+        if model.openings.is_empty() || self.areas.is_empty() {
+            return out;
+        }
+        for (id, _) in model.openings.iter() {
+            if out.openings.contains(&id) {
+                continue;
+            }
+            let cut = model.opening_areas(id);
+            let travels = if any { cut.iter().any(|a| self.areas.contains(a)) } else { !cut.is_empty() && cut.iter().all(|a| self.areas.contains(a)) };
+            if travels {
+                out.openings.insert(id);
+            }
+        }
+        out
+    }
+
+    /// Every joint selected directly or used by a selected frame, area or opening.
     pub fn all_joints(&self, model: &Model) -> BTreeSet<JointId> {
         let mut out = self.joints.clone();
+        for o in self.openings.iter().filter_map(|&o| model.openings.get(o)) {
+            out.extend(o.joints.iter().copied());
+        }
         for f in &self.frames {
             if let Some(f) = model.frames.get(*f) {
                 out.insert(f.joint_i);
@@ -193,6 +223,8 @@ mod tests;
 
 #[cfg(test)]
 mod tools_tests;
+#[cfg(test)]
+mod opening_tests;
 
 #[cfg(test)]
 mod load_copy_tests;

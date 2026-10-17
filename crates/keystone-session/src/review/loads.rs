@@ -186,8 +186,10 @@ pub(super) fn corners(model: &Model, joints: &[JointId]) -> Option<Vec<V3>> {
 /// Area and centroid of area `id` without its openings (the polygon's when
 /// no opening cuts it, so models without openings sum exactly as before).
 fn net_polygon(model: &Model, id: keystone_core::AreaId, points: &[V3]) -> (f64, V3) {
-    if !model.openings.is_empty() {
-        if let Some(net) = model.area_net(id).filter(|n| n.openings > 0.0) {
+    // Curved edges: the outline with its arcs.
+    let curved = model.areas.get(id).is_some_and(|a| a.is_curved());
+    if !model.openings.is_empty() || curved {
+        if let Some(net) = model.area_net(id).filter(|n| curved || n.openings > 0.0) {
             return (net.net(), net.centroid);
         }
     }
@@ -307,6 +309,19 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
         }
         for (_, m) in l.applied_moments(model) {
             r.couple(m);
+        }
+    }
+    // Opening loads: the line loads along the opening's edges (q·A in all),
+    // for openings that cut an area (the analysis ignores the others).
+    for l in model.opening_loads.iter().filter(|l| l.pattern == pid && !model.opening_areas(l.opening).is_empty()) {
+        for piece in l.edge_loads(model).pieces {
+            let len = piece.length();
+            if len <= 0.0 {
+                continue;
+            }
+            let e = sub(piece.b, piece.a).map(|v| v / len);
+            let (w, wx) = (0.5 * (piece.wa + piece.wb) * len, len * len * (piece.wa + 2.0 * piece.wb) / 6.0);
+            r.line(piece.a, e, piece.dir, w, wx, w.abs());
         }
     }
     for l in model.area_loads.iter().filter(|l| l.pattern == pid) {

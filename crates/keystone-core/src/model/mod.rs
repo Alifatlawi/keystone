@@ -38,7 +38,7 @@ pub use frame::*;
 pub use grid::*;
 pub use joint::*;
 pub use options::*;
-pub use openings::{NetArea, Opening};
+pub use openings::{NetArea, Opening, auto_mesh};
 pub use result_lines::{LineQuantity, LineQuantityKind, ProjectionAxis, ResultLine};
 pub use section_cuts::{CutAxes, CutDefinition, CutOrigin, SectionCut};
 pub use standards::{AxisNaming, ProjectStandards, Region, SpectrumStandard, UnitTemplate};
@@ -79,6 +79,10 @@ pub struct Model {
     /// hit (see [`crate::loads::FreeLoad`]). Left out of the file when empty.
     #[serde(default, skip_serializing_if = "PVec::is_empty")]
     pub free_loads: PVec<FreeLoad>,
+    /// Opening loads: pressures over openings carried to their edges (see
+    /// [`crate::loads::OpeningLoad`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "PVec::is_empty")]
+    pub opening_loads: PVec<crate::loads::OpeningLoad>,
     pub cases: Arena<CaseId, LoadCase>,
     pub combos: Arena<ComboId, Combination>,
     #[serde(default)]
@@ -209,6 +213,7 @@ impl Model {
             frame_loads: PVec::new(),
             area_loads: PVec::new(),
             free_loads: PVec::new(),
+            opening_loads: PVec::new(),
             cases: Arena::new(),
             combos: Arena::new(),
             options: AnalysisOptions::default(),
@@ -524,6 +529,9 @@ impl Model {
         self.frame_loads.retain(|l| l.pattern != id);
         self.area_loads.retain(|l| l.pattern != id);
         self.free_loads.retain(|l| l.pattern != id);
+        if self.opening_loads.iter().any(|l| l.pattern == id) {
+            self.opening_loads.retain(|l| l.pattern != id);
+        }
         for (_, case) in self.cases.iter_mut() {
             match &mut case.kind {
                 LoadCaseKind::LinearStatic { loads, .. } => loads.retain(|pf| pf.pattern != id),
@@ -729,7 +737,7 @@ impl Model {
 
     pub fn add_area(&mut self, joints: Vec<JointId>, section: ShellSectionId) -> AreaId {
         let name = self.areas.next_numeric_name();
-        self.areas.insert(Area { name, joints, section, mesh: None, modifiers: None, springs: None, modifier_set: None })
+        self.areas.insert(Area { name, joints, section, mesh: None, modifiers: None, springs: None, modifier_set: None, curves: Vec::new() })
     }
 
     /// Adds a floor load area (no loads are generated yet).
@@ -821,6 +829,57 @@ impl Model {
 
     pub fn area_points(&self, id: AreaId) -> Vec<[f64; 3]> {
         self.areas[id].joints.iter().map(|&j| self.joints[j].position).collect()
+    }
+
+    /// The outline of area `id` with its curved edges divided into their
+    /// segments: each point with the corner joint it is (`None` for a point
+    /// on an arc). The corners alone for an area without curved edges.
+    pub fn area_outline_points(&self, id: AreaId) -> Vec<([f64; 3], Option<JointId>)> {
+        let a = &self.areas[id];
+        let n = a.joints.len();
+        let mut out = Vec::with_capacity(n);
+        for k in 0..n {
+            let (ja, jb) = (a.joints[k], a.joints[(k + 1) % n]);
+            let (Some(pa), Some(pb)) = (self.joints.get(ja), self.joints.get(jb)) else { continue };
+            out.push((pa.position, Some(ja)));
+            if let Some(c) = a.curve(k) {
+                if let Some(arc) = c.arc(pa.position, pb.position) {
+                    let pts = arc.points(self.arc_divisions(id, c, &arc));
+                    out.extend(pts[1..pts.len() - 1].iter().map(|&p| (p, None)));
+                }
+            }
+        }
+        out
+    }
+
+    /// Into how many chords the arc `arc` (with setting `c`) of an edge of
+    /// area `id` is divided: its own segments, or more so that no chord is
+    /// longer than the area's element size (the analysis mesh follows the
+    /// arc; areas sharing the edge take the finest of their divisions).
+    pub fn arc_divisions(&self, id: AreaId, c: &crate::model::curve::FrameCurve, arc: &crate::model::curve::Arc) -> usize {
+        let mut count = c.segments.count_for(arc.angle);
+        if let crate::model::MeshMethod::MaxSize { size } | crate::model::MeshMethod::Auto { size } = self.area_mesh(id).method {
+            if size > 0.0 {
+                count = count.max(((arc.length() / size) * (1.0 - 1e-9)).ceil() as usize);
+            }
+        }
+        count.clamp(1, crate::model::curve::MAX_SEGMENTS)
+    }
+
+    /// The outline of area `id`: its corners, with the points of its arcs
+    /// between them (see [`Model::area_outline_points`]).
+    pub fn area_outline(&self, id: AreaId) -> Vec<[f64; 3]> {
+        if !self.areas[id].is_curved() {
+            return self.area_points(id);
+        }
+        self.area_outline_points(id).into_iter().map(|(p, _)| p).collect()
+    }
+
+    /// True when area `id` is drawn and picked by triangles of its outline:
+    /// more than four corners, a curved edge, or an opening cutting it.
+    pub fn area_is_polygon(&self, id: AreaId) -> bool {
+        let Some(a) = self.areas.get(id) else { return false };
+        a.joints.len() > 4 || a.is_curved() || (!self.openings.is_empty() && !self.area_openings(id).is_empty())
     }
 
     pub fn source_name(&self, src: ResultSource) -> &str {
@@ -941,9 +1000,11 @@ impl Model {
         }
         for (_, a) in self.areas.iter() {
             let mesh = a.mesh.unwrap_or(self.options.area_mesh);
-            if a.joints.len() < 3 || (a.joints.len() > 4 && mesh.method.is_none()) {
+            if a.joints.len() < 3 || ((a.joints.len() > 4 || a.is_curved()) && mesh.method.is_none()) {
                 err(if a.joints.len() < 3 {
                     format!("area '{}' must have at least 3 joints", a.name)
+                } else if a.is_curved() {
+                    format!("area '{}' has a curved edge: it must be meshed (Assign > Area mesh)", a.name)
                 } else {
                     format!("area '{}' has {} joints: an area with more than 4 joints must be meshed (Assign > Area mesh)", a.name, a.joints.len())
                 });

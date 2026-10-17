@@ -189,14 +189,28 @@ pub fn set_cell(
                     .split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace())
                     .filter(|s| !s.is_empty())
                     .collect();
-                a.joints = names
+                let joints: Vec<JointId> = names
                     .iter()
                     .map(|n| ctx.joint_or_err(n))
                     .collect::<Result<_, _>>()?;
+                // Curved edges belong to the old corners.
+                if joints.len() != a.joints.len() {
+                    a.curves.clear();
+                }
+                a.joints = joints;
             }
             2 => a.section = pick(&m.shell_sections, text)?,
             _ => {}
         },
+        Obj::Opening(o) => {
+            if col == 1 {
+                o.joints = text
+                    .split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace())
+                    .filter(|s| !s.is_empty())
+                    .map(|n| ctx.joint_or_err(n))
+                    .collect::<Result<_, _>>()?;
+            }
+        }
         Obj::Material(x) => match col {
             1 => x.kind = MaterialKind::ALL[parse_choice(text, &options())?],
             2 => x.e = number(Q::Stress)?,
@@ -456,6 +470,7 @@ pub fn set_cell(
                 4 => o.areas = parse_names(text, "area", |n| ctx.area(n))?,
                 5 => o.load_areas = parse_names(text, "floor load area", |n| m.load_areas.find(n))?,
                 6 => o.member_sets = parse_names(text, "member set", |n| m.member_sets.find(n))?,
+                7 => o.openings = parse_names(text, "opening", |n| m.openings.find(n))?,
                 _ => {}
             }
         }
@@ -733,6 +748,32 @@ pub fn validate(ctx: &Ctx, obj: &Obj) -> Result<(), String> {
             }
             if !m.shell_sections.contains(a.section) {
                 return Err("choose a shell section".into());
+            }
+        }
+        Obj::Opening(o) => {
+            let distinct: BTreeSet<JointId> = o.joints.iter().copied().collect();
+            if distinct.len() < 3 || distinct.len() != o.joints.len() {
+                return Err("an opening needs at least three different corner joints".into());
+            }
+            let pts: Vec<[f64; 3]> = o.joints.iter().map(|&j| m.joints[j].position).collect();
+            if let Some(p) = keystone_session::openings::polygon_problem(m, &pts) {
+                return Err(format!("the corners do not make an opening: {p}"));
+            }
+            // Openings may not overlap (the row's own opening, under its
+            // current name or corners, is left out).
+            let mut probe = m.clone();
+            let mine: Vec<OpeningId> = probe
+                .openings
+                .iter()
+                .filter(|(_, x)| x.name == o.name || x.joints.iter().copied().collect::<BTreeSet<_>>() == distinct)
+                .map(|(id, _)| id)
+                .collect();
+            for id in mine {
+                probe.openings.remove(id);
+            }
+            let id = probe.add_opening(o.joints.clone());
+            if let Some(&other) = probe.opening_overlaps(id).first() {
+                return Err(format!("it overlaps opening {} (join them into one opening)", probe.openings[other].name));
             }
         }
         Obj::Material(x) => x.validate()?,

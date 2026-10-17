@@ -286,3 +286,169 @@ fn ui_openings() {
     }
     shot(&mut h, "openings_09_deformed");
 }
+
+/// A 4 × 4 m slab on pinned corners with a 2 × 1 m opening (selected) and a
+/// pattern HATCH (no self weight) shown in the model windows.
+fn slab_with_selected_opening(h: &mut Harness<'_, KeystoneApp>) -> (AreaId, OpeningId, CaseId) {
+    let s = h.state_mut().state_mut();
+    let conc = s.model.shell_sections.find("SLAB").unwrap();
+    let pts = [[1.0, 1.0, Z], [5.0, 1.0, Z], [5.0, 5.0, Z], [1.0, 5.0, Z]];
+    let r = s.session.add_area(&pts, conc);
+    s.apply(r);
+    let a = s.model.areas.ids().last().unwrap();
+    let r = s.session.add_opening(&[[2.0, 2.5, Z], [4.0, 2.5, Z], [4.0, 3.5, Z], [2.0, 3.5, Z]]).expect("opening");
+    let o = r.0;
+    let corners: std::collections::BTreeSet<JointId> = s.model.areas[a].joints.iter().copied().collect();
+    s.session.assign_restraint(&corners, [true, true, true, false, false, false], "pins");
+    let mut case = None;
+    s.edit("HATCH", |m| case = Some(m.add_pattern_with_case("HATCH", PatternType::SuperDead, 0.0)));
+    let (p, case) = case.unwrap();
+    s.display.loads = Some(p);
+    s.selection.clear();
+    s.selection.openings.insert(o);
+    h.run_steps(3);
+    (a, o, case)
+}
+
+/// Assign › Opening loads…: 1 kPa over a 2 × 1 m opening reaches the
+/// supports as 2 kN; Replace and Delete act on the pattern's loads of the
+/// selected openings; the Openings table lists the opening.
+#[test]
+fn opening_loads_window_and_openings_table() {
+    let mut h = harness(false);
+    let (_, o, case) = slab_with_selected_opening(&mut h);
+    execute(&mut h, Cmd::OpeningLoads);
+    h.get_by_label("Add").click();
+    h.run_steps(3);
+    let m = h.state().state().model.clone();
+    assert_eq!(m.opening_loads.len(), 1);
+    let l = &m.opening_loads[0];
+    assert_eq!((l.opening, l.value, l.direction), (o, 1e3, LoadDirection::Gravity));
+    assert_eq!(l.pattern, m.patterns.find("HATCH").unwrap(), "the pattern shown in the model windows");
+    // The preview names the split: two long edges 0.75 kN, two short 0.25 kN.
+    assert!(h.query_by_label_contains("Σ = q·A = 2").is_some(), "the edge preview");
+    h.get_by_label("Replace").click();
+    h.run_steps(3);
+    assert_eq!(h.state().state().model.opening_loads.len(), 1, "replaced, not added");
+    // The analysis: Σ reactions = q·A = 2 kN.
+    execute(&mut h, Cmd::Run);
+    wait_for_results(&mut h);
+    let s = h.state().state();
+    let res = s.results.as_ref().unwrap_or_else(|| panic!("analysis failed: {:?}", s.messages));
+    let keystone_solver::CaseResult::Static(st) = &res.cases[&case] else { panic!("static") };
+    assert!((st.base_reaction[2] - 2e3).abs() < 1e-6 * 2e3, "{:?}", st.base_reaction);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert!(h.state().state().model.opening_loads.is_empty());
+    h.get_by_label("Close").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Replace").is_none(), "Close closes the window");
+    // The Openings table lists the opening with its shape and area.
+    h.state_mut().table_editor_mut().0.open = true;
+    h.state_mut().table_editor_mut().0.set_table(keystone_app::tables::schema::TableId::Openings);
+    h.run_steps(3);
+    assert!(h.query_by_label("Rectangle 2 × 1").is_some(), "the opening's row");
+}
+
+/// Screenshots (GPU): the opening loads window with a load on the opening,
+/// the loads drawn along the opening's edges, and the Openings table.
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn ui_opening_loads() {
+    let mut h = harness(true);
+    slab_with_selected_opening(&mut h);
+    h.state_mut().state_mut().display_mode = DisplayMode::Wireframe;
+    execute(&mut h, Cmd::OpeningLoads);
+    h.get_by_label("Add").click();
+    h.run_steps(3);
+    shot(&mut h, "openings_10_opening_loads_window");
+    h.get_by_label("Close").click();
+    h.run_steps(2);
+    {
+        let s = h.state_mut().state_mut();
+        s.selection.clear();
+        s.view = ViewPlane::ThreeD;
+        s.camera.set_view(-60.0, 32.0);
+        s.fit_requested = true;
+    }
+    shot(&mut h, "openings_11_opening_loads_3d");
+    h.state_mut().table_editor_mut().0.open = true;
+    h.state_mut().table_editor_mut().0.set_table(keystone_app::tables::schema::TableId::Openings);
+    shot(&mut h, "openings_12_openings_table");
+}
+
+/// Draw › Circular area… makes a disc of four quarter-circle edges (meshed);
+/// Edit › Edit areas › Curved edges… lists them as arcs of that radius; the
+/// analysis carries the load on the chords' polygon.
+#[test]
+fn circular_area_and_curved_edges_windows() {
+    let mut h = harness(false);
+    execute(&mut h, Cmd::CircularArea);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let m = h.state().state().model.clone();
+    let a = m.areas.first_id().expect("the circular area");
+    assert!(m.areas[a].is_curved() && m.areas[a].curves.iter().all(|c| c.is_some()), "{}", h.state().state().status);
+    assert!(m.areas[a].mesh.is_some(), "meshed");
+    // Radius 3 m (the window's default) about the origin.
+    let circle = std::f64::consts::PI * 9.0;
+    assert!((m.area_size(a) - circle).abs() < 2e-3 * circle, "{}", m.area_size(a));
+    {
+        let s = h.state_mut().state_mut();
+        s.selection.areas.insert(a);
+    }
+    execute(&mut h, Cmd::CurvedAreaEdges);
+    assert_eq!(h.query_all_by_label("Arc").count(), 4, "four edges");
+    assert!(h.query_by_label_contains("1: joints").is_some());
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    // Pinned corners with "restrain edges", a load, the analysis.
+    {
+        let s = h.state_mut().state_mut();
+        let joints = s.model.areas[a].joints.iter().copied().collect();
+        s.session.assign_restraint(&joints, [true, true, true, false, false, false], "pins");
+        let mut case = None;
+        s.edit("Load", |m| {
+            m.areas[a].mesh.as_mut().unwrap().restrain_edges = true;
+            let (p, c) = m.add_pattern_with_case("Q", PatternType::Live, 0.0);
+            m.add_area_load(p, a, AreaLoadKind::Uniform { direction: LoadDirection::Gravity, value: 1e3 });
+            case = Some(c);
+        });
+    }
+    execute(&mut h, Cmd::Run);
+    wait_for_results(&mut h);
+    let s = h.state().state();
+    let res = s.results.as_ref().unwrap_or_else(|| panic!("analysis failed: {:?}", s.messages));
+    let q = s.model.cases.find("Q").unwrap();
+    let keystone_solver::CaseResult::Static(st) = &res.cases[&q] else { panic!("static") };
+    let area = s.model.area_size(a);
+    assert!((st.base_reaction[2] - 1e3 * area).abs() < 1e-6 * 1e3 * area, "{:?} vs {area}", st.base_reaction);
+}
+
+/// Screenshots (GPU): the circular area window, the disc in plan and in 3D
+/// with its mesh, and the curved edges window on it.
+#[test]
+#[ignore = "renders with wgpu; run explicitly with --ignored"]
+fn ui_curved_areas() {
+    let mut h = harness(true);
+    execute(&mut h, Cmd::CircularArea);
+    shot(&mut h, "openings_13_circular_area_window");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let a = h.state().state().model.areas.first_id().unwrap();
+    h.state_mut().state_mut().selection.areas.insert(a);
+    execute(&mut h, Cmd::CurvedAreaEdges);
+    shot(&mut h, "openings_14_curved_edges_window");
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    {
+        let s = h.state_mut().state_mut();
+        s.selection.clear();
+        s.display_mode = DisplayMode::Extruded;
+        s.view = ViewPlane::ThreeD;
+        s.camera.set_view(-60.0, 32.0);
+        s.fit_requested = true;
+        s.display.show_mesh = true;
+    }
+    shot(&mut h, "openings_15_circular_area_mesh_3d");
+}

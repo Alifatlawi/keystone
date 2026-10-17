@@ -117,3 +117,33 @@ fn area_loads_and_self_weight_leave_openings_out_and_concave_areas_count_right()
     let (a, c) = polygon(&[l[3], l[4], l[5], l[0], l[1], l[2]]);
     assert!(close(a, 12.0) && close(c[0], 5.0 / 3.0) && close(c[1], 5.0 / 3.0), "{a} {c:?}");
 }
+
+/// Opening loads are summed from their edge loads (q·A in all) and match
+/// the analysis' reactions, force and moment.
+#[test]
+fn opening_loads_are_summed_and_balance_the_reactions() {
+    let mut m = templates::slab_building(1, 6.0, 1, 5.0, 1, 3.5, 2);
+    let (p, case) = m.add_pattern_with_case("HATCH", PatternType::SuperDead, 0.0);
+    let z = m.area_points(m.areas.first_id().unwrap())[0][2];
+    let o: Vec<JointId> = [[0.7, 0.9], [1.9, 0.9], [1.9, 1.7], [0.7, 1.7]].iter().map(|q| m.add_joint([q[0], q[1], z])).collect();
+    let o = m.add_opening(o);
+    m.mesh_cut_areas();
+    m.opening_loads.push(keystone_core::loads::OpeningLoad {
+        pattern: p,
+        opening: o,
+        direction: LoadDirection::Gravity,
+        value: 4e3,
+        projected: false,
+        distribution: Default::default(),
+    });
+    let r = pattern_resultant(&m, p);
+    // 4 kPa on 1.2 × 0.8 m = 3.84 kN at the opening's centroid (1.3, 1.3).
+    assert!(close(r.gravity(), 3.84e3), "{}", r.gravity());
+    assert!(close(r.moment[0], -3.84e3 * 1.3) && close(r.moment[1], 3.84e3 * 1.3), "{:?}", r.moment);
+    let results = keystone_solver::analyze(&m).unwrap();
+    let keystone_solver::CaseResult::Static(s) = &results.cases[&case] else { panic!() };
+    for k in 0..3 {
+        assert!((s.base_reaction[k] + r.force[k]).abs() < 1e-6 * 3.84e3, "F{k}: {:?} vs {:?}", s.base_reaction, r.force);
+        assert!((s.base_reaction[3 + k] + r.moment[k]).abs() < 1e-6 * 3.84e3 * 6.0, "M{k}: {:?} vs {:?}", s.base_reaction, r.moment);
+    }
+}

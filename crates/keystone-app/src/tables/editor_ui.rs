@@ -208,6 +208,7 @@ impl TableEditor {
                 let tip = match t {
                     TableId::Frames => "Add a frame between the two selected joints",
                     TableId::Areas => "Add an area on the 3 or 4 selected joints",
+                    TableId::Openings => "Add an opening on the selected corner joints (3 or more, in one plane)",
                     TableId::JointLoads => "Add a load row for each selected joint",
                     TableId::FrameLoads => "Add a load row for each selected frame",
                     TableId::AreaLoads => "Add a load row for each selected area",

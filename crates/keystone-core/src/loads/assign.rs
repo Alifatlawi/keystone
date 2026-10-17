@@ -67,6 +67,19 @@ impl Model {
         }
     }
 
+    /// An opening load like `load` on each of `openings`. Replace and Delete
+    /// remove the opening loads of the pattern on those openings first.
+    pub fn assign_opening_loads(&mut self, openings: &BTreeSet<crate::ids::OpeningId>, load: &super::OpeningLoad, mode: AssignMode) {
+        if mode != AssignMode::Add {
+            self.opening_loads.retain(|l| !(l.pattern == load.pattern && openings.contains(&l.opening)));
+        }
+        if mode != AssignMode::Delete {
+            for &opening in openings.iter().filter(|&&o| self.openings.contains(o)) {
+                self.opening_loads.push(super::OpeningLoad { opening, ..load.clone() });
+            }
+        }
+    }
+
     /// Area loads on `areas`, like [`Model::assign_frame_loads`].
     pub fn assign_area_loads(&mut self, areas: &BTreeSet<AreaId>, pattern: PatternId, loads: &[AreaLoad], mode: AssignMode) {
         if mode != AssignMode::Add {

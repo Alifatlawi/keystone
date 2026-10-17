@@ -287,6 +287,8 @@ pub fn replicate_mirror(model: &mut Model, sel: &Selection, plane: MirrorPlane, 
 }
 
 pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], opts: &ReplicateOptions) -> Selection {
+    // The openings of the selected areas are copied with them.
+    let sel = &sel.with_area_openings(model, true);
     let tol = model.merge_tolerance();
     let load_areas: Vec<LoadAreaId> =
         if opts.copy_load_areas { sel.load_areas.iter().copied().filter(|&a| model.load_areas.contains(a)).collect() } else { Vec::new() };
@@ -447,9 +449,22 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
             if duplicate {
                 continue;
             }
+            let n = joints.len();
             let na = model.add_area(joints, src.section);
             model.areas[na].modifiers = src.modifiers;
             model.areas[na].springs = src.springs;
+            model.areas[na].mesh = src.mesh;
+            // Curved edges: the rise maps like a vector; a mirrored area's
+            // corners run the other way, so its edge k is the original's
+            // edge n − 1 − k (the rise of an arc is the same either way).
+            if src.is_curved() {
+                model.areas[na].curves = (0..n)
+                    .map(|k| {
+                        let from = if xf.reflects { n - 1 - k } else { k };
+                        src.curve(from).map(|c| c.mapped(|v| xf.vector(v)))
+                    })
+                    .collect();
+            }
             out.areas.insert(na);
             members.push((ObjectRef::Area(aid), ObjectRef::Area(na)));
             if opts.copy_loads {
@@ -483,11 +498,57 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
             out.load_areas.insert(nl);
             members.push((ObjectRef::LoadArea(lid), ObjectRef::LoadArea(nl)));
         }
+        // Openings, after the areas they cut.
+        for &oid in &sel.openings {
+            if let Some(no) = copy_opening(model, oid, &map, xf.reflects) {
+                out.openings.insert(no);
+                members.push((ObjectRef::Opening(oid), ObjectRef::Opening(no)));
+                if opts.copy_loads {
+                    // Global directions turn with the copy; local 3 keeps its
+                    // side (a mirrored opening's corners are reversed, as an area's).
+                    let ol: Vec<_> = model.opening_loads.iter().filter(|l| l.opening == oid).cloned().collect();
+                    for l in ol {
+                        for (direction, s) in xf.direction(l.direction, false) {
+                            model.opening_loads.push(crate::loads::OpeningLoad { opening: no, direction, value: l.value * s, ..l.clone() });
+                        }
+                    }
+                }
+            }
+        }
     }
     if opts.copy_groups && !model.groups.is_empty() {
         copy_membership(model, &members);
     }
     out
+}
+
+/// Copies opening `src` through the joint `map`. A copy that would repeat
+/// an opening, cut no area or overlap another opening is not made (`None`).
+/// Unmeshed areas the copy cuts get the automatic mesh (an area with an
+/// opening must be meshed).
+fn copy_opening(model: &mut Model, src: OpeningId, map: &BTreeMap<JointId, JointId>, reflects: bool) -> Option<OpeningId> {
+    let o = model.openings.get(src)?;
+    let mut joints: Vec<JointId> = o.joints.iter().map(|j| map.get(j).copied()).collect::<Option<_>>()?;
+    if reflects {
+        joints[1..].reverse();
+    }
+    let key: BTreeSet<JointId> = joints.iter().copied().collect();
+    if key.len() != joints.len() || model.openings.values().any(|x| x.joints.len() == joints.len() && x.joints.iter().copied().collect::<BTreeSet<_>>() == key) {
+        return None;
+    }
+    let id = model.add_opening(joints);
+    let cut = model.opening_areas(id);
+    if cut.is_empty() || !model.opening_overlaps(id).is_empty() {
+        model.openings.remove(id);
+        return None;
+    }
+    for a in cut {
+        if model.area_mesh(a).method.is_none() {
+            let mesh = crate::model::auto_mesh(&model.area_points(a));
+            model.areas[a].mesh = Some(mesh);
+        }
+    }
+    Some(id)
 }
 
 /// Puts each copy in the groups of its original.

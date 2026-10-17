@@ -10,7 +10,7 @@
 use crate::commands::{CommandError, CommandResult};
 use crate::Session;
 use keystone_core::polygon::{P2, PolygonPlane, is_simple, signed_area};
-use keystone_core::{AreaId, AreaMesh, MeshMethod, Model, OpeningId, ShellSectionId};
+use keystone_core::{AreaId, AreaMesh, Model, OpeningId, ShellSectionId};
 use std::collections::BTreeSet;
 
 /// The shape of an opening placed in an area by [`Session::add_opening_in_areas`].
@@ -54,16 +54,7 @@ impl OpeningShape {
     }
 }
 
-/// The automatic mesh given to polygon areas and areas with openings: a
-/// "nice" element size (1, 2 or 5 × 10ⁿ m) about a sixth of the square root
-/// of the area, between 0.1 and 1 m.
-pub fn auto_mesh(points: &[[f64; 3]]) -> AreaMesh {
-    let a = keystone_core::polygon_area(points);
-    let target = (a.sqrt() / 6.0).clamp(0.1, 1.0);
-    let p = 10f64.powf(target.log10().floor());
-    let size = [5.0, 2.0, 1.0].iter().map(|m| m * p).find(|&s| s <= target * 1.000_001).unwrap_or(p);
-    AreaMesh::new(MeshMethod::Auto { size: size.clamp(0.1, 1.0) })
-}
+pub use keystone_core::model::auto_mesh;
 
 /// Why the polygon `points` cannot be an area or an opening (`None` when it
 /// can): fewer than 3 distinct corners, not plane within the tolerance, edges
@@ -227,6 +218,122 @@ impl Session {
     }
 }
 
+/// How one edge of an area is shaped (see [`Session::set_area_edges`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EdgeShape {
+    Straight,
+    /// A circular arc of this radius through the edge's corners (the
+    /// shorter arc), bulging out of the area or into it, divided into
+    /// segments as a curved frame is.
+    Arc { radius: f64, outward: bool, segments: keystone_core::CurveSegments },
+}
+
+/// The arc of radius `radius` from `a` to `b` in the plane with normal `n`
+/// (the area's), bulging to the right of a → b seen from +n (outward for a
+/// counter-clockwise area) or to the left.
+pub fn edge_arc(a: [f64; 3], b: [f64; 3], n: [f64; 3], radius: f64, outward: bool, segments: keystone_core::CurveSegments) -> Result<keystone_core::FrameCurve, String> {
+    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let c = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if !(radius.is_finite() && radius > 0.0) {
+        return Err("the radius must be positive".into());
+    }
+    if radius < 0.5 * c * (1.0 - 1e-12) {
+        return Err(format!("the radius must be at least half the edge length ({:.3} m)", 0.5 * c));
+    }
+    // Outward normal of the edge in the plane: d × n.
+    let o = [d[1] * n[2] - d[2] * n[1], d[2] * n[0] - d[0] * n[2], d[0] * n[1] - d[1] * n[0]];
+    let lo = (o[0] * o[0] + o[1] * o[1] + o[2] * o[2]).sqrt();
+    if !(lo > 0.0) {
+        return Err("the edge has no length".into());
+    }
+    let h = (0.5 * c).min(radius);
+    let sagitta = radius - (radius * radius - h * h).max(0.0).sqrt();
+    let s = if outward { sagitta } else { -sagitta };
+    Ok(keystone_core::FrameCurve { rise: o.map(|v| v / lo * s), segments })
+}
+
+impl Session {
+    /// Shapes the edges of area `id`: `edges[k]` for the edge from corner
+    /// `k` to corner `k + 1`. An area with a curved edge gets the automatic
+    /// mesh when neither it nor the model default is meshed. One undo step.
+    pub fn set_area_edges(&mut self, id: AreaId, edges: &[EdgeShape]) -> CommandResult {
+        let Some(area) = self.model.areas.get(id) else { return Err(CommandError("Curved edges: the area no longer exists".into())) };
+        if edges.len() != area.joints.len() {
+            return Err(CommandError("Curved edges: one shape per edge is needed".into()));
+        }
+        let pts = self.model.area_points(id);
+        let Some(plane) = PolygonPlane::of_polygon(&pts) else { return Err(CommandError(format!("Curved edges: area '{}' is degenerate", area.name))) };
+        let n = pts.len();
+        let mut curves = Vec::with_capacity(n);
+        for (k, e) in edges.iter().enumerate() {
+            curves.push(match *e {
+                EdgeShape::Straight => None,
+                EdgeShape::Arc { radius, outward, segments } => {
+                    segments.validate().map_err(|m| CommandError(format!("Curved edges: edge {}: {m}", k + 1)))?;
+                    Some(edge_arc(pts[k], pts[(k + 1) % n], plane.n, radius, outward, segments).map_err(|m| CommandError(format!("Curved edges: edge {}: {m}", k + 1)))?)
+                }
+            });
+        }
+        let mut probe = self.model.clone();
+        probe.areas[id].curves = curves.clone();
+        if !probe.areas[id].is_curved() {
+            probe.areas[id].curves.clear();
+        }
+        let outline = probe.area_outline(id);
+        if let Some(p) = polygon_problem(&probe, &outline) {
+            return Err(CommandError(format!("Curved edges: {p}")));
+        }
+        let curved = probe.areas[id].is_curved();
+        let mesh = (curved && probe.area_mesh(id).method.is_none()).then(|| auto_mesh(&outline));
+        let what = match (curved, mesh) {
+            (false, _) => format!("Made the edges of area {} straight", area.name),
+            (true, Some(m)) => format!("Curved edges of area {} (mesh {})", area.name, m.describe()),
+            (true, None) => format!("Curved edges of area {}", area.name),
+        };
+        let curves = probe.areas[id].curves.clone();
+        Ok(self.edit(&what, |m| {
+            m.areas[id].curves = curves;
+            if let Some(mesh) = mesh {
+                m.areas[id].mesh = Some(mesh);
+            }
+        }))
+    }
+
+    /// Adds a circular area: four corners on the circle of `radius` about
+    /// `centre` in the plane spanned by `e1` and `e2` (unit, at right angles;
+    /// its normal e1 × e2), joined by quarter-circle edges, with the
+    /// automatic mesh. One undo step.
+    pub fn add_circular_area(&mut self, centre: [f64; 3], radius: f64, e1: [f64; 3], e2: [f64; 3], section: ShellSectionId) -> CommandResult {
+        if !(radius.is_finite() && radius > 10.0 * self.model.merge_tolerance()) {
+            return Err(CommandError("Circular area: the radius must be positive".into()));
+        }
+        if !self.model.shell_sections.contains(section) {
+            return Err(CommandError("Circular area: define a shell section first".into()));
+        }
+        let at = |phi: f64| std::array::from_fn::<f64, 3, _>(|i| centre[i] + radius * (phi.cos() * e1[i] + phi.sin() * e2[i]));
+        let corners: Vec<[f64; 3]> = (0..4).map(|k| at(std::f64::consts::FRAC_PI_2 * k as f64)).collect();
+        let curves: Vec<Option<keystone_core::FrameCurve>> = (0..4)
+            .map(|k| keystone_core::FrameCurve::through(corners[k], corners[(k + 1) % 4], at(std::f64::consts::FRAC_PI_4 * (2 * k + 1) as f64), Default::default()))
+            .collect();
+        let tol = self.model.merge_tolerance();
+        let mut outline = Vec::new();
+        for k in 0..4 {
+            if let Some(c) = curves[k] {
+                let p = c.points(corners[k], corners[(k + 1) % 4]);
+                outline.extend_from_slice(&p[..p.len() - 1]);
+            }
+        }
+        let mesh = self.model.options.area_mesh.method.is_none().then(|| auto_mesh(&outline));
+        let what = format!("Drew circular area (radius {radius:.3} m)");
+        Ok(self.edit(&what, |m| {
+            let joints = corners.iter().map(|&p| m.joint_at_or_add(p, tol)).collect();
+            let a = m.add_area(joints, section);
+            m.areas[a].curves = curves.clone();
+            m.areas[a].mesh = mesh;
+        }))
+    }
+}
+
 fn place_opening(m: &mut Model, points: &[[f64; 3]]) -> OpeningId {
     let tol = m.merge_tolerance();
     let joints = points.iter().map(|&p| m.joint_at_or_add(p, tol)).collect();
@@ -251,7 +358,7 @@ fn meshed_note(meshed: &[(AreaId, AreaMesh)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use keystone_core::{Material, ShellKind, ShellSection};
+    use keystone_core::{Material, MeshMethod, ShellKind, ShellSection};
 
     fn session() -> (Session, ShellSectionId) {
         let mut m = Model::new("t");
@@ -293,5 +400,46 @@ mod tests {
         assert!(s.undo().is_some());
         assert_eq!(s.model.openings.len(), 2);
         assert_eq!(auto_mesh(&l).describe(), "auto, max 0.5 m");
+    }
+
+    /// A circular area of radius 2 (quarter arcs) and arcs set on a square's
+    /// edges by radius: the outline's area against π·r² and the circular
+    /// segment's area r²·(θ − sin θ)/2.
+    #[test]
+    fn circular_areas_and_curved_edges() {
+        let (mut s, ss) = session();
+        s.add_circular_area([1.0, 1.0, 3.0], 2.0, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], ss).unwrap();
+        let a = s.model.areas.first_id().unwrap();
+        assert!(s.model.areas[a].is_curved() && s.model.areas[a].mesh.is_some());
+        let size = s.model.area_size(a);
+        let circle = std::f64::consts::PI * 4.0;
+        assert!(size < circle && size > 0.998 * circle, "{size} vs {circle}");
+        assert!(s.model.validate().iter().all(|i| i.severity != keystone_core::Severity::Error));
+        // A 4 × 4 square with its first edge bulging out on a radius of 4:
+        // θ = 60°, segment area 4²·(π/3 − sin 60°)/2 = 1.4494.
+        s.add_area(&[[10.0, 0.0, 0.0], [14.0, 0.0, 0.0], [14.0, 4.0, 0.0], [10.0, 4.0, 0.0]], ss).unwrap();
+        let q = s.model.areas.ids().last().unwrap();
+        let seg = keystone_core::CurveSegments::Count(60);
+        let mut edges = vec![EdgeShape::Straight; 4];
+        edges[0] = EdgeShape::Arc { radius: 4.0, outward: true, segments: seg };
+        s.set_area_edges(q, &edges).unwrap();
+        assert!(s.model.areas[q].mesh.is_some(), "a curved area gets the automatic mesh");
+        let exact = 16.0 + 16.0 * (std::f64::consts::FRAC_PI_3 - 3f64.sqrt() / 2.0) / 2.0;
+        let got = s.model.area_size(q);
+        assert!((got - exact).abs() < 2e-3 * exact, "{got} vs {exact}");
+        // Inward: the square less the segment.
+        edges[0] = EdgeShape::Arc { radius: 4.0, outward: false, segments: seg };
+        s.set_area_edges(q, &edges).unwrap();
+        assert!((s.model.area_size(q) - (32.0 - exact)).abs() < 2e-3 * exact);
+        // Too small a radius, and an arc so deep it crosses the opposite edge.
+        edges[0] = EdgeShape::Arc { radius: 1.0, outward: true, segments: seg };
+        assert!(s.set_area_edges(q, &edges).unwrap_err().0.contains("half the edge"));
+        edges[0] = EdgeShape::Arc { radius: 2.0, outward: false, segments: seg };
+        edges[2] = EdgeShape::Arc { radius: 2.0, outward: false, segments: seg };
+        assert!(s.set_area_edges(q, &edges).is_err(), "two half circles inward meet in the middle");
+        // Straight again: the list is emptied.
+        s.set_area_edges(q, &[EdgeShape::Straight; 4]).unwrap();
+        assert!(s.model.areas[q].curves.is_empty());
+        assert!(s.undo().is_some() && s.model.areas[q].is_curved());
     }
 }

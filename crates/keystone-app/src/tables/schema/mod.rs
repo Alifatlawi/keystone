@@ -458,7 +458,7 @@ mod tests {
         let rows = build_rows(&ctx, TableId::Groups);
         assert_eq!(rows.len(), 1);
         let names = |ids: &[FrameId]| ids.iter().map(|&f| m.frames.name_of(f).to_string()).collect::<Vec<_>>().join(", ");
-        assert_eq!(rows[0].cells, vec!["CORE".to_string(), "#E69F00".into(), String::new(), names(&frames[..2]), String::new(), String::new(), String::new(), "2 frames".into()]);
+        assert_eq!(rows[0].cells, vec!["CORE".to_string(), "#E69F00".into(), String::new(), names(&frames[..2]), String::new(), String::new(), String::new(), String::new(), "2 frames".into()]);
         // Colour, members (any separators), errors naming the missing object.
         let key = rows[0].key;
         let mut obj = get(&m, key).unwrap();
@@ -469,7 +469,7 @@ mod tests {
         let err = set_cell(&ctx, TableId::Groups, Some(key), &mut obj, 2, "NOPE", None).unwrap_err();
         assert!(err.contains("no joint 'NOPE'"), "{err}");
         assert!(set_cell(&ctx, TableId::Groups, Some(key), &mut obj, 1, "orange", None).unwrap_err().contains("#RRGGBB"));
-        assert!(set_cell(&ctx, TableId::Groups, Some(key), &mut obj, 7, "x", None).is_err(), "the summary is computed");
+        assert!(set_cell(&ctx, TableId::Groups, Some(key), &mut obj, 8, "x", None).is_err(), "the summary is computed");
         let Obj::Group(edited) = &obj else { panic!() };
         assert_eq!(edited.color, [0, 114, 178]);
         assert_eq!(edited.objects.frames, [frames[0], frames[2], frames[3]].into());
@@ -556,6 +556,97 @@ mod tests {
         // Deleting the row deletes the load area.
         delete_rows(&mut m, &[key]);
         assert!(m.load_areas.is_empty());
+    }
+
+    /// A tapered section lists its properties at both ends and its shapes
+    /// at joint i and j; a uniform one says so.
+    #[test]
+    fn tapered_sections_show_both_ends() {
+        let mut m = Model::new("t");
+        let mat = m.materials.insert(Material::steel("S355", 355e6, 490e6));
+        let mut s = FrameSection::new("HAUNCH", mat, SectionShape::Rectangle { depth: 0.6, width: 0.3 });
+        s.taper = Some(keystone_core::properties::taper::Taper::linear(SectionShape::Rectangle { depth: 0.3, width: 0.3 }));
+        let tapered = m.sections.insert(s);
+        let plain = m.sections.insert(FrameSection::new("R", mat, SectionShape::Rectangle { depth: 0.5, width: 0.3 }));
+        let ctx = Ctx::new(&m);
+        let cell = |id: SectionId| cells(&ctx, &get(&m, RowKey::Section(id)).unwrap());
+        let (t, p) = (cell(tapered), cell(plain));
+        assert_eq!(t.len(), columns(TableId::FrameSections).len());
+        let u = m.display_units;
+        // A = 0.18 m² at joint i, 0.09 m² at joint j.
+        let area = |v: f64| fmt_quantity(v, Q::Area, &u);
+        assert_eq!(t[8], format!("{} … {}", area(0.18), area(0.09)));
+        let dim = |v: f64| u.format(Q::SectionDimension, v);
+        let lbl = u.label(Q::SectionDimension);
+        assert_eq!(t[11], format!("Tapered: {} × {} to {} × {} {lbl} (1 segment)", dim(0.6), dim(0.3), dim(0.3), dim(0.3)));
+        assert_eq!(p[11], "Uniform");
+        assert!(!p[8].contains('…'));
+    }
+
+    #[test]
+    fn openings_table_and_group_column() {
+        // The 6 × 5 m bay with a slab, and four joints of a 1 × 2 m hole in it.
+        let (mut m, _, js) = bay();
+        let mat = m.materials.first_id().unwrap();
+        let ss = m.shell_sections.insert(ShellSection::new("SLAB", mat, ShellKind::Shell, 0.2));
+        let mut corners = js.clone();
+        order_corners(&m, &mut corners);
+        let slab = m.add_area(corners, ss);
+        let hole: Vec<JointId> = [[1.0, 1.0], [2.0, 1.0], [2.0, 3.0], [1.0, 3.0]].iter().map(|q| m.add_joint([q[0], q[1], 3.5])).collect();
+        assert!(!TableId::Openings.is_shown(&m), "shown once the model has openings");
+        let sel = crate::state::Selection { joints: hole.iter().copied().collect(), ..Default::default() };
+        let objs = {
+            let ctx = Ctx::new(&m);
+            assert!(rows_to_add(&ctx, TableId::Openings, &Default::default(), None, None, None).unwrap_err().contains("corner joints"));
+            rows_to_add(&ctx, TableId::Openings, &sel, None, None, None).unwrap()
+        };
+        assert!(validate(&Ctx::new(&m), &objs[0]).is_ok());
+        let key = insert(&mut m, objs.into_iter().next().unwrap());
+        m.mesh_cut_areas();
+        assert!(TableId::Openings.is_shown(&m) && m.areas[slab].mesh.is_some());
+        let ctx = Ctx::new(&m);
+        let rows = build_rows(&ctx, TableId::Openings);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].cells.len(), columns(TableId::Openings).len());
+        let name = |j: JointId| m.joints.name_of(j).to_string();
+        assert_eq!(rows[0].cells[2], "Rectangle 1 × 2", "{:?}", rows[0].cells);
+        assert_eq!(rows[0].cells[3], "2", "the area in m²");
+        assert_eq!(rows[0].cells[4], m.areas[slab].name, "the areas it cuts");
+        assert_eq!(rows[0].obj, Some(ObjRef::Opening(m.openings.ids().next().unwrap())), "rows are the openings themselves");
+        // Three of the corners: a triangle, still an opening.
+        let mut obj = get(&m, key).unwrap();
+        set_cell(&ctx, TableId::Openings, Some(key), &mut obj, 1, &format!("{}, {}, {}", name(hole[0]), name(hole[1]), name(hole[2])), None).unwrap();
+        assert!(validate(&ctx, &obj).is_ok());
+        assert_eq!(cells(&ctx, &obj)[2], "Polygon (3 corners)");
+        // Two corners, a bow tie and an unknown joint are refused.
+        set_cell(&ctx, TableId::Openings, Some(key), &mut obj, 1, &format!("{}, {}", name(hole[0]), name(hole[1])), None).unwrap();
+        assert!(validate(&ctx, &obj).is_err());
+        let bow = format!("{}, {}, {}, {}", name(hole[0]), name(hole[2]), name(hole[1]), name(hole[3]));
+        set_cell(&ctx, TableId::Openings, Some(key), &mut obj, 1, &bow, None).unwrap();
+        assert!(validate(&ctx, &obj).unwrap_err().contains("cross"));
+        assert!(set_cell(&ctx, TableId::Openings, Some(key), &mut obj, 1, "NOPE, 1, 2", None).is_err());
+        // A second opening overlapping the first is refused.
+        let other: Vec<JointId> = [[1.5, 2.0], [3.0, 2.0], [3.0, 4.0]].iter().map(|q| m.add_joint([q[0], q[1], 3.5])).collect();
+        let ctx = Ctx::new(&m);
+        let mut new = new_default(&ctx, TableId::Openings, None).unwrap();
+        if let Obj::Opening(o) = &mut new {
+            o.joints = other;
+        }
+        assert!(validate(&ctx, &new).unwrap_err().contains("overlaps opening"), "{:?}", validate(&ctx, &new));
+        // Groups list openings in their own column.
+        let RowKey::Opening(oid) = key else { panic!() };
+        let g = m.add_group("HOLES", &Default::default());
+        let ctx = Ctx::new(&m);
+        let gkey = RowKey::Group(g);
+        let mut gobj = get(&m, gkey).unwrap();
+        set_cell(&ctx, TableId::Groups, Some(gkey), &mut gobj, 7, &m.openings[oid].name, None).unwrap();
+        assert!(set_cell(&ctx, TableId::Groups, Some(gkey), &mut gobj, 7, "99", None).unwrap_err().contains("no opening"));
+        let c = cells(&ctx, &gobj);
+        assert_eq!((c[7].as_str(), c[8].as_str()), (m.openings[oid].name.as_str(), "1 opening"));
+        put(&mut m, gkey, gobj);
+        // Deleting the row deletes the opening and takes it out of the group.
+        delete_rows(&mut m, &[key]);
+        assert!(m.openings.is_empty() && m.groups[g].objects.is_empty());
     }
 
     #[test]

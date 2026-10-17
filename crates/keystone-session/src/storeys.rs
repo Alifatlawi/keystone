@@ -198,6 +198,7 @@ impl Session {
             areas: after(&m.areas, mark.area),
             load_areas: after(&m.load_areas, mark.load_area),
             member_sets: Default::default(),
+            openings: Default::default(),
         }
     }
 
@@ -210,6 +211,7 @@ impl Session {
             areas: m.areas.ids().rev().take_while(|&id| mark.area.is_none_or(|k| id > k)).collect(),
             joints: Default::default(),
             load_areas: Default::default(),
+            openings: Default::default(),
         };
         let used = sel.all_joints(m);
         sel.joints = m.joints.ids().rev().take_while(|&id| mark.joint.is_none_or(|k| id > k)).filter(|j| !used.contains(j)).collect();

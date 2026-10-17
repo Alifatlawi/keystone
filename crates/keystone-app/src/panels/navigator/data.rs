@@ -53,6 +53,7 @@ fn is_selected(state: &State, nav: &Navigator, item: Item) -> bool {
         Item::Frame(id) => s.frames.contains(&id),
         Item::Area(id) => s.areas.contains(&id),
         Item::LoadArea(id) => s.load_areas.contains(&id),
+        Item::Opening(id) => s.openings.contains(&id),
         Item::Section(id) => state.active_section == Some(id) || nav.current == Some(item),
         Item::ShellSection(id) => state.active_shell_section == Some(id) || nav.current == Some(item),
         Item::Pattern(id) => state.display.loads == Some(id) || nav.current == Some(item),
@@ -124,6 +125,10 @@ fn row_text(state: &State, row: &Row) -> (String, String, String) {
                 Item::Area(id) => m.areas.contains(id).then(|| {
                     let a = m.area_size(id);
                     format!("A = {} {}", u.format(Quantity::Area, a), Quantity::Area.label(&u))
+                }),
+                Item::Opening(id) => m.opening_points(id).filter(|p| p.len() >= 3).map(|p| {
+                    let a = keystone_core::polygon_area(&p);
+                    format!("A = {} {}, {}", u.format(Quantity::Area, a), Quantity::Area.label(&u), plural(row.count, "area"))
                 }),
                 Item::Material(id) => m.materials.get(id).map(|x| x.kind.label().to_string()),
                 Item::Section(_) => Some(plural(row.count, "frame")),

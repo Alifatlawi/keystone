@@ -1,5 +1,5 @@
-//! Groups: named sets of objects (joints, frames, areas, floor load areas and
-//! member sets) with a colour, saved with the model.
+//! Groups: named sets of objects (joints, frames, areas, floor load areas,
+//! member sets and openings) with a colour, saved with the model.
 //!
 //! A group only lists objects; it changes nothing in the analysis. Later
 //! features take their objects from groups: section cuts, report chapters,
@@ -25,6 +25,8 @@ pub enum ObjectRef {
     Area(AreaId),
     LoadArea(LoadAreaId),
     MemberSet(MemberSetId),
+    /// An opening (a hole in the areas it overlaps).
+    Opening(OpeningId),
 }
 
 /// A set of model objects by kind. Serialised with the empty kinds left out.
@@ -40,6 +42,8 @@ pub struct ObjectSet {
     pub load_areas: BTreeSet<LoadAreaId>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub member_sets: BTreeSet<MemberSetId>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub openings: BTreeSet<OpeningId>,
 }
 
 impl ObjectSet {
@@ -49,11 +53,12 @@ impl ObjectSet {
             && self.areas.is_empty()
             && self.load_areas.is_empty()
             && self.member_sets.is_empty()
+            && self.openings.is_empty()
     }
 
     /// Number of objects of every kind together.
     pub fn len(&self) -> usize {
-        self.joints.len() + self.frames.len() + self.areas.len() + self.load_areas.len() + self.member_sets.len()
+        self.joints.len() + self.frames.len() + self.areas.len() + self.load_areas.len() + self.member_sets.len() + self.openings.len()
     }
 
     pub fn contains(&self, o: ObjectRef) -> bool {
@@ -63,6 +68,7 @@ impl ObjectSet {
             ObjectRef::Area(id) => self.areas.contains(&id),
             ObjectRef::LoadArea(id) => self.load_areas.contains(&id),
             ObjectRef::MemberSet(id) => self.member_sets.contains(&id),
+            ObjectRef::Opening(id) => self.openings.contains(&id),
         }
     }
 
@@ -74,6 +80,7 @@ impl ObjectSet {
             ObjectRef::Area(id) => self.areas.insert(id),
             ObjectRef::LoadArea(id) => self.load_areas.insert(id),
             ObjectRef::MemberSet(id) => self.member_sets.insert(id),
+            ObjectRef::Opening(id) => self.openings.insert(id),
         }
     }
 
@@ -85,6 +92,7 @@ impl ObjectSet {
             ObjectRef::Area(id) => self.areas.remove(&id),
             ObjectRef::LoadArea(id) => self.load_areas.remove(&id),
             ObjectRef::MemberSet(id) => self.member_sets.remove(&id),
+            ObjectRef::Opening(id) => self.openings.remove(&id),
         }
     }
 
@@ -97,6 +105,7 @@ impl ObjectSet {
             .chain(self.areas.iter().map(|&a| ObjectRef::Area(a)))
             .chain(self.load_areas.iter().map(|&a| ObjectRef::LoadArea(a)))
             .chain(self.member_sets.iter().map(|&s| ObjectRef::MemberSet(s)))
+            .chain(self.openings.iter().map(|&o| ObjectRef::Opening(o)))
     }
 
     /// Adds every object of `other`.
@@ -106,6 +115,7 @@ impl ObjectSet {
         self.areas.extend(other.areas.iter().copied());
         self.load_areas.extend(other.load_areas.iter().copied());
         self.member_sets.extend(other.member_sets.iter().copied());
+        self.openings.extend(other.openings.iter().copied());
     }
 
     /// Removes every object of `other`.
@@ -115,6 +125,7 @@ impl ObjectSet {
         self.areas.retain(|x| !other.areas.contains(x));
         self.load_areas.retain(|x| !other.load_areas.contains(x));
         self.member_sets.retain(|x| !other.member_sets.contains(x));
+        self.openings.retain(|x| !other.openings.contains(x));
     }
 
     /// Keeps only the objects that are also in `other`.
@@ -124,6 +135,7 @@ impl ObjectSet {
         self.areas.retain(|x| other.areas.contains(x));
         self.load_areas.retain(|x| other.load_areas.contains(x));
         self.member_sets.retain(|x| other.member_sets.contains(x));
+        self.openings.retain(|x| other.openings.contains(x));
     }
 
     /// True when every object exists in `model`.
@@ -133,6 +145,7 @@ impl ObjectSet {
             && self.areas.iter().all(|&a| model.areas.contains(a))
             && self.load_areas.iter().all(|&a| model.load_areas.contains(a))
             && self.member_sets.iter().all(|&s| model.member_sets.contains(s))
+            && self.openings.iter().all(|&o| model.openings.contains(o))
     }
 
     /// Drops objects that no longer exist in `model`.
@@ -142,6 +155,7 @@ impl ObjectSet {
         self.areas.retain(|&a| model.areas.contains(a));
         self.load_areas.retain(|&a| model.load_areas.contains(a));
         self.member_sets.retain(|&s| model.member_sets.contains(s));
+        self.openings.retain(|&o| model.openings.contains(o));
     }
 
     /// The frames of the set and of its member sets.
@@ -153,8 +167,8 @@ impl ObjectSet {
         out
     }
 
-    /// The joints of the set and those its frames, areas, load areas and
-    /// member sets connect.
+    /// The joints of the set and those its frames, areas, load areas,
+    /// member sets and openings connect.
     pub fn all_joints(&self, model: &Model) -> BTreeSet<JointId> {
         let mut out: BTreeSet<JointId> = self.joints.iter().copied().filter(|&j| model.joints.contains(j)).collect();
         for f in self.frames_with_sets(model) {
@@ -167,6 +181,9 @@ impl ObjectSet {
         for a in self.load_areas.iter().filter_map(|&a| model.load_areas.get(a)) {
             out.extend(a.joints.iter().copied());
         }
+        for o in self.openings.iter().filter_map(|&o| model.openings.get(o)) {
+            out.extend(o.joints.iter().copied());
+        }
         out
     }
 
@@ -178,6 +195,7 @@ impl ObjectSet {
             (self.areas.len(), "area"),
             (self.load_areas.len(), "floor load area"),
             (self.member_sets.len(), "member set"),
+            (self.openings.len(), "opening"),
         ]
         .into_iter()
         .filter(|(n, _)| *n > 0)

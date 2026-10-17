@@ -22,7 +22,7 @@ impl OpeningCache {
             let map: Fills = m
                 .areas
                 .iter()
-                .filter(|(id, a)| a.joints.len() > 4 || (!m.openings.is_empty() && !m.area_openings(*id).is_empty()))
+                .filter(|(id, _)| m.area_is_polygon(*id))
                 .map(|(id, _)| (id, render::mesh_builder::area_triangles(m, id)))
                 .collect();
             self.fills = Some((state.model_rev, Arc::new(map)));
@@ -103,9 +103,18 @@ pub(crate) fn draw(painter: &egui::Painter, state: &State, rect: Rect, pal: &Pal
         shown.iter().filter(|(_, s)| contains(s, h)).min_by(|a, b| screen_area(&a.1).total_cmp(&screen_area(&b.1))).map(|x| x.0)
     });
     shown.sort_by_key(|(id, _)| state.selection.openings.contains(id));
+    // Colour by group: an opening takes the colour of its first coloured group.
+    let group_colour = |id: OpeningId| -> Option<Color32> {
+        if state.display.color_mode != keystone_render::ColorMode::Group {
+            return None;
+        }
+        let shown = crate::selection::coloured_groups(state);
+        m.groups.iter().find(|(g, x)| shown.contains(g) && x.objects.openings.contains(&id)).map(|(_, x)| Color32::from_rgb(x.color[0], x.color[1], x.color[2]))
+    };
     for (id, screen) in &shown {
         let selected = state.selection.openings.contains(id);
-        let color = if selected { pal.selected } else { pal.text.gamma_multiply(if hovered == Some(*id) { 0.9 } else { 0.6 }) };
+        let base = group_colour(*id).unwrap_or(pal.text);
+        let color = if selected { pal.selected } else { base.gamma_multiply(if hovered == Some(*id) { 0.9 } else { 0.6 }) };
         if selected {
             fill_polygon(painter, screen, pal.selected.gamma_multiply(0.12));
         }
@@ -138,4 +147,54 @@ pub(crate) fn in_region(state: &State, rect: Rect, region: &render::screen::Regi
             render::picking::region_hit(region, &s, true, crossing).then_some(id)
         })
         .collect()
+}
+
+/// Opening loads of the pattern shown: arrows along each opening's edges as
+/// long as the line load there (the trapezoids and triangles of the
+/// tributary split), joined at their tails, and a label with the pressure.
+pub(crate) fn draw_loads(painter: &egui::Painter, state: &State, pattern: PatternId, rect: Rect, pal: &Palette, placed: &mut Vec<Rect>) {
+    let m = &state.model;
+    if !state.display.show_areas || !m.opening_loads.iter().any(|l| l.pattern == pattern) {
+        return;
+    }
+    let cam = &state.camera;
+    let u = state.units();
+    let thin = Stroke::new(1.0, pal.load);
+    for l in m.opening_loads.iter().filter(|l| l.pattern == pattern && l.problem(m).is_none()) {
+        let e = l.edge_loads(m);
+        let peak = e.pieces.iter().map(|p| p.wa.abs().max(p.wb.abs())).fold(0.0, f64::max);
+        if !(peak > 0.0) {
+            continue;
+        }
+        let mut tails: Vec<Pos2> = Vec::new();
+        for p in &e.pieces {
+            let steps = ((p.length() / 0.25).ceil() as usize).clamp(2, 12);
+            for k in 0..=steps {
+                let s = k as f64 / steps as f64;
+                let at: [f64; 3] = std::array::from_fn(|i| p.a[i] + (p.b[i] - p.a[i]) * s);
+                let w = p.wa + (p.wb - p.wa) * s;
+                let d = super::diagrams::screen_dir(cam, rect, at, p.dir) * w.signum() as f32;
+                let tip = cam.project(rect, at);
+                let len = 26.0 * (w.abs() / peak) as f32;
+                if len > 2.0 && k % 2 == 0 {
+                    painter.arrow(tip - d * len, d * (len - 1.0), thin);
+                }
+                tails.push(tip - d * len);
+            }
+        }
+        if let Some(&first) = tails.first() {
+            tails.push(first);
+            painter.add(Shape::line(tails, thin));
+        }
+        let Some(pts) = m.opening_points(l.opening) else { continue };
+        let c = pts.iter().fold([0.0; 3], |s, p| [s[0] + p[0], s[1] + p[1], s[2] + p[2]]).map(|v| v / pts.len() as f64);
+        let mut text = format!("opening {}", u.format_with_unit(Quantity::Pressure, l.value.abs()));
+        if l.projected {
+            text.push_str(" (proj.)");
+        }
+        if l.distribution == keystone_core::loads::OpeningDistribution::Constant {
+            text.push_str(" constant");
+        }
+        super::diagrams::text_no_overlap(painter, placed, cam.project(rect, c), Align2::CENTER_CENTER, text, FontId::proportional(10.5), pal.load);
+    }
 }

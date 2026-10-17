@@ -39,6 +39,14 @@
 //! Frames along meshed edges are split at the new joints by the frame
 //! meshing ([`super::frame_mesh`]), so beams and slabs are connected.
 //!
+//! **Curved edges** (`Area::curves`): an arc edge is divided into chords
+//! whose ends lie on the arc (the arc's own segments, or more so that no
+//! chord is longer than the element size), and the chords are the area's
+//! boundary; the points between the corners become mesh nodes. Areas
+//! sharing an arc edge divide it alike (the finest any of them asks for), so
+//! their meshes stay conforming. "Restrain edges" restrains the nodes of an
+//! arc as the two corners of the arc share.
+//!
 //! **Openings** ([`keystone_core::Opening`]) are holes: the edges of every
 //! opening cutting an area are lines of that area (clipped to it), and the
 //! area is cut into the faces of the plane graph of its edges and lines
@@ -153,6 +161,11 @@ struct AreaWork {
     interior: Vec<usize>,
     /// Openings cutting the area, as polygons in its plane.
     openings: Vec<Vec<P2>>,
+    /// Per boundary edge (from `corners[k]` to the next): the pool ids of the
+    /// corner joints of the area edge it lies on, and whether it is a chord
+    /// of an arc (a curved edge).
+    edge_ends: Vec<(usize, usize)>,
+    arc_chord: Vec<bool>,
 }
 
 /// One region (cell) of a meshed area.
@@ -202,6 +215,28 @@ fn used_joints(model: &Model, index: &HashMap<JointId, usize>) -> Vec<bool> {
     used
 }
 
+/// The number of chords each curved area edge is divided into for the mesh,
+/// by the corner joints of the edge (either order): the arc's own segments,
+/// or more so that no chord exceeds the element size of any meshed area
+/// using the edge.
+fn arc_counts(model: &Model, meshed: &[(AreaId, AreaMesh)]) -> HashMap<(JointId, JointId), usize> {
+    let mut out: HashMap<(JointId, JointId), usize> = HashMap::new();
+    for &(id, _) in meshed {
+        let a = &model.areas[id];
+        let n = a.joints.len();
+        for k in 0..n {
+            let Some(c) = a.curve(k) else { continue };
+            let (ja, jb) = (a.joints[k], a.joints[(k + 1) % n]);
+            let (Some(pa), Some(pb)) = (model.joints.get(ja), model.joints.get(jb)) else { continue };
+            let Some(arc) = c.arc(pa.position, pb.position) else { continue };
+            let count = model.arc_divisions(id, c, &arc);
+            let e = out.entry((ja.min(jb), ja.max(jb))).or_insert(1);
+            *e = (*e).max(count);
+        }
+    }
+    out
+}
+
 /// True when any area of the model is meshed at analysis time.
 pub(crate) fn any_meshed(model: &Model) -> bool {
     model.areas.iter().any(|(id, _)| !model.area_mesh(id).method.is_none())
@@ -231,12 +266,34 @@ pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> R
         }
     }
     let mut pool = Pool { pos: Vec::new(), joint: Vec::new(), grid: PointGrid::new((extent / 64.0).max(10.0 * tol)), tol };
+    let arcs = arc_counts(model, &meshed);
 
     // 1. Features of every meshed area.
     let mut works: Vec<AreaWork> = Vec::with_capacity(meshed.len());
     for &(id, mesh) in &meshed {
         let area = &model.areas[id];
-        let corners3: Vec<P3> = area.joints.iter().map(|j| positions[index[j]]).collect();
+        // The boundary: the corners, with the points of curved edges between
+        // them (`edge_of[k]`: the area edge boundary point k starts).
+        let mut corners3: Vec<P3> = Vec::with_capacity(area.joints.len());
+        let mut corner_joint: Vec<Option<usize>> = Vec::with_capacity(area.joints.len());
+        let mut edge_of: Vec<usize> = Vec::with_capacity(area.joints.len());
+        let nj = area.joints.len();
+        for k in 0..nj {
+            let (ja, jb) = (area.joints[k], area.joints[(k + 1) % nj]);
+            let (pa, pb) = (positions[index[&ja]], positions[index[&jb]]);
+            corners3.push(pa);
+            corner_joint.push(Some(index[&ja]));
+            edge_of.push(k);
+            let Some(c) = area.curve(k) else { continue };
+            let Some(arc) = c.arc(pa, pb) else { continue };
+            let count = arcs.get(&(ja.min(jb), ja.max(jb))).copied().unwrap_or(1);
+            let pts = arc.points(count);
+            for &p in &pts[1..pts.len() - 1] {
+                corners3.push(p);
+                corner_joint.push(None);
+                edge_of.push(k);
+            }
+        }
         let plane = Plane::of_polygon(&corners3).ok_or_else(|| err(&area.name, "it is degenerate".into()))?;
         let mut poly: Vec<P2> = corners3.iter().map(|&p| plane.to2(p)).collect();
         if signed_area(&poly) < 0.0 {
@@ -249,13 +306,14 @@ pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> R
         let size = signed_area(&poly).abs().sqrt();
         let off = corners3.iter().map(|&p| plane.height(p).abs()).fold(0.0, f64::max);
         let warped = off > tol.max(1e-4 * size);
-        if warped && area.joints.len() > 4 {
-            return Err(err(&area.name, format!("a polygon area must be plane (a corner is {off:.3} m out of plane)")));
+        if warped && (area.joints.len() > 4 || area.is_curved()) {
+            return Err(err(&area.name, format!("a polygon area or an area with curved edges must be plane (a corner is {off:.3} m out of plane)")));
         }
-        let corners: Vec<usize> = area.joints.iter().map(|j| {
-            let k = index[j];
-            pool.add(positions[k], Some(k), Some(positions[k]))
-        }).collect();
+        let corners: Vec<usize> = corners3.iter().zip(&corner_joint).map(|(&p, &j)| pool.add(p, j, j.map(|k| positions[k]))).collect();
+        // Pool ids of the corner joints of each boundary edge's area edge.
+        let joint_pool: Vec<usize> = (0..corners.len()).filter(|&k| corner_joint[k].is_some()).map(|k| corners[k]).collect();
+        let edge_ends: Vec<(usize, usize)> = edge_of.iter().map(|&e| (joint_pool[e], joint_pool[(e + 1) % nj])).collect();
+        let arc_chord: Vec<bool> = edge_of.iter().map(|&e| area.curve(e).is_some()).collect();
         let openings: Vec<Vec<P2>> = model
             .area_openings(id)
             .into_iter()
@@ -264,7 +322,7 @@ pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> R
         if warped && !openings.is_empty() {
             return Err(err(&area.name, format!("an area with openings must be plane (a corner is {off:.3} m out of plane)")));
         }
-        let mut work = AreaWork { id, mesh, plane, corners, poly, corners3, warped, lines: Vec::new(), interior: Vec::new(), openings };
+        let mut work = AreaWork { id, mesh, plane, corners, poly, corners3, warped, lines: Vec::new(), interior: Vec::new(), openings, edge_ends, arc_chord };
         if !warped {
             collect_features(model, &mut work, &index, positions, &joints_grid, &mut pool, tol);
         } else {
@@ -396,9 +454,7 @@ pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> R
     }
 
     // Attributes of generated joints: diaphragm of the area, edge restraints.
-    let corner_restraint = |w: &AreaWork, k: usize| -> [bool; 6] {
-        pool.joint[w.corners[k]].map_or([false; 6], |j| model.joints[joint_ids[j]].restraint)
-    };
+    let joint_restraint = |p: usize| -> [bool; 6] { pool.joint[p].map_or([false; 6], |j| model.joints[joint_ids[j]].restraint) };
     for (wi, w) in works.iter().enumerate() {
         let corner_joints: Vec<&Joint> = w.corners.iter().filter_map(|&p| pool.joint[p]).map(|j| &model.joints[joint_ids[j]]).collect();
         let diaphragm = corner_joints.first().and_then(|j| j.diaphragm).filter(|d| corner_joints.iter().all(|j| j.diaphragm == Some(*d)));
@@ -432,8 +488,8 @@ pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> R
             if w.mesh.restrain_edges {
                 let nc = w.corners3.len();
                 for k in 0..nc {
-                    if on_segment(g.position, w.corners3[k], w.corners3[(k + 1) % nc], tol).is_some() {
-                        let (ra, rb) = (corner_restraint(w, k), corner_restraint(w, (k + 1) % nc));
+                    if on_segment(g.position, w.corners3[k], w.corners3[(k + 1) % nc], tol).is_some() || (w.arc_chord[k] && dist3(g.position, w.corners3[k]) <= tol) {
+                        let (ra, rb) = (joint_restraint(w.edge_ends[k].0), joint_restraint(w.edge_ends[k].1));
                         for d in 0..6 {
                             g.restraint[d] |= ra[d] && rb[d];
                         }

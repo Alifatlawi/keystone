@@ -758,12 +758,17 @@ impl State {
     pub fn edit_table(&mut self, t: crate::tables::schema::TableId, description: &str, f: impl FnOnce(&mut Model)) {
         // Floor load area edits distribute the areas again in the same step.
         let regenerate = t == crate::tables::schema::TableId::LoadAreas;
+        // Areas an edited or added opening cuts must be meshed.
+        let openings = t == crate::tables::schema::TableId::Openings;
         let storeys = t == crate::tables::schema::TableId::Storeys;
         let f = |m: &mut Model| {
             let names: Vec<(keystone_core::StoreyId, String)> = if storeys { m.storeys.iter().map(|(id, s)| (id, s.name.clone())).collect() } else { Vec::new() };
             f(m);
             if regenerate {
                 keystone_loads::area_to_frame::update(m);
+            }
+            if openings {
+                m.mesh_cut_areas();
             }
             // Grid storey ranges and Z labels follow a renamed storey.
             let renames: Vec<(String, String)> =

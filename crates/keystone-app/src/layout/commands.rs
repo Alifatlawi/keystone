@@ -46,6 +46,7 @@ pub enum Cmd {
     AddPointToAreaEdge,
     AddOpening,
     DeleteOpenings,
+    CurvedAreaEdges,
     TrimExtend,
     ChangeLabels,
     CopyStorey,
@@ -121,6 +122,7 @@ pub enum Cmd {
     ToolAreaRect,
     ToolOpening,
     ToolOpeningRect,
+    CircularArea,
     ToolLoadArea,
     DrawSectionCut,
     DrawResultLine,
@@ -201,6 +203,7 @@ pub enum Cmd {
     FrameLoads,
     AreaLoads,
     FreeLoads,
+    OpeningLoads,
     AssignJointPatterns,
     FloorAreasFromSelection,
     GroupBrush,
@@ -637,6 +640,7 @@ pub static COMMANDS: &[Command] = &[
         let r = a.state.session.delete_openings(&ids);
         a.state.apply(r);
     }),
+    c(CurvedAreaEdges, "Curved edges…", "Give edges of the selected area the shape of circular arcs (radius, bulging out or in); the mesh follows the arcs").when(has_areas_selected).run(|a, _| a.dialogs.curved_edges.open()),
     c(TrimExtend, "Trim/extend frames…", "Move the near end of the selected frames to where they meet a target frame").when(|s| s.selection.frames.len() >= 2).run(|a, _| a.dialogs.modelling.open_trim(&a.state)),
     c(ChangeLabels, "Change labels…", "Rename the selected joints, frames or areas: prefix and numbers, in creation order or by position").when(has_selection).run(|a, _| a.dialogs.modelling.open_labels(&a.state)),
     c(CopyStorey, "Copy storey to storeys…", "Copy the frames and areas of one storey (its floor and the columns below) to other storeys, stretched to their heights").when(|s| !s.model.storeys.is_empty()).run(|a, _| a.dialogs.storeys.open_copy()),
@@ -751,6 +755,7 @@ pub static COMMANDS: &[Command] = &[
         a.set_tool(Tool::DrawOpening);
         a.state.opening_rect = true;
     }),
+    c(CircularArea, "Circular area…", "A circular area by its centre and radius: four corners joined by quarter-circle edges, meshed").run(|a, _| a.dialogs.circular_area.open()),
     c(ToolLoadArea, "Draw floor load area", "Floor load areas: click inside a cell of beams (or pick the corner joints); its load goes to the beams around it").short("Floor load area").tool_key(Key::L).icon(Icon::DrawLoadArea).check(|a| a.state.tool == Tool::DrawLoadArea).run(|a, _| {
         a.set_tool(Tool::DrawLoadArea);
         if a.state.floor.loads.is_empty() {
@@ -909,6 +914,7 @@ pub static COMMANDS: &[Command] = &[
     c(FrameLoads, "Frame loads…", "Distributed, point, moment and temperature loads on the selected frames, with relative or absolute distances and loads per projected length").when(has_frames_selected).run(|a, _| a.dialogs.loads.open_frame(&a.state)),
     c(AreaLoads, "Area loads…", "Uniform, linear, hydrostatic and temperature loads on the selected areas, per true or projected area").when(has_areas_selected).run(|a, _| a.dialogs.loads.open_area(&a.state)),
     c(FreeLoads, "Free loads…", "Concentrated, line, rectangular, circular and polygon loads at any position, projected onto the selected areas or every area they hit").run(|a, _| a.dialogs.loads.open_free(&a.state)),
+    c(OpeningLoads, "Opening loads…", "A pressure over the selected openings (a hatch or grating) carried to the opening edges as line loads").when(|s| !s.selection.openings.is_empty()).run(|a, _| a.dialogs.opening_loads.open()),
     c(AssignJointPatterns, "Joint pattern values…", "Give the selected joints values of a joint pattern from its formula (replace, add or clear their own values)").when(has_joints_selected).run(|a, _| a.dialogs.joint_patterns.open()),
     c(FloorAreasFromSelection, "Floor load areas in cells of selected frames", "Create a floor load area in every closed cell the selected frames bound (with the floor load tool's distribution and loads)").when(has_frames_selected).run(|a, _| {
         let frames = a.state.selection.frames.clone();

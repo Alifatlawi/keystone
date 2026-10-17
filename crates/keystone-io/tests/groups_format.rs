@@ -28,6 +28,7 @@ fn groups_and_rules_round_trip() {
         areas: m.areas.ids().take(2).collect(),
         load_areas: BTreeSet::new(),
         member_sets: BTreeSet::from([set]),
+        openings: BTreeSet::new(),
     };
     let g = m.add_group("CORE WALL", &objects);
     m.groups[g].color = [12, 34, 56];

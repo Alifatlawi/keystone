@@ -370,6 +370,10 @@ fn new_object(app: &mut KeystoneApp, entry: Entry) {
             Some(Class::Joints) => app.set_tool(Tool::DrawJoint),
             Some(Class::Frames) => app.set_tool(Tool::DrawFrame),
             Some(Class::Areas) => app.set_tool(Tool::DrawArea),
+            Some(Class::Openings) => {
+                app.state.opening_rect = false;
+                app.set_tool(Tool::DrawOpening);
+            }
             Some(Class::Materials) => d.materials.open = true,
             Some(Class::Sections) => d.sections.open = true,
             Some(Class::ShellSections) => d.shell_sections.open = true,

@@ -71,11 +71,16 @@ impl Model {
         self.openings.insert(Opening { name, joints })
     }
 
-    /// Deletes openings (their joints stay).
+    /// Deletes openings (their joints stay) and takes them out of their groups.
     pub fn delete_openings(&mut self, ids: &BTreeSet<OpeningId>) {
+        if ids.is_empty() {
+            return;
+        }
         for id in ids {
             self.openings.remove(*id);
         }
+        self.drop_opening_loads(ids);
+        self.prune_groups();
     }
 
     /// Corner positions of opening `id` (`None` when a joint is missing).
@@ -91,10 +96,10 @@ impl Model {
             return Vec::new();
         }
         let Some(area) = self.areas.get(id) else { return Vec::new() };
-        let Some(pts) = area.joints.iter().map(|&j| self.joints.get(j).map(|x| x.position)).collect::<Option<Vec<_>>>() else {
+        if area.joints.iter().any(|&j| !self.joints.contains(j)) {
             return Vec::new();
-        };
-        self.openings_in_polygon(&pts)
+        }
+        self.openings_in_polygon(&self.area_outline(id))
     }
 
     /// The openings lying in the plane of the polygon `pts` and overlapping
@@ -155,7 +160,10 @@ impl Model {
     /// so their overlaps simply add up).
     pub fn area_net(&self, id: AreaId) -> Option<NetArea> {
         let area = self.areas.get(id)?;
-        let pts: Vec<[f64; 3]> = area.joints.iter().map(|&j| self.joints.get(j).map(|x| x.position)).collect::<Option<_>>()?;
+        let mut pts: Vec<[f64; 3]> = area.joints.iter().map(|&j| self.joints.get(j).map(|x| x.position)).collect::<Option<_>>()?;
+        if area.is_curved() {
+            pts = self.area_outline(id);
+        }
         let plane = PolygonPlane::of_polygon(&pts)?;
         let poly: Vec<P2> = pts.iter().map(|&p| plane.to2(p)).collect();
         let (g, c) = crate::polygon::area_centroid(&poly);
@@ -181,12 +189,56 @@ impl Model {
     /// The area of area `id` as displayed: the polygon's area, less the
     /// openings that cut it.
     pub fn area_size(&self, id: AreaId) -> f64 {
-        if !self.openings.is_empty() {
+        if !self.openings.is_empty() || self.areas.get(id).is_some_and(|a| a.is_curved()) {
             if let Some(net) = self.area_net(id).filter(|n| n.openings > 0.0) {
                 return net.net();
             }
         }
-        crate::model::polygon_area(&self.area_points(id))
+        crate::model::polygon_area(&self.area_outline(id))
+    }
+
+    /// Gives every unmeshed area that an opening cuts the automatic mesh
+    /// ([`auto_mesh`]); an area with an opening must be meshed. Returns how
+    /// many areas were given a mesh.
+    pub fn mesh_cut_areas(&mut self) -> usize {
+        if self.openings.is_empty() {
+            return 0;
+        }
+        let todo: Vec<AreaId> =
+            self.areas.ids().filter(|&a| self.area_mesh(a).method.is_none() && !self.area_openings(a).is_empty()).collect();
+        for &a in &todo {
+            let mesh = auto_mesh(&self.area_points(a));
+            self.areas[a].mesh = Some(mesh);
+        }
+        todo.len()
+    }
+
+    /// The other openings that opening `id` overlaps (in its plane, by more
+    /// than the tolerance): the model check refuses such pairs.
+    pub fn opening_overlaps(&self, id: OpeningId) -> Vec<OpeningId> {
+        let Some(a) = self.opening_points(id).filter(|p| p.len() >= 3) else { return Vec::new() };
+        let Some(pa) = PolygonPlane::of_polygon(&a) else { return Vec::new() };
+        let tol = self.merge_tolerance();
+        let ptol = plane_tolerance(tol, &a);
+        let a2: Vec<P2> = a.iter().map(|&p| pa.to2(p)).collect();
+        let (lo, hi) = bounds2(&a2);
+        let mut out = Vec::new();
+        for (ob, _) in self.openings.iter().filter(|(ob, _)| *ob != id) {
+            let Some(b) = self.opening_points(ob).filter(|p| p.len() >= 3) else { continue };
+            if b.iter().any(|&p| pa.height(p).abs() > ptol) {
+                continue;
+            }
+            let b2: Vec<P2> = b.iter().map(|&p| pa.to2(p)).collect();
+            let (blo, bhi) = bounds2(&b2);
+            if blo[0] > hi[0] || blo[1] > hi[1] || bhi[0] < lo[0] || bhi[1] < lo[1] {
+                continue;
+            }
+            let (ov, _, _) = overlap_moments(&a2, &b2, tol);
+            if ov > tol * tol && ov > 1e-9 * signed_area(&a2).abs().min(signed_area(&b2).abs()) {
+                out.push(ob);
+            }
+        }
+        out
     }
 
     /// Problems with the openings (for [`Model::validate`]).
@@ -275,6 +327,17 @@ impl Model {
         }
         out
     }
+}
+
+/// The automatic mesh given to polygon areas and areas with openings: a
+/// "nice" element size (1, 2 or 5 × 10ⁿ m) about a sixth of the square root
+/// of the area, between 0.1 and 1 m.
+pub fn auto_mesh(points: &[[f64; 3]]) -> crate::model::AreaMesh {
+    let a = crate::model::polygon_area(points);
+    let target = (a.sqrt() / 6.0).clamp(0.1, 1.0);
+    let p = 10f64.powf(target.log10().floor());
+    let size = [5.0, 2.0, 1.0].iter().map(|m| m * p).find(|&s| s <= target * 1.000_001).unwrap_or(p);
+    crate::model::AreaMesh::new(crate::model::MeshMethod::Auto { size: size.clamp(0.1, 1.0) })
 }
 
 fn bounds2(p: &[P2]) -> (P2, P2) {

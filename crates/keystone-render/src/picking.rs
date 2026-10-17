@@ -273,7 +273,7 @@ impl PickScene {
             .filter_map(|(id, a)| {
                 let thickness = model.shell_sections.get(a.section).map_or(0.0, |s| s.thickness);
                 let corners = a.joints.iter().map(|&j| pos(j)).collect::<Option<Vec<_>>>()?;
-                let faces = if corners.len() > 4 || (!model.openings.is_empty() && !model.area_openings(id).is_empty()) {
+                let faces = if model.area_is_polygon(id) {
                     crate::mesh_builder::area_triangles(model, id).into_iter().map(|t| t.map(DVec3::from_array)).collect()
                 } else {
                     Vec::new()

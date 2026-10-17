@@ -43,6 +43,7 @@ mod new_model;
 pub(crate) mod named_sets;
 mod notional_loads;
 pub(crate) mod openings;
+pub(crate) mod curved_areas;
 pub(crate) mod performance;
 mod plots;
 pub(crate) mod project_standards;
@@ -118,6 +119,9 @@ pub struct Dialogs {
     pub area_mesh: AreaMeshDialog,
     /// Edit › Edit areas › Add opening to selected areas….
     pub add_opening: openings::AddOpeningDialog,
+    pub opening_loads: openings::OpeningLoadsDialog,
+    pub curved_edges: curved_areas::CurvedEdgesDialog,
+    pub circular_area: curved_areas::CircularAreaDialog,
     /// Assign › Insertion point, Property modifiers, local axes; Edit › Align,
     /// Trim/extend, Change labels.
     pub modelling: modelling::ModellingDialogs,
@@ -205,6 +209,9 @@ impl Dialogs {
         self.options.show(ctx, state);
         self.area_mesh.show(ctx, state);
         self.add_opening.show(ctx, state);
+        self.opening_loads.show(ctx, state);
+        self.curved_edges.show(ctx, state);
+        self.circular_area.show(ctx, state);
         self.modelling.show(ctx, state);
         self.constraints.show(ctx, state);
         self.loads.show(ctx, state);

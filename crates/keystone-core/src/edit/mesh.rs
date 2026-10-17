@@ -26,7 +26,8 @@ pub fn divide_area(model: &mut Model, id: AreaId, nx: usize, ny: usize) -> Vec<A
 pub fn divide_area_with(model: &mut Model, id: AreaId, nx: usize, ny: usize, split_frames: bool) -> Vec<AreaId> {
     let (nx, ny) = (nx.max(1), ny.max(1));
     let area = model.areas[id].clone();
-    if area.joints.len() != 4 || (nx == 1 && ny == 1) {
+    // Areas with curved edges are divided by the analysis-time mesh only.
+    if area.joints.len() != 4 || (nx == 1 && ny == 1) || area.is_curved() {
         return vec![id];
     }
     let corners: Vec<[f64; 3]> = area.joints.iter().map(|&j| model.joints[j].position).collect();
