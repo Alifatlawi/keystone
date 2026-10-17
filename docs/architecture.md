@@ -108,7 +108,10 @@ src/
                 pattern/case ids),
                 load_area.rs (floor load areas: polygon of joints, distribution, loads per
                 pattern; GeneratedBy, the mark on frame and joint loads a generator wrote)
-  groups/       mod.rs, member_set.rs, group.rs (Group, ObjectSet, ObjectRef; membership kept
+  groups/       lock.rs (locked groups: lock_violation compares the model before and after an
+                edit: objects of a locked group changed or deleted, or the joints its frames,
+                areas and load areas connect moved or deleted; loads and membership free),
+                mod.rs, member_set.rs, group.rs (Group (locked flag), ObjectSet, ObjectRef; membership kept
                 through deletes, merges, splits), rules.rs (SelectionRule, Condition, RuleContext;
                 and/or/not evaluation, label wildcards) + rules/tests.rs
   edit/         mod.rs, move_objects.rs, replicate.rs (ReplicateOptions::copy_groups: copies join
@@ -403,7 +406,8 @@ src/
                 revisions, design), new / open / from_document_str / with_design,
                 replace_model, save_as, set_units, display_name, next_revision
   history.rs    edit, amend_last (a follow-up joined to the last undo step), undo, redo,
-                jump_to, history (HistoryInfo), Changed
+                jump_to, history (HistoryInfo), Changed; every edit is checked against the
+                locked groups (refuse_locked undoes it; take_lock_refusal gives the message)
   selection.rs  Selection (object ids), prune, to_edit
   analysis.rs   analyze (synchronous), start_analysis / poll_analysis (background job), set_results,
                 analysis_error (the last failure, valid while the model is unchanged)
@@ -426,6 +430,9 @@ src/
   constraints.rs set_joint_constraints, assign_joint_constraint (ConstraintAssign: Add,
                 Remove, Replace), clear_joint_constraints, assign_line_springs,
                 assign_area_springs
+  named_sets.rs named frame and area modifier sets (add / edit / delete / assign; the model
+                side is keystone_core::properties::named_sets: objects tagged with the set
+                while their modifiers match, edits followed, deletes keep the values)
   supports.rs   support types (add / edit / delete / assign, assign_support_preset,
                 remove_supports, support_types_from_joints) and release types (same,
                 ReleaseCommand with stability warnings)
@@ -433,7 +440,9 @@ src/
                 (history::analysis_unchanged ignores storeys, section cuts, groups and saved
                 selections) (create_group, rename_group, set_group_color, delete_groups,
                 add_to_group, remove_from_group, add/remove_selection…), saved selections
-                (save_selection_rule, delete_selection_rules), evaluate_rule (design conditions
+                (save_selection_rule, delete_selection_rules), set_group_locked, current group
+                (set_current_group, current_group, join_current_group: objects_created_since a
+                mark join it in the drawing's undo step), evaluate_rule (design conditions
                 from the valid runs), select_objects / select_group / select_by_rule with
                 SelectMode (Replace, Add, Remove; not undo steps)
   demo.rs       demonstration models built through the session: build_mixed_building (template,
@@ -510,9 +519,11 @@ src/
                   every point inside and, for a non-convex outline, no edge leaving it;
                   crossing = also touching or holding the region) (BVH over frames and areas; polygon areas and areas
                   with openings by their triangles, so an opening is empty)
-  screen.rs       toolkit-free screen point, rectangle and Region (box or outline: even-odd
-                  containment, segment touching and outline crossing; clockwise on screen =
-                  window, counter-clockwise = crossing)
+  screen.rs       toolkit-free screen point, rectangle and Region (box, outline or several
+                  outlines (a ring): even-odd containment, segment touching and outline crossing;
+                  clockwise on screen = window, counter-clockwise = crossing); ClickShape:
+                  rhomboid, ellipse and ring from three clicks (first side or radius to the
+                  right = window)
   colormap.rs     result colour maps
 ```
 Depends on `wgpu` (the exact version eframe uses), `glam`, `bytemuck` and keystone-core/solver only; no egui. With `SceneInput::mesh` (the analysis mesh and a key) the scene draws meshed areas as one instance per mesh element; generated joints follow the model joints in the deflection buffer, and `SceneResults::mesh_contour` gives contour values per element corner, so deformed shapes and contours follow the mesh. A front end describes each view with a plain `SceneInput` (model, results, selection, visibility mask, clip planes, camera matrices, colours) and gets a texture back. The desktop registers it with egui and draws labels, joints, loads and diagrams as painter overlays (`keystone-app/src/render_glue.rs` builds the `SceneInput`); the iPad can draw it into a `CAMetalLayer`.
@@ -537,8 +548,11 @@ src/
                 counterparts, cached; every Assign window and the section/support commands use
                 it), the group brush (set_group_brush, brush: one undo step per click or
                 region), colour by group (group_colours, cached per revision and shown groups),
-                find by label (find_objects, find_and_show, marker_point), select in plane
-                through three points (plane_rule, select_in_plane), PolygonDraft
+                find by label (find_objects, find_and_show, marker_point), FE elements and
+                nodes by number (MeshFind, find_mesh_object, MeshMarker), select in plane
+                through three points (plane_rule, select_in_plane) or a polygon boundary
+                (in_plane_polygon, select_in_plane_polygon), PolygonDraft (also the clicks of
+                the three-click shapes), joint colours by group (ColorOverride::joint)
   state.rs      State = Session + UI state (tool, camera, view, display, status, aids, design windows);
                 ViewPlane: 3D, global plans/elevations by index, and SystemLine (a plan or a vertical
                 plane through any line of a further grid system: plane(), contains(), camera_angles())
@@ -604,7 +618,9 @@ src/
                 storey_plot.rs (Display › Building › Storey response plot…),
                 background.rs (View › Background layers…: import DXF, units, placement, DXF
                 layers), dimensions.rs (Draw › Dimension › Edit dimensions…; the Measure window),
-                groups.rs (Define › Groups…; select / show / hide helpers; Assign by clicking),
+                groups.rs (Define › Groups…; select / show / hide helpers; Assign by clicking;
+                lock, current group), named_sets.rs (Define › Named property sets…: frame and
+                area modifier sets edited as a copy, assign to the selection),
                 find.rs (Select › Find by label…, Ctrl+F), select_by.rs (Select ›
                 By group, property, label, box, plane), selection_rules.rs (Select › Rule-based
                 selection…)
@@ -742,6 +758,8 @@ code (T-I), not by this preference.
 - **AISC 360-22 beside 360-16 in one parameterised implementation** (E3, 2026-10-16): the two editions differ in a handful of member clauses, so copying the code would double the AISC module for a few branches; the 360-16 tests and baseline outputs prove the older edition unchanged.
 - **Dialogs edit a copy; nothing unapplied is dropped silently** (T-K, 2026-10-17): OK / Cancel / Apply in RFEM's order, one undo step per apply, a prompt on close or list switch with unapplied edits; terminology from one SAP ↔ EN table chosen by the project's axis naming, on screen only.
 - **No separate layers** (2026-10-17): RFEM 6's CAD layers (current layer for new objects, visible / locked, own colour; an add-on there) overlap Keystone's groups (named sets with a colour), visibilities (show only / hide by group, rule or selection, saved views) and colour by group. A second membership concept would make engineers keep two parallel classifications. What layers add beyond that, locking objects against edits and "new objects go to the current group", are open items for groups, not a new object type. DXF background layers (View › Background layers…) are a separate drawing aid for tracing, not a way to classify model objects.
+- **Group locks are checked on the model, not per command** (2026-10-17): RFEM locks layers, SAP2000 only the whole model. Keystone locks groups; instead of teaching every command about locks, `Session::edit` compares the locked groups' objects before and after each edit (`keystone_core::groups::lock_violation`) and undoes a refused edit, so every command, table edit and future front end is covered. Loads by pattern stay editable (they are separate objects, and generated floor, wind, seismic and snow loads must follow the model before an analysis); group membership stays editable (SAP2000 leaves groups free when the model is locked). The current group is session state (not saved), like the active section.
+- **Named property sets are assigned now, used by staged construction later** (2026-10-17): in SAP2000 named frame/area/cable modifier and frame release sets act only in staged construction. Without staged construction, Keystone assigns them to selections (objects keep the values and a tag, like support and release types) so the sets are useful and saved; named frame end releases are the existing release types.
 - **Similar floors act on selecting and assigning** (2026-10-17): ETABS's "one / similar / all stories" choice applies to drawing, selecting and assigning; Keystone applies it in every window (ETABS: plan views only), because drawing already did and the counterparts are shown selected in 3D. Correspondence: same kind, same plan position, same relative height in the storey (the storey stretch of drawing on similar floors). Selections bring the counterparts along (visible, so assignments follow the selection); assign commands also take the counterparts of a selection made with "this floor only" before the scope was changed; the properties panel edits only the selection.
 - **Own DXF reader for background layers** (2026-10-17): `keystone_io::import::dxf` reads the ASCII DXF entity subset a plan needs (about 1k lines, no new dependencies). The `dxf` crate (ixmilia/dxf-rs, MIT, maintained) was considered: its newest release (0.6.2, 2026-10-03) was under two weeks old, and it brings chrono, image, num, uuid, itertools and encoding_rs plus build-time code generation for a reader of six entity types. Binary DXF is refused with a message (rare for plans); DWG is not readable without a licensed library, so the message asks for a DXF export. Revisit for Phase 9 DXF export/import of model objects. Background layers keep the parsed drawing in the model file's workspace (self-contained models), not a link to the DXF file.
 - **Sparse direct solver from `faer`** (pinned version, pure Rust), with Keystone's own pivot checks; the skyline stays as the reference and for small systems (decision 0007, 2026-10-16).

@@ -212,6 +212,11 @@ impl KeystoneApp {
         (&mut self.dialogs.find, &mut self.state)
     }
 
+    /// The Define › Named property sets window, with the state.
+    pub fn named_sets_window(&mut self) -> (&mut crate::NamedSetsDialog, &mut State) {
+        (&mut self.dialogs.named_sets, &mut self.state)
+    }
+
     /// The File › New model window.
     pub fn new_model_window(&mut self) -> &mut crate::NewModelDialog {
         &mut self.dialogs.new_model

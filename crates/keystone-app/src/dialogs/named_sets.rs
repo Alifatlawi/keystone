@@ -174,35 +174,33 @@ impl NamedSetsDialog {
         match self.kind {
             SetKind::Frame => {
                 let usage = state.model.frame_modifier_set_usage();
-                egui::ScrollArea::horizontal().show(ui, |ui| {
-                    egui::Grid::new("frame_sets").num_columns(PropertyModifiers::LABELS.len() + 4).striped(true).show(ui, |ui| {
-                        ui.strong("Name");
-                        for l in PropertyModifiers::LABELS {
-                            ui.strong(l);
+                egui::Grid::new("frame_sets").num_columns(PropertyModifiers::LABELS.len() + 4).striped(true).show(ui, |ui| {
+                    ui.strong("Name");
+                    ui.strong("Frames");
+                    ui.label("");
+                    ui.label("");
+                    for l in PropertyModifiers::LABELS {
+                        ui.strong(l);
+                    }
+                    ui.end_row();
+                    for (k, (id, s)) in self.frame_draft.iter_mut().enumerate() {
+                        ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(120.0));
+                        ui.label(id.and_then(|id| usage.get(&id)).map_or(0, Vec::len).to_string());
+                        let can = id.is_some() && !dirty && !targets.frames.is_empty();
+                        let tip = if dirty || id.is_none() { "Apply the changes first" } else { "Select frames first" };
+                        if ui.add_enabled(can, egui::Button::new("Assign to selection")).on_hover_text(format!("Give the {} selected frame(s) these modifiers", targets.frames.len())).on_disabled_hover_text(tip).clicked() {
+                            assign = Some(k);
                         }
-                        ui.strong("Frames");
-                        ui.label("");
-                        ui.label("");
+                        if ui.small_button("x").on_hover_text("Delete the set (its frames keep the modifiers)").clicked() {
+                            remove = Some(k);
+                        }
+                        let mut v = s.modifiers.to_array();
+                        for x in v.iter_mut() {
+                            widgets::formula_value(ui, x, "", 0.01);
+                        }
+                        s.modifiers = PropertyModifiers::from_array(v);
                         ui.end_row();
-                        for (k, (id, s)) in self.frame_draft.iter_mut().enumerate() {
-                            ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(120.0));
-                            let mut v = s.modifiers.to_array();
-                            for x in v.iter_mut() {
-                                widgets::formula_value(ui, x, "", 0.01);
-                            }
-                            s.modifiers = PropertyModifiers::from_array(v);
-                            ui.label(id.and_then(|id| usage.get(&id)).map_or(0, Vec::len).to_string());
-                            let can = id.is_some() && !dirty && !targets.frames.is_empty();
-                            let tip = if dirty || id.is_none() { "Apply the changes first" } else { "Select frames first" };
-                            if ui.add_enabled(can, egui::Button::new("Assign")).on_hover_text(format!("Give the {} selected frame(s) these modifiers", targets.frames.len())).on_disabled_hover_text(tip).clicked() {
-                                assign = Some(k);
-                            }
-                            if ui.small_button("x").on_hover_text("Delete the set (its frames keep the modifiers)").clicked() {
-                                remove = Some(k);
-                            }
-                            ui.end_row();
-                        }
-                    });
+                    }
                 });
                 if let Some(k) = remove {
                     self.frame_draft.remove(k);
@@ -227,35 +225,33 @@ impl NamedSetsDialog {
             }
             SetKind::Area => {
                 let usage = state.model.area_modifier_set_usage();
-                egui::ScrollArea::horizontal().show(ui, |ui| {
-                    egui::Grid::new("area_sets").num_columns(ShellModifiers::LABELS.len() + 4).striped(true).show(ui, |ui| {
-                        ui.strong("Name");
-                        for l in ShellModifiers::LABELS {
-                            ui.strong(l);
+                egui::Grid::new("area_sets").num_columns(ShellModifiers::LABELS.len() + 4).striped(true).show(ui, |ui| {
+                    ui.strong("Name");
+                    ui.strong("Areas");
+                    ui.label("");
+                    ui.label("");
+                    for l in ShellModifiers::LABELS {
+                        ui.strong(l);
+                    }
+                    ui.end_row();
+                    for (k, (id, s)) in self.area_draft.iter_mut().enumerate() {
+                        ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(120.0));
+                        ui.label(id.and_then(|id| usage.get(&id)).map_or(0, Vec::len).to_string());
+                        let can = id.is_some() && !dirty && !targets.areas.is_empty();
+                        let tip = if dirty || id.is_none() { "Apply the changes first" } else { "Select areas first" };
+                        if ui.add_enabled(can, egui::Button::new("Assign to selection")).on_hover_text(format!("Give the {} selected area(s) these modifiers", targets.areas.len())).on_disabled_hover_text(tip).clicked() {
+                            assign = Some(k);
                         }
-                        ui.strong("Areas");
-                        ui.label("");
-                        ui.label("");
+                        if ui.small_button("x").on_hover_text("Delete the set (its areas keep the modifiers)").clicked() {
+                            remove = Some(k);
+                        }
+                        let mut v = s.modifiers.to_array();
+                        for x in v.iter_mut() {
+                            widgets::formula_value(ui, x, "", 0.01);
+                        }
+                        s.modifiers = ShellModifiers::from_array(v);
                         ui.end_row();
-                        for (k, (id, s)) in self.area_draft.iter_mut().enumerate() {
-                            ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(120.0));
-                            let mut v = s.modifiers.to_array();
-                            for x in v.iter_mut() {
-                                widgets::formula_value(ui, x, "", 0.01);
-                            }
-                            s.modifiers = ShellModifiers::from_array(v);
-                            ui.label(id.and_then(|id| usage.get(&id)).map_or(0, Vec::len).to_string());
-                            let can = id.is_some() && !dirty && !targets.areas.is_empty();
-                            let tip = if dirty || id.is_none() { "Apply the changes first" } else { "Select areas first" };
-                            if ui.add_enabled(can, egui::Button::new("Assign")).on_hover_text(format!("Give the {} selected area(s) these modifiers", targets.areas.len())).on_disabled_hover_text(tip).clicked() {
-                                assign = Some(k);
-                            }
-                            if ui.small_button("x").on_hover_text("Delete the set (its areas keep the modifiers)").clicked() {
-                                remove = Some(k);
-                            }
-                            ui.end_row();
-                        }
-                    });
+                    }
                 });
                 if let Some(k) = remove {
                     self.area_draft.remove(k);

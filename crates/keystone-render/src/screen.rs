@@ -357,7 +357,7 @@ mod tests {
         // A segment in the annulus is inside; one through the hole crosses the outline.
         assert!(!ring.crosses_outline(pos2(14.0, 2.0), pos2(14.0, -2.0)));
         assert!(ring.crosses_outline(pos2(15.0, 0.0), pos2(-15.0, 0.0)));
-        assert!(ring.touches_segment(pos2(-5.0, 0.0), pos2(5.0, 0.0)) == false, "wholly in the hole");
+        assert!(!ring.touches_segment(pos2(-5.0, 0.0), pos2(5.0, 0.0)), "wholly in the hole");
         assert!(ring.is_usable());
         let (same, _) = ClickShape::Ring.region(&[pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(10.0, 0.0)]).unwrap();
         assert!(!same.is_usable(), "no area between equal circles");
