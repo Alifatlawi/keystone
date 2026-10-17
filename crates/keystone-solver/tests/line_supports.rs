@@ -265,3 +265,70 @@ fn edge_axes_support_on_a_skew_edge() {
         }
     }
 }
+
+#[test]
+fn modes_of_hinged_spans() {
+    // With mass, the hinged two-span strip vibrates as two simply supported
+    // spans: ω₁ = (π/L)²·√(D/(ρ·t)) (both spans alike), and the hinge nodes'
+    // mass moves with the line (the same total vertical mass as without the hinge).
+    let (l, t, rho): (f64, f64, f64) = (4.0, 0.2, 2500.0);
+    let d = 3.0e10 * t.powi(3) / 12.0;
+    let modal_of = |hinge: Option<LineHinge>| {
+        let (mut m, _, _, _) = two_spans(hinge);
+        for id in m.materials.ids().collect::<Vec<_>>() {
+            m.materials[id].unit_mass = rho;
+        }
+        let modal = m.cases.insert(LoadCase::new("MODAL", LoadCaseKind::Modal { modes: 4, use_pdelta: false, target: None }));
+        let r = analyze(&m).unwrap();
+        let CaseResult::Modal(md) = &r.cases[&modal] else { panic!("modal") };
+        md.clone()
+    };
+    let hinged = modal_of(Some(LineHingePreset::Moment.hinge()));
+    let continuous = modal_of(None);
+    let exact = (std::f64::consts::PI / l).powi(2) * (d / (rho * t)).sqrt();
+    assert_close(hinged.modes[0].circular_frequency, exact, 5e-3, "ω₁ of a simply supported span");
+    assert_close(hinged.modes[1].circular_frequency, exact, 5e-3, "ω₂ (the other span)");
+    assert_close(hinged.total_mass[2], continuous.total_mass[2], 1e-12, "vertical mass with and without the hinge");
+}
+
+#[test]
+fn slab_hinged_on_walls_spans_simply() {
+    // A slab strip (span 6 m along X, 1 m wide) on two walls 3 m high with
+    // fixed bases (line supports). With moment hinges on the slab's edges at
+    // the wall tops it deflects as a simply supported span, 5qL⁴/(384·D),
+    // plus the walls' shortening (q·L/2)·h/(E·t_wall); framed into the walls
+    // it deflects less.
+    let (q, l, h, t, tw, e): (f64, f64, f64, f64, f64, f64) = (1.0e4, 6.0, 3.0, 0.2, 0.3, 3.0e10);
+    let run = |hinged: bool| -> f64 {
+        let mut m = Model::new("slab on walls");
+        let mat = material(&mut m, e, 0.0);
+        let slab = m.shell_sections.insert(ShellSection::new("S", mat, ShellKind::Shell, t));
+        let wall = m.shell_sections.insert(ShellSection::new("W", mat, ShellKind::Shell, tw));
+        let (s, js) = panel(&mut m, slab, 0.0, l, 1.0, 24, 2);
+        for x in [0.0, l] {
+            let jw: Vec<JointId> = [[x, 0.0, -h], [x, 1.0, -h], [x, 1.0, 0.0], [x, 0.0, 0.0]].iter().map(|&p| m.joint_at(p, 1e-9).unwrap_or_else(|| m.add_joint(p))).collect();
+            let w = m.add_area(jw.clone(), wall);
+            m.areas[w].mesh = Some(AreaMesh::new(MeshMethod::Divisions { n12: 2, n23: 6 }));
+            m.set_area_edge(w, [jw[0], jw[1]], EdgeChange::Support(Some(LineSupportPreset::Fixed.support())));
+        }
+        if hinged {
+            m.set_area_edge(s, [js[3], js[0]], EdgeChange::Hinge(Some(LineHingePreset::Moment.hinge())));
+            m.set_area_edge(s, [js[1], js[2]], EdgeChange::Hinge(Some(LineHingePreset::Moment.hinge())));
+        }
+        let (p, case) = m.add_pattern_with_case("Q", PatternType::Live, 0.0);
+        m.add_area_load(p, s, AreaLoadKind::Uniform { direction: LoadDirection::Gravity, value: q });
+        let r = analyze(&m).unwrap();
+        let st = static_result(&r, case);
+        assert_close(st.base_reaction[2], q * l, 1e-9, "Σ reactions = q·L·b");
+        let geo = &r.mesh.areas[&s];
+        let disp = &st.areas[&s].mesh.as_ref().unwrap().displacements;
+        let w: Vec<f64> = geo.positions.iter().zip(disp).filter(|(p, _)| (p[0] - l / 2.0).abs() < 1e-9).map(|(_, u)| -u[2]).collect();
+        w.iter().sum::<f64>() / w.len() as f64
+    };
+    let d = e * t.powi(3) / 12.0;
+    let simple = 5.0 * q * l.powi(4) / (384.0 * d) + q * l / 2.0 * h / (e * tw);
+    let hinged = run(true);
+    assert_close(hinged, simple, 2e-3, "slab hinged on walls: simply supported span");
+    let framed = run(false);
+    assert!(framed < 0.9 * hinged, "framed into the walls {framed} vs hinged {hinged}");
+}
