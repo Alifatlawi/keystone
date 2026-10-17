@@ -9,6 +9,7 @@ pub fn previous_point(state: &State) -> Option<[f64; 3]> {
     }
     match state.tool {
         Tool::DrawFrame => state.draw_from,
+        Tool::DrawCurvedFrame => state.area_draft.last().copied(),
         Tool::DrawArea | Tool::DrawOpening => state.area_draft.last().copied(),
         Tool::DrawLoadArea => state.floor.draft.last().and_then(|j| state.model.joints.get(*j)).map(|j| j.position),
         _ => None,
@@ -57,11 +58,27 @@ pub fn drawing_plane(state: &State, rect: Rect, h: Option<Pos2>) -> Plane {
         WorkPlaneMode::XZ(y) => Plane::axis_aligned(1, y),
         WorkPlaneMode::YZ(x) => Plane::axis_aligned(0, x),
         WorkPlaneMode::Points(p) => Plane::through(p).unwrap_or(Plane::axis_aligned(2, lowest)),
+        WorkPlaneMode::Grid { .. } => grid_work_plane(state).unwrap_or(Plane::axis_aligned(2, lowest)),
         WorkPlaneMode::Auto => {
             let ray = h.map(|h| state.camera.ray(rect, h));
             Plane::axis_aligned(2, auto_level(state, ray.as_ref()))
         }
     }
+}
+
+/// The work plane of a grid system's line ([`WorkPlaneMode::Grid`]): in a
+/// plan level the in-plane axes are the system's own X and Y (rotated with
+/// it), in an elevation along the line and up. `None` when the grid line is
+/// gone or is a circle.
+pub fn grid_work_plane(state: &State) -> Option<Plane> {
+    let WorkPlaneMode::Grid { system, axis, line } = state.aids.work_plane else { return None };
+    let grid = &state.model.grid;
+    let p = ViewPlane::SystemLine { system, axis, line }.plane(grid)?;
+    let def = grid.systems.get((system as usize).checked_sub(1)?)?;
+    let u = if axis == 2 { v3(def.x_dir()) } else { v3(p.u) };
+    let n = v3(p.normal);
+    let n = if axis == 2 { DVec3::Z } else { n };
+    Some(Plane { origin: v3(p.point), u, v: n.cross(u) })
 }
 
 /// The plane of a plan or elevation, also along a rotated grid line or a

@@ -55,6 +55,10 @@ pub(super) fn interior_joints(model: &Model, positions: &[[f64; 3]]) -> HashMap<
     let mut lying: Vec<(FrameId, Vec<(usize, f64)>)> = Vec::new();
     let mut interior_count: HashMap<usize, usize> = HashMap::new();
     for (fid, frame) in model.frames.iter() {
+        // Curved frames are split at their own segment points instead.
+        if frame.curve.is_some() && model.frame_is_curved(fid) {
+            continue;
+        }
         let (ji, jj) = (index[&frame.joint_i], index[&frame.joint_j]);
         let a = positions[ji];
         let b = positions[jj];

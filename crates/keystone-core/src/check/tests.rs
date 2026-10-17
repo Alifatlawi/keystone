@@ -286,6 +286,7 @@ fn fast_frame(m: &mut Model, i: JointId, j: JointId, section: SectionId) {
         line_spring: None,
         release_type: None,
         modifier_set: None,
+        curve: None,
     });
 }
 

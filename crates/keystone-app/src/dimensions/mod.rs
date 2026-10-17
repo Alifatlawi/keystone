@@ -354,6 +354,10 @@ pub fn view_frame(state: &State) -> (Along, Along, [f64; 3]) {
                     let n = crate::drawing::Plane::through(p).map_or([0.0, 0.0, 1.0], |pl| pl.normal().to_array());
                     (Along::Aligned, Along::Aligned, n)
                 }
+                WorkPlaneMode::Grid { axis, .. } => {
+                    let n = crate::drawing::grid_work_plane(state).map_or([0.0, 0.0, 1.0], |pl| pl.normal().to_array());
+                    if axis == 2 { (Along::Aligned, Along::Aligned, n) } else { (Along::Aligned, Along::Z, n) }
+                }
                 _ => (Along::X, Along::Y, [0.0, 0.0, 1.0]),
             },
         },

@@ -41,6 +41,7 @@ fn grid_model(n: usize, stories: usize) -> Model {
             line_spring: None,
             release_type: None,
             modifier_set: None,
+            curve: None,
         });
         m.frame_loads.push(FrameLoad {
             pattern,

@@ -212,6 +212,7 @@ impl AidWindows {
                 WorkPlaneMode::XZ(_) => 2,
                 WorkPlaneMode::YZ(_) => 3,
                 WorkPlaneMode::Points(_) => 4,
+                WorkPlaneMode::Grid { .. } => 5,
             };
             if ui.radio(mode == 0, "Automatic: grid level under the pointer").on_hover_text("While drawing, the level of the previous point").clicked() {
                 *wp = WorkPlaneMode::Auto;
@@ -250,6 +251,7 @@ impl AidWindows {
                     ui.label(RichText::new(format!("    ({}, {}, {})", f(q[0]), f(q[1]), f(q[2]))).monospace().size(11.0));
                 }
             }
+            grid_system_plane(ui, s, mode == 5);
             ui.separator();
             ui.horizontal(|ui| {
                 ui.checkbox(&mut s.aids.round, "Round free points to");
@@ -340,6 +342,104 @@ impl AidWindows {
     }
 }
 
+/// The work plane on a further grid system (rotated or cylindrical): its
+/// plan levels and the vertical planes along its straight lines.
+fn grid_system_plane(ui: &mut Ui, s: &mut State, selected: bool) {
+    let grid = s.model.grid.clone();
+    if grid.systems.is_empty() {
+        ui.add_enabled(false, egui::RadioButton::new(false, "On a grid system's plane")).on_disabled_hover_text("Define a further grid system first (Define › Grid systems…)");
+        return;
+    }
+    let units = s.units();
+    let (mut system, mut axis, mut line) = match s.aids.work_plane {
+        WorkPlaneMode::Grid { system, axis, line } => (system as usize, axis as usize, line as usize),
+        _ => (1, 2, 0),
+    };
+    let mut changed = ui.radio(selected, "On a grid system's plane").on_hover_text("A plan level of a rotated or cylindrical grid (drawn along its own X and Y), or the vertical plane along one of its lines").clicked();
+    ui.horizontal(|ui| {
+        ui.add_space(18.0);
+        let Some(def) = grid.systems.get(system.saturating_sub(1)) else { return };
+        egui::ComboBox::from_id_salt("wp_system").selected_text(def.name.clone()).width(90.0).show_ui(ui, |ui| {
+            for (k, d) in grid.systems.iter().enumerate() {
+                if ui.selectable_label(system == k + 1, &d.name).clicked() {
+                    (system, line) = (k + 1, 0);
+                    changed = true;
+                }
+            }
+        });
+        let def = &grid.systems[system - 1];
+        let names = def.kind.axis_names();
+        // Circles (radii of a cylindrical grid) have no plane.
+        let axes: Vec<usize> = (0..3).filter(|&a| !(def.kind == keystone_core::GridKind::Cylindrical && a == 0) && !def.lines[a].is_empty()).collect();
+        if !axes.contains(&axis) {
+            axis = axes.first().copied().unwrap_or(2);
+        }
+        egui::ComboBox::from_id_salt("wp_axis").selected_text(if axis == 2 { "Level".to_string() } else { format!("Along {} line", names[axis]) }).width(90.0).show_ui(ui, |ui| {
+            for &a in &axes {
+                if ui.selectable_label(axis == a, if a == 2 { "Level".to_string() } else { format!("Along {} line", names[a]) }).clicked() {
+                    (axis, line) = (a, 0);
+                    changed = true;
+                }
+            }
+        });
+        let lines = &def.lines[axis];
+        line = line.min(lines.len().saturating_sub(1));
+        let text = |l: &keystone_core::GridLine| {
+            let v = if def.kind.is_angle(axis) { format!("{}°", crate::util::fmt_num(l.ordinate)) } else { units.format_with_unit(Quantity::Length, l.ordinate) };
+            format!("{} ({v})", l.label)
+        };
+        egui::ComboBox::from_id_salt("wp_line").selected_text(lines.get(line).map(text).unwrap_or_default()).width(110.0).show_ui(ui, |ui| {
+            for (k, l) in lines.iter().enumerate() {
+                if ui.selectable_label(line == k, text(l)).clicked() {
+                    line = k;
+                    changed = true;
+                }
+            }
+        });
+    });
+    if changed && grid.systems.get(system.wrapping_sub(1)).is_some_and(|d| d.lines.get(axis).is_some_and(|l| line < l.len())) {
+        s.aids.work_plane = WorkPlaneMode::Grid { system: system as u16, axis: axis as u8, line: line as u16 };
+    }
+}
+
+/// Options of the curved frame tool in the tool bar: section, method and segments.
+pub(crate) fn curve_tool_options(ui: &mut Ui, s: &mut State) {
+    use crate::drawing::CurveMethod;
+    use keystone_core::CurveSegments;
+    ui.horizontal(|ui| {
+        ui.label("Section");
+        crate::widgets::pick(ui, "curve_section", &mut s.active_section, &s.session.model.sections);
+        let before = s.curve.method;
+        egui::ComboBox::from_id_salt("curve_method").selected_text(s.curve.method.label()).show_ui(ui, |ui| {
+            for m in CurveMethod::ALL {
+                ui.selectable_value(&mut s.curve.method, m, m.label());
+            }
+        });
+        if s.curve.method != before {
+            s.area_draft.clear();
+        }
+        let by_count = matches!(s.curve.segments, CurveSegments::Count(_));
+        egui::ComboBox::from_id_salt("curve_segments").selected_text(if by_count { "Segments" } else { "Largest angle" }).width(110.0).show_ui(ui, |ui| {
+            if ui.selectable_label(by_count, "Segments").on_hover_text("This number of straight segments of equal angle").clicked() && !by_count {
+                s.curve.segments = CurveSegments::Count(12);
+            }
+            if ui.selectable_label(!by_count, "Largest angle").on_hover_text("As many segments as needed for none to span more than this angle").clicked() && by_count {
+                s.curve.segments = CurveSegments::default();
+            }
+        });
+        match &mut s.curve.segments {
+            CurveSegments::Count(n) => {
+                ui.add(egui::DragValue::new(n).range(1..=keystone_core::model::curve::MAX_SEGMENTS as u32));
+            }
+            CurveSegments::MaxAngle(a) => {
+                ui.add(egui::DragValue::new(a).range(0.5..=90.0).speed(0.5).suffix("°"));
+            }
+        }
+    })
+    .response
+    .on_hover_text("The analysis divides the arc into straight segments; results are reported along the whole curved frame");
+}
+
 /// "Grid line B (X = 6 m)" / "Level Z2 (Z = 3.5 m)", with the grid's labels.
 fn grid_line_name(grid: &GridSystem, axis: usize, k: usize, value: f64, units: &keystone_core::UnitSystem) -> String {
     let v = crate::util::fmt_num(units.to_display(Quantity::Length, value));
@@ -355,7 +455,7 @@ fn grid_line_name(grid: &GridSystem, axis: usize, k: usize, value: f64, units: &
 /// Coordinate entry in the status bar while a drawing tool is active:
 /// `x, y, z` or `@dx, dy, dz` (formulas allowed), Enter places the point.
 pub fn command_bar(ui: &mut Ui, s: &mut State) {
-    let drawing = matches!(s.tool, Tool::DrawFrame | Tool::DrawJoint | Tool::DrawArea | Tool::DrawOpening)
+    let drawing = matches!(s.tool, Tool::DrawFrame | Tool::DrawCurvedFrame | Tool::DrawJoint | Tool::DrawArea | Tool::DrawOpening)
         || (s.tool == Tool::DrawLoadArea && !s.floor.cells)
         || s.aids.picking.is_some();
     if !drawing {

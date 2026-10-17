@@ -289,6 +289,8 @@ pub struct GridDialog {
     hover: Option<usize>,
     /// A close waiting for an answer about unapplied edits.
     unsaved: widgets::Unsaved<()>,
+    /// The system whose origin is being picked at a joint.
+    origin_for: Option<usize>,
 }
 
 impl Default for GridDialog {
@@ -307,6 +309,7 @@ impl Default for GridDialog {
             note: None,
             hover: None,
             unsaved: widgets::Unsaved::default(),
+            origin_for: None,
         }
     }
 }
@@ -406,6 +409,12 @@ impl GridDialog {
         if !self.loaded {
             self.load(state);
         }
+        // A joint picked as the origin of a system (Pick at a joint…).
+        if let Some(p) = state.aids.picked_origin.take() {
+            if let Some(d) = self.origin_for.take().and_then(|k| self.drafts.get_mut(k)) {
+                d.origin = p;
+            }
+        }
         let u = state.units();
         let storeys: Vec<String> = state.model.storeys_bottom_up().into_iter().map(|(_, s)| s.name.clone()).collect();
         let mut open = true;
@@ -421,7 +430,7 @@ impl GridDialog {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(560.0);
-                        self.systems_ui(ui, &u, &storeys);
+                        self.systems_ui(ui, &u, &storeys, state);
                         ui.separator();
                         self.lines_ui(ui, &u);
                     });
@@ -490,7 +499,7 @@ impl GridDialog {
     }
 
     /// The list of grid systems and the properties of the one shown.
-    fn systems_ui(&mut self, ui: &mut Ui, u: &UnitSystem, storeys: &[String]) {
+    fn systems_ui(&mut self, ui: &mut Ui, u: &UnitSystem, storeys: &[String], state: &mut State) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Grid system").strong());
             let names: Vec<String> = self.drafts.iter().map(|d| d.name.clone()).collect();
@@ -541,6 +550,16 @@ impl GridDialog {
             })
             .response
             .on_disabled_hover_text("The global grid is at the model origin. Add a grid system for an offset or rotated grid.");
+            if ui
+                .add_enabled(!global, egui::Button::new("At a joint…"))
+                .on_hover_text("Pick a joint in a model window: the system's origin moves there (Esc cancels)")
+                .on_disabled_hover_text("The global grid is at the model origin")
+                .clicked()
+            {
+                self.origin_for = Some(self.selected);
+                state.aids.picking = Some(crate::drawing::Picking::GridOrigin(Vec::new()));
+                state.status = "Grid origin: pick a joint".into();
+            }
             ui.label("Rotation");
             ui.add_enabled_ui(!global, |ui| widgets::formula_value(ui, &mut d.rotation, "°", 1.0))
                 .response

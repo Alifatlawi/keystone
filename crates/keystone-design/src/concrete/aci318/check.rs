@@ -274,6 +274,9 @@ pub(crate) fn frame_material(
     if section.is_tapered() {
         return Err(crate::common::tapered_refusal(section, "concrete design"));
     }
+    if model.frame_is_curved(frame_id) {
+        return Err(crate::common::curved_refusal(frame, "concrete design"));
+    }
     if material.kind != MaterialKind::Concrete {
         return Err(format!("material '{}' is not concrete", material.name));
     }

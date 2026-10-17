@@ -192,7 +192,8 @@ fn by_group(model: &Model, mesh: &AnalysisMesh, group: GroupId, reverse: bool) -
             out.push(Contribution::Frame { frame: f, x: 0.0, toward_j: !reverse, point: pi });
         }
         if joints.contains(&frame.joint_j) {
-            out.push(Contribution::Frame { frame: f, x: norm(sub(pj, pi)), toward_j: reverse, point: pj });
+            let x = if model.frame_is_curved(f) { model.frame_length(f) } else { norm(sub(pj, pi)) };
+            out.push(Contribution::Frame { frame: f, x, toward_j: reverse, point: pj });
         }
     }
     for &a in &objects.areas {
@@ -247,6 +248,44 @@ fn by_plane(model: &Model, mesh: &AnalysisMesh, point: V3, normal: V3, negative:
     };
     let mut out = Vec::new();
     for (f, _) in model.frames.iter() {
+        if model.frame_is_curved(f) {
+            // A curved frame may cross the plane anywhere along its segments, more than once.
+            let pts = model.frame_points(f);
+            let d: Vec<f64> = pts.iter().map(|&p| dist(p)).collect();
+            let on = |k: usize| d[k].abs() <= tol;
+            let mut x0 = 0.0;
+            let last = pts.len() - 1;
+            for k in 0..=last {
+                if on(k) {
+                    // A segment point on the plane: cut there when the frame goes on to the other side.
+                    let (before, after) = ((k > 0).then(|| d[k - 1]), (k < last).then(|| d[k + 1]));
+                    let off = |v: &f64| v.abs() > tol;
+                    let toward_j = match (before.filter(off), after.filter(off)) {
+                        // Passing through the plane.
+                        (Some(b), Some(n)) => ((b < 0.0) != (n < 0.0)).then_some(n > 0.0),
+                        // Starting or ending on it: counted when the frame lies on the summed side.
+                        (None, Some(n)) => (n > 0.0).then_some(true),
+                        (Some(b), None) => (b > 0.0).then_some(false),
+                        (None, None) => None,
+                    };
+                    if let Some(toward_j) = toward_j.filter(|_| within(pts[k])) {
+                        out.push(Contribution::Frame { frame: f, x: x0, toward_j, point: pts[k] });
+                    }
+                }
+                if k < last {
+                    let l = norm(sub(pts[k + 1], pts[k]));
+                    if !on(k) && !on(k + 1) && (d[k] < 0.0) != (d[k + 1] < 0.0) {
+                        let t = d[k] / (d[k] - d[k + 1]);
+                        let p = lerp(pts[k], pts[k + 1], t);
+                        if within(p) {
+                            out.push(Contribution::Frame { frame: f, x: x0 + t * l, toward_j: d[k + 1] > 0.0, point: p });
+                        }
+                    }
+                    x0 += l;
+                }
+            }
+            continue;
+        }
         let (pi, pj) = model.frame_endpoints(f);
         let (di, dj) = (dist(pi), dist(pj));
         let (on_i, on_j) = (di.abs() <= tol, dj.abs() <= tol);
@@ -462,8 +501,17 @@ impl CutGeometry {
                 Contribution::Frame { frame, x, toward_j, point } => {
                     let (Some(fr), Some(obj)) = (r.frames.get(frame), model.frames.get(*frame)) else { continue };
                     let (pi, pj) = model.frame_endpoints(*frame);
-                    let length = norm(sub(pj, pi));
-                    let (Some(s), Some(rot)) = (frame_forces_at(fr, *x, length), local_axes(pi, pj, obj.angle)) else { continue };
+                    let (length, rot) = if model.frame_is_curved(*frame) {
+                        // The segment the forces at `x` belong to (at a segment
+                        // point, the following one, as the stations are).
+                        let length = model.frame_length(*frame);
+                        let (_, k) = model.frame_point_at(*frame, (*x + 1e-9 * length).min(length));
+                        let (a, b, angle) = model.frame_segments(*frame)[k];
+                        (length, local_axes(a, b, angle))
+                    } else {
+                        (norm(sub(pj, pi)), local_axes(pi, pj, obj.angle))
+                    };
+                    let (Some(s), Some(rot)) = (frame_forces_at(fr, *x, length), rot) else { continue };
                     let sign = if *toward_j { 1.0 } else { -1.0 };
                     let to_global = |a: f64, b: f64, c: f64| -> V3 {
                         let v = rot.transpose() * nalgebra::Vector3::new(a, b, c);

@@ -65,6 +65,8 @@ pub enum PlaneFile {
     Xz(f64),
     Yz(f64),
     Points([[f64; 3]; 3]),
+    /// A grid system's plan or elevation plane (see `WorkPlaneMode::Grid`).
+    Grid { system: u16, axis: u8, line: u16 },
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -421,6 +423,7 @@ impl State {
             WorkPlaneMode::XZ(y) => PlaneFile::Xz(y),
             WorkPlaneMode::YZ(x) => PlaneFile::Yz(x),
             WorkPlaneMode::Points(p) => PlaneFile::Points(p),
+            WorkPlaneMode::Grid { system, axis, line } => PlaneFile::Grid { system, axis, line },
         };
         let work_plane = WorkPlaneFile { plane, round: a.round, increment: a.increment, show: a.show_work_plane };
         let file = WorkspaceFile {
@@ -449,6 +452,7 @@ impl State {
                         PlaneFile::Xz(y) => WorkPlaneMode::XZ(y),
                         PlaneFile::Yz(x) => WorkPlaneMode::YZ(x),
                         PlaneFile::Points(p) => WorkPlaneMode::Points(p),
+                        PlaneFile::Grid { system, axis, line } => WorkPlaneMode::Grid { system, axis, line },
                     };
                     self.aids.round = wp.round;
                     self.aids.increment = if wp.increment > 0.0 { wp.increment } else { WorkPlaneFile::default().increment };
@@ -499,6 +503,19 @@ mod tests {
         assert!(!s.dirty, "an unchanged workspace is not a change");
         let text = s.session.to_document_string().unwrap();
         assert!(!text.contains("workspace"));
+    }
+
+    #[test]
+    fn a_work_plane_on_a_grid_system_survives_save_and_open() {
+        let mut s = State::new(building());
+        s.load_workspace();
+        s.aids.work_plane = WorkPlaneMode::Grid { system: 1, axis: 0, line: 2 };
+        s.sync_workspace();
+        let text = s.session.to_document_string().unwrap();
+        assert!(text.contains("\"grid\""), "{text}");
+        let mut t = State::with_session(keystone_session::Session::from_document_str(&text).unwrap());
+        t.load_workspace();
+        assert_eq!(t.aids.work_plane, WorkPlaneMode::Grid { system: 1, axis: 0, line: 2 });
     }
 
     #[test]

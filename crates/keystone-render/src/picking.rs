@@ -249,21 +249,23 @@ impl PickScene {
         let pos = |j| model.joints.get(j).map(|jt: &keystone_core::Joint| DVec3::from_array(jt.position));
         let bounds: HashMap<SectionId, ([f64; 2], [f64; 2])> =
             model.sections.iter().map(|(id, s)| (id, section_bounds(s))).collect();
-        let frames = model
-            .frames
-            .iter()
-            .filter(|(id, _)| keep(ObjectRef::Frame(*id)))
-            .filter_map(|(id, f)| {
-                let (a, b) = (pos(f.joint_i)?, pos(f.joint_j)?);
-                let bounds = *bounds.get(&f.section)?;
-                if f.insertion.is_eccentric() || f.axes_reference.is_some() {
-                    let (a, b, angle) = model.frame_drawn_line(id);
-                    FramePrim::new(id, DVec3::from_array(a), DVec3::from_array(b), angle, bounds)
-                } else {
-                    FramePrim::new(id, a, b, f.angle, bounds)
+        let mut frames = Vec::new();
+        for (id, f) in model.frames.iter().filter(|(id, _)| keep(ObjectRef::Frame(*id))) {
+            let (Some(a), Some(b), Some(&bounds)) = (pos(f.joint_i), pos(f.joint_j), bounds.get(&f.section)) else { continue };
+            if f.curve.is_some() && model.frame_is_curved(id) {
+                // A curved frame: one primitive per segment, in order along it.
+                for (a, b, angle) in model.frame_segments(id) {
+                    frames.extend(FramePrim::new(id, DVec3::from_array(a), DVec3::from_array(b), angle, bounds));
                 }
-            })
-            .collect();
+                continue;
+            }
+            frames.extend(if f.insertion.is_eccentric() || f.axes_reference.is_some() {
+                let (a, b, angle) = model.frame_drawn_line(id);
+                FramePrim::new(id, DVec3::from_array(a), DVec3::from_array(b), angle, bounds)
+            } else {
+                FramePrim::new(id, a, b, f.angle, bounds)
+            });
+        }
         let areas = model
             .areas
             .iter()
@@ -384,8 +386,20 @@ impl PickScene {
     /// same window / crossing rules as [`PickScene::box_select`].
     pub fn region_select(&self, region: &Region, project: impl Fn(DVec3) -> Option<Pos2>, crossing: bool) -> Vec<ObjectRef> {
         let test = |points: &[DVec3], closed: bool| region_hit(region, &points.iter().map(|&p| project(p)).collect::<Vec<_>>(), closed, crossing);
-        let mut out: Vec<ObjectRef> =
-            self.frames.iter().filter(|f| test(&[f.a, f.b], false)).map(|f| ObjectRef::Frame(f.id)).collect();
+        // A frame drawn as several segments (curved) is tested as the chain of them.
+        let mut out: Vec<ObjectRef> = Vec::new();
+        let mut k = 0;
+        while k < self.frames.len() {
+            let id = self.frames[k].id;
+            let mut chain = vec![self.frames[k].a];
+            while k < self.frames.len() && self.frames[k].id == id {
+                chain.push(self.frames[k].b);
+                k += 1;
+            }
+            if test(&chain, false) {
+                out.push(ObjectRef::Frame(id));
+            }
+        }
         out.extend(self.areas.iter().filter(|a| test(&a.corners, true)).map(|a| ObjectRef::Area(a.id)));
         out
     }
@@ -628,6 +642,28 @@ mod tests {
         assert_eq!(scene.ray_pick(&down(3.0, 0.0), PickMode::Solid).unwrap().0, ObjectRef::Frame(low));
         assert!(!scene.is_empty());
         assert!(PickScene::from_model_where(&m, |_| false).is_empty());
+    }
+
+    #[test]
+    fn curved_frames_are_picked_along_their_arc() {
+        use keystone_core::{CurveSegments, FrameCurve, FrameSection, Material, SectionShape};
+        let mut m = Model::new("pick");
+        let mat = m.materials.insert(Material::steel("S", 355e6, 510e6));
+        let sec = m.sections.insert(FrameSection::new("R", mat, SectionShape::Rectangle { depth: 0.4, width: 0.3 }));
+        // A half circle in plan from (0, 0) to (6, 0) bulging to y = 3.
+        let c = FrameCurve::through([0.0; 3], [6.0, 0.0, 0.0], [3.0, 3.0, 0.0], CurveSegments::Count(12)).unwrap();
+        let f = keystone_core::edit::add_curved_frame(&mut m, [0.0; 3], [6.0, 0.0, 0.0], c, sec).unwrap();
+        let scene = PickScene::from_model(&m);
+        assert_eq!(scene.ray_pick(&down(3.0, 3.0), PickMode::Solid).map(|h| h.0), Some(ObjectRef::Frame(f)));
+        // Not on its chord.
+        assert!(scene.ray_pick(&down(3.0, 0.0), PickMode::Solid).is_none());
+        // A window around the whole arc selects it once; one around its chord does not.
+        let at = |p: DVec3| Some(pos2(p.x as f32 * 10.0, -p.y as f32 * 10.0));
+        let all = Rect::from_min_max(pos2(-10.0, -40.0), pos2(70.0, 10.0));
+        assert_eq!(scene.box_select(all, at, false), vec![ObjectRef::Frame(f)]);
+        let chord = Rect::from_min_max(pos2(-10.0, -5.0), pos2(70.0, 5.0));
+        assert!(scene.box_select(chord, at, false).is_empty());
+        assert_eq!(scene.box_select(chord, at, true), vec![ObjectRef::Frame(f)]);
     }
 
     #[test]

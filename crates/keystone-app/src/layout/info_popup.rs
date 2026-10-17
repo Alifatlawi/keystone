@@ -109,6 +109,15 @@ fn geometry(s: &State, p: Picked) -> Vec<(String, String)> {
                 ("Joint j".into(), format!("{}  {}", m.joints.name_of(fr.joint_j), point(&u, b))),
                 ("Length".into(), format!("{} {}", len(&u, m.frame_length(f)), u.length.label())),
             ]
+            .into_iter()
+            .chain(m.frame_arc(f).map(|arc| {
+                let n = m.frame_points(f).len() - 1;
+                (
+                    "Curve".into(),
+                    format!("arc, radius {} {}, {:.1}°, {n} segments", len(&u, arc.radius), u.length.label(), arc.angle.to_degrees()),
+                )
+            }))
+            .collect()
         }
         Picked::Area(a) => {
             let ar = &m.areas[a];

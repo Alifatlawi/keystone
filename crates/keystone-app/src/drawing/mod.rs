@@ -12,6 +12,7 @@ use glam::DVec3;
 use keystone_core::Quantity;
 use crate::util::fmt_num;
 
+mod curve;
 pub mod expr;
 mod geometry;
 mod guides;
@@ -20,6 +21,7 @@ pub(crate) mod points;
 mod snaps;
 pub(crate) mod ui;
 mod work_plane;
+pub use curve::*;
 pub use geometry::*;
 pub use guides::*;
 pub use paint::*;
@@ -150,6 +152,11 @@ pub enum WorkPlaneMode {
     YZ(f64),
     /// Plane through three points.
     Points([[f64; 3]; 3]),
+    /// The plan or elevation plane of line `line` in direction `axis` (0 X
+    /// or radius, 1 Y or angle, 2 Z) of grid system `system` (1 = the first
+    /// further system, as [`crate::state::ViewPlane::SystemLine`]): a
+    /// rotated grid's plan level or the vertical plane along one of its lines.
+    Grid { system: u16, axis: u8, line: u16 },
 }
 
 /// What the next clicks in a model window pick points for.
@@ -169,13 +176,16 @@ pub enum Picking {
     Measure(crate::dimensions::MeasureKind, Vec<[f64; 3]>),
     /// Draw › Dimension.
     Dimension(crate::dimensions::DimTool, Vec<[f64; 3]>),
+    /// Define › Grid systems: the origin of a grid system at a joint (RFEM
+    /// "origin at node"); the joint's position goes to `DrawingAids::picked_origin`.
+    GridOrigin(Vec<[f64; 3]>),
 }
 
 impl Picking {
     /// The points picked so far.
     pub fn points(&self) -> &[[f64; 3]] {
         match self {
-            Self::Guide(p) | Self::WorkPlane(p) | Self::SelectPlane(p) | Self::SelectPlanePolygon(p) | Self::Measure(_, p) | Self::Dimension(_, p) => p,
+            Self::Guide(p) | Self::WorkPlane(p) | Self::SelectPlane(p) | Self::SelectPlanePolygon(p) | Self::Measure(_, p) | Self::Dimension(_, p) | Self::GridOrigin(p) => p,
         }
     }
 }
@@ -206,6 +216,8 @@ pub struct DrawingAids {
     pub csys: usize,
     /// The last measurement of Tools › Measure (not saved).
     pub measured: Option<crate::dimensions::Measurement>,
+    /// A joint picked as a grid system's origin, for the grid window (not saved).
+    pub picked_origin: Option<[f64; 3]>,
 }
 
 impl Default for DrawingAids {
@@ -223,6 +235,7 @@ impl Default for DrawingAids {
             command: String::new(),
             csys: 0,
             measured: None,
+            picked_origin: None,
         }
     }
 }

@@ -14,7 +14,7 @@
 //! (`AnalysisOptions::auto_mesh_frames`).
 
 use super::*;
-use crate::model::{GridSystem, Releases};
+use crate::model::{GridDef, GridKind, GridSystem, Releases};
 
 /// A plane of the grid: `axis` is its normal (0 = X, 1 = Y, 2 = Z) and
 /// `level` the coordinate along it.
@@ -104,6 +104,104 @@ pub fn grid_cell_at(grid: &GridSystem, plane: GridPlane, p: V3) -> Option<[V3; 4
     let (u0, u1) = bracket(&sorted(us), p[a])?;
     let (v0, v1) = bracket(&sorted(vs), p[b])?;
     Some([plane.point(u0, v0), plane.point(u1, v0), plane.point(u1, v1), plane.point(u0, v1)])
+}
+
+/// A plane of grid lines with any in-plane axes: points `origin + u·a + v·b`,
+/// grid lines `a = us[k]` (running along `v`) and `b = vs[k]` (along `u`).
+/// The global grid's plans and elevations, and those of a rotated or
+/// cylindrical grid system (its plan levels drawn along its own X and Y, the
+/// vertical planes along its straight lines), so quick draw works the same
+/// in all of them and in 3D windows on such a work plane.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinePlane {
+    pub origin: V3,
+    pub u: V3,
+    pub v: V3,
+    pub us: Vec<f64>,
+    pub vs: Vec<f64>,
+}
+
+impl LinePlane {
+    /// A plan or elevation of the global grid.
+    pub fn global(grid: &GridSystem, plane: GridPlane) -> Self {
+        let (a, b) = plane.axes();
+        let unit = |k: usize| std::array::from_fn(|c| if c == k { 1.0 } else { 0.0 });
+        let (us, vs) = plane.lines(grid);
+        Self { origin: plane.point(0.0, 0.0), u: unit(a), v: unit(b), us: sorted(us), vs: sorted(vs) }
+    }
+
+    /// The plane of line `k` in direction `axis` of a further grid system:
+    /// a plan level (Z line; Cartesian systems only: a cylindrical plan has
+    /// no rectangular cells), or the vertical plane along an X or Y line or
+    /// a radial line (its cells are bounded by the lines crossing it and the
+    /// levels). `None` for circles and missing lines.
+    pub fn system(def: &GridDef, axis: usize, k: usize) -> Option<Self> {
+        let ord = def.lines.get(axis)?.get(k)?.ordinate;
+        let visible = |a: usize| sorted(&def.lines[a].iter().filter(|l| l.visible).map(|l| l.ordinate).collect::<Vec<_>>());
+        let up = [0.0, 0.0, 1.0];
+        match (def.kind, axis) {
+            (GridKind::Cartesian, 2) => {
+                Some(Self { origin: def.cartesian_to_global([0.0, 0.0, ord]), u: def.x_dir(), v: def.y_dir(), us: visible(0), vs: visible(1) })
+            }
+            (GridKind::Cartesian, 0) => Some(Self { origin: def.cartesian_to_global([ord, 0.0, 0.0]), u: def.y_dir(), v: up, us: visible(1), vs: visible(2) }),
+            (GridKind::Cartesian, _) => Some(Self { origin: def.cartesian_to_global([0.0, ord, 0.0]), u: def.x_dir(), v: up, us: visible(0), vs: visible(2) }),
+            (GridKind::Cylindrical, 1) => {
+                let t = (ord + def.rotation).to_radians();
+                Some(Self { origin: def.origin, u: [t.cos(), t.sin(), 0.0], v: up, us: visible(0), vs: visible(2) })
+            }
+            _ => None,
+        }
+    }
+
+    /// The 3D point at (a, b).
+    pub fn point(&self, a: f64, b: f64) -> V3 {
+        add(self.origin, add(scale(self.u, a), scale(self.v, b)))
+    }
+
+    /// In-plane coordinates of `p`.
+    pub fn coords(&self, p: V3) -> (f64, f64) {
+        let d = sub(p, self.origin);
+        (dot(d, self.u), dot(d, self.v))
+    }
+
+    /// Unit normal (u × v).
+    pub fn normal(&self) -> V3 {
+        unit(cross(self.u, self.v))
+    }
+
+    /// The grid line segment nearest to `p` between two neighbouring
+    /// intersections, when it is within `reach`.
+    pub fn segment_near(&self, p: V3, reach: f64) -> Option<(V3, V3)> {
+        let (a, b) = self.coords(p);
+        let mut best: Option<(f64, V3, V3)> = None;
+        for &ul in &self.us {
+            if let Some((v0, v1)) = bracket(&self.vs, b) {
+                let d = (a - ul).abs();
+                if d <= reach && best.is_none_or(|(bd, ..)| d < bd) {
+                    best = Some((d, self.point(ul, v0), self.point(ul, v1)));
+                }
+            }
+        }
+        for &vl in &self.vs {
+            if let Some((u0, u1)) = bracket(&self.us, a) {
+                let d = (b - vl).abs();
+                if d <= reach && best.is_none_or(|(bd, ..)| d < bd) {
+                    best = Some((d, self.point(u0, vl), self.point(u1, vl)));
+                }
+            }
+        }
+        best.map(|(_, s, e)| (s, e))
+    }
+
+    /// The grid cell containing `p`, corners counter-clockwise in (u, v)
+    /// from the smallest u and v (in an elevation the first two are the
+    /// bottom corners).
+    pub fn cell_at(&self, p: V3) -> Option<[V3; 4]> {
+        let (a, b) = self.coords(p);
+        let (u0, u1) = bracket(&self.us, a)?;
+        let (v0, v1) = bracket(&self.vs, b)?;
+        Some([self.point(u0, v0), self.point(u1, v0), self.point(u1, v1), self.point(u0, v1)])
+    }
 }
 
 /// Adds a frame from `a` to `b` unless one exists between those joints.
@@ -238,5 +336,38 @@ mod tests {
         assert_eq!(cell[0], [0.0, 8.0, 4.0]);
         assert_eq!(cell[2], [6.0, 8.0, 7.5]);
         assert!(grid_cell_at(&g, elev, [13.0, 8.0, 5.0]).is_none());
+    }
+
+    #[test]
+    fn rotated_and_cylindrical_systems_give_their_own_planes() {
+        let mut def = GridDef::cartesian("R", &[0.0, 6.0], &[0.0, 4.0], &[0.0, 3.0]);
+        def.origin = [10.0, 0.0, 1.0];
+        def.rotation = 30.0;
+        let close = |a: V3, b: V3| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-9);
+        // The plan at level Z = 3 (global 4): cells along the rotated axes.
+        let plan = LinePlane::system(&def, 2, 1).unwrap();
+        let inside = def.cartesian_to_global([1.0, 1.0, 3.0]);
+        let cell = plan.cell_at(inside).unwrap();
+        assert!(close(cell[1], def.cartesian_to_global([6.0, 0.0, 3.0])) && close(cell[2], def.cartesian_to_global([6.0, 4.0, 3.0])), "{cell:?}");
+        // Near the system's line x = 6: the segment between y = 0 and 4.
+        let (a, b) = plan.segment_near(def.cartesian_to_global([5.9, 2.0, 3.0]), 0.5).unwrap();
+        assert!(close(a, def.cartesian_to_global([6.0, 0.0, 3.0])) && close(b, def.cartesian_to_global([6.0, 4.0, 3.0])));
+        // The elevation along its Y line y = 4: along local X and up.
+        let elev = LinePlane::system(&def, 1, 1).unwrap();
+        let cell = elev.cell_at(def.cartesian_to_global([2.0, 4.0, 1.0])).unwrap();
+        assert!(close(cell[0], def.cartesian_to_global([0.0, 4.0, 0.0])) && close(cell[2], def.cartesian_to_global([6.0, 4.0, 3.0])));
+        // A radial line of a cylindrical system: radii by levels.
+        let cyl = GridDef::cylindrical("C", &[5.0, 8.0], &[0.0, 90.0], &[0.0, 3.5]);
+        let radial = LinePlane::system(&cyl, 1, 1).unwrap();
+        let cell = radial.cell_at([0.0, 6.0, 1.0]).unwrap();
+        assert!(close(cell[0], [0.0, 5.0, 0.0]) && close(cell[2], [0.0, 8.0, 3.5]), "{cell:?}");
+        // Circles and cylindrical plans have no rectangular cells.
+        assert!(LinePlane::system(&cyl, 0, 0).is_none() && LinePlane::system(&cyl, 2, 0).is_none());
+        // The global grid through the same type agrees with the old functions.
+        let g = grid();
+        let gp = GridPlane { axis: 1, level: 8.0 };
+        let lp = LinePlane::global(&g, gp);
+        assert_eq!(lp.cell_at([1.0, 8.0, 5.0]), grid_cell_at(&g, gp, [1.0, 8.0, 5.0]));
+        assert_eq!(lp.segment_near([5.8, 8.0, 2.0], 0.5), grid_segment_near(&g, gp, [5.8, 8.0, 2.0], 0.5));
     }
 }

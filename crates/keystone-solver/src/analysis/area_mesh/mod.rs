@@ -78,10 +78,29 @@ pub(crate) enum Node {
 #[derive(Debug, Clone)]
 pub(crate) struct GeneratedJoint {
     pub position: P3,
-    /// The area that made it.
-    pub area: AreaId,
+    /// The object that made it.
+    pub owner: NodeOwner,
     pub restraint: [bool; 6],
     pub diaphragm: Option<DiaphragmId>,
+}
+
+/// What generated an analysis node.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum NodeOwner {
+    /// The mesh of an area.
+    Area(AreaId),
+    /// A segment point of a curved frame, at relative position `t` along it.
+    Frame(FrameId, f64),
+}
+
+impl GeneratedJoint {
+    /// The area whose mesh made it.
+    pub(crate) fn area(&self) -> Option<AreaId> {
+        match self.owner {
+            NodeOwner::Area(a) => Some(a),
+            NodeOwner::Frame(..) => None,
+        }
+    }
 }
 
 /// The displacements of `node` are (1 − t)·u(a) + t·u(b) (node indices).
@@ -334,7 +353,7 @@ pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> R
         methods[r.area].push(if general[k] { "free" } else { "mapped" });
         let mut new_nodes = Vec::with_capacity(m.new_nodes.len());
         for p in &m.new_nodes {
-            generated.push(GeneratedJoint { position: *p, area: w.id, restraint: [false; 6], diaphragm: None });
+            generated.push(GeneratedJoint { position: *p, owner: NodeOwner::Area(w.id), restraint: [false; 6], diaphragm: None });
             new_nodes.push(nm + generated.len() - 1);
         }
         let mut resolve = |f: &FixedRef, generated: &mut Vec<GeneratedJoint>| -> usize {
@@ -342,7 +361,7 @@ pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> R
                 FixedRef::Pool(p) => *node_of_pool.entry(p).or_insert_with(|| match pool.joint[p] {
                     Some(j) => j,
                     None => {
-                        generated.push(GeneratedJoint { position: pool.pos[p], area: w.id, restraint: [false; 6], diaphragm: None });
+                        generated.push(GeneratedJoint { position: pool.pos[p], owner: NodeOwner::Area(w.id), restraint: [false; 6], diaphragm: None });
                         nm + generated.len() - 1
                     }
                 }),
@@ -350,7 +369,7 @@ pub(crate) fn build(model: &Model, joint_ids: &[JointId], positions: &[P3]) -> R
                     let n = count[&key];
                     generated.push(GeneratedJoint {
                         position: lerp3(pool.pos[key.0], pool.pos[key.1], i as f64 / n as f64),
-                        area: w.id,
+                        owner: NodeOwner::Area(w.id),
                         restraint: [false; 6],
                         diaphragm: None,
                     });

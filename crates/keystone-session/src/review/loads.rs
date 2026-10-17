@@ -194,6 +194,59 @@ fn net_polygon(model: &Model, id: keystone_core::AreaId, points: &[V3]) -> (f64,
     polygon(points)
 }
 
+/// Adds the resultant of load `l` on a curved frame, segment by segment
+/// (each with its own local axes and projection factor), positions measured
+/// along the segments as the analysis does.
+fn curved_frame_load(model: &Model, l: &keystone_core::FrameLoad, r: &mut Resultant) {
+    let segments = model.frame_segments(l.frame);
+    let total = model.frame_length(l.frame);
+    if total <= 0.0 {
+        return;
+    }
+    match l.relative_kind(total) {
+        FrameLoadKind::Distributed { direction: dir, start, end, value_start, value_end } => {
+            let (mut a, mut b) = (start.clamp(0.0, 1.0), end.clamp(0.0, 1.0));
+            let (mut va, mut vb) = (value_start, value_end);
+            if b < a {
+                std::mem::swap(&mut a, &mut b);
+                std::mem::swap(&mut va, &mut vb);
+            }
+            let value_at = |x: f64| if b > a { va + (vb - va) * (x - a) / (b - a) } else { va };
+            let mut x0 = 0.0;
+            for (p, q, angle) in segments {
+                let len = norm(sub(q, p));
+                let (r0, r1) = (x0 / total, (x0 + len) / total);
+                x0 += len;
+                let (s0, s1) = (a.max(r0), b.min(r1));
+                if s1 <= s0 {
+                    continue;
+                }
+                let Some(rot) = local_axes(p, q, angle) else { continue };
+                let e = row(&rot, 0);
+                let factor = l.intensity_factor(e);
+                let (w0, w1) = (value_at(s0) * factor, value_at(s1) * factor);
+                let (xs, s) = ((s0 - r0) * total, (s1 - s0) * total);
+                let w = s * (w0 + w1) / 2.0;
+                let wx = s * (xs * (w0 + w1) / 2.0 + s * (w0 / 6.0 + w1 / 3.0));
+                r.line(p, e, direction(dir, &rot), w, wx, s * (w0.abs() + w1.abs()) / 2.0);
+            }
+        }
+        FrameLoadKind::Point { direction: dir, at, value } => {
+            let (pt, k) = model.frame_point_at(l.frame, at.clamp(0.0, 1.0) * total);
+            let (p, q, angle) = segments[k];
+            let Some(rot) = local_axes(p, q, angle) else { return };
+            r.force_at(pt, direction(dir, &rot).map(|c| c * value));
+        }
+        FrameLoadKind::PointMoment { direction: dir, at, value } => {
+            let (_, k) = model.frame_point_at(l.frame, at.clamp(0.0, 1.0) * total);
+            let (p, q, angle) = segments[k];
+            let Some(rot) = local_axes(p, q, angle) else { return };
+            r.couple(direction(dir, &rot).map(|c| c * value));
+        }
+        FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } | FrameLoadKind::Strain { .. } => {}
+    }
+}
+
 /// The resultant of one pattern's loads.
 pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
     let mut r = Resultant::default();
@@ -207,6 +260,10 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
     for l in model.frame_loads.iter().filter(|l| l.pattern == pid) {
         let Some(frame) = model.frames.get(l.frame) else { continue };
         let Some((pi, pj)) = endpoints(model, frame) else { continue };
+        if model.frame_is_curved(l.frame) {
+            curved_frame_load(model, l, &mut r);
+            continue;
+        }
         let Some(rot) = local_axes(pi, pj, frame.local_angle(pi, pj)) else { continue };
         let length = norm(sub(pj, pi));
         let e = row(&rot, 0);

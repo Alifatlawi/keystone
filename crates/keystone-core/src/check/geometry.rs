@@ -72,9 +72,15 @@ pub(super) fn coincident_joints(model: &Model, tol: f64, out: &mut Vec<ModelIssu
 }
 
 pub(super) fn duplicate_frames(model: &Model, out: &mut Vec<ModelIssue>) {
-    let mut seen: HashMap<(JointId, JointId), Vec<FrameId>> = HashMap::new();
+    // Frames on the same joints are duplicates when they take the same path:
+    // both straight, or curved through the same middle point (two halves of
+    // a ring share their joints and are not duplicates).
+    let tol = model.merge_tolerance().max(1e-12);
+    type PathKey = (JointId, JointId, Option<[i64; 3]>);
+    let mut seen: HashMap<PathKey, Vec<FrameId>> = HashMap::new();
     for (id, f) in model.frames.iter() {
-        seen.entry((f.joint_i.min(f.joint_j), f.joint_i.max(f.joint_j))).or_default().push(id);
+        let path = model.frame_arc(id).map(|arc| arc.point(0.5 * arc.angle).map(|v| (v / tol).round() as i64));
+        seen.entry((f.joint_i.min(f.joint_j), f.joint_i.max(f.joint_j), path)).or_default().push(id);
     }
     let mut dups: Vec<Vec<FrameId>> = seen.into_values().filter(|v| v.len() > 1).collect();
     dups.sort();
@@ -191,7 +197,8 @@ pub(super) fn frame_pairs(model: &Model, tol: f64, out: &mut Vec<ModelIssue>) {
         let (Some(a), Some(b)) = (model.joints.get(f.joint_i), model.joints.get(f.joint_j)) else { continue };
         let (a, b) = (a.position, b.position);
         let len = distance(a, b);
-        if f.joint_i == f.joint_j || len <= tol || !len.is_finite() {
+        // Curved frames are left out of the straight-line overlap and crossing tests.
+        if f.joint_i == f.joint_j || len <= tol || !len.is_finite() || f.curve.is_some() {
             continue;
         }
         let lo = [a[0].min(b[0]) - tol, a[1].min(b[1]) - tol, a[2].min(b[2]) - tol];

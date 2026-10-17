@@ -382,8 +382,21 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
                     .and_then(|(_, e2, _)| angle_for_e2(model.joints[ni].position, model.joints[nj].position, xf.vector(e2)))
                     .unwrap_or(src.angle)
             };
+            // A curved frame: the rise maps like any vector; the angle keeps
+            // local 2 at the middle of the arc where the transform takes it.
+            let curve = src.curve.map(|c| c.mapped(|v| xf.vector(v)));
+            let curved_angle = match (&src.curve, &curve) {
+                (Some(c0), Some(c1)) if !xf.is_translation() => c0.arc(pi, pj).and_then(|arc0| {
+                    let e2 = crate::model::curve::middle_axis2(&arc0, src.angle, src.axes_reference.as_ref())?;
+                    let arc1 = c1.arc(model.joints[ni].position, model.joints[nj].position)?;
+                    crate::model::curve::angle_for_middle_axis2(&arc1, xf.vector(e2))
+                }),
+                _ => None,
+            };
+            let angle = curved_angle.unwrap_or(angle);
             let nf = model.add_frame(ni, nj, src.section);
             let f = &mut model.frames[nf];
+            f.curve = curve;
             f.angle = if src.axes_reference.is_some() { src.angle } else { angle };
             f.releases = src.releases;
             f.offsets = src.offsets;

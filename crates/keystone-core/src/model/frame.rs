@@ -227,6 +227,10 @@ pub struct Frame {
     /// [`crate::properties::named_sets`]). Not written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modifier_set: Option<FrameModifierSetId>,
+    /// A circular arc between the joints (see [`super::curve`]); `None` for
+    /// a straight frame. Not written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<super::curve::FrameCurve>,
 }
 
 impl Frame {
@@ -247,6 +251,7 @@ impl Frame {
             line_spring: None,
             release_type: None,
             modifier_set: None,
+            curve: None,
         }
     }
 
@@ -273,6 +278,8 @@ impl Frame {
             && self.insertion.cardinal == other.insertion.cardinal
             && self.insertion.local == other.insertion.local
             && self.insertion.transform_stiffness == other.insertion.transform_stiffness
+            && self.curve.is_none()
+            && other.curve.is_none()
     }
 }
 

@@ -51,7 +51,7 @@ pub fn analyze_with(model: &Model, inputs: &AnalysisInputs) -> Result<AnalysisRe
         pdelta_iterations: None,
         elapsed_ms: 0.0,
         area_elements: if prepared.mesh.is_empty() { 0 } else { prepared.shells.len() },
-        mesh_joints: prepared.generated.len(),
+        mesh_joints: prepared.generated.iter().filter(|g| g.area().is_some()).count(),
     };
 
     let zero_axial = vec![0.0; prepared.elements.len()];

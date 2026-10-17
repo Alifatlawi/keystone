@@ -114,7 +114,9 @@ pub enum Cmd {
     ToolSelect,
     ToolJoint,
     ToolFrame,
+    ToolCurvedFrame,
     ToolArea,
+    ToolAreaRect,
     ToolOpening,
     ToolOpeningRect,
     ToolLoadArea,
@@ -721,7 +723,15 @@ pub static COMMANDS: &[Command] = &[
     c(ToolSelect, "Select objects", "Select objects by clicking or dragging a window").short("Select").tool_key(Key::S).icon(Icon::Select).check(|a| a.state.tool == Tool::Select).run(|a, _| a.set_tool(Tool::Select)),
     c(ToolJoint, "Add joint", "Add joints at snap points").short("Joint").tool_key(Key::J).icon(Icon::DrawJoint).check(|a| a.state.tool == Tool::DrawJoint).run(|a, _| a.set_tool(Tool::DrawJoint)),
     c(ToolFrame, "Draw frame", "Draw frames between snap points; right-click ends a chain").short("Frame").tool_key(Key::F).icon(Icon::DrawFrame).check(|a| a.state.tool == Tool::DrawFrame).run(|a, _| a.set_tool(Tool::DrawFrame)),
-    c(ToolArea, "Draw area", "Draw shell areas by picking their corners (any number; concave shapes too); Enter, right-click or the first corner finishes. Areas with more than 4 corners get the automatic mesh").short("Area").tool_key(Key::A).icon(Icon::DrawArea).check(|a| a.state.tool == Tool::DrawArea).run(|a, _| a.set_tool(Tool::DrawArea)),
+    c(ToolCurvedFrame, "Draw curved frame", "Draw a frame along a circular arc in any plane: start, end and a point on the arc, or centre, start and end. It stays one object; the analysis divides it into straight segments (number or largest angle in the tool options)").check(|a| a.state.tool == Tool::DrawCurvedFrame).run(|a, _| a.set_tool(Tool::DrawCurvedFrame)),
+    c(ToolArea, "Draw area", "Draw shell areas by picking their corners (any number; concave shapes too); Enter, right-click or the first corner finishes. Areas with more than 4 corners get the automatic mesh").short("Area").tool_key(Key::A).icon(Icon::DrawArea).check(|a| a.state.tool == Tool::DrawArea && !a.state.area_rect).run(|a, _| {
+        a.set_tool(Tool::DrawArea);
+        a.state.area_rect = false;
+    }),
+    c(ToolAreaRect, "Draw area (rectangle)", "Draw a rectangular area by two opposite corners, its sides along the plan, elevation or work plane (a rotated grid's elevation or a sloping work plane too)").check(|a| a.state.tool == Tool::DrawArea && a.state.area_rect).run(|a, _| {
+        a.set_tool(Tool::DrawArea);
+        a.state.area_rect = true;
+    }),
     c(ToolOpening, "Draw opening (polygon)", "Draw an opening by picking its corners; it is cut out of every area it overlaps (Enter, right-click or the first corner finishes)").tool_key(Key::O).check(|a| a.state.tool == Tool::DrawOpening && !a.state.opening_rect).run(|a, _| {
         a.set_tool(Tool::DrawOpening);
         a.state.opening_rect = false;
@@ -754,8 +764,8 @@ pub static COMMANDS: &[Command] = &[
     c(SnapGuides, "Snap to guide lines", "Drawing tools snap to guide lines and their crossings").short("Snap to guides").icon(Icon::SnapGuides).check(|a| a.state.snap.guides).run(|a, _| a.state.snap.guides = !a.state.snap.guides),
     c(SnapBackground, "Snap to background layers", "Drawing tools snap to end points, midpoints, centres and crossings of the DXF background layers").check(|a| a.state.snap.background).run(|a, _| a.state.snap.background = !a.state.snap.background),
     c(WorkPlane, "Work plane…", "Plane for free points in 3D windows; rounding of free points").check(|a| a.aids.work_plane).run(|a, _| a.aids.work_plane = !a.aids.work_plane),
-    c(QuickDraw, "Quick draw", "Quick draw on the grid of a plan or elevation: frames on grid lines, braces, secondary beams or areas in grid cells").short("Quick draw").tool_key(Key::Q).icon(Icon::QuickDraw).check(|a| a.state.tool == Tool::QuickDraw).run(|a, _| a.set_tool(Tool::QuickDraw)),
-    c(QuickFrames, "Quick draw frames", "Click a grid line in a plan or elevation: a frame between the two grid intersections").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Frames).run(|a, _| quick(a, QuickKind::Frames)),
+    c(QuickDraw, "Quick draw", "Quick draw on the grid of a plan or elevation (also of a rotated grid system), or in 3D on the work plane: frames on grid lines, braces, secondary beams or areas in grid cells").short("Quick draw").tool_key(Key::Q).icon(Icon::QuickDraw).check(|a| a.state.tool == Tool::QuickDraw).run(|a, _| a.set_tool(Tool::QuickDraw)),
+    c(QuickFrames, "Quick draw frames", "Click a grid line in a plan or elevation (or on the work plane in 3D): a frame between the two grid intersections").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Frames).run(|a, _| quick(a, QuickKind::Frames)),
     c(QuickBraces, "Quick draw braces", "Click a grid cell in an elevation: X, V, inverted V or single diagonal braces").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Braces).run(|a, _| quick(a, QuickKind::Braces)),
     c(QuickBeams, "Quick draw secondary beams", "Click a grid cell in a plan: beams framing into its edges (the girders are not split; the analysis connects them)").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Beams).run(|a, _| quick(a, QuickKind::Beams)),
     c(QuickAreas, "Quick draw areas", "Click a grid cell: an area on its four corners").check(|a| a.state.tool == Tool::QuickDraw && a.state.quick.kind == QuickKind::Areas).run(|a, _| quick(a, QuickKind::Areas)),
