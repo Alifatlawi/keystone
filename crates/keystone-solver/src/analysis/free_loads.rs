@@ -18,7 +18,7 @@ use super::loads::CaseLoads;
 use super::prepared::Prepared;
 use keystone_core::polygon::{self, P2, P3};
 use keystone_core::message::ObjectRef;
-use keystone_core::{EDGE_ON, FreeLoad, FreeShape, FreeTarget, Message, ccw};
+use keystone_core::{EDGE_ON, FreeFrame, FreeLoad, FreeShape, FreeTarget, Message, ccw};
 
 /// One shell element projected on a free load's plane.
 struct ElementView {
@@ -109,17 +109,18 @@ impl<'a> Prepared<'a> {
     fn element_views(&self, load: &FreeLoad, target: &FreeTarget) -> Vec<ElementView> {
         let Some(&o) = self.area_index.get(&target.area) else { return Vec::new() };
         let w = load.plane.axes()[2];
+        let frame = &target.frame;
         self.area_shells[o]
             .clone()
             .filter_map(|s| {
                 let rot = &self.shells[s].rot;
                 let normal = [rot[(2, 0)], rot[(2, 1)], rot[(2, 2)]];
-                let cos = normal[w].abs();
+                let cos = frame.local_vector(normal)[w].abs();
                 if cos < EDGE_ON {
                     return None;
                 }
                 let xyz: Vec<P3> = self.shell_joints[s].iter().map(|&j| self.positions[j]).collect();
-                let uv = xyz.iter().map(|&p| load.plane.to2(p)).collect();
+                let uv = xyz.iter().map(|&p| frame.to2(p)).collect();
                 Some(ElementView { shell: s, uv, xyz, normal, cos })
             })
             .collect()
@@ -133,12 +134,12 @@ impl<'a> Prepared<'a> {
     /// rotations by the shape functions (the plate's rotation field). The
     /// drilling rotation, which has only a small fictitious stiffness, takes
     /// nothing.
-    fn add_free_moment(&self, view: &ElementView, q: P2, load: &FreeLoad, factor: f64, out: &mut CaseLoads) {
+    fn add_free_moment(&self, view: &ElementView, q: P2, load: &FreeLoad, frame: &FreeFrame, factor: f64, out: &mut CaseLoads) {
         let shell = &self.shells[view.shell];
         let rot = &shell.rot;
         let e = |r: usize| [rot[(r, 0)], rot[(r, 1)], rot[(r, 2)]];
         let (e1, e2, n) = (e(0), e(1), e(2));
-        let m = load.moment_vector(n).map(|c| c * factor);
+        let m = load.moment_vector(frame, n).map(|c| c * factor);
         let mn = m[0] * n[0] + m[1] * n[1] + m[2] * n[2];
         let shape = shape_at(&view.uv, q);
         let point = lift(view, &shape);
@@ -177,8 +178,9 @@ impl<'a> Prepared<'a> {
         let tol = self.model.merge_tolerance();
         let targets = load.targets(self.model);
         let objects: Vec<ObjectRef> = targets.iter().map(|t| ObjectRef::Area(t.area)).collect();
+        let frame = load.frame(self.model);
         let mut add = |view: &ElementView, n: &[f64; 4], magnitude: f64| {
-            let g = load.force_direction(view.normal);
+            let g = load.force_direction(&frame, view.normal);
             let forces = &mut out.shells[view.shell].forces;
             for c in 0..view.uv.len() {
                 for d in 0..3 {
@@ -194,7 +196,7 @@ impl<'a> Prepared<'a> {
                 for &k in &hits {
                     let views = self.element_views(load, &targets[k]);
                     match views.iter().find(|v| contains(&v.uv, *at, tol)) {
-                        Some(v) => self.add_free_moment(v, *at, load, factor, out),
+                        Some(v) => self.add_free_moment(v, *at, load, &frame, factor, out),
                         None => lost = true,
                     }
                 }

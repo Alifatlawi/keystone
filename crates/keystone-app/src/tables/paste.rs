@@ -168,6 +168,7 @@ fn new_load(t: TableId, pattern: PatternId, target: u32) -> Obj {
             values: [0.0; 6],
             generated: None,
             local: false,
+            system: None,
         }),
         TableId::FrameLoads => Obj::FrameLoad(FrameLoad {
             pattern,
@@ -178,6 +179,7 @@ fn new_load(t: TableId, pattern: PatternId, target: u32) -> Obj {
             projected: false,
             joint_pattern: None,
             list: None,
+            system: None,
         }),
         _ => Obj::AreaLoad(AreaLoad {
             pattern,
@@ -188,6 +190,7 @@ fn new_load(t: TableId, pattern: PatternId, target: u32) -> Obj {
             },
             projected: false,
             joint_pattern: None,
+            system: None,
         }),
     }
 }

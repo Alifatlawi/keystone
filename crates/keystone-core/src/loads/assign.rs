@@ -25,12 +25,19 @@ impl Model {
     /// Joint loads (`values`, global or joint-local) on `joints`. Replace and
     /// Delete act on the user's joint loads of the pattern.
     pub fn assign_joint_loads(&mut self, joints: &BTreeSet<JointId>, pattern: PatternId, values: [f64; 6], local: bool, mode: AssignMode) {
+        self.assign_joint_loads_in(joints, pattern, values, local, None, mode);
+    }
+
+    /// [`Model::assign_joint_loads`] with the values along the axes of user
+    /// coordinate system `system` (by name; ignored for local loads).
+    pub fn assign_joint_loads_in(&mut self, joints: &BTreeSet<JointId>, pattern: PatternId, values: [f64; 6], local: bool, system: Option<String>, mode: AssignMode) {
         if mode != AssignMode::Add {
             self.joint_loads.retain(|l| !(l.pattern == pattern && joints.contains(&l.joint) && l.generated.is_none()));
         }
         if mode != AssignMode::Delete {
+            let system = system.filter(|s| !local && s != crate::model::GLOBAL_GRID);
             for &j in joints {
-                self.joint_loads.push(JointLoad { local, ..JointLoad::new(pattern, j, values) });
+                self.joint_loads.push(JointLoad { local, system: system.clone(), ..JointLoad::new(pattern, j, values) });
             }
         }
     }

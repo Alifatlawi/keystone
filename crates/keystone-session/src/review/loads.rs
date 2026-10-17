@@ -160,8 +160,17 @@ fn row(m: &impl std::ops::Index<(usize, usize), Output = f64>, k: usize) -> V3 {
     [m[(k, 0)], m[(k, 1)], m[(k, 2)]]
 }
 
-/// Global unit vector of a load direction for an object with local axes `rot` (rows).
-fn direction(d: LoadDirection, rot: &impl std::ops::Index<(usize, usize), Output = f64>) -> V3 {
+/// Global unit vector of a load direction for an object with local axes
+/// `rot` (rows); X, Y, Z along the axes of the load's user system `axes`.
+fn direction(d: LoadDirection, rot: &impl std::ops::Index<(usize, usize), Output = f64>, axes: Option<&keystone_core::Axes3>) -> V3 {
+    if let Some(a) = axes {
+        match d {
+            LoadDirection::GlobalX => return a[0],
+            LoadDirection::GlobalY => return a[1],
+            LoadDirection::GlobalZ => return a[2],
+            _ => {}
+        }
+    }
     match d {
         LoadDirection::Local1 => row(rot, 0),
         LoadDirection::Local2 => row(rot, 1),
@@ -202,6 +211,8 @@ fn net_polygon(model: &Model, id: keystone_core::AreaId, points: &[V3]) -> (f64,
 fn curved_frame_load(model: &Model, l: &keystone_core::FrameLoad, r: &mut Resultant) {
     let segments = model.frame_segments(l.frame);
     let total = model.frame_length(l.frame);
+    let axes = model.load_axes(l.system.as_deref()).map(|s| s.axes);
+    let axes = axes.as_ref();
     if total <= 0.0 {
         return;
     }
@@ -225,25 +236,25 @@ fn curved_frame_load(model: &Model, l: &keystone_core::FrameLoad, r: &mut Result
                 }
                 let Some(rot) = local_axes(p, q, angle) else { continue };
                 let e = row(&rot, 0);
-                let factor = l.intensity_factor(e);
+                let factor = l.intensity_factor_in(e, axes);
                 let (w0, w1) = (value_at(s0) * factor, value_at(s1) * factor);
                 let (xs, s) = ((s0 - r0) * total, (s1 - s0) * total);
                 let w = s * (w0 + w1) / 2.0;
                 let wx = s * (xs * (w0 + w1) / 2.0 + s * (w0 / 6.0 + w1 / 3.0));
-                r.line(p, e, direction(dir, &rot), w, wx, s * (w0.abs() + w1.abs()) / 2.0);
+                r.line(p, e, direction(dir, &rot, axes), w, wx, s * (w0.abs() + w1.abs()) / 2.0);
             }
         }
         FrameLoadKind::Point { direction: dir, at, value } => {
             let (pt, k) = model.frame_point_at(l.frame, at.clamp(0.0, 1.0) * total);
             let (p, q, angle) = segments[k];
             let Some(rot) = local_axes(p, q, angle) else { return };
-            r.force_at(pt, direction(dir, &rot).map(|c| c * value));
+            r.force_at(pt, direction(dir, &rot, axes).map(|c| c * value));
         }
         FrameLoadKind::PointMoment { direction: dir, at, value } => {
             let (_, k) = model.frame_point_at(l.frame, at.clamp(0.0, 1.0) * total);
             let (p, q, angle) = segments[k];
             let Some(rot) = local_axes(p, q, angle) else { return };
-            r.couple(direction(dir, &rot).map(|c| c * value));
+            r.couple(direction(dir, &rot, axes).map(|c| c * value));
         }
         FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } | FrameLoadKind::Strain { .. } => {}
     }
@@ -255,7 +266,7 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
     let Some(pattern) = model.patterns.get(pid) else { return r };
     for l in model.joint_loads.iter().filter(|l| l.pattern == pid) {
         let Some(j) = model.joints.get(l.joint) else { continue };
-        let v = l.global_values(j);
+        let v = model.joint_load_values(l);
         r.force_at(j.position, [v[0], v[1], v[2]]);
         r.couple([v[3], v[4], v[5]]);
     }
@@ -268,12 +279,14 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
         }
         let Some(rot) = local_axes(pi, pj, frame.local_angle(pi, pj)) else { continue };
         let length = norm(sub(pj, pi));
+        let axes = model.load_axes(l.system.as_deref()).map(|s| s.axes);
+        let axes = axes.as_ref();
         let e = row(&rot, 0);
         match l.relative_kind(length) {
             FrameLoadKind::Distributed { direction: dir, start, end, value_start, value_end } => {
                 let (mut a, mut b) = (start.clamp(0.0, 1.0), end.clamp(0.0, 1.0));
                 // Per projected length: times |e × d| per true length.
-                let factor = l.intensity_factor(e);
+                let factor = l.intensity_factor_in(e, axes);
                 let (mut wa, mut wb) = (value_start * factor, value_end * factor);
                 if b < a {
                     std::mem::swap(&mut a, &mut b);
@@ -287,17 +300,17 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
                 let wx = s * (x0 * (wa + wb) / 2.0 + s * (wa / 6.0 + wb / 3.0));
                 // Magnitude: exact for loads of one sign, an upper bound otherwise.
                 let gross = s * (wa.abs() + wb.abs()) / 2.0;
-                r.line(pi, e, direction(dir, &rot), w, wx, gross);
+                r.line(pi, e, direction(dir, &rot, axes), w, wx, gross);
             }
             FrameLoadKind::Point { direction: dir, at, value } => {
                 let x = at.clamp(0.0, 1.0) * length;
-                let d = direction(dir, &rot);
+                let d = direction(dir, &rot, axes);
                 let p = [pi[0] + e[0] * x, pi[1] + e[1] * x, pi[2] + e[2] * x];
                 r.force_at(p, d.map(|c| c * value));
             }
             FrameLoadKind::PointMoment { direction: dir, value, .. } => {
                 // A couple: the same moment about every point.
-                r.couple(direction(dir, &rot).map(|c| c * value));
+                r.couple(direction(dir, &rot, axes).map(|c| c * value));
             }
             FrameLoadKind::Temperature { .. } | FrameLoadKind::TemperatureGradient { .. } | FrameLoadKind::Strain { .. } => {}
         }
@@ -328,8 +341,10 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
         let Some(dir) = l.kind.direction() else { continue };
         let Some(points) = model.areas.get(l.area).and_then(|a| corners(model, &a.joints)) else { continue };
         let Some(rot) = shell_axes(&points) else { continue };
-        let d = direction(dir, &rot);
-        let factor = l.intensity_factor(row(&rot, 2));
+        let axes = model.load_axes(l.system.as_deref()).map(|s| s.axes);
+        let axes = axes.as_ref();
+        let d = direction(dir, &rot, axes);
+        let factor = l.intensity_factor_in(row(&rot, 2), axes);
         // A pressure by joint pattern: the value times the pattern's value.
         let by_pattern = l.joint_pattern.filter(|id| l.kind.takes_joint_pattern() && model.joint_patterns.contains(*id));
         match l.kind {
@@ -479,11 +494,11 @@ pub(super) fn lost_joint_loads(model: &Model, connected: &HashSet<JointId>) -> V
             continue;
         }
         let supported = j.restraint.iter().any(|&r| r) || j.spring.iter().any(|&k| k > 0.0);
-        // Loads in joint local axes act along their global components.
-        let v = l.global_values(j);
+        // Loads in joint local axes or a user system act along their global components.
+        let v = model.joint_load_values(l);
         if !connected.contains(&l.joint) && !supported {
             out.push((l.pattern, l.joint, "the joint is not connected to any element or support"));
-        } else if (0..6).any(|d| !active[d] && v[d].abs() > if l.local { 1e-9 * v.iter().fold(0.0f64, |m, x| m.max(x.abs())) } else { 0.0 }) {
+        } else if (0..6).any(|d| !active[d] && v[d].abs() > if l.local || l.system.is_some() { 1e-9 * v.iter().fold(0.0f64, |m, x| m.max(x.abs())) } else { 0.0 }) {
             out.push((l.pattern, l.joint, "a component acts in a direction the analysis does not include"));
         }
     }

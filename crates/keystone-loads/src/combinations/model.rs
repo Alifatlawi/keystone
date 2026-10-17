@@ -77,8 +77,8 @@ pub fn seismic_direction(model: &Model, id: CaseId) -> Option<PlanDirection> {
             let mut f = [0.0f64; 2];
             for pf in loads {
                 for jl in model.joint_loads.iter().filter(|j| j.pattern == pf.pattern) {
-                    // Loads in joint local axes count by their global components.
-                    let v = model.joints.get(jl.joint).map_or(jl.values, |j| jl.global_values(j));
+                    // Loads in joint local axes or a user system count by their global components.
+                    let v = model.joint_load_values(jl);
                     f[0] += (pf.factor * v[0]).abs();
                     f[1] += (pf.factor * v[1]).abs();
                 }

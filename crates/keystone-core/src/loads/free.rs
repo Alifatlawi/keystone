@@ -97,6 +97,81 @@ impl FreePlane {
     }
 }
 
+/// A load plane in space: [`FreePlane`] of the global axes, or of a user
+/// coordinate system (its origin and axes; RFEM's free loads in a
+/// user-defined system). Plane coordinates u, v and the projection
+/// coordinate w are then measured along the system's axes from its origin.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FreeFrame {
+    pub plane: FreePlane,
+    /// The user system; `None`: the global axes (the computations are then
+    /// exactly those of [`FreePlane`]).
+    pub system: Option<crate::model::UserAxes>,
+}
+
+impl FreeFrame {
+    pub fn global(plane: FreePlane) -> Self {
+        Self { plane, system: None }
+    }
+
+    /// Coordinates of a global point in the frame's system.
+    pub fn local(&self, p: P3) -> P3 {
+        match &self.system {
+            None => p,
+            Some(s) => s.point_to_local(p),
+        }
+    }
+
+    /// Components of a global vector along the frame's system axes.
+    pub fn local_vector(&self, v: P3) -> P3 {
+        match &self.system {
+            None => v,
+            Some(s) => s.vector_to_local(v),
+        }
+    }
+
+    /// The global vector of components `v` along the system's axes.
+    pub fn global_vector(&self, v: P3) -> P3 {
+        match &self.system {
+            None => v,
+            Some(s) => s.vector_to_global(v),
+        }
+    }
+
+    /// The plane coordinates of a global point.
+    pub fn to2(&self, p: P3) -> P2 {
+        self.plane.to2(self.local(p))
+    }
+
+    /// The global point at plane coordinates `q` and coordinate `w` along
+    /// the projection axis.
+    pub fn to3(&self, q: P2, w: f64) -> P3 {
+        let l = self.plane.to3(q, w);
+        match &self.system {
+            None => l,
+            Some(s) => s.point_to_global(l),
+        }
+    }
+
+    /// The coordinate of a global point along the projection axis.
+    pub fn w_of(&self, p: P3) -> f64 {
+        self.local(p)[self.plane.axes()[2]]
+    }
+
+    /// The global unit vector of the projection axis.
+    pub fn projection_axis(&self) -> P3 {
+        let mut e = [0.0; 3];
+        e[self.plane.axes()[2]] = 1.0;
+        self.global_vector(e)
+    }
+
+    /// The global unit vector of a load direction: X, Y, Z along the
+    /// system's axes, gravity global −Z; `None` for local directions.
+    pub fn direction_vector(&self, d: LoadDirection) -> Option<P3> {
+        d.vector_in(self.system.as_ref().map(|s| &s.axes))
+    }
+}
+
 /// The shape of a free load, in the coordinates of its plane.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FreeShape {
@@ -197,6 +272,11 @@ pub struct FreeLoad {
     /// every area its projection hits. Not written when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub load_areas: Vec<LoadAreaId>,
+    /// The plane, the shape's coordinates, the acting range and the
+    /// directions X, Y, Z are those of this user coordinate system (a grid
+    /// or coordinate system, by name). Not written when global.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -220,6 +300,8 @@ pub struct FreeTarget {
     pub normal: P3,
     /// |n·w|: the cosine between the area's normal and the projection axis.
     pub cos: f64,
+    /// The load's plane in space.
+    pub frame: FreeFrame,
 }
 
 /// Areas whose normal is closer than this (as a cosine) to lying in the
@@ -235,18 +317,18 @@ impl FreeTarget {
     }
 
     /// The point of the area's plane above or below plane point `q`.
-    pub fn lift(&self, plane: FreePlane, q: P2) -> P3 {
-        let [u, v, w] = plane.axes();
-        let n = self.normal;
-        let wq = self.origin[w] - (n[u] * (q[0] - self.origin[u]) + n[v] * (q[1] - self.origin[v])) / n[w];
-        plane.to3(q, wq)
+    pub fn lift(&self, q: P2) -> P3 {
+        let [u, v, w] = self.frame.plane.axes();
+        let (n, o) = (self.frame.local_vector(self.normal), self.frame.local(self.origin));
+        let wq = o[w] - (n[u] * (q[0] - o[u]) + n[v] * (q[1] - o[v])) / n[w];
+        self.frame.to3(q, wq)
     }
 
     /// Ratio of the true length on the area to the projected length of a
     /// line along plane direction `d`.
-    pub fn length_factor(&self, plane: FreePlane, d: P2) -> f64 {
-        let [u, v, w] = plane.axes();
-        let n = self.normal;
+    pub fn length_factor(&self, d: P2) -> f64 {
+        let [u, v, w] = self.frame.plane.axes();
+        let n = self.frame.local_vector(self.normal);
         let dw = -(n[u] * d[0] + n[v] * d[1]) / n[w];
         let l2 = d[0].hypot(d[1]);
         if l2 > 0.0 { (d[0] * d[0] + d[1] * d[1] + dw * dw).sqrt() / l2 } else { 1.0 }
@@ -387,7 +469,14 @@ impl FreeLoad {
             rotation: 0.0,
             moment: false,
             load_areas: Vec::new(),
+            system: None,
         }
+    }
+
+    /// The load's plane in space (its user system resolved in `model`; a
+    /// system that no longer exists counts as global).
+    pub fn frame(&self, model: &crate::Model) -> FreeFrame {
+        FreeFrame { plane: self.plane, system: model.load_axes(self.system.as_deref()) }
     }
 
     /// "Free rectangular", "Free concentrated moment", …
@@ -410,8 +499,8 @@ impl FreeLoad {
 
     /// The moment vector of a concentrated moment on a surface with unit
     /// normal `normal` (N·m).
-    pub fn moment_vector(&self, normal: P3) -> P3 {
-        self.direction.global_vector().unwrap_or(normal).map(|c| c * self.values[0])
+    pub fn moment_vector(&self, frame: &FreeFrame, normal: P3) -> P3 {
+        frame.direction_vector(self.direction).unwrap_or(normal).map(|c| c * self.values[0])
     }
 
     /// What is wrong with the definition, if anything.
@@ -666,21 +755,22 @@ impl FreeLoad {
             self.areas.iter().copied().filter(|&a| model.areas.contains(a)).collect()
         };
         let mut out = Vec::new();
+        let frame = self.frame(model);
         for id in ids {
             let Some(pts) = model.areas[id].joints.iter().map(|&j| model.joints.get(j).map(|x| x.position)).collect::<Option<Vec<_>>>() else { continue };
             let Some(pl) = polygon::PolygonPlane::of_polygon(&pts) else { continue };
             let w = self.plane.axes()[2];
-            let cos = pl.n[w].abs();
+            let cos = frame.local_vector(pl.n)[w].abs();
             if cos < EDGE_ON {
                 continue;
             }
             if let Some([r0, r1]) = self.range {
-                let (w0, w1) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p[w]), b.max(p[w])));
+                let (w0, w1) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &p| (a.min(frame.w_of(p)), b.max(frame.w_of(p))));
                 if w1 < r0.min(r1) - slack || w0 > r0.max(r1) + slack {
                     continue;
                 }
             }
-            let outline = ccw(&pts.iter().map(|&p| self.plane.to2(p)).collect::<Vec<_>>());
+            let outline = ccw(&pts.iter().map(|&p| frame.to2(p)).collect::<Vec<_>>());
             let (mut alo, mut ahi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
             for p in &outline {
                 for k in 0..2 {
@@ -695,9 +785,9 @@ impl FreeLoad {
                 .area_openings(id)
                 .into_iter()
                 .filter_map(|(o, _)| model.opening_points(o))
-                .map(|op| ccw(&op.iter().map(|&p| self.plane.to2(p)).collect::<Vec<_>>()))
+                .map(|op| ccw(&op.iter().map(|&p| frame.to2(p)).collect::<Vec<_>>()))
                 .collect();
-            out.push(FreeTarget { area: id, outline, holes, origin: pl.origin, normal: pl.n, cos });
+            out.push(FreeTarget { area: id, outline, holes, origin: pl.origin, normal: pl.n, cos, frame });
         }
         out
     }
@@ -711,7 +801,7 @@ impl FreeLoad {
         let mut chosen: Vec<(usize, P3)> = Vec::new();
         for (k, t) in targets.iter().enumerate() {
             if t.contains(at, tol) {
-                let p = t.lift(self.plane, at);
+                let p = t.lift(at);
                 if chosen.iter().all(|(_, q)| dist3(*q, p) > tol) {
                     chosen.push((k, p));
                 }
@@ -758,7 +848,7 @@ impl FreeLoad {
             let mut chosen: Vec<(usize, P3)> = Vec::new();
             for (k, t) in targets.iter().enumerate() {
                 if t.contains(m, tol) {
-                    let p = t.lift(self.plane, m);
+                    let p = t.lift(m);
                     if chosen.iter().all(|(_, q)| dist3(*q, p) > tol) {
                         chosen.push((k, p));
                     }
@@ -774,9 +864,10 @@ impl FreeLoad {
         out
     }
 
-    /// The direction of the force on a surface with unit normal `normal`.
-    pub fn force_direction(&self, normal: P3) -> P3 {
-        self.direction.global_vector().unwrap_or(normal)
+    /// The direction of the force on a surface with unit normal `normal`,
+    /// for the load's plane `frame` (its system's X, Y, Z).
+    pub fn force_direction(&self, frame: &FreeFrame, normal: P3) -> P3 {
+        frame.direction_vector(self.direction).unwrap_or(normal)
     }
 
     /// The load as point forces (position, force vector) on each area it
@@ -787,8 +878,8 @@ impl FreeLoad {
         let targets = self.targets(model);
         let mut out = Vec::new();
         let mut push = |t: &FreeTarget, q: P2, magnitude: f64| {
-            let d = self.force_direction(t.normal);
-            out.push((t.area, t.lift(self.plane, q), d.map(|c| c * magnitude)));
+            let d = self.force_direction(&t.frame, t.normal);
+            out.push((t.area, t.lift(q), d.map(|c| c * magnitude)));
         };
         match &self.shape {
             FreeShape::Point { .. } if self.is_moment() => {}
@@ -801,7 +892,7 @@ impl FreeLoad {
                 let d = [to[0] - from[0], to[1] - from[1]];
                 for (k, t0, t1) in self.line_pieces(&targets, tol) {
                     let t = &targets[k];
-                    let factor = if self.projected { 1.0 } else { t.length_factor(self.plane, d) };
+                    let factor = if self.projected { 1.0 } else { t.length_factor(d) };
                     for (q, w) in self.line_samples(t0, t1) {
                         push(t, q, w * factor);
                     }
@@ -840,7 +931,7 @@ impl FreeLoad {
             return Vec::new();
         }
         let targets = self.targets(model);
-        self.point_hits(&targets, model.merge_tolerance()).into_iter().map(|k| (targets[k].area, self.moment_vector(targets[k].normal))).collect()
+        self.point_hits(&targets, model.merge_tolerance()).into_iter().map(|k| (targets[k].area, self.moment_vector(&targets[k].frame, targets[k].normal))).collect()
     }
 
     /// Floor load area `id` projected on the load's plane, when the load
@@ -853,20 +944,21 @@ impl FreeLoad {
         let la = model.load_areas.get(id)?;
         let pts = la.joints.iter().map(|&j| model.joints.get(j).map(|x| x.position)).collect::<Option<Vec<_>>>()?;
         let pl = polygon::PolygonPlane::of_polygon(&pts)?;
+        let frame = self.frame(model);
         let w = self.plane.axes()[2];
-        let cos = pl.n[w].abs();
+        let cos = frame.local_vector(pl.n)[w].abs();
         if cos < EDGE_ON {
             return None;
         }
         if let Some([r0, r1]) = self.range {
             let slack = model.merge_tolerance();
-            let (w0, w1) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p[w]), b.max(p[w])));
+            let (w0, w1) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &p| (a.min(frame.w_of(p)), b.max(frame.w_of(p))));
             if w1 < r0.min(r1) - slack || w0 > r0.max(r1) + slack {
                 return None;
             }
         }
-        let outline = ccw(&pts.iter().map(|&p| self.plane.to2(p)).collect::<Vec<_>>());
-        Some(FreeTarget { area: AreaId(u32::MAX), outline, holes: Vec::new(), origin: pl.origin, normal: pl.n, cos })
+        let outline = ccw(&pts.iter().map(|&p| frame.to2(p)).collect::<Vec<_>>());
+        Some(FreeTarget { area: AreaId(u32::MAX), outline, holes: Vec::new(), origin: pl.origin, normal: pl.n, cos, frame })
     }
 
     /// The load on floor load area `id` as point forces (position, force
@@ -879,9 +971,9 @@ impl FreeLoad {
         }
         let Some(t) = self.load_area_target(model, id) else { return Vec::new() };
         let tol = model.merge_tolerance();
-        let d = self.force_direction(t.normal);
+        let d = self.force_direction(&t.frame, t.normal);
         let mut out = Vec::new();
-        let mut push = |q: P2, magnitude: f64| out.push((t.lift(self.plane, q), d.map(|c| c * magnitude)));
+        let mut push = |q: P2, magnitude: f64| out.push((t.lift(q), d.map(|c| c * magnitude)));
         let targets = std::slice::from_ref(&t);
         match &self.shape {
             FreeShape::Point { at } => {
@@ -891,7 +983,7 @@ impl FreeLoad {
             }
             FreeShape::Line { from, to } => {
                 let dir = [to[0] - from[0], to[1] - from[1]];
-                let factor = if self.projected { 1.0 } else { t.length_factor(self.plane, dir) };
+                let factor = if self.projected { 1.0 } else { t.length_factor(dir) };
                 for (_, t0, t1) in self.line_pieces(targets, tol) {
                     // Pieces short enough that the samples follow the beams' tributary regions.
                     let n = 8;
@@ -975,7 +1067,7 @@ mod tests {
         assert!(mo.problem().is_some(), "gravity is no axis");
         mo.direction = LoadDirection::Local3;
         assert!(mo.problem().is_none() && mo.type_label() == "Free concentrated moment");
-        assert_eq!(mo.moment_vector([0.0, 0.0, 1.0]), [0.0, 0.0, 1.0]);
+        assert_eq!(mo.moment_vector(&FreeFrame::global(FreePlane::XY), [0.0, 0.0, 1.0]), [0.0, 0.0, 1.0]);
     }
 
     #[test]

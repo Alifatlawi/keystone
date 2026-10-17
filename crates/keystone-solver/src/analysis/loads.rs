@@ -105,8 +105,8 @@ impl<'a> Prepared<'a> {
             }
             for l in self.model.joint_loads.iter().filter(|l| l.pattern == pf.pattern) {
                 let j = self.joint_index[&l.joint];
-                // Loads in joint local axes turn to global here.
-                let values = l.global_values(&self.model.joints[l.joint]);
+                // Loads in joint local axes or a user system turn to global here.
+                let values = self.model.joint_load_values(l);
                 for d in 0..6 {
                     out.joint[j][d] += values[d] * f;
                 }
@@ -143,6 +143,9 @@ impl<'a> Prepared<'a> {
                 // By joint pattern: the pattern's value at the middle of each
                 // piece (linear between the end joints, or the formula).
                 let (pi, pj) = self.model.frame_endpoints(l.frame);
+                // X, Y, Z of a user system (None: global).
+                let axes = self.model.load_axes(l.system.as_deref()).map(|s| s.axes);
+                let axes = axes.as_ref();
                 let scale = |p: &frame_mesh::Piece| -> f64 {
                     match l.joint_pattern.filter(|_| l.kind.takes_joint_pattern()) {
                         None => 1.0,
@@ -161,7 +164,7 @@ impl<'a> Prepared<'a> {
                         // segment of a curved frame has its own factor).
                         let factor_of = |e: usize| {
                             let rot = &self.elements[e].rot;
-                            l.intensity_factor([rot[(0, 0)], rot[(0, 1)], rot[(0, 2)]])
+                            l.intensity_factor_in([rot[(0, 0)], rot[(0, 1)], rot[(0, 2)]], axes)
                         };
                         let curved = l.projected && self.model.frame_is_curved(l.frame);
                         let factor = if curved { 1.0 } else { factor_of(pieces[0].element) };
@@ -173,13 +176,13 @@ impl<'a> Prepared<'a> {
                         for seg in frame_mesh::split_distributed(pieces, &lengths, a, b, wa, wb) {
                             let e = pieces[seg.piece].element;
                             let r = if curved { factor_of(e) } else { 1.0 };
-                            push_dist(&mut out.elements[e], &self.elements[e], direction, seg.a, seg.b, seg.wa * r, seg.wb * r);
+                            push_dist_in(&mut out.elements[e], &self.elements[e], direction, axes, seg.a, seg.b, seg.wa * r, seg.wb * r);
                         }
                     }
                     FrameLoadKind::Point { direction, at, value } => {
                         let (k, x) = frame_mesh::locate_point(pieces, &lengths, at.clamp(0.0, 1.0));
                         let e = pieces[k].element;
-                        for (dir, c) in direction_components(direction, &self.elements[e].rot).into_iter().enumerate() {
+                        for (dir, c) in direction_components_in(direction, axes, &self.elements[e].rot).into_iter().enumerate() {
                             if c != 0.0 {
                                 out.elements[e].point.push(PointLoad { dir, x, p: c * value * f });
                             }
@@ -195,9 +198,11 @@ impl<'a> Prepared<'a> {
                         let (k, x) = frame_mesh::locate_point(pieces, &lengths, at.clamp(0.0, 1.0));
                         let e = pieces[k].element;
                         // A moment about an axis turns like a force along it.
+                        // (About gravity: about global −Z, whatever the system.)
                         let axis = if direction == LoadDirection::Gravity { LoadDirection::GlobalZ } else { direction };
                         let sign = if direction == LoadDirection::Gravity { -1.0 } else { 1.0 };
-                        for (dir, c) in direction_components(axis, &self.elements[e].rot).into_iter().enumerate() {
+                        let axes = if direction == LoadDirection::Gravity { None } else { axes };
+                        for (dir, c) in direction_components_in(axis, axes, &self.elements[e].rot).into_iter().enumerate() {
                             if c != 0.0 {
                                 out.elements[e].moment.push(PointLoad { dir, x, p: sign * c * value * f });
                             }
@@ -271,9 +276,15 @@ impl<'a> Prepared<'a> {
                         continue;
                     }
                 }
+                // X, Y, Z of a user system (None: global).
+                let axes = self.model.load_axes(l.system.as_deref()).map(|s| s.axes);
                 for s in self.area_shells[self.area_index[&l.area]].clone() {
                     let rot = &self.shells[s].rot;
-                    let g = l.kind.direction().map(|direction| match direction {
+                    let g = l.kind.direction().map(|direction| match (direction, &axes) {
+                        (LoadDirection::GlobalX, Some(a)) => Vector3::from(a[0]),
+                        (LoadDirection::GlobalY, Some(a)) => Vector3::from(a[1]),
+                        (LoadDirection::GlobalZ, Some(a)) => Vector3::from(a[2]),
+                        _ => match direction {
                         LoadDirection::Local1 => rot.row(0).transpose(),
                         LoadDirection::Local2 => rot.row(1).transpose(),
                         LoadDirection::Local3 => rot.row(2).transpose(),
@@ -281,9 +292,10 @@ impl<'a> Prepared<'a> {
                         LoadDirection::GlobalY => Vector3::y(),
                         LoadDirection::GlobalZ => Vector3::z(),
                         LoadDirection::Gravity => -Vector3::z(),
+                        },
                     });
                     // Per projected area: value × |n·d| per true area.
-                    let factor = l.intensity_factor([rot[(2, 0)], rot[(2, 1)], rot[(2, 2)]]);
+                    let factor = l.intensity_factor_in([rot[(2, 0)], rot[(2, 1)], rot[(2, 2)]], axes.as_ref());
                     let nodes = &self.shell_joints[s];
                     let corner_node = |corner: usize| nodes[corner.min(nodes.len() - 1)];
                     // The joint pattern's value at each corner (1 without a pattern).
@@ -377,11 +389,35 @@ pub(crate) fn direction_components(direction: LoadDirection, rot: &nalgebra::Mat
     }
 }
 
+/// [`direction_components`] with X, Y, Z the axes of a user system
+/// (`None`: global; gravity is always global −Z).
+pub(crate) fn direction_components_in(direction: LoadDirection, axes: Option<&keystone_core::Axes3>, rot: &nalgebra::Matrix3<f64>) -> [f64; 3] {
+    let k = match direction {
+        LoadDirection::GlobalX => 0,
+        LoadDirection::GlobalY => 1,
+        LoadDirection::GlobalZ => 2,
+        _ => return direction_components(direction, rot),
+    };
+    match axes {
+        Some(a) => {
+            let l = rot * Vector3::from(a[k]);
+            [l.x, l.y, l.z].map(|c| if c.abs() < 1e-12 { 0.0 } else { c })
+        }
+        None => direction_components(direction, rot),
+    }
+}
+
 pub(crate) fn push_dist(loads: &mut ElemLoads, el: &FrameElement, direction: LoadDirection, a: f64, b: f64, wa: f64, wb: f64) {
+    push_dist_in(loads, el, direction, None, a, b, wa, wb);
+}
+
+/// [`push_dist`] with X, Y, Z the axes of a user system.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn push_dist_in(loads: &mut ElemLoads, el: &FrameElement, direction: LoadDirection, axes: Option<&keystone_core::Axes3>, a: f64, b: f64, wa: f64, wb: f64) {
     if b <= a || (wa == 0.0 && wb == 0.0) {
         return;
     }
-    for (dir, c) in direction_components(direction, &el.rot).into_iter().enumerate() {
+    for (dir, c) in direction_components_in(direction, axes, &el.rot).into_iter().enumerate() {
         if c != 0.0 {
             loads.dist.push(DistLoad { dir, a, b, wa: c * wa, wb: c * wb });
         }

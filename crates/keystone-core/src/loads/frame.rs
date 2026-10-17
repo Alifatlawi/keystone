@@ -67,6 +67,50 @@ impl LoadDirection {
         }
     }
 
+    /// The unit vector of a global direction when X, Y and Z are the axes
+    /// of a user system (`None`: global); gravity is always global −Z.
+    /// `None` for local directions.
+    pub fn vector_in(self, axes: Option<&crate::model::Axes3>) -> Option<[f64; 3]> {
+        match (self, axes) {
+            (Self::GlobalX, Some(a)) => Some(a[0]),
+            (Self::GlobalY, Some(a)) => Some(a[1]),
+            (Self::GlobalZ, Some(a)) => Some(a[2]),
+            _ => self.global_vector(),
+        }
+    }
+
+    /// The name of the direction in a user system: "X (Wing)"; gravity
+    /// and local directions as [`LoadDirection::label`].
+    pub fn label_in(self, system: Option<&str>) -> String {
+        match (self, system) {
+            (Self::GlobalX | Self::GlobalY | Self::GlobalZ, Some(s)) if s != crate::model::GLOBAL_GRID => {
+                format!("{} ({s})", &self.label()["Global ".len()..])
+            }
+            _ => self.label().to_string(),
+        }
+    }
+
+    /// [`LoadDirection::projected_length_factor`] for X, Y, Z along the
+    /// axes of a user system.
+    pub fn projected_length_factor_in(self, axis: [f64; 3], axes: Option<&crate::model::Axes3>) -> f64 {
+        match (self.vector_in(axes), axes) {
+            (Some(d), Some(_)) => {
+                let c = [axis[1] * d[2] - axis[2] * d[1], axis[2] * d[0] - axis[0] * d[2], axis[0] * d[1] - axis[1] * d[0]];
+                (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt()
+            }
+            _ => self.projected_length_factor(axis),
+        }
+    }
+
+    /// [`LoadDirection::projected_area_factor`] for X, Y, Z along the axes
+    /// of a user system.
+    pub fn projected_area_factor_in(self, normal: [f64; 3], axes: Option<&crate::model::Axes3>) -> f64 {
+        match (self.vector_in(axes), axes) {
+            (Some(d), Some(_)) => (normal[0] * d[0] + normal[1] * d[1] + normal[2] * d[2]).abs(),
+            _ => self.projected_area_factor(normal),
+        }
+    }
+
     /// For a member along unit vector `axis`: the ratio of its length
     /// projected on the plane normal to this (global) direction to its true
     /// length, |axis × d| = sin of the angle between them. A load given per
@@ -248,11 +292,16 @@ pub struct FrameLoad {
     /// join treat them as before). Not written to files when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list: Option<u32>,
+    /// Directions X, Y, Z (forces and moments) are the axes of this user
+    /// coordinate system (a grid or coordinate system, by name); gravity
+    /// and local directions are unchanged. Not written when global.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
 }
 
 impl FrameLoad {
     pub fn new(pattern: PatternId, frame: FrameId, kind: FrameLoadKind) -> Self {
-        Self { pattern, frame, kind, generated: None, absolute: false, projected: false, joint_pattern: None, list: None }
+        Self { pattern, frame, kind, generated: None, absolute: false, projected: false, joint_pattern: None, list: None, system: None }
     }
 
     /// The load with its distances as fractions of `length` (the frame's
@@ -290,8 +339,14 @@ impl FrameLoad {
     /// Factor from the stored intensity to the intensity per true length
     /// for a frame along unit vector `axis` (1 unless projected).
     pub fn intensity_factor(&self, axis: [f64; 3]) -> f64 {
+        self.intensity_factor_in(axis, None)
+    }
+
+    /// [`FrameLoad::intensity_factor`] with `axes` the axes of the load's
+    /// user system (`None`: global).
+    pub fn intensity_factor_in(&self, axis: [f64; 3], axes: Option<&crate::model::Axes3>) -> f64 {
         match self.kind {
-            FrameLoadKind::Distributed { direction, .. } if self.projected => direction.projected_length_factor(axis),
+            FrameLoadKind::Distributed { direction, .. } if self.projected => direction.projected_length_factor_in(axis, axes),
             _ => 1.0,
         }
     }

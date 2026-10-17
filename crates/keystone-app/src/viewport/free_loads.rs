@@ -34,7 +34,7 @@ pub(crate) fn draw(painter: &egui::Painter, state: &State, pattern: PatternId, a
         let mut label_at: Option<Pos2> = None;
         // Arrow on screen ending at `p3` along the load (length ∝ value).
         let arrow = |t: &FreeTarget, p3: [f64; 3], value: f64, peak: f64, len: f32| {
-            let g = l.force_direction(t.normal);
+            let g = l.force_direction(&t.frame, t.normal);
             let d = super::diagrams::screen_dir(cam, rect, p3, g) * value.signum() as f32;
             let tip = cam.project(rect, p3);
             let len = len * (value.abs() / peak.max(f64::MIN_POSITIVE)) as f32;
@@ -50,8 +50,8 @@ pub(crate) fn draw(painter: &egui::Painter, state: &State, pattern: PatternId, a
                         continue;
                     }
                     // A double-headed arrow along the moment's axis (right-hand rule).
-                    let p3 = t.lift(l.plane, *at);
-                    let axis = l.moment_vector(t.normal);
+                    let p3 = t.lift(*at);
+                    let axis = l.moment_vector(&t.frame, t.normal);
                     let d = super::diagrams::screen_dir(cam, rect, p3, axis.map(|c| c / l.values[0].abs().max(f64::MIN_POSITIVE)));
                     let tip = cam.project(rect, p3);
                     painter.circle_filled(tip, 2.5, pal.load);
@@ -70,8 +70,8 @@ pub(crate) fn draw(painter: &egui::Painter, state: &State, pattern: PatternId, a
                     if !on_area(t, *at, tol) {
                         continue;
                     }
-                    let p3 = t.lift(l.plane, *at);
-                    let g = l.force_direction(t.normal);
+                    let p3 = t.lift(*at);
+                    let g = l.force_direction(&t.frame, t.normal);
                     let d = super::diagrams::screen_dir(cam, rect, p3, g) * l.values[0].signum() as f32;
                     let tip = cam.project(rect, p3);
                     painter.arrow(tip - d * 34.0, d * 32.0, stroke);
@@ -91,7 +91,7 @@ pub(crate) fn draw(painter: &egui::Painter, state: &State, pattern: PatternId, a
                             tails.clear();
                             continue;
                         }
-                        let p3 = t.lift(l.plane, q);
+                        let p3 = t.lift(q);
                         tails.push(arrow(t, p3, l.line_value(s), peak, 26.0));
                     }
                     if tails.len() > 1 {
@@ -103,7 +103,7 @@ pub(crate) fn draw(painter: &egui::Painter, state: &State, pattern: PatternId, a
                     // Dashed outline on the area's plane.
                     let outline = l.outline();
                     let step = (outline.len() / 48).max(1);
-                    let mut pts: Vec<Pos2> = outline.iter().step_by(step).map(|&q| cam.project(rect, t.lift(l.plane, q))).collect();
+                    let mut pts: Vec<Pos2> = outline.iter().step_by(step).map(|&q| cam.project(rect, t.lift(q))).collect();
                     if let Some(&first) = pts.first() {
                         pts.push(first);
                     }
@@ -117,7 +117,7 @@ pub(crate) fn draw(painter: &egui::Painter, state: &State, pattern: PatternId, a
                             if !keystone_core::polygon::inside(q, &outline) || !on_area(t, q, tol) {
                                 continue;
                             }
-                            let tail = arrow(t, t.lift(l.plane, q), l.value_at(q), peak, 22.0);
+                            let tail = arrow(t, t.lift(q), l.value_at(q), peak, 22.0);
                             if i == 2 && j == 2 {
                                 label_at.get_or_insert(tail);
                             }

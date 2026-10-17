@@ -181,18 +181,30 @@ pub struct AreaLoad {
     /// [`crate::loads::JointPattern`]). Not written to files when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joint_pattern: Option<JointPatternId>,
+    /// Directions X, Y, Z are the axes of this user coordinate system (a
+    /// grid or coordinate system, by name); gravity and local directions
+    /// are unchanged, and the points and levels of linear and hydrostatic
+    /// loads stay global. Not written when global.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
 }
 
 impl AreaLoad {
     pub fn new(pattern: PatternId, area: AreaId, kind: AreaLoadKind) -> Self {
-        Self { pattern, area, kind, projected: false, joint_pattern: None }
+        Self { pattern, area, kind, projected: false, joint_pattern: None, system: None }
     }
 
     /// Factor from the stored intensity to the intensity per true area for
     /// a surface with unit normal `normal` (1 unless projected).
     pub fn intensity_factor(&self, normal: [f64; 3]) -> f64 {
+        self.intensity_factor_in(normal, None)
+    }
+
+    /// [`AreaLoad::intensity_factor`] with `axes` the axes of the load's
+    /// user system (`None`: global).
+    pub fn intensity_factor_in(&self, normal: [f64; 3], axes: Option<&crate::model::Axes3>) -> f64 {
         match self.kind.direction() {
-            Some(d) if self.projected => d.projected_area_factor(normal),
+            Some(d) if self.projected => d.projected_area_factor_in(normal, axes),
             _ => 1.0,
         }
     }

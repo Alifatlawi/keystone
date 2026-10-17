@@ -185,6 +185,10 @@ pub struct GridSystem {
     /// the file then).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storeys: Option<StoreyRange>,
+    /// Named user coordinate systems (origin and three angles) besides the
+    /// grid systems. Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coordinate_systems: Vec<super::CoordSystem>,
 }
 
 fn yes() -> bool {
@@ -528,6 +532,12 @@ impl GridDef {
         [c * d[0] + s * d[1], -s * d[0] + c * d[1], d[2]]
     }
 
+    /// The system's origin and axes (X, Y, Z of the grid in global
+    /// coordinates): the coordinate system loads can be entered in.
+    pub fn user_axes(&self) -> super::UserAxes {
+        super::UserAxes { origin: self.origin, axes: [self.x_dir(), self.y_dir(), [0.0, 0.0, 1.0]] }
+    }
+
     /// Global point of grid coordinates: (x, y, z) or (r, θ in degrees, z).
     pub fn to_global(&self, g: [f64; 3]) -> [f64; 3] {
         match self.kind {
@@ -859,6 +869,44 @@ impl GridSystem {
             out.extend(d.points());
         }
         out
+    }
+
+    /// The origin and axes of the grid or coordinate system called `name`
+    /// (the global grid's are the global axes); `None` when there is none.
+    pub fn user_axes(&self, name: &str) -> Option<super::UserAxes> {
+        if name == GLOBAL_GRID {
+            return Some(super::UserAxes::GLOBAL);
+        }
+        self.systems
+            .iter()
+            .find(|d| d.name == name)
+            .map(GridDef::user_axes)
+            .or_else(|| self.coordinate_systems.iter().find(|c| c.name == name).map(super::CoordSystem::user_axes))
+    }
+
+    /// Names of every system a load can be entered in: Global, the further
+    /// grid systems, then the coordinate systems.
+    pub fn load_system_names(&self) -> Vec<String> {
+        let mut v = self.names();
+        v.extend(self.coordinate_systems.iter().map(|c| c.name.clone()));
+        v
+    }
+
+    /// Checks that grid and coordinate system names are given and unique
+    /// (they name the systems loads are entered in).
+    pub fn check_system_names(&self) -> Result<(), String> {
+        let mut seen: Vec<&str> = vec![GLOBAL_GRID];
+        for name in self.systems.iter().map(|d| d.name.as_str()).chain(self.coordinate_systems.iter().map(|c| c.name.as_str())) {
+            let n = name.trim();
+            if n.is_empty() {
+                return Err("Every grid and coordinate system needs a name".into());
+            }
+            if seen.iter().any(|s| s.eq_ignore_ascii_case(n)) {
+                return Err(format!("The name '{n}' is used twice: grid and coordinate systems need different names"));
+            }
+            seen.push(n);
+        }
+        Ok(())
     }
 
     /// Names of the grid systems (also user coordinate systems), global first.
