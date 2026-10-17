@@ -7,6 +7,7 @@ use crate::linalg::skyline::Skyline;
 use crate::linalg::sparse::{SparsePattern, SparseSymbolic, SparseSymmetric};
 use crate::linalg::{SolverKind, SymmetricMatrix};
 use crate::assembly::{assemble_all, DofMap, Master, MasterSource, Owner};
+use super::area_edges::{self, EdgeAnalysis, EdgeInputs};
 use super::area_mesh::{self, EdgeConstraint, GeneratedJoint, NodeOwner};
 use super::frame_mesh::{self, ObjectStations, Piece};
 use crate::results::AnalysisMesh;
@@ -87,6 +88,10 @@ pub(crate) struct Prepared<'a> {
     /// Area springs lumped to nodes: (node, 3×3 translational stiffness in
     /// global axes), ordered by node; empty without area springs.
     pub(crate) area_springs: Vec<(usize, [[f64; 3]; 3])>,
+    /// Line supports and hinges of area edges (empty without them).
+    pub(crate) edges: EdgeAnalysis,
+    /// Hinge node → index into `edges.hinges`.
+    pub(crate) hinge_of: HashMap<usize, usize>,
     pub(crate) warnings: Vec<Message>,
 }
 
@@ -121,7 +126,7 @@ impl<'a> Prepared<'a> {
         let curve_node_start = positions.len();
         let curve_nodes = Self::curve_nodes(model, &joint_ids, &mut positions, &mut generated);
         // Joint local axes per node (generated joints have none).
-        let joint_rot: Vec<Option<Matrix3<f64>>> = joint_ids
+        let mut joint_rot: Vec<Option<Matrix3<f64>>> = joint_ids
             .iter()
             .map(|&id| model.joints[id].rotation().map(|r| Matrix3::from_fn(|i, k| r[i][k])))
             .chain(std::iter::repeat_n(None, generated.len()))
@@ -403,6 +408,15 @@ impl<'a> Prepared<'a> {
         }
         let area_index: HashMap<AreaId, usize> = area_ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
         let area_springs = Self::lump_area_springs(model, &area_ids, &area_shells, &shells, &shell_joints);
+        // Line supports and hinges on area edges (nothing without them).
+        let edges = if model.has_area_edges() {
+            let inputs = EdgeInputs { model, joint_ids: &joint_ids, area_ids: &area_ids, area_shells: &area_shells, shells: &shells };
+            area_edges::build(&inputs, &mut shell_joints, &mut positions, &mut generated, &mut joint_rot)
+        } else {
+            EdgeAnalysis::default()
+        };
+        warnings.extend(edges.warnings.iter().cloned());
+        let hinge_of: HashMap<usize, usize> = edges.hinges.iter().enumerate().map(|(k, h)| (h.node, k)).collect();
 
         let stations = Self::stations(model, &frame_ids, &frame_pieces, &frame_lengths, &elements);
         let mut prepared = Self {
@@ -440,6 +454,8 @@ impl<'a> Prepared<'a> {
             element_frame,
             element_steel,
             area_springs,
+            edges,
+            hinge_of,
             warnings,
         };
         prepared.number_equations();
@@ -610,6 +626,11 @@ impl<'a> Prepared<'a> {
                 f[a] -= (0..3).map(|b| ka[a][b] * u[b]).sum::<f64>();
             }
         }
+        if let Some(kl) = self.line_spring(j) {
+            for a in 0..6 {
+                f[a] -= (0..6).map(|b| kl[a][b] * u[b]).sum::<f64>();
+            }
+        }
         f
     }
 
@@ -628,7 +649,16 @@ impl<'a> Prepared<'a> {
         j.checked_sub(self.joint_ids.len()).map(|k| &self.generated[k])
     }
 
+    /// Line springs of area edges at node `j` (6×6, global), if any.
+    pub(crate) fn line_spring(&self, j: usize) -> Option<&[[f64; 6]; 6]> {
+        let s = &self.edges.springs;
+        s.binary_search_by_key(&j, |e| e.0).ok().map(|k| &s[k].1)
+    }
+
     pub(crate) fn restraint(&self, j: usize) -> [bool; 6] {
+        if let Some(r) = self.edges.restraint.get(&j) {
+            return *r;
+        }
         match self.generated_joint(j) {
             Some(g) => g.restraint,
             None => self.model.joints[self.joint_ids[j]].restraint,
@@ -662,6 +692,7 @@ impl<'a> Prepared<'a> {
             Some(g) => match g.owner {
                 NodeOwner::Area(a) => format!("~{} (mesh of area {})", j - self.joint_ids.len() + 1, self.model.areas.name_of(a)),
                 NodeOwner::Frame(f, _) => format!("~{} (segment point of curved frame {})", j - self.joint_ids.len() + 1, self.model.frames.name_of(f)),
+                NodeOwner::Hinge(a, o) => format!("{} (hinged edge of area {})", self.node_name(o), self.model.areas.name_of(a)),
             },
             None => self.model.joints[self.joint_ids[j]].name.clone(),
         }
@@ -673,6 +704,14 @@ impl<'a> Prepared<'a> {
     /// slab stays where it is).
     pub(crate) fn lump_to_joints<const N: usize>(&self, mut values: Vec<[f64; N]>) -> Vec<[f64; N]> {
         let nm = self.joint_ids.len();
+        // A hinged edge's own nodes first pass their values to the line's
+        // nodes (which come earlier).
+        for h in self.edges.hinges.iter().rev() {
+            let v = std::mem::replace(&mut values[h.node], [0.0; N]);
+            for d in 0..N {
+                values[h.original][d] += v[d];
+            }
+        }
         for (k, g) in self.generated.iter().enumerate() {
             let v = values[nm + k];
             if v.iter().all(|&x| x == 0.0) {
@@ -685,6 +724,8 @@ impl<'a> Prepared<'a> {
                     let fr = &self.model.frames[f];
                     vec![(fr.joint_i, 1.0 - t), (fr.joint_j, t)]
                 }
+                // Passed on to the line's node above.
+                NodeOwner::Hinge(..) => continue,
             };
             for (j, w) in weights {
                 let j = self.joint_index[&j];
@@ -703,6 +744,10 @@ impl<'a> Prepared<'a> {
 
     pub(crate) fn describe_equation(&self, equation: usize) -> (String, &'static str) {
         match self.owners[equation] {
+            Owner::Joint(j, d) if self.hinge_of.contains_key(&j) => {
+                let h = &self.edges.hinges[self.hinge_of[&j]];
+                (self.node_name(j), if h.dirs[d].0 { "released rotation" } else { "released translation" })
+            }
             Owner::Joint(j, d) => {
                 let labels = if self.joint_rot[j].is_some() { &LOCAL_DOF_LABELS } else { &DOF_LABELS };
                 (self.node_name(j), labels[d])
@@ -815,16 +860,23 @@ impl<'a> Prepared<'a> {
             .collect();
         let mut k = self.empty_matrix(self.solver)?;
         // Frames, then shells, then joint springs, then area springs.
-        let (nf, ns, nj) = (frame_k.len(), shell_k.len(), springs.len());
+        let (nf, ns, nj, na) = (frame_k.len(), shell_k.len(), springs.len(), self.area_springs.len());
+        // Then line springs of area edges and springs of hinged edges (on
+        // their released directions' equations).
+        let (nl, nh) = (self.edges.springs.len(), self.edges.hinges.len());
+        let base = nf + ns + nj + na;
+        let hinge_maps = |h: &area_edges::HingeNode| -> Vec<DofMap> { h.eqs.iter().map(|e| e.map_or_else(DofMap::default, DofMap::single)).collect() };
         assemble_all(
             &mut k,
             parallel,
-            nf + ns + nj + self.area_springs.len(),
+            base + nl + nh,
             |e| match e {
                 e if e < nf => self.maps(&self.element_joints[e]),
                 e if e < nf + ns => self.maps(&self.shell_joints[e - nf]),
                 e if e < nf + ns + nj => self.dof[e - nf - ns].to_vec(),
-                e => self.dof[self.area_springs[e - nf - ns - nj].0].to_vec(),
+                e if e < base => self.dof[self.area_springs[e - nf - ns - nj].0].to_vec(),
+                e if e < base + nl => self.dof[self.edges.springs[e - base].0].to_vec(),
+                e => hinge_maps(&self.edges.hinges[e - base - nl]),
             },
             |e, a, b| match e {
                 e if e < nf => frame_k[e][(a, b)],
@@ -834,8 +886,15 @@ impl<'a> Prepared<'a> {
                     None if a == b => springs[e - nf - ns][a],
                     None => 0.0,
                 },
-                e if a < 3 && b < 3 => self.area_springs[e - nf - ns - nj].1[a][b],
-                _ => 0.0,
+                e if e < base => {
+                    if a < 3 && b < 3 {
+                        self.area_springs[e - nf - ns - nj].1[a][b]
+                    } else {
+                        0.0
+                    }
+                }
+                e if e < base + nl => self.edges.springs[e - base].1[a][b],
+                e => self.edges.hinges[e - base - nl].spring(a, b),
             },
         );
         Ok(k)

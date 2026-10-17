@@ -50,6 +50,7 @@ pub fn disconnect_joints(model: &mut Model, joints: &BTreeSet<JointId>) -> Vec<J
                     for x in model.areas[a].joints.iter_mut().filter(|x| **x == j) {
                         *x = nj;
                     }
+                    model.areas[a].remap_edge_joints(&BTreeMap::from([(j, nj)]));
                 }
                 ObjectRef::LoadArea(a) => {
                     let joints: Vec<JointId> = model.load_areas[a].joints.iter().map(|&x| if x == j { nj } else { x }).collect();

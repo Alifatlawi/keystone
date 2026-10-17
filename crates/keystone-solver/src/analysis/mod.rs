@@ -9,6 +9,7 @@
 //! [`spectrum`] and [`time_history`] build on the modes, and [`driver`] runs a
 //! whole model.
 
+pub(crate) mod area_edges;
 pub(crate) mod area_mesh;
 mod combos;
 mod diagnose;

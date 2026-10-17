@@ -450,6 +450,7 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
             let na = model.add_area(joints, src.section);
             model.areas[na].modifiers = src.modifiers;
             model.areas[na].springs = src.springs;
+            model.areas[na].edges = src.edges.iter().filter_map(|e| Some(crate::model::AreaEdge { joints: [*map.get(&e.joints[0])?, *map.get(&e.joints[1])?], ..*e })).collect();
             out.areas.insert(na);
             members.push((ObjectRef::Area(aid), ObjectRef::Area(na)));
             if opts.copy_loads {

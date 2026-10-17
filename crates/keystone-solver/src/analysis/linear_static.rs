@@ -142,7 +142,8 @@ impl<'a> Prepared<'a> {
                 let mut u = loads.prescribed[j];
                 // At a joint with local axes a global DOF may combine free and
                 // imposed local displacements.
-                let rotated = self.joint_rot[j].is_some();
+                // (A hinged edge's node adds its released motion to the line node's imposed one.)
+                let rotated = self.joint_rot[j].is_some() || self.hinge_of.contains_key(&j);
                 for d in 0..6 {
                     if self.dof[j][d].n > 0 {
                         let v = self.dof[j][d].value(&rhs);
@@ -212,6 +213,14 @@ impl<'a> Prepared<'a> {
                 }
             }
         }
+        // A hinged edge's node passes its forces to the line's node (u_d = u_o + released
+        // motion: the pair is one free body for the reactions).
+        for h in &self.edges.hinges {
+            let f = std::mem::replace(&mut nodal[h.node], [0.0; 6]);
+            for d in 0..6 {
+                nodal[h.original][d] += f[d];
+            }
+        }
         let mut reactions = BTreeMap::new();
         let mut generated_reactions = BTreeMap::new();
         let mut constraint_forces = BTreeMap::new();
@@ -228,7 +237,7 @@ impl<'a> Prepared<'a> {
                 }
             }
             let slaved = self.slaved.get(j).is_some_and(|s| s.iter().any(|&v| v));
-            let area_spring = self.area_spring(j).is_some();
+            let area_spring = self.area_spring(j).is_some() || self.line_spring(j).is_some();
             if slaved && (area_spring || self.spring(j).iter().any(|&k| k != 0.0)) {
                 // A constrained DOF with a spring: the constraint's force is
                 // in nodal − load as well, so the spring's own force is taken.
@@ -252,10 +261,10 @@ impl<'a> Prepared<'a> {
             if let (Some(rot), false) = (&self.joint_rot[j], area_spring) {
                 // Keep the components along the supported local axes (the
                 // others are round-off of zero); reported in global axes.
-                let joint = &self.model.joints[self.joint_ids[j]];
+                let (restraint, spring) = (self.restraint(j), self.spring(j));
                 let mut local = super::prepared::rotate_6(rot, &r, true);
                 for (d, v) in local.iter_mut().enumerate() {
-                    if !(joint.restraint[d] || joint.spring[d] > 0.0) {
+                    if !(restraint[d] || spring[d] > 0.0) {
                         *v = 0.0;
                     }
                 }

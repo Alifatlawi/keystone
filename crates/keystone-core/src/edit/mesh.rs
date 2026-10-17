@@ -51,6 +51,7 @@ pub fn divide_area_with(model: &mut Model, id: AreaId, nx: usize, ny: usize, spl
         }
     }
     let loads: Vec<_> = model.area_loads.iter().filter(|l| l.area == id).cloned().collect();
+    let edges = model.area_edge_segments(id);
     let groups = model.groups_of(crate::groups::group::ObjectRef::Area(id));
     // Free loads listing the area list its pieces instead.
     let free = model.free_loads.clone();
@@ -69,6 +70,7 @@ pub fn divide_area_with(model: &mut Model, id: AreaId, nx: usize, ny: usize, spl
             out.push(a);
         }
     }
+    model.inherit_area_edges(&edges, &out);
     model.groups_add_areas(&groups, &out);
     model.free_loads = free;
     model.free_loads_follow(id, &out);

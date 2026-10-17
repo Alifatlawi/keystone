@@ -94,6 +94,7 @@ pub fn merge_joints_in(model: &mut Model, tolerance: f64, only: Option<&BTreeSet
             dead_areas.insert(id);
         } else {
             model.areas[id].joints = joints;
+            model.areas[id].remap_edge_joints(&remap);
         }
     }
     model.delete_areas(&dead_areas);

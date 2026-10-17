@@ -264,6 +264,10 @@ impl<'a> Prepared<'a> {
                 self.owners
                     .iter()
                     .map(|owner| {
+                        // Released directions of hinged edges are relative motions.
+                        if matches!(*owner, Owner::Joint(j, _) if self.hinge_of.contains_key(&j)) {
+                            return 0.0;
+                        }
                         let (d, [x, y, z], rot): (usize, [f64; 3], Option<nalgebra::Matrix3<f64>>) = match *owner {
                             Owner::Joint(j, d) => (d, self.positions[j], self.joint_rot[j]),
                             Owner::Master(m, d) => (d, self.masters[m].position, self.masters[m].local.flatten()),

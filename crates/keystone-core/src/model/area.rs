@@ -32,6 +32,10 @@ pub struct Area {
     /// [`crate::properties::named_sets`]). Not written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modifier_set: Option<AreaModifierSetId>,
+    /// Line supports and line hinges on edges of the area (see
+    /// [`crate::model::area_edges`]). Not written when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edges: Vec<super::area_edges::AreaEdge>,
 }
 
 impl Named for Area {

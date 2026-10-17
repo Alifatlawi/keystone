@@ -327,7 +327,16 @@ fn supports(model: &Model, out: &mut Vec<ReviewItem>) {
         }
     }
     let n = objects.len();
-    if n == 0 {
+    // Line supports on area edges.
+    let mut lines = 0;
+    for (aid, a) in model.areas.iter() {
+        let k = a.edges.iter().filter(|e| e.support.is_some_and(|s| !s.is_empty())).count();
+        if k > 0 {
+            lines += k;
+            objects.push(ObjectRef::Area(aid));
+        }
+    }
+    if n == 0 && lines == 0 {
         out.push(ReviewItem::new(cat, "hygiene.supports", Status::Fail, "Supports", "The model has no supports or springs."));
         return;
     }
@@ -337,7 +346,10 @@ fn supports(model: &Model, out: &mut Vec<ReviewItem>) {
             parts.push(format!("{count} {label}"));
         }
     }
-    let status = if fixed + pinned + partial + springs == 0 { Status::Warn } else { Status::Pass };
+    if lines > 0 {
+        parts.push(format!("{lines} line support(s) on area edges"));
+    }
+    let status = if fixed + pinned + partial + springs + lines == 0 { Status::Warn } else { Status::Pass };
     out.push(
         ReviewItem::new(
             cat,
