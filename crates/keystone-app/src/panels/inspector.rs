@@ -200,6 +200,15 @@ fn loads_section(ui: &mut Ui, f: &mut Inspector, target: LoadTarget, rows: Vec<(
     });
 }
 
+/// A load's type with the generator that owns it (read-only until
+/// disconnected: Define › Disconnect generated loads…).
+fn generated_kind(m: &Model, kind: String, owner: Option<keystone_core::LoadOwner>) -> String {
+    match owner {
+        Some(o) => format!("{kind} (generated: {}, read-only)", o.label(m)),
+        None => kind,
+    }
+}
+
 /// (pattern, type, value) of the joint loads and imposed displacements on `joints`.
 fn joint_load_rows(state: &State, joints: &BTreeSet<JointId>, units: &UnitSystem) -> Vec<(String, String, String)> {
     let m = &state.model;
@@ -215,7 +224,8 @@ fn joint_load_rows(state: &State, joints: &BTreeSet<JointId>, units: &UnitSystem
                 format!("{} {} {}", names[k], fmt_num(units.to_display(q, l.values[k])), q.label(units))
             })
             .collect();
-        rows.push((m.patterns.name_of(l.pattern).to_string(), if l.local { "Load (local)".into() } else { "Load".into() }, parts.join(", ")));
+        let kind = if l.local { "Load (local)".to_string() } else { "Load".to_string() };
+        rows.push((m.patterns.name_of(l.pattern).to_string(), generated_kind(m, kind, m.load_owner(l.pattern, l.generated)), parts.join(", ")));
     }
     for l in m.joint_displacements.iter().filter(|l| joints.contains(&l.joint)) {
         let parts: Vec<String> = (0..6)
@@ -240,7 +250,7 @@ fn frame_load_rows(state: &State, frames: &BTreeSet<FrameId>, units: &UnitSystem
         .filter(|l| frames.contains(&l.frame))
         .map(|l| {
             let (kind, value) = crate::dialogs::loads::frame_load_summary(l, units, crate::terms::naming(&state.model));
-            (m.patterns.name_of(l.pattern).to_string(), kind, value)
+            (m.patterns.name_of(l.pattern).to_string(), generated_kind(m, kind, m.load_owner(l.pattern, l.generated)), value)
         })
         .collect()
 }
@@ -252,7 +262,7 @@ fn area_load_rows(state: &State, areas: &BTreeSet<AreaId>, units: &UnitSystem) -
         .filter(|l| areas.contains(&l.area))
         .map(|l| {
             let (kind, value) = crate::dialogs::loads::area_load_summary(l, units, crate::terms::naming(&state.model));
-            (m.patterns.name_of(l.pattern).to_string(), kind, value)
+            (m.patterns.name_of(l.pattern).to_string(), generated_kind(m, kind, m.pattern_owner(l.pattern)), value)
         })
         .collect()
 }

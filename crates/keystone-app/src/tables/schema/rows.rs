@@ -117,6 +117,8 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
             },
             projected: false,
         }),
+        // Corners come from the selection (Add row) or the Joints cell.
+        TableId::LoadAreas => Obj::LoadArea(LoadArea::new(m.load_areas.next_numeric_name(), Vec::new(), Distribution::TwoWay, Vec::new())),
         TableId::Combos => Obj::Combo(Combination {
             name: m.combos.unique_name("COMB"),
             kind: ComboType::LinearAdd,
@@ -227,6 +229,18 @@ pub fn rows_to_add(
             }
             vec![a]
         }
+        TableId::LoadAreas => {
+            let mut js: Vec<JointId> = sel.joints.iter().copied().collect();
+            if js.len() < 3 {
+                return Err("select the corner joints (3 or more) of the floor load area first, or draw it with Draw › Floor load area".into());
+            }
+            order_corners(m, &mut js);
+            let mut a = new_default(ctx, t, None)?;
+            if let Obj::LoadArea(la) = &mut a {
+                la.joints = js;
+            }
+            vec![a]
+        }
         TableId::MemberSets => {
             let chain = keystone_core::groups::member_set::order_chain(m, &sel.frames)
                 .map_err(|e| format!("select the frames of one continuous member: {e}"))?;
@@ -252,6 +266,9 @@ pub fn rows_to_add(
         }
         TableId::JointLoads | TableId::FrameLoads | TableId::AreaLoads => {
             let pattern = pattern.ok_or("define a load pattern first")?;
+            if let Some(o) = m.pattern_owner(pattern) {
+                return Err(format!("pattern {} is {}; choose another pattern", m.patterns.name_of(pattern), o.read_only_reason(m)));
+            }
             let rows: Vec<Obj> = match t {
                 TableId::JointLoads => sel
                     .joints
@@ -320,6 +337,9 @@ pub fn delete_blocker(m: &Model, key: RowKey) -> Option<&'static str> {
             Some("is used by a section cut")
         }
         RowKey::Result(_) => Some("is a result"),
+        RowKey::JointLoad(_) | RowKey::FrameLoad(_) | RowKey::AreaLoad(_) if row_owner(m, key).is_some() => {
+            Some("is a generated load (change or delete its generator, or Define › Disconnect generated loads… first)")
+        }
         _ => None,
     }
 }
@@ -330,6 +350,7 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
     let mut joints = BTreeSet::new();
     let mut frames = BTreeSet::new();
     let mut areas = BTreeSet::new();
+    let mut load_areas = BTreeSet::new();
     let mut loads: [Vec<usize>; 3] = Default::default();
     for &k in keys {
         match k {
@@ -341,6 +362,9 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
             }
             RowKey::Area(id) => {
                 areas.insert(id);
+            }
+            RowKey::LoadArea(id) => {
+                load_areas.insert(id);
             }
             RowKey::JointLoad(i) => loads[0].push(i),
             RowKey::FrameLoad(i) => loads[1].push(i),
@@ -361,6 +385,7 @@ pub fn delete_rows(m: &mut Model, keys: &[RowKey]) {
     remove(&mut m.joint_loads, jl);
     remove(&mut m.frame_loads, fl);
     remove(&mut m.area_loads, al);
+    m.delete_load_areas(&load_areas);
     m.delete_areas(&areas);
     m.delete_frames(&frames);
     m.delete_joints(&joints);

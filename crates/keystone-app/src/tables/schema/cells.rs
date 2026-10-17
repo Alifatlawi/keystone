@@ -302,6 +302,39 @@ pub(crate) fn area_load_quantity(k: &AreaLoadKind) -> Quantity {
     }
 }
 
+/// The loads cell of a floor load area: "DEAD 2; LIVE 3 Local 3 projected"
+/// (pressures in display units; the direction when not gravity; linear
+/// loads as their three values, edited in Define › Floor load areas…).
+pub fn load_area_loads_text(a: &LoadArea, m: &Model, u: &UnitSystem) -> String {
+    a.loads.iter().map(|l| load_area_load_text(l, m, u)).collect::<Vec<_>>().join("; ")
+}
+
+/// One load of [`load_area_loads_text`].
+pub fn load_area_load_text(l: &LoadAreaLoad, m: &Model, u: &UnitSystem) -> String {
+    let mut s = format!("{} ", m.patterns.name_of(l.pattern));
+    match &l.linear {
+        None => s.push_str(&fmt_quantity(l.value, Q::Pressure, u)),
+        Some(f) => s.push_str(&format!("linear {}", f.values.map(|v| fmt_quantity(v, Q::Pressure, u)).join("/"))),
+    }
+    if l.direction != LoadDirection::Gravity {
+        s.push(' ');
+        s.push_str(l.direction.label());
+    }
+    if l.projected && l.direction != LoadDirection::Local3 {
+        s.push_str(" projected");
+    }
+    s
+}
+
+/// An options cell with the generator that owns the load (read-only rows).
+pub(crate) fn with_owner(text: String, owner: Option<LoadOwner>, m: &Model) -> String {
+    match owner {
+        None => text,
+        Some(o) if text.is_empty() => format!("generated: {}", o.label(m)),
+        Some(o) => format!("{text}; generated: {}", o.label(m)),
+    }
+}
+
 /// The "Options" cell of a frame load: absolute distances, projected length.
 pub(crate) fn frame_load_options(l: &FrameLoad) -> String {
     let mut o = Vec::new();
@@ -552,7 +585,7 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                     .enumerate()
                     .map(|(k, &v)| f(v, if k < 3 { Q::Force } else { Q::Moment })),
             );
-            c.push(if l.local { "Joint local".into() } else { "Global".into() });
+            c.push(with_owner(if l.local { "Joint local".into() } else { "Global".into() }, m.load_owner(l.pattern, l.generated), m));
             c
         }
         Obj::FrameLoad(l) => {
@@ -628,7 +661,7 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                 ]),
             }
             c.push(q.label(u));
-            c.push(frame_load_options(l));
+            c.push(with_owner(frame_load_options(l), m.load_owner(l.pattern, l.generated), m));
             c
         }
         Obj::AreaLoad(l) => {
@@ -659,7 +692,7 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                 ]),
             }
             c.push(q.label(u));
-            c.push(area_load_options(l, u));
+            c.push(with_owner(area_load_options(l, u), m.pattern_owner(l.pattern), m));
             c
         }
         Obj::Group(g) => {
@@ -674,6 +707,22 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                 list(o.load_areas.iter().map(|&x| m.load_areas.name_of(x)).collect()),
                 list(o.member_sets.iter().map(|&x| m.member_sets.name_of(x)).collect()),
                 o.summary(),
+            ]
+        }
+        Obj::LoadArea(a) => {
+            let (dist, angle) = match a.distribution {
+                Distribution::TwoWay => (LOAD_AREA_DISTRIBUTIONS[0], String::new()),
+                Distribution::OneWay { angle } => (LOAD_AREA_DISTRIBUTIONS[1], f(angle, Q::Angle)),
+                Distribution::Tributary => (LOAD_AREA_DISTRIBUTIONS[2], String::new()),
+            };
+            let area = keystone_loads::area_to_frame::layout::Layout::new(m, a).map(|l| f(l.area, Q::Area)).unwrap_or_default();
+            vec![
+                a.name.clone(),
+                a.joints.iter().map(|&j| m.joints.name_of(j)).collect::<Vec<_>>().join(", "),
+                dist.into(),
+                angle,
+                load_area_loads_text(a, m, u),
+                area,
             ]
         }
         Obj::Case(c) => vec![c.name.clone(), c.type_label().into(), case_details(m, c)],
@@ -778,6 +827,11 @@ pub fn build_rows(ctx: &Ctx, t: TableId) -> Vec<Row> {
             .iter()
             .enumerate()
             .map(|(k, v)| row(RowKey::AreaLoad(k), Obj::AreaLoad(v.clone())))
+            .collect(),
+        TableId::LoadAreas => m
+            .load_areas
+            .iter()
+            .map(|(id, v)| row(RowKey::LoadArea(id), Obj::LoadArea(v.clone())))
             .collect(),
         TableId::Cases => m
             .cases

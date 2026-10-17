@@ -695,6 +695,14 @@ impl State {
     /// An edit made in a table: tables whose rows the analysis does not use
     /// (storeys, section cuts) keep the analysis results.
     pub fn edit_table(&mut self, t: crate::tables::schema::TableId, description: &str, f: impl FnOnce(&mut Model)) {
+        // Floor load area edits distribute the areas again in the same step.
+        let regenerate = t == crate::tables::schema::TableId::LoadAreas;
+        let f = |m: &mut Model| {
+            f(m);
+            if regenerate {
+                keystone_loads::area_to_frame::update(m);
+            }
+        };
         let changed = if t.keeps_results() { self.session.edit_keeping_results(description, f) } else { self.session.edit(description, f) };
         if let Some(c) = changed {
             self.after_change(c);
@@ -893,6 +901,30 @@ impl State {
             None => self.status = "Floor loads are up to date".into(),
         }
         self.report_floor_messages(&up.generation);
+    }
+
+    /// Turns the generated loads of `owners` into ordinary loads (one undo
+    /// step) and says what happened in the status line.
+    pub fn disconnect_generated(&mut self, owners: &[keystone_core::LoadOwner]) {
+        match self.session.disconnect_generated(owners) {
+            Ok((changed, d)) => {
+                if let Some(c) = changed {
+                    self.after_change(c);
+                }
+                let mut parts = Vec::new();
+                if d.loads > 0 {
+                    parts.push(format!("{} frame/joint load(s) are ordinary loads now", d.loads));
+                }
+                if d.load_areas > 0 {
+                    parts.push(format!("{} floor load area(s) removed (their loads stay)", d.load_areas));
+                }
+                if d.patterns > 0 {
+                    parts.push(format!("{} pattern(s) and {} case(s) are no longer generated (generating again makes new ones)", d.patterns, d.cases));
+                }
+                self.status = format!("Disconnected: {}", parts.join("; "));
+            }
+            Err(e) => self.status = e.to_string(),
+        }
     }
 
     pub fn run_analysis(&mut self, ctx: &egui::Context) {

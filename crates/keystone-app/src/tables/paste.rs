@@ -140,12 +140,13 @@ fn load_target(ctx: &Ctx, t: TableId, name: &str) -> Result<u32, String> {
 fn load_index(m: &Model, t: TableId) -> HashMap<(PatternId, u32), Vec<RowKey>> {
     let mut map: HashMap<(PatternId, u32), Vec<RowKey>> = HashMap::new();
     match t {
-        TableId::JointLoads => m.joint_loads.iter().enumerate().for_each(|(k, l)| {
+        // Loads a floor load area generated are not matched (read-only).
+        TableId::JointLoads => m.joint_loads.iter().enumerate().filter(|(_, l)| l.generated.is_none()).for_each(|(k, l)| {
             map.entry((l.pattern, l.joint.0))
                 .or_default()
                 .push(RowKey::JointLoad(k))
         }),
-        TableId::FrameLoads => m.frame_loads.iter().enumerate().for_each(|(k, l)| {
+        TableId::FrameLoads => m.frame_loads.iter().enumerate().filter(|(_, l)| l.generated.is_none()).for_each(|(k, l)| {
             map.entry((l.pattern, l.frame.0))
                 .or_default()
                 .push(RowKey::FrameLoad(k))
@@ -271,6 +272,11 @@ pub fn plan_paste(ctx: &Ctx, t: TableId, text: &str) -> Result<PastePlan, String
                 );
                 continue;
             };
+            // A generator owns every load of its patterns: they are read-only.
+            if let Some(owner) = m.pattern_owner(pattern) {
+                skip(&mut plan.report, format!("pattern {} is {}", m.patterns.name_of(pattern), owner.read_only_reason(m)));
+                continue;
+            }
             let target = match load_target(ctx, t, cell(key_src[1])) {
                 Ok(x) => x,
                 Err(e) => {
