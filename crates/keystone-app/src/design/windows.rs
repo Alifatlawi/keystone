@@ -7,7 +7,7 @@ use crate::state::State;
 use eframe::egui::{self, Context, DragValue, RichText, Ui};
 use keystone_core::units::LengthUnit;
 use keystone_core::*;
-use keystone_design::concrete::aci318::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType, Confinement, RebarStrength};
+use keystone_design::concrete::aci318::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType, Confinement, FlangeInput, RebarStrength, SecondOrderMethod, SwayMagnification};
 use keystone_design::concrete::en1992::Ec2Ndp;
 use keystone_design::steel::en1993::{Ec3Params, HollowSectionProcess, LtbMethod};
 use keystone_design::common::{ndp, registry};
@@ -147,6 +147,7 @@ fn ndp_name(field: &str) -> &str {
         "theta_0" => "θ0",
         "lambda_lim" => "λlim factor",
         "xu_d_max" | "xu_d_max_high" => "xu/d max",
+        "gamma_ce" => "γcE",
         other => other,
     }
 }
@@ -473,6 +474,39 @@ fn beam_fields(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSystem) {
     }
 }
 
+/// T- and L-beams: where the flange comes from (both codes).
+fn flange_fields(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSystem, aci: bool) {
+    let tip = if aci {
+        "T- and L-beams: the flange from the slab areas along the beam (effective width per ACI 318-19 6.3.2.1) or a given effective width; a Tee section always uses its own flange"
+    } else {
+        "T- and L-beams: the flange from the slab areas along the beam (beff per EN 1992-1-1 5.3.2.1 with l0 between the points of zero moment) or a given effective width; a Tee section always uses its own flange"
+    };
+    row(ui, "Beam flange", tip, |ui| {
+        let given = match p.flange {
+            g @ FlangeInput::Given { .. } => g,
+            _ => FlangeInput::Given { width: 1.0, thickness: 0.15 },
+        };
+        egui::ComboBox::from_id_salt("concrete_flange").selected_text(p.flange.label()).show_ui(ui, |ui| {
+            for f in [FlangeInput::None, FlangeInput::FromSlab, given] {
+                ui.selectable_value(&mut p.flange, f, f.label());
+            }
+        });
+    });
+    if let FlangeInput::Given { width, thickness } = &mut p.flange {
+        row(ui, "Flange width / thickness", "Effective flange width be (web included) and flange thickness hf", |ui| {
+            ui.horizontal(|ui| {
+                quantity(ui, width, Quantity::Length, units, 0.01);
+                quantity(ui, thickness, Quantity::Length, units, 0.005);
+            });
+        });
+    }
+    if aci && !p.flange.is_none() {
+        row(ui, "Statically determinate", "Cantilever T-beams: with the flange in tension As,min uses min(bf, 2·bw) (9.6.1.2)", |ui| {
+            ui.checkbox(&mut p.statically_determinate, "");
+        });
+    }
+}
+
 /// EN 1992-1-1 nationally determined parameters.
 fn ec2_ndp_fields(ui: &mut Ui, n: &mut Ec2Ndp) {
     let factor = |ui: &mut Ui, v: &mut f64, lo: f64, hi: f64| {
@@ -509,6 +543,7 @@ fn ec2_ndp_fields(ui: &mut Ui, n: &mut Ec2Ndp) {
         row(ui, "Column As,max / Ac", "Largest column steel outside laps (9.5.2(3)); recommended 0.04", |ui| factor(ui, &mut n.col_as_max, 0.01, 0.1));
         row(ui, "θ0", "Basic inclination of the geometric imperfection (5.2(5)); recommended 1/200", |ui| factor(ui, &mut n.theta_0, 0.0, 0.02));
         row(ui, "λlim factor", "λlim = value·A·B·C/√n (5.8.3.1(1)); recommended 20", |ui| factor(ui, &mut n.lambda_lim, 5.0, 40.0));
+        row(ui, "γcE", "Partial factor of Ecd = Ecm/γcE for the nominal-stiffness method (5.8.6(3)); recommended 1.2", |ui| factor(ui, &mut n.gamma_ce, 1.0, 2.0));
         row(ui, "xu/d max", "Largest beam neutral-axis depth without redistribution, up to C50/60 and above (5.6.3(2)); 0.45 and 0.35", |ui| {
             ui.horizontal(|ui| {
                 factor(ui, &mut n.xu_d_max, 0.1, 0.8);
@@ -804,6 +839,7 @@ fn concrete_defaults(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSyst
             });
         }
         beam_fields(ui, p, units);
+        flange_fields(ui, p, units, aci);
         row(ui, "Column mode", "Design finds the smallest steel ratio (1 % to 8 %); check verifies the given bars", |ui| {
             egui::ComboBox::from_id_salt("aci_mode").selected_text(mode_label(p.column_mode)).show_ui(ui, |ui| {
                 for m in [ColumnMode::Design, ColumnMode::Check] {
@@ -841,12 +877,31 @@ fn concrete_defaults(ui: &mut Ui, p: &mut ConcreteDesignParams, units: &UnitSyst
             row(ui, "βdns", "Sustained-load ratio for EI of non-sway columns (6.6.4.4.4)", |ui| {
                 ui.add(DragValue::new(&mut p.beta_dns).speed(0.01).range(0.0..=1.0).max_decimals(2));
             });
+            if p.sway {
+                row(ui, "Sway magnification", "Moment magnification of sway columns (6.6.4.6): off (the analysis moments must be second order), δs from the stability index Q or from ΣPc of the storey; δs = 1 when the combination ran with P-Delta", |ui| {
+                    egui::ComboBox::from_id_salt("aci_sway_mag").selected_text(p.sway_magnification.label()).show_ui(ui, |ui| {
+                        for m in SwayMagnification::ALL {
+                            ui.selectable_value(&mut p.sway_magnification, m, m.label());
+                        }
+                    });
+                });
+                row(ui, "βds", "Sustained part of the storey shear for EI of sway columns (6.6.4.6.2); 0 for wind and seismic", |ui| {
+                    ui.add(DragValue::new(&mut p.beta_ds).speed(0.01).range(0.0..=0.99).max_decimals(2));
+                });
+            }
         } else {
             row(ui, "Unbraced (sway)", "Columns not braced against sidesway: rm = 1, no equivalent moment; give l0 for the sway mode (5.8.3.2)", |ui| {
                 ui.checkbox(&mut p.sway, "");
             });
-            row(ui, "φef", "Effective creep ratio of columns (5.8.4) for λlim and the nominal curvature", |ui| {
+            row(ui, "φef", "Effective creep ratio of columns (5.8.4) for λlim and the second-order method", |ui| {
                 ui.add(DragValue::new(&mut p.creep_ratio).speed(0.05).range(0.0..=5.0).max_decimals(2));
+            });
+            row(ui, "Second order", "Second-order method of slender columns (5.8.5): nominal curvature (5.8.8) or nominal stiffness (5.8.7)", |ui| {
+                egui::ComboBox::from_id_salt("ec2_second_order").selected_text(p.second_order.label()).show_ui(ui, |ui| {
+                    for m in SecondOrderMethod::ALL {
+                        ui.selectable_value(&mut p.second_order, m, m.label());
+                    }
+                });
             });
         }
     });

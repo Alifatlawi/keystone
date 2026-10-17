@@ -8,7 +8,7 @@ use crate::panels::properties::{Shared, num_field, tri_check, varies_text};
 use crate::state::State;
 use eframe::egui::{self, Id, RichText, TextEdit, Ui};
 use keystone_core::*;
-use keystone_design::concrete::aci318::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType, NominalCover};
+use keystone_design::concrete::aci318::{BeamMode, ColumnLayout, ColumnMode, ConcreteDesignParams, ConcreteMemberType, FlangeInput, NominalCover, SecondOrderMethod, SwayMagnification};
 use keystone_design::steel::en1993::Ec3Params;
 use keystone_design::{AngleCompression, AngleLeg, CheckStatus, ConcreteCode, DesignCode, SteelDesignParams};
 use std::collections::BTreeSet;
@@ -451,6 +451,66 @@ pub(crate) fn design_group(ui: &mut Ui, state: &mut State, selected: &BTreeSet<F
                     if let Some(v) = factor_row(ui, "d_phief", "φef", "Effective creep ratio of columns (5.8.4)", Shared::of(&p, |p| p.creep_ratio), &units) {
                         edits.aci.push(Box::new(move |p| p.creep_ratio = v));
                     }
+                    ui.label("Second order").on_hover_text("Second-order method of slender columns (5.8.5): nominal curvature (5.8.8) or nominal stiffness (5.8.7)");
+                    if let Some(v) = choice(ui, "d_2nd", Shared::of(&p, |p| p.second_order), &SecondOrderMethod::ALL, |m| m.label().to_string()) {
+                        edits.aci.push(Box::new(move |p| p.second_order = v));
+                    }
+                    ui.end_row();
+                } else if p.iter().any(|p| p.sway) {
+                    ui.label("Sway magnification").on_hover_text("Moment magnification of sway columns (6.6.4.6): off (second-order analysis moments as they are), δs from Q or from ΣPc of the storey");
+                    if let Some(v) = choice(ui, "d_swaym", Shared::of(&p, |p| p.sway_magnification), &SwayMagnification::ALL, |m| m.label().to_string()) {
+                        edits.aci.push(Box::new(move |p| p.sway_magnification = v));
+                    }
+                    ui.end_row();
+                    if let Some(v) = factor_row(ui, "d_bds", "βds", "Sustained part of the storey shear for EI of sway columns (6.6.4.6.2); 0 for wind and seismic", Shared::of(&p, |p| p.beta_ds), &units) {
+                        let v = v.clamp(0.0, 0.99);
+                        edits.aci.push(Box::new(move |p| p.beta_ds = v));
+                    }
+                }
+                ui.label("Beam flange").on_hover_text("T- and L-beams: flange from the slab areas along the beam, or a given effective width (a Tee section always uses its own flange)");
+                let kind = |f: FlangeInput| match f {
+                    FlangeInput::None => 0u8,
+                    FlangeInput::FromSlab => 1,
+                    FlangeInput::Given { .. } => 2,
+                };
+                let labels = ["Rectangular", "T/L from the slab", "T with given flange"];
+                if let Some(v) = choice(ui, "d_flange", Shared::of(&p, |p| kind(p.flange)), &[0u8, 1, 2], |k| labels[k as usize].to_string()) {
+                    edits.aci.push(Box::new(move |p| {
+                        p.flange = match v {
+                            0 => FlangeInput::None,
+                            1 => FlangeInput::FromSlab,
+                            _ => match p.flange {
+                                g @ FlangeInput::Given { .. } => g,
+                                _ => FlangeInput::Given { width: 1.0, thickness: 0.15 },
+                            },
+                        }
+                    }));
+                }
+                ui.end_row();
+                if p.iter().all(|p| matches!(p.flange, FlangeInput::Given { .. })) {
+                    let w = |f: FlangeInput| if let FlangeInput::Given { width, .. } = f { width } else { 0.0 };
+                    let t = |f: FlangeInput| if let FlangeInput::Given { thickness, .. } = f { thickness } else { 0.0 };
+                    if let Some(v) = length_row(ui, "d_fw", "Flange width be", "Effective flange width, web included", Shared::of(&p, |p| w(p.flange)), &units) {
+                        edits.aci.push(Box::new(move |p| {
+                            if let FlangeInput::Given { width, .. } = &mut p.flange {
+                                *width = v.max(0.01);
+                            }
+                        }));
+                    }
+                    if let Some(v) = bar_row(ui, "d_ft", "Flange thickness hf", "Thickness of the flange (slab)", Shared::of(&p, |p| t(p.flange)), &units) {
+                        edits.aci.push(Box::new(move |p| {
+                            if let FlangeInput::Given { thickness, .. } = &mut p.flange {
+                                *thickness = v.max(0.001);
+                            }
+                        }));
+                    }
+                }
+                if s.concrete_code != ConcreteCode::En1992_1_1 && p.iter().any(|p| !p.flange.is_none()) {
+                    ui.label("Statically determinate").on_hover_text("Cantilever T-beams: with the flange in tension As,min uses min(bf, 2·bw) (9.6.1.2)");
+                    if let Some(on) = tri_check(ui, Shared::of(&p, |p| p.statically_determinate), "") {
+                        edits.aci.push(Box::new(move |p| p.statically_determinate = on));
+                    }
+                    ui.end_row();
                 }
                 ui.label("Beam mode");
                 if let Some(v) = choice(ui, "d_bmode", Shared::of(&p, |p| p.beam_mode), &[BeamMode::Design, BeamMode::Check], |m| super::windows::beam_mode_label(m).to_string()) {

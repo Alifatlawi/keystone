@@ -33,14 +33,22 @@
 //! The design functions record their steps while computing, so the trace
 //! shows exactly the numbers the design used.
 //!
-//! Not covered: T- and L-beams and other shapes (reported as not
-//! supported), minor-axis bending and V3 in beams (noted), beam–column
-//! axial-flexure interaction in beams (noted when Pu > 0.10·f'c·Ag), the
-//! size-effect Vc expressions of Table 22.5.5.1 (b), (c), torsion
-//! reinforcement in columns (only the threshold is checked), sway moment
-//! magnification 6.6.4.6 (sway columns must be analysed with P-Delta),
-//! detailing (bar spacing, development, splices), seismic provisions
-//! (chapter 18), deflections and crack control.
+//! * T- and L-beams ([`crate::concrete::flange`]): a Tee section, the slab
+//!   areas along the beam or a given flange; effective width by Table 6.3.2.1
+//!   with the clear span, flange-and-web design and strain-compatibility
+//!   check with the flange in compression, the web with the flange in
+//!   tension (As,min with bw, min(bf, 2·bw) for statically determinate beams,
+//!   distribution width of 24.3.4); shear and torsion use the web.
+//! * Sway columns ([`sway`]): optional moment magnification 6.6.4.6 with δs
+//!   from Q or ΣPc of the storey, or δs = 1 after a P-Delta analysis, the
+//!   check along the length (6.6.4.6.4) and the 1.4 limit of 6.2.5.3.
+//!
+//! Not covered: other shapes (reported as not supported), minor-axis
+//! bending and V3 in beams (noted), beam–column axial-flexure interaction in
+//! beams (noted when Pu > 0.10·f'c·Ag), the size-effect Vc expressions of
+//! Table 22.5.5.1 (b), (c), torsion reinforcement in columns (only the
+//! threshold is checked), detailing (bar spacing, development, splices),
+//! seismic provisions (chapter 18), deflections and crack control.
 
 /// Clause reference of ACI 318-19 for calculation traces.
 macro_rules! aci {

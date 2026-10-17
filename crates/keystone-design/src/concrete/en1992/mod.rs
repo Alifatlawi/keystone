@@ -29,14 +29,22 @@
 //!   and is the method most often used in hand calculations; As,min and
 //!   As,max of 9.5.2; design mode (smallest As in [As,min, As,max]) and check
 //!   mode; shear with the axial force and the torsion threshold.
+//! * The nominal-stiffness method (5.8.7) as an alternative per member
+//!   ([`SecondOrderMethod`](params::SecondOrderMethod)); nominal curvature
+//!   stays the default.
+//! * Torsion reinforcement of columns (6.3.2) where 6.31 is exceeded: links
+//!   Ast/s, ΣAsl taken from the column bars (the rest carries N–M) and the
+//!   6.29 crushing interaction.
+//! * T- and L-beams ([`crate::concrete::flange`]): beff by 5.3.2.1 with l0
+//!   between the points of zero moment of each region, T design with the
+//!   xu/d limit, bt of 9.2.1.1(1); shear and torsion use the web.
 //!
-//! Not covered: flanged beams and other shapes (not supported), minor-axis
-//! bending and V3 of beams (noted), axial force in beams (noted above
-//! 0.08·fck·Ac), redistribution (δ = 1), prestress (αcw = 1), lightweight
-//! concrete (chapter 11), inclined links, shear between web and flanges,
-//! torsion reinforcement of columns (only the threshold), the simplified
-//! biaxial criteria of 5.8.9(3)–(4) (the full biaxial surface is used
-//! instead), the nominal-stiffness method (5.8.7), sway frames beyond the
+//! Not covered: other shapes (not supported), minor-axis bending and V3 of
+//! beams (noted), axial force in beams (noted above 0.08·fck·Ac),
+//! redistribution (δ = 1), prestress (αcw = 1), lightweight concrete
+//! (chapter 11), inclined links, shear between web and flanges (6.2.4), the
+//! simplified biaxial criteria of 5.8.9(3)–(4) (the full biaxial surface is
+//! used instead), the simplified Kc of (5.26), sway frames beyond the
 //! isolated-member treatment (l0 must be the sway effective length),
 //! detailing (bar spacing, anchorage, laps), serviceability (chapter 7) and
 //! the seismic rules of EN 1998.

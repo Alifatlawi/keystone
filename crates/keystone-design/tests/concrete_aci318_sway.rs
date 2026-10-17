@@ -13,7 +13,7 @@ use keystone_design::concrete::aci318::sway::{StoreyStability, delta_s_q, delta_
 use keystone_design::concrete::aci318::*;
 
 const IN: f64 = 0.0254;
-const KIP: f64 = 4448.221_615_26;
+const KIP: f64 = 4_448.221_615_26;
 const KSI: f64 = KIP / (IN * IN);
 const KIP_FT: f64 = KIP * 0.3048;
 

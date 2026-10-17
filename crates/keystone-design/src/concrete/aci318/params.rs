@@ -641,7 +641,56 @@ pub struct ConcreteDesignSettings {
 struct ConcreteDesignSettingsFile {
     defaults: ConcreteDesignParams,
     overrides: BTreeMap<FrameId, ConcreteDesignParams>,
-    ec2: crate::concrete::en1992::Ec2Ndp,
+    ec2: Ec2NdpInFile,
+}
+
+/// [`Ec2Ndp`](crate::concrete::en1992::Ec2Ndp) as stored in model files:
+/// γcE (added after the first files were written) is left out while it has
+/// its recommended value, so files of unchanged models stay as they were; a
+/// missing value reads as the recommended one. NDP set files list every
+/// field (see [`crate::common::ndp`]).
+#[derive(Default)]
+struct Ec2NdpInFile(crate::concrete::en1992::Ec2Ndp);
+
+impl Serialize for Ec2NdpInFile {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let n = &self.0;
+        let skip = n.gamma_ce == crate::concrete::en1992::Ec2Ndp::default().gamma_ce;
+        let mut s = serializer.serialize_struct("Ec2Ndp", if skip { 20 } else { 21 })?;
+        s.serialize_field("gamma_c", &n.gamma_c)?;
+        s.serialize_field("gamma_s", &n.gamma_s)?;
+        s.serialize_field("alpha_cc", &n.alpha_cc)?;
+        s.serialize_field("alpha_ct", &n.alpha_ct)?;
+        s.serialize_field("crd_c", &n.crd_c)?;
+        s.serialize_field("k1", &n.k1)?;
+        s.serialize_field("cot_theta_min", &n.cot_theta_min)?;
+        s.serialize_field("cot_theta_max", &n.cot_theta_max)?;
+        s.serialize_field("nu_coefficient", &n.nu_coefficient)?;
+        s.serialize_field("rho_w_min", &n.rho_w_min)?;
+        s.serialize_field("as_min_fctm", &n.as_min_fctm)?;
+        s.serialize_field("as_min_floor", &n.as_min_floor)?;
+        s.serialize_field("as_max", &n.as_max)?;
+        s.serialize_field("col_as_min_axial", &n.col_as_min_axial)?;
+        s.serialize_field("col_as_min_floor", &n.col_as_min_floor)?;
+        s.serialize_field("col_as_max", &n.col_as_max)?;
+        s.serialize_field("theta_0", &n.theta_0)?;
+        s.serialize_field("lambda_lim", &n.lambda_lim)?;
+        s.serialize_field("xu_d_max", &n.xu_d_max)?;
+        s.serialize_field("xu_d_max_high", &n.xu_d_max_high)?;
+        if skip {
+            s.skip_field("gamma_ce")?;
+        } else {
+            s.serialize_field("gamma_ce", &n.gamma_ce)?;
+        }
+        s.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Ec2NdpInFile {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        crate::concrete::en1992::Ec2Ndp::deserialize(d).map(Self)
+    }
 }
 
 impl From<ConcreteDesignSettingsFile> for ConcreteDesignSettings {
@@ -649,7 +698,7 @@ impl From<ConcreteDesignSettingsFile> for ConcreteDesignSettings {
         Self {
             defaults: f.defaults.read_from_file(),
             overrides: f.overrides.into_iter().map(|(k, p)| (k, p.read_from_file())).collect(),
-            ec2: f.ec2,
+            ec2: f.ec2.0,
         }
     }
 }
@@ -659,7 +708,7 @@ impl From<ConcreteDesignSettings> for ConcreteDesignSettingsFile {
         Self {
             defaults: s.defaults.written_to_file(),
             overrides: s.overrides.into_iter().map(|(k, p)| (k, p.written_to_file())).collect(),
-            ec2: s.ec2,
+            ec2: Ec2NdpInFile(s.ec2),
         }
     }
 }
@@ -730,5 +779,24 @@ pub fn phi_from_strain(eps_t: f64, eps_ty: f64, confinement: Confinement) -> f64
         PHI_TENSION
     } else {
         phi_c + (PHI_TENSION - phi_c) * (eps_t - eps_ty) / 0.003
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::concrete::en1992::Ec2Ndp;
+
+    #[test]
+    fn ec2_ndps_in_files_list_every_field() {
+        // With a changed γcE the file form is the NDP type's own form ...
+        let n = Ec2Ndp { gamma_ce: 1.35, gamma_c: 1.45, ..Ec2Ndp::default() };
+        assert_eq!(serde_json::to_string(&Ec2NdpInFile(n)).unwrap(), serde_json::to_string(&n).unwrap());
+        // ... and with the recommended γcE the same less that field.
+        let d = Ec2Ndp::default();
+        let full = serde_json::to_string(&d).unwrap();
+        assert_eq!(serde_json::to_string(&Ec2NdpInFile(d)).unwrap(), full.replace(",\"gamma_ce\":1.2", ""));
+        let back: Ec2NdpInFile = serde_json::from_str(&serde_json::to_string(&Ec2NdpInFile(d)).unwrap()).unwrap();
+        assert_eq!(back.0, d);
     }
 }

@@ -20,8 +20,8 @@ use keystone_design::concrete::en1992::{Ec2Material, Ec2Ndp};
 use keystone_design::concrete::flange::{FlangeSide, FlangeSource, SlabFlange, slab_flange};
 
 const IN: f64 = 0.0254;
-const PSI: f64 = 6894.757_293_168;
-const KIP_FT: f64 = 4448.221_615_26 * 0.3048;
+const PSI: f64 = 6_894.757_293_168;
+const KIP_FT: f64 = 4_448.221_615_26 * 0.3048;
 
 fn close(actual: f64, expected: f64, rel: f64, what: &str) {
     assert!((actual - expected).abs() <= rel * expected.abs(), "{what}: got {actual}, expected {expected} (rel. tol {rel})");
