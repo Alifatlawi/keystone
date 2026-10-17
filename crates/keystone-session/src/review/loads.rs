@@ -248,6 +248,9 @@ pub(super) fn pattern_resultant(model: &Model, pid: PatternId) -> Resultant {
         for (_, p, f) in l.applied_forces(model) {
             r.force_at(p, f);
         }
+        for (_, m) in l.applied_moments(model) {
+            r.couple(m);
+        }
     }
     for l in model.area_loads.iter().filter(|l| l.pattern == pid) {
         let Some(dir) = l.kind.direction() else { continue };

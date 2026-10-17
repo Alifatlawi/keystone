@@ -189,7 +189,7 @@ mod joint_values {
     use serde::{Deserializer, Serializer};
 
     pub fn serialize<S: Serializer>(map: &BTreeMap<JointId, f64>, s: S) -> Result<S::Ok, S::Error> {
-        s.collect_seq(map.iter().map(|(j, v)| (j, v)))
+        s.collect_seq(map.iter())
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<JointId, f64>, D::Error> {

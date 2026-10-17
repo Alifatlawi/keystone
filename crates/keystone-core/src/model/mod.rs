@@ -624,6 +624,19 @@ impl Model {
         for id in ids {
             self.load_areas.remove(*id);
         }
+        if self.free_loads.iter().any(|l| l.load_areas.iter().any(|a| ids.contains(a))) {
+            // A free load that acted only on these load areas goes with them.
+            let doomed: Vec<bool> =
+                self.free_loads.iter().map(|l| !l.load_areas.is_empty() && l.load_areas.iter().all(|a| ids.contains(a)) && l.areas.is_empty()).collect();
+            for l in self.free_loads.iter_mut() {
+                l.load_areas.retain(|a| !ids.contains(a));
+            }
+            let mut k = 0;
+            self.free_loads.retain(|_| {
+                k += 1;
+                !doomed[k - 1]
+            });
+        }
         if let Some(s) = &mut self.snow {
             s.retain_objects(|_| true, |a| !ids.contains(&a), |_| true);
         }
@@ -652,7 +665,10 @@ impl Model {
         if !self.free_loads.iter().any(|l| l.areas.iter().any(|a| ids.contains(a))) {
             return;
         }
-        let doomed: Vec<bool> = self.free_loads.iter().map(|l| !l.areas.is_empty() && l.areas.iter().all(|a| ids.contains(a))).collect();
+        // A load listing only these areas would load every area; one that
+        // also lists floor load areas keeps acting on those.
+        let doomed: Vec<bool> =
+            self.free_loads.iter().map(|l| !l.areas.is_empty() && l.areas.iter().all(|a| ids.contains(a)) && l.load_areas.is_empty()).collect();
         for l in self.free_loads.iter_mut() {
             l.areas.retain(|a| !ids.contains(a));
         }

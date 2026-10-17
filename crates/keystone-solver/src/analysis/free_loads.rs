@@ -69,6 +69,32 @@ fn shape_at(uv: &[P2], q: P2) -> [f64; 4] {
     n(xi, eta)
 }
 
+/// Derivatives (∂N/∂x, ∂N/∂y) of the element's shape functions at point
+/// `q`, corners `xy` in the element's plane (3 or 4).
+fn shape_gradient(xy: &[P2], q: P2) -> ([f64; 4], [f64; 4]) {
+    if xy.len() == 3 {
+        let d = (xy[1][0] - xy[0][0]) * (xy[2][1] - xy[0][1]) - (xy[2][0] - xy[0][0]) * (xy[1][1] - xy[0][1]);
+        let dx = [(xy[1][1] - xy[2][1]) / d, (xy[2][1] - xy[0][1]) / d, (xy[0][1] - xy[1][1]) / d, 0.0];
+        let dy = [(xy[2][0] - xy[1][0]) / d, (xy[0][0] - xy[2][0]) / d, (xy[1][0] - xy[0][0]) / d, 0.0];
+        return (dx, dy);
+    }
+    // Natural coordinates of q (the bilinear functions there), then J⁻¹.
+    let n = shape_at(xy, q);
+    let xi = n[1] + n[2] - n[0] - n[3];
+    let eta = n[2] + n[3] - n[0] - n[1];
+    let dxi = [-(1.0 - eta) / 4.0, (1.0 - eta) / 4.0, (1.0 + eta) / 4.0, -(1.0 + eta) / 4.0];
+    let deta = [-(1.0 - xi) / 4.0, -(1.0 + xi) / 4.0, (1.0 + xi) / 4.0, (1.0 - xi) / 4.0];
+    let j: [[f64; 2]; 2] = std::array::from_fn(|k| [(0..4).map(|c| dxi[c] * xy[c][k]).sum(), (0..4).map(|c| deta[c] * xy[c][k]).sum()]);
+    let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+    let mut dx = [0.0; 4];
+    let mut dy = [0.0; 4];
+    for c in 0..4 {
+        dx[c] = (j[1][1] * dxi[c] - j[1][0] * deta[c]) / det;
+        dy[c] = (-j[1][0] * dxi[c] + j[0][0] * deta[c]) / det;
+    }
+    (dx, dy)
+}
+
 fn contains(uv: &[P2], q: P2, tol: f64) -> bool {
     polygon::inside(q, uv) || polygon::boundary_distance(q, uv) <= tol
 }
@@ -99,8 +125,50 @@ impl<'a> Prepared<'a> {
             .collect()
     }
 
+    /// A concentrated moment at plane point `q` of an element: the part
+    /// about the element's normal as a couple of in-plane nodal forces
+    /// F_c = ½·M·(−∂N_c/∂y, ∂N_c/∂x) (the virtual work of M on the in-plane
+    /// rotation ½(∂v/∂x − ∂u/∂y) of the membrane field: Σ F = 0 and the
+    /// moment is exactly M), the part about axes in the plane on the nodal
+    /// rotations by the shape functions (the plate's rotation field). The
+    /// drilling rotation, which has only a small fictitious stiffness, takes
+    /// nothing.
+    fn add_free_moment(&self, view: &ElementView, q: P2, load: &FreeLoad, factor: f64, out: &mut CaseLoads) {
+        let shell = &self.shells[view.shell];
+        let rot = &shell.rot;
+        let e = |r: usize| [rot[(r, 0)], rot[(r, 1)], rot[(r, 2)]];
+        let (e1, e2, n) = (e(0), e(1), e(2));
+        let m = load.moment_vector(n).map(|c| c * factor);
+        let mn = m[0] * n[0] + m[1] * n[1] + m[2] * n[2];
+        let shape = shape_at(&view.uv, q);
+        let point = lift(view, &shape);
+        // Element corners in local axes, relative to the point.
+        let local: Vec<P2> = view
+            .xyz
+            .iter()
+            .map(|p| {
+                let d = [p[0] - point[0], p[1] - point[1], p[2] - point[2]];
+                [d[0] * e1[0] + d[1] * e1[1] + d[2] * e1[2], d[0] * e2[0] + d[1] * e2[1] + d[2] * e2[2]]
+            })
+            .collect();
+        let (dx, dy) = shape_gradient(&local, [0.0, 0.0]);
+        let loads = &mut out.shells[view.shell];
+        for c in 0..view.uv.len() {
+            let (fx, fy) = (-0.5 * mn * dy[c], 0.5 * mn * dx[c]);
+            for k in 0..3 {
+                loads.forces[c][k] += fx * e1[k] + fy * e2[k];
+                loads.moments[c][k] += shape[c] * (m[k] - mn * n[k]);
+            }
+        }
+    }
+
     /// Adds free load number `index` (times `factor`) to the case loads.
     pub(crate) fn add_free_load(&self, index: usize, load: &FreeLoad, factor: f64, out: &mut CaseLoads, warnings: &mut Vec<Message>, case: &str) {
+        // A load only on floor load areas is carried to the beams by the
+        // floor load generator, not here.
+        if !load.acts_on_areas() {
+            return;
+        }
         let name = format!("free load {} ({})", index + 1, load.type_label().to_lowercase());
         if let Some(p) = load.problem() {
             warnings.push(Message::warning(format!("Case '{case}': {name} is ignored: {p}")).help("Correct it in Assign › Free loads…"));
@@ -121,6 +189,17 @@ impl<'a> Prepared<'a> {
         // `none`: the load reaches no area; `lost`: a part found no element.
         let (mut none, mut lost) = (false, false);
         match &load.shape {
+            FreeShape::Point { at } if load.is_moment() => {
+                let hits = load.point_hits(&targets, tol);
+                for &k in &hits {
+                    let views = self.element_views(load, &targets[k]);
+                    match views.iter().find(|v| contains(&v.uv, *at, tol)) {
+                        Some(v) => self.add_free_moment(v, *at, load, factor, out),
+                        None => lost = true,
+                    }
+                }
+                none = hits.is_empty();
+            }
             FreeShape::Point { at } => {
                 let hits = load.point_hits(&targets, tol);
                 for &k in &hits {

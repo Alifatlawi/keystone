@@ -16,7 +16,7 @@ fn old_files_are_unchanged() {
         assert!(m.joint_patterns.is_empty());
         assert!(m.frame_loads.iter().all(|l| l.list.is_none() && l.joint_pattern.is_none()));
         let text = keystone_io::to_string(&m).unwrap();
-        for key in ["\"joint_patterns\"", "\"joint_pattern\"", "\"list\"", "\"rotation\"", "\"moment\"", "\"load_areas\":["] {
+        for key in ["\"joint_patterns\"", "\"joint_pattern\"", "\"list\"", "\"rotation\"", "\"moment\""] {
             assert!(!text.contains(key), "{key}");
         }
         assert_eq!(keystone_io::to_string(&keystone_io::from_str(&text).unwrap()).unwrap(), text);
@@ -41,12 +41,26 @@ fn joint_patterns_strains_and_lists_round_trip() {
     let f = *frames.first().unwrap();
     m.frame_loads.push(FrameLoad { joint_pattern: Some(water), ..FrameLoad::new(p, f, FrameLoadKind::Temperature { delta: 0.001 }) });
 
+    // Free loads: a rotated rectangle, a moment, a load on a floor load area.
+    let corners = m.areas[a].joints.clone();
+    let la = m.add_load_area(corners, Distribution::TwoWay, Vec::new());
+    let mut rect = FreeLoad::new(p, FreePlane::XY, FreeShape::Rectangle { from: [1.0, 1.0], to: [2.0, 3.0] }, [2.0e3, 0.0], LoadDirection::Gravity);
+    rect.rotation = 30.0;
+    rect.load_areas = vec![la];
+    let mut moment = FreeLoad::new(p, FreePlane::XY, FreeShape::Point { at: [1.0, 1.0] }, [5.0e3, 0.0], LoadDirection::GlobalX);
+    moment.moment = true;
+    m.free_loads.push(rect);
+    m.free_loads.push(moment);
+
     let text = keystone_io::to_string(&m).unwrap();
-    for key in ["\"joint_patterns\"", "\"joint_pattern\"", "\"list\"", "\"TemperatureGradient\"", "\"K12\""] {
+    for key in ["\"joint_patterns\"", "\"joint_pattern\"", "\"list\"", "\"TemperatureGradient\"", "\"K12\"", "\"rotation\"", "\"moment\""] {
         assert!(text.contains(key), "{key}");
     }
     let back = keystone_io::from_str(&text).unwrap();
     assert_eq!(back, m);
     assert_eq!(keystone_io::to_string(&back).unwrap(), text);
     assert_eq!(back.frame_load_entries().iter().filter(|e| e.list.is_some()).map(|e| e.members.len()).collect::<Vec<_>>(), vec![3]);
+    let n = back.free_loads.len();
+    assert_eq!(back.free_loads[n - 2].load_areas, vec![la]);
+    assert!(back.free_loads[n - 1].is_moment());
 }

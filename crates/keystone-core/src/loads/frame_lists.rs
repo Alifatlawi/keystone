@@ -125,12 +125,7 @@ impl Model {
             self.assign_frame_loads(frames, pattern, loads, mode);
             return;
         }
-        let mut listed = Vec::with_capacity(loads.len());
-        let mut next = self.next_frame_load_list();
-        for l in loads {
-            listed.push(FrameLoad { list: Some(next), ..l.clone() });
-            next += 1;
-        }
+        let listed: Vec<FrameLoad> = (self.next_frame_load_list()..).zip(loads).map(|(n, l)| FrameLoad { list: Some(n), ..l.clone() }).collect();
         // Each load of `loads` goes on every frame with its own list number.
         self.assign_frame_loads(frames, pattern, &listed, mode);
     }
@@ -209,7 +204,7 @@ mod tests {
         let all: BTreeSet<FrameId> = frames.iter().copied().collect();
         let before = m.frame_loads.len();
         let load = FrameLoad::new(p, frames[0], FrameLoadKind::uniform(LoadDirection::Gravity, 2.0e3));
-        m.assign_frame_loads_listed(&all, p, &[load.clone()], AssignMode::Add);
+        m.assign_frame_loads_listed(&all, p, std::slice::from_ref(&load), AssignMode::Add);
         assert_eq!(m.frame_loads.len(), before + frames.len());
         let entries = m.frame_load_entries();
         let listed: Vec<&FrameLoadEntry> = entries.iter().filter(|e| e.list.is_some()).collect();
