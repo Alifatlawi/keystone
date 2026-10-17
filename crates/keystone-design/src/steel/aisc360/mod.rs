@@ -87,6 +87,7 @@ pub mod h2;
 pub mod interaction;
 pub mod params;
 pub mod shear;
+pub mod sidesway;
 pub mod tension;
 pub mod torsion;
 pub mod trace;
