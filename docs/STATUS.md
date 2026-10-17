@@ -2,7 +2,7 @@
 
 This is the hand-over note for the next working session (human or AI). Read it first, then [`roadmap.md`](roadmap.md) (the full plan with done/open items per phase) and [`architecture.md`](architecture.md) (code structure and decisions). Open questions for the engineer are in [`research/open-questions.md`](research/open-questions.md).
 
-_Last updated: 2026-10-18._
+_Last updated: 2026-10-18 (plan)._
 
 ## Where we stopped
 
@@ -18,7 +18,16 @@ _Last updated: 2026-10-18._
   - `wip/batch9-building-tools` (local `worktree-agent-a05253a7ac9873697`): storey drift at the centre of mass, centres of rigidity of flexible storeys and rigid-floor forces in vertical cuts are committed; result lines along slabs are a WIP commit.
   - `wip/batch9-openings` (local `worktree-agent-acf140441ec5b75a7`): Openings table, groups, copy/mirror with their areas are committed; opening loads are a WIP commit.
   To continue, resume each agent (same session) or start a new agent on the branch with the original brief; WIP commits may not compile yet. Then merge into an integration worktree, run the full check, push `phase8`.
-- **Then batch 9 wave 2** (last of Phase 8): constraints/springs extras, building tools extras (drift at the centre of mass, result lines), meshing/openings extras, tapered extras, snow extras, inclined/spherical grids and loads in a user coordinate system. Run about 3 agents at a time (usage).
+- **Plan to finish Phase 8 (agreed with the owner 2026-10-18), 3 agents at a time:**
+  1. Finish batch 9 wave 1 (the three paused agents above), merge, full check.
+  2. **Batch 10 — the top Phase 8 gaps from `research/feature-gaps.md`** (before the remaining batch 9 items, since they matter more to a building engineer):
+     - Seismic: accidental torsion in response spectrum cases; spectrum results scaled to the static base shear automatically (with the Cd/Ie displacement factor); user-coefficient seismic loads and user storey forces (lets SBC/ECP be applied by hand).
+     - Live loads: live load reduction (ASCE 7-22 4.7, EN 1991-1-1 αA/αn); automatic pattern (skip) live loading (EN 1992-1-1 5.1.3, ACI 318-19 6.4).
+     - Slabs and walls: line supports and line hinges along slab and wall edges; ribbed, waffle and hollow-block slab properties.
+     - Then: earth and water pressure generator for basement and tank walls.
+  3. Batch 9 wave 2: snow extras (overhang, snow guards, domes, linear snow on load areas), inclined/spherical grids and loads in a user coordinate system, plus whatever wave 1 left open.
+  4. Final full Phase 8 check; merge into `main` only with the owner's OK; then the **Windows test build for the tester** (the owner wants it right after Phase 8).
+  The other 72 gaps in `research/feature-gaps.md` are in the roadmap under their phases (9–12).
 
 ## What is next (in order)
 
