@@ -304,7 +304,7 @@ impl TableEditor {
             }
             TableId::Result(rt) => match &state.results {
                 Some(r) => {
-                    let (h, rows) = results::build(&state.model, r, &units, rt, key.source);
+                    let (h, rows) = results::build_with(&state.model, r, &units, rt, key.source, state.display.reactions_local);
                     let kinds = vec![ColKind::Fixed; h.len()];
                     (h, kinds, rows)
                 }

@@ -480,6 +480,7 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                     .map(|d| m.diaphragms.name_of(d).to_string())
                     .unwrap_or_default(),
             );
+            c.push(j.constraints.iter().map(|&k| m.constraints.name_of(k)).collect::<Vec<_>>().join(", "));
             c
         }
         Obj::Frame(fr) => {
@@ -498,6 +499,15 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                 f(fr.offsets.j, Q::Length),
                 n(fr.offsets.rigid_factor),
                 len,
+                super::columns::cardinal_label(fr.insertion.cardinal),
+                super::columns::OFFSET_AXES[fr.insertion.local as usize].to_string(),
+                f(fr.insertion.offset_i[0], Q::Length),
+                f(fr.insertion.offset_i[1], Q::Length),
+                f(fr.insertion.offset_i[2], Q::Length),
+                f(fr.insertion.offset_j[0], Q::Length),
+                f(fr.insertion.offset_j[1], Q::Length),
+                f(fr.insertion.offset_j[2], Q::Length),
+                fmt_bool(fr.insertion.transform_stiffness),
             ]
         }
         Obj::Area(a) => {

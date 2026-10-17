@@ -4,6 +4,7 @@
 
 pub mod designer;
 pub mod hinges;
+pub mod named_sets;
 pub mod material;
 pub mod presets;
 pub mod section;
@@ -12,6 +13,7 @@ pub mod supports;
 pub mod taper;
 
 pub use designer::{DesignPart, DesignedProperties, DesignedSection, MaterialRatios, PartGeometry, Placement, RebarPoint};
+pub use named_sets::{AreaModifierSet, FrameModifierSet};
 pub use hinges::{ReleasePreset, ReleaseType, release_messages, releases_summary};
 pub use material::*;
 pub use presets::StiffnessPreset;

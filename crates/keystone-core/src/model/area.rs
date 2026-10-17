@@ -28,6 +28,10 @@ pub struct Area {
     /// written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub springs: Option<super::constraints::AreaSpring>,
+    /// The named area modifier set the modifiers came from (see
+    /// [`crate::properties::named_sets`]). Not written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modifier_set: Option<AreaModifierSetId>,
 }
 
 impl Named for Area {

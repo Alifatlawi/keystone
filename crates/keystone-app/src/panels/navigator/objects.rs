@@ -66,6 +66,7 @@ pub fn objects(m: &Model, entry: Entry) -> Selection {
             Item::SupportType(t) => s.joints = m.support_type_usage().remove(&t).unwrap_or_default().into_iter().collect(),
             Item::ReleaseType(t) => s.frames = m.release_type_usage().remove(&t).unwrap_or_default().into_iter().collect(),
             Item::Diaphragm(d) => s.joints = m.joints.iter().filter(|(_, j)| j.diaphragm == Some(d)).map(|(id, _)| id).collect(),
+            Item::Constraint(c) => s.joints = m.joints.iter().filter(|(_, j)| j.constraints.contains(&c)).map(|(id, _)| id).collect(),
             Item::Pattern(p) => {
                 s.joints = m.joint_loads.iter().filter(|l| l.pattern == p).map(|l| l.joint).collect();
                 s.joints.extend(m.joint_displacements.iter().filter(|l| l.pattern == p).map(|l| l.joint));
@@ -310,6 +311,7 @@ fn remove(m: &mut Model, item: Item) {
             m.shell_sections.remove(id);
         }
         Item::Diaphragm(id) => m.delete_diaphragm(id),
+        Item::Constraint(id) => m.delete_constraint(id),
         // Their joints and frames keep their values.
         Item::SupportType(id) => {
             m.remove_support_type(id);

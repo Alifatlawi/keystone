@@ -223,6 +223,10 @@ pub struct Frame {
     /// analysis uses. Not written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_type: Option<ReleaseTypeId>,
+    /// The named frame modifier set the modifiers came from (see
+    /// [`crate::properties::named_sets`]). Not written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modifier_set: Option<FrameModifierSetId>,
 }
 
 impl Frame {
@@ -242,6 +246,7 @@ impl Frame {
             axes_reference: None,
             line_spring: None,
             release_type: None,
+            modifier_set: None,
         }
     }
 

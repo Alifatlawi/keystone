@@ -430,7 +430,7 @@ pub fn mixed_building(p: &MixedBuilding) -> Model {
     }
     m.set_storeys(storey_list);
     for (name, color, objects) in groups {
-        m.groups.insert(Group { name: name.into(), color, objects });
+        m.groups.insert(Group { name: name.into(), color, locked: false, objects });
     }
 
     // Modal and response spectrum cases.

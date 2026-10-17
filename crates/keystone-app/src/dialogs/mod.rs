@@ -39,6 +39,7 @@ pub(crate) mod model_check;
 pub(crate) mod modelling;
 pub(crate) mod model_review;
 mod new_model;
+pub(crate) mod named_sets;
 mod notional_loads;
 pub(crate) mod openings;
 pub(crate) mod performance;
@@ -126,6 +127,8 @@ pub struct Dialogs {
     pub performance: performance::PerformanceReport,
     /// Define › Groups… window.
     pub groups: groups::GroupsDialog,
+    /// Define › Named property sets… window.
+    pub named_sets: named_sets::NamedSetsDialog,
     /// Select › By group / coordinates / plane / label / property window.
     pub select_by: select_by::SelectByDialog,
     /// Select › Find by label… window.
@@ -200,6 +203,7 @@ impl Dialogs {
         self.loads.show(ctx, state);
         self.supports.show(ctx, state);
         self.releases.show(ctx, state);
+        self.named_sets.show(ctx, state);
         self.spectra.show(ctx, state);
         self.time_functions.show(ctx, state);
         self.time_history_plot.show(ctx, state);

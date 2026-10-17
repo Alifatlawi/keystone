@@ -138,9 +138,70 @@ pub(crate) fn polygon_clicks(state: &mut State, response: &egui::Response, key: 
     None
 }
 
+/// Clicks of a three-click shape (Select › Shapes) in window `key`: each
+/// click a point; the third returns the points (and starts over).
+pub(crate) fn shape_clicks(state: &mut State, response: &egui::Response, key: u32, hover: Option<Pos2>) -> Option<Vec<Pos2>> {
+    let draft = &mut state.polygon;
+    if !response.clicked_by(PointerButton::Primary) {
+        if response.secondary_clicked() {
+            draft.points.clear();
+        }
+        return None;
+    }
+    if !draft.points.is_empty() && draft.window != key {
+        draft.points.clear();
+    }
+    let p = response.interact_pointer_pos().or(hover)?;
+    draft.window = key;
+    draft.points.push(p);
+    if draft.points.len() >= 3 {
+        return Some(std::mem::take(&mut draft.points));
+    }
+    None
+}
+
+/// The outline of a three-click shape in progress through the pointer:
+/// solid for a window, dashed for a crossing selection.
+pub(crate) fn paint_shape(painter: &egui::Painter, shape: render::screen::ClickShape, points: &[Pos2], at: Pos2, pal: &Palette) {
+    let pts: Vec<_> = points.iter().map(|p| sp(*p)).collect();
+    let crossing = points.len() >= 2 && points[1].x < points[0].x || points.len() == 1 && at.x < points[0].x;
+    let stroke = Stroke::new(1.2, pal.selected);
+    for outline in shape.preview(&pts, sp(at)) {
+        let mut line: Vec<Pos2> = outline.iter().map(|q| pos2(q.x, q.y)).collect();
+        if line.len() > 2 {
+            line.push(line[0]);
+        }
+        if crossing {
+            painter.extend(Shape::dashed_line(&line, stroke, 5.0, 3.0));
+        } else {
+            painter.add(Shape::line(line, stroke));
+        }
+    }
+    for p in points {
+        painter.circle_filled(*p, 3.0, pal.selected);
+    }
+    let text = if crossing { "crossing" } else { "window" };
+    painter.text(at + vec2(12.0, 12.0), Align2::LEFT_TOP, text, FontId::proportional(11.0), pal.selected);
+}
+
 /// Arrows at the objects found by Select › Find by label… (RFEM marks the
 /// found object with an arrow until the next click).
 pub(crate) fn draw_find_marker(painter: &egui::Painter, state: &State, project: &dyn Fn([f64; 3]) -> Option<Pos2>, pal: &Palette) {
+    if let Some(m) = &state.find_mesh {
+        // A mesh element: its outline; then the arrow at its centre (or the node).
+        let outline: Vec<Pos2> = m.outline.iter().filter_map(|&p| project(p)).collect();
+        if outline.len() == m.outline.len() && outline.len() >= 3 {
+            let mut closed = outline.clone();
+            closed.push(outline[0]);
+            painter.add(Shape::line(closed, Stroke::new(2.5, pal.selected)));
+        }
+        if let Some(p) = project(m.point) {
+            let from = p + vec2(-46.0, -46.0);
+            painter.arrow(from, (p - from) * 0.9, Stroke::new(2.5, pal.selected));
+            painter.circle_stroke(p, 4.0, Stroke::new(1.5, pal.selected));
+            painter.text(from - vec2(2.0, 2.0), Align2::RIGHT_BOTTOM, &m.label, FontId::proportional(13.0), pal.selected);
+        }
+    }
     for &o in &state.find_marker {
         let Some(p) = crate::selection::marker_point(&state.model, o).and_then(project) else { continue };
         let from = p + vec2(-46.0, -46.0);
@@ -160,40 +221,65 @@ pub(crate) fn draw_find_marker(painter: &egui::Painter, state: &State, project: 
 }
 
 /// The legend of "colour by group" at the bottom left of the window.
-pub(crate) fn draw_group_legend(painter: &egui::Painter, state: &State, rect: Rect, pal: &Palette) {
+/// Returns the screen rectangle of each group's line (a click selects the
+/// group: see [`legend_click`]).
+pub(crate) fn draw_group_legend(painter: &egui::Painter, state: &State, rect: Rect, pal: &Palette, hover: Option<Pos2>) -> Vec<(Rect, GroupId)> {
     if state.display.color_mode != ColorMode::Group {
-        return;
+        return Vec::new();
     }
     let shown = crate::selection::coloured_groups(state);
-    let mut lines: Vec<(Color32, String)> = state
+    let mut lines: Vec<(Color32, String, Option<GroupId>)> = state
         .model
         .groups
         .iter()
         .filter(|(id, _)| shown.contains(id))
-        .map(|(_, g)| (Color32::from_rgb(g.color[0], g.color[1], g.color[2]), g.name.clone()))
+        .map(|(id, g)| (Color32::from_rgb(g.color[0], g.color[1], g.color[2]), g.name.clone(), Some(id)))
         .collect();
     const MAX: usize = 14;
     let more = lines.len().saturating_sub(MAX);
     lines.truncate(MAX);
     if more > 0 {
-        lines.push((Color32::TRANSPARENT, format!("… {more} more")));
+        lines.push((Color32::TRANSPARENT, format!("… {more} more"), None));
     }
     let [r, g, b, _] = render::mesh_builder::UNGROUPED.to_le_bytes();
-    lines.push((Color32::from_rgb(r, g, b), if state.model.groups.is_empty() { "No groups defined".into() } else { "In no shown group".into() }));
+    lines.push((Color32::from_rgb(r, g, b), if state.model.groups.is_empty() { "No groups defined".into() } else { "In no shown group".into() }, None));
     let font = FontId::proportional(11.0);
-    let galleys: Vec<_> = lines.iter().map(|(c, t)| (*c, painter.layout_no_wrap(t.clone(), font.clone(), pal.text))).collect();
-    let width = galleys.iter().map(|(_, g)| g.size().x).fold(0.0, f32::max) + 44.0;
+    let galleys: Vec<_> = lines.iter().map(|(c, t, id)| (*c, painter.layout_no_wrap(t.clone(), font.clone(), pal.text), *id)).collect();
+    let width = galleys.iter().map(|(_, g, _)| g.size().x).fold(0.0, f32::max) + 44.0;
     let line_h = 16.0;
     let height = galleys.len() as f32 * line_h + 30.0;
     let panel = Rect::from_min_size(pos2(rect.left() + 12.0, rect.bottom() - 40.0 - height), vec2(width.max(110.0), height));
     painter.rect(panel, 4.0, pal.background.gamma_multiply(0.92), Stroke::new(1.0, pal.grid), StrokeKind::Inside);
     painter.text(pos2(panel.left() + 10.0, panel.top() + 7.0), Align2::LEFT_TOP, "Groups", FontId::proportional(12.0), pal.text);
     let mut y = panel.top() + 26.0;
-    for (c, galley) in galleys {
+    let mut hits = Vec::new();
+    for (c, galley, id) in galleys {
+        let line = Rect::from_min_size(pos2(panel.left() + 4.0, y - 1.0), vec2(panel.width() - 8.0, line_h));
+        if let Some(id) = id {
+            if hover.is_some_and(|h| line.contains(h)) {
+                painter.rect_filled(line, 2.0, pal.selected.gamma_multiply(0.18));
+            }
+            hits.push((line, id));
+        }
         if c != Color32::TRANSPARENT {
             painter.rect_filled(Rect::from_min_size(pos2(panel.left() + 10.0, y + 2.0), vec2(16.0, 10.0)), 2.0, c);
         }
         painter.galley(pos2(panel.left() + 32.0, y), galley, pal.text);
         y += line_h;
     }
+    hits
+}
+
+/// The group under `at` in the colour-by-group legend (see [`draw_group_legend`]).
+pub(crate) fn legend_group(hits: &[(Rect, GroupId)], at: Option<Pos2>) -> Option<GroupId> {
+    let at = at?;
+    hits.iter().find(|(r, _)| r.contains(at)).map(|(_, id)| *id)
+}
+
+/// A click on a legend line selects the group's objects (Shift or Ctrl adds them).
+pub(crate) fn legend_click(state: &mut State, id: GroupId, modifiers: egui::Modifiers) {
+    let mode = if modifiers.shift || modifiers.command { SelectMode::Add } else { SelectMode::Replace };
+    let objects = state.model.group_objects(id);
+    let what = format!("group {}", state.model.groups.name_of(id));
+    crate::dialogs::groups::select(state, &objects, mode, &what);
 }

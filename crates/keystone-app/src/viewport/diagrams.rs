@@ -525,13 +525,17 @@ pub(crate) fn tri(mesh: &mut Mesh, a: Pos2, b: Pos2, c: Pos2, color: Color32) {
 pub(crate) fn draw_reactions(painter: &egui::Painter, state: &State, r: &StaticResult, cam: &crate::viewport::camera::Camera, rect: Rect, pal: &Palette, placed: &mut Vec<Rect>) -> Vec<Extreme> {
     let units = state.units();
     let tol = state.model.merge_tolerance();
-    let names = ["FX", "FY", "FZ", "MX", "MY", "MZ"];
-    let shown: Vec<(JointId, &[f64; 6], Pos2)> = r
+    // Global X, Y, Z, or each joint's local 1, 2, 3 (the same at joints
+    // without local axes).
+    let local = state.display.reactions_local;
+    let names = if local { ["F1", "F2", "F3", "M1", "M2", "M3"] } else { ["FX", "FY", "FZ", "MX", "MY", "MZ"] };
+    let shown: Vec<(JointId, [f64; 6], Pos2)> = r
         .reactions
         .iter()
         .filter_map(|(id, v)| {
             let j = &state.model.joints[*id];
             let visible = state.view.contains(&state.model.grid, j.position, tol) && cam.depth(rect, j.position) >= cam.near_depth(rect) && ViewFilter::of(state).joint(*id, j.position);
+            let v = if local { j.to_local6(v) } else { *v };
             visible.then(|| (*id, v, cam.project(rect, j.position)))
         })
         .collect();
@@ -557,10 +561,13 @@ pub(crate) fn draw_reactions(painter: &egui::Painter, state: &State, r: &StaticR
     let mut labels = Vec::new();
     for (id, v, at) in &shown {
         let j = &state.model.joints[*id];
+        let axes = match (local, j.rotation()) {
+            (true, Some(r)) => r,
+            _ => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        };
         for k in 0..3 {
             if v[k].abs() > 1e-9 {
-                let mut dir = [0.0; 3];
-                dir[k] = v[k].signum();
+                let dir = axes[k].map(|c| c * v[k].signum());
                 let d = screen_dir(cam, rect, j.position, dir);
                 painter.arrow(*at - d * 36.0, d * 30.0, Stroke::new(2.0, pal.support));
             }

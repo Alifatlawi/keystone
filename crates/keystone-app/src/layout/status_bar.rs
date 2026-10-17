@@ -104,6 +104,18 @@ pub fn show(ui: &mut Ui, app: &mut KeystoneApp) {
                 ui.label("Floors");
                 ui.separator();
             }
+            if let Some(g) = app.state.session.current_group() {
+                let name = app.state.model.groups.name_of(g);
+                let locked = app.state.model.groups[g].locked;
+                let text = if locked { format!("Group {name} (locked)") } else { format!("Group {name}") };
+                let r = ui.add(egui::Label::new(text).sense(egui::Sense::click())).on_hover_text(
+                    "The current group: new joints, frames, areas and floor load areas join it. Click to stop (Define › Groups… or the navigator chooses it).",
+                );
+                if r.clicked() {
+                    crate::dialogs::groups::set_current(&mut app.state, None);
+                }
+                ui.separator();
+            }
             ui.label(app.windows.describe_active(&app.state));
             ui.separator();
             design_progress(ui, app);

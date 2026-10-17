@@ -206,6 +206,53 @@ impl Session {
         self.remove_from_group(id, &objects)
     }
 
+    /// Locks or unlocks group `id`: while locked, edits that would move,
+    /// change or delete its objects are refused (see
+    /// [`keystone_core::groups::lock`]).
+    pub fn set_group_locked(&mut self, id: GroupId, locked: bool) -> CommandResult {
+        let g = self.model.groups.get(id).ok_or_else(|| CommandError("The group no longer exists".into()))?;
+        let name = g.name.clone();
+        let what = if locked { "Locked" } else { "Unlocked" };
+        Ok(self.edit_keeping_results(&format!("{what} group {name}"), |m| m.groups[id].locked = locked))
+    }
+
+    /// Makes `id` the current group, which new drawn objects join (`None`:
+    /// none). Not an undo step.
+    pub fn set_current_group(&mut self, id: Option<GroupId>) -> Result<(), CommandError> {
+        if let Some(id) = id {
+            if !self.model.groups.contains(id) {
+                return Err(CommandError("The group no longer exists".into()));
+            }
+        }
+        self.current_group = id;
+        Ok(())
+    }
+
+    /// The current group, if it still exists (see [`Session::set_current_group`]).
+    pub fn current_group(&self) -> Option<GroupId> {
+        self.current_group.filter(|&g| self.model.groups.contains(g))
+    }
+
+    /// Adds the joints, frames, areas and floor load areas created since
+    /// `mark` to the current group, in the undo step that created them.
+    /// `None` without a current group or new objects.
+    pub fn join_current_group(&mut self, mark: &crate::ObjectMark) -> Option<crate::Changed> {
+        let id = self.current_group()?;
+        let objects = self.objects_created_since(mark);
+        if objects.is_empty() {
+            return None;
+        }
+        let info = self.history();
+        let name = self.model.groups[id].name.clone();
+        let description = match info.descriptions.get(info.current) {
+            Some(d) => format!("{d} (to group {name})"),
+            None => format!("Added to group {name}"),
+        };
+        self.amend_last(&description, |m| {
+            m.add_to_group(id, &objects);
+        })
+    }
+
     /// A copy of group `id`, if it exists.
     pub fn group(&self, id: GroupId) -> Option<&Group> {
         self.model.groups.get(id)

@@ -129,6 +129,7 @@ impl SetMember {
             axes_reference: first.axes_reference,
             line_spring: first.line_spring,
             release_type: None,
+            modifier_set: None,
         });
         let axes = |m: &Model, f: FrameId| {
             let (a, b) = m.frame_endpoints(f);

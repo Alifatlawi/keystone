@@ -143,6 +143,13 @@ pub struct Model {
     /// [`crate::properties::hinges`]). Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Arena::is_empty")]
     pub release_types: Arena<ReleaseTypeId, crate::properties::ReleaseType>,
+    /// Named frame modifier sets (see [`crate::properties::named_sets`]).
+    /// Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub frame_modifier_sets: Arena<FrameModifierSetId, crate::properties::FrameModifierSet>,
+    /// Named area modifier sets. Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Arena::is_empty")]
+    pub area_modifier_sets: Arena<AreaModifierSetId, crate::properties::AreaModifierSet>,
 }
 
 impl Default for Model {
@@ -204,6 +211,8 @@ impl Model {
             standards: None,
             support_types: Arena::new(),
             release_types: Arena::new(),
+            frame_modifier_sets: Arena::new(),
+            area_modifier_sets: Arena::new(),
         }
     }
 
@@ -599,7 +608,7 @@ impl Model {
 
     pub fn add_area(&mut self, joints: Vec<JointId>, section: ShellSectionId) -> AreaId {
         let name = self.areas.next_numeric_name();
-        self.areas.insert(Area { name, joints, section, mesh: None, modifiers: None, springs: None })
+        self.areas.insert(Area { name, joints, section, mesh: None, modifiers: None, springs: None, modifier_set: None })
     }
 
     /// Adds a floor load area (no loads are generated yet).

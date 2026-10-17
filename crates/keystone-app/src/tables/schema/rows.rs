@@ -40,6 +40,7 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
                 axes_reference: None,
                 line_spring: None,
                 release_type: None,
+                modifier_set: None,
             })
         }
         TableId::Areas => {
@@ -54,6 +55,7 @@ pub fn new_default(ctx: &Ctx, t: TableId, name: Option<String>) -> Result<Obj, S
                 modifiers: None,
                 mesh: None,
                 springs: None,
+                modifier_set: None,
             })
         }
         TableId::MemberSets => Obj::MemberSet(MemberSet {

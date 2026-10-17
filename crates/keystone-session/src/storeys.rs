@@ -18,6 +18,7 @@ pub struct ObjectMark {
     pub joint: Option<JointId>,
     pub frame: Option<FrameId>,
     pub area: Option<AreaId>,
+    pub load_area: Option<keystone_core::LoadAreaId>,
 }
 
 /// Unique non-empty names, positive heights, valid masters.
@@ -176,7 +177,28 @@ impl Session {
 
     /// The last object ids, to find what a drawing command creates ([`Session::objects_since`]).
     pub fn object_mark(&self) -> ObjectMark {
-        ObjectMark { joint: self.model.joints.ids().next_back(), frame: self.model.frames.ids().next_back(), area: self.model.areas.ids().next_back() }
+        ObjectMark {
+            joint: self.model.joints.ids().next_back(),
+            frame: self.model.frames.ids().next_back(),
+            area: self.model.areas.ids().next_back(),
+            load_area: self.model.load_areas.ids().next_back(),
+        }
+    }
+
+    /// Every joint, frame, area and floor load area created since `mark`
+    /// (joints made as the ends of new frames included).
+    pub fn objects_created_since(&self, mark: &ObjectMark) -> keystone_core::groups::ObjectSet {
+        fn after<I: keystone_core::EntityId + Ord + Copy, T>(arena: &keystone_core::Arena<I, T>, mark: Option<I>) -> std::collections::BTreeSet<I> {
+            arena.ids().rev().take_while(|&id| mark.is_none_or(|k| id > k)).collect()
+        }
+        let m = &self.model;
+        keystone_core::groups::ObjectSet {
+            joints: after(&m.joints, mark.joint),
+            frames: after(&m.frames, mark.frame),
+            areas: after(&m.areas, mark.area),
+            load_areas: after(&m.load_areas, mark.load_area),
+            member_sets: Default::default(),
+        }
     }
 
     /// Frames and areas created since `mark`, and the joints created since

@@ -193,6 +193,11 @@ pub struct Group {
     pub name: String,
     /// sRGB colour used to show the group (navigator, lists).
     pub color: [u8; 3],
+    /// Locked against edits (RFEM's locked layer): commands that would move,
+    /// change or delete its objects are refused (see [`super::lock`]). Not
+    /// written to files while unlocked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     #[serde(flatten)]
     pub objects: ObjectSet,
 }
@@ -205,7 +210,7 @@ impl Named for Group {
 
 impl Group {
     pub fn new(name: impl Into<String>, color: [u8; 3]) -> Self {
-        Self { name: name.into(), color, objects: ObjectSet::default() }
+        Self { name: name.into(), color, locked: false, objects: ObjectSet::default() }
     }
 }
 

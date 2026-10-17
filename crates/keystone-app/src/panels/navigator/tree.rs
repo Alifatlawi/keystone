@@ -42,7 +42,7 @@ impl Category {
     pub fn classes(self) -> &'static [Class] {
         match self {
             Category::Structure => &[Class::Joints, Class::Frames, Class::Areas, Class::Supports, Class::Releases],
-            Category::Properties => &[Class::Materials, Class::Sections, Class::ShellSections, Class::SupportTypes, Class::ReleaseTypes, Class::Diaphragms],
+            Category::Properties => &[Class::Materials, Class::Sections, Class::ShellSections, Class::SupportTypes, Class::ReleaseTypes, Class::Diaphragms, Class::Constraints],
             Category::Loading => &[Class::Patterns, Class::Loads, Class::Cases, Class::Combos, Class::LoadAreas, Class::SeismicLoads, Class::WindLoads],
             Category::Building => &[Class::Storeys, Class::SectionCuts],
             Category::Functions => &[Class::Spectra, Class::TimeFunctions],
@@ -76,6 +76,8 @@ pub enum Class {
     /// Named release (member hinge) types (shown when the model has any).
     ReleaseTypes,
     Diaphragms,
+    /// Joint constraints (body, diaphragm, plate, rod, beam, equal, local, weld).
+    Constraints,
     Patterns,
     Cases,
     Combos,
@@ -121,6 +123,7 @@ impl Class {
             Class::SupportTypes => "Support types",
             Class::ReleaseTypes => "Release types (hinges)",
             Class::Diaphragms => "Diaphragms",
+            Class::Constraints => "Joint constraints",
             Class::Patterns => "Load patterns",
             Class::Cases => "Load cases",
             Class::Combos => "Load combinations",
@@ -160,6 +163,7 @@ impl Class {
             Class::SupportTypes => Icon::SupportPinned,
             Class::ReleaseTypes => Icon::DrawFrame,
             Class::Diaphragms => Icon::Diaphragm,
+            Class::Constraints => Icon::Diaphragm,
             Class::Patterns => Icon::LoadPatterns,
             Class::Cases => Icon::LoadCases,
             Class::Combos => Icon::Combinations,
@@ -225,6 +229,7 @@ impl Class {
             Class::SupportTypes => m.support_types.len(),
             Class::ReleaseTypes => m.release_types.len(),
             Class::Diaphragms => m.diaphragms.len(),
+            Class::Constraints => m.constraints.len(),
             Class::Patterns => m.patterns.len(),
             Class::Cases => m.cases.len(),
             Class::Combos => m.combos.len(),
@@ -280,6 +285,7 @@ pub enum Item {
     SupportType(SupportTypeId),
     ReleaseType(ReleaseTypeId),
     Diaphragm(DiaphragmId),
+    Constraint(ConstraintId),
     Pattern(PatternId),
     Case(CaseId),
     Combo(ComboId),
@@ -309,6 +315,7 @@ impl Item {
             Item::SupportType(_) => Class::SupportTypes,
             Item::ReleaseType(_) => Class::ReleaseTypes,
             Item::Diaphragm(_) => Class::Diaphragms,
+            Item::Constraint(_) => Class::Constraints,
             Item::Pattern(_) => Class::Patterns,
             Item::Case(_) => Class::Cases,
             Item::Combo(_) => Class::Combos,
@@ -337,6 +344,7 @@ impl Item {
             Item::SupportType(id) => &m.support_types.get(id)?.name,
             Item::ReleaseType(id) => &m.release_types.get(id)?.name,
             Item::Diaphragm(id) => &m.diaphragms.get(id)?.name,
+            Item::Constraint(id) => &m.constraints.get(id)?.name,
             Item::Pattern(id) => &m.patterns.get(id)?.name,
             Item::Case(id) => &m.cases.get(id)?.name,
             Item::Combo(id) => &m.combos.get(id)?.name,
@@ -366,6 +374,7 @@ impl Item {
             Item::SupportType(_) => "Support type",
             Item::ReleaseType(_) => "Release type",
             Item::Diaphragm(_) => "Diaphragm",
+            Item::Constraint(_) => "Joint constraint",
             Item::Pattern(_) => "Load pattern",
             Item::Case(_) => "Load case",
             Item::Combo(_) => "Combination",
@@ -398,6 +407,7 @@ impl Item {
             | Item::Area(_)
             | Item::SupportType(_)
             | Item::ReleaseType(_)
+            | Item::Constraint(_)
             | Item::MemberSet(_)
             | Item::Group(_)
             | Item::SavedSelection(_)
@@ -524,6 +534,13 @@ pub(crate) fn class_groups(m: &Model, class: Class, needle: &str) -> Groups {
                 *uses.entry(d).or_default() += 1;
             }
             flat(m.diaphragms.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::Diaphragm(id), uses.get(&id).copied().unwrap_or(0))).collect())
+        }
+        Class::Constraints => {
+            let mut uses: HashMap<ConstraintId, u32> = HashMap::new();
+            for c in m.joints.values().flat_map(|j| j.constraints.iter()) {
+                *uses.entry(*c).or_default() += 1;
+            }
+            flat(m.constraints.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::Constraint(id), uses.get(&id).copied().unwrap_or(0))).collect())
         }
         Class::Patterns => {
             let mut uses: HashMap<PatternId, u32> = HashMap::new();

@@ -301,6 +301,7 @@ pub fn group_of(model: &Model, o: keystone_core::groups::ObjectRef, shown: Optio
 pub fn group_override(model: &Model, shown: Option<&BTreeSet<GroupId>>, key: u64) -> ColorOverride {
     let mut frames = HashMap::new();
     let mut areas = HashMap::new();
+    let mut joints = HashMap::new();
     for (_, g) in model.groups.iter().filter(|(id, _)| shown.is_none_or(|s| s.contains(id))) {
         let c = pack_rgba(g.color[0], g.color[1], g.color[2], 255);
         for f in g.objects.frames_with_sets(model) {
@@ -309,8 +310,11 @@ pub fn group_override(model: &Model, shown: Option<&BTreeSet<GroupId>>, key: u64
         for &a in g.objects.areas.iter().filter(|&&a| model.areas.contains(a)) {
             areas.entry(a).or_insert(c);
         }
+        for &j in g.objects.joints.iter().filter(|&&j| model.joints.contains(j)) {
+            joints.entry(j).or_insert(c);
+        }
     }
-    ColorOverride { key, frames, other: UNGROUPED, areas, other_area: Some(UNGROUPED) }
+    ColorOverride { key, frames, other: UNGROUPED, areas, other_area: Some(UNGROUPED), joints, other_joint: Some(UNGROUPED) }
 }
 
 /// Per-object colours replacing the colour mode (design ratios, colour by group).
@@ -324,9 +328,18 @@ pub struct ColorOverride {
     pub areas: HashMap<AreaId, u32>,
     /// Colour of the areas not in `areas` (`None`: their colour-mode colour).
     pub other_area: Option<u32>,
+    /// Joint colours (joints are drawn by the front ends, not the scene).
+    pub joints: HashMap<JointId, u32>,
+    /// Colour of the joints not in `joints` (`None`: the usual joint colour).
+    pub other_joint: Option<u32>,
 }
 
 impl ColorOverride {
+    /// The overriding colour of joint `id`, if any.
+    pub fn joint(&self, id: JointId) -> Option<u32> {
+        self.joints.get(&id).copied().or(self.other_joint)
+    }
+
     /// The overriding colour of area `id`, if any.
     pub fn area(&self, id: AreaId) -> Option<u32> {
         self.areas.get(&id).copied().or(self.other_area)

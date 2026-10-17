@@ -16,6 +16,39 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+/// What Select › Find by label… finds in the analysis mesh (RFEM: find FE
+/// elements and FE nodes via number).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeshFind {
+    /// A mesh element by its number (1, 2, … over the meshed areas).
+    Element,
+    /// A joint the mesher made, by its number ("~12" or "12").
+    Node,
+}
+
+impl MeshFind {
+    pub const ALL: [MeshFind; 2] = [MeshFind::Element, MeshFind::Node];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MeshFind::Element => "FE element (analysis mesh)",
+            MeshFind::Node => "FE node (generated joint ~n)",
+        }
+    }
+}
+
+/// A mesh element or generated joint found by number, marked in the model
+/// windows until the next click.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshMarker {
+    /// "FE element 12 (area A3)", "~5 (area A3)".
+    pub label: String,
+    /// Where the arrow points: the element's centre or the node.
+    pub point: [f64; 3],
+    /// The element's corners (empty for a node).
+    pub outline: Vec<[f64; 3]>,
+}
+
 /// A selection polygon being clicked in a model window (Select › Polygon).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PolygonDraft {
@@ -196,6 +229,7 @@ impl State {
     /// them and marks them with an arrow. Returns how many were found.
     pub fn find_and_show(&mut self, kind: Option<ObjectKind>, text: &str) -> usize {
         let found = find_objects(&self.model, kind, text);
+        self.find_mesh = None;
         if found.is_empty() {
             self.find_marker.clear();
             self.status = match kind {
@@ -223,6 +257,71 @@ impl State {
         n
     }
 
+    /// Finds analysis mesh element or generated joint number `text` (the
+    /// mesh of the results, or made from the model): selects its area,
+    /// zooms to it and marks it until the next click. False when there is
+    /// no such element or node.
+    pub fn find_mesh_object(&mut self, kind: MeshFind, text: &str) -> bool {
+        let want = text.trim();
+        let number = want.trim_start_matches('~').parse::<usize>().ok().filter(|&n| n > 0);
+        self.find_marker.clear();
+        self.find_mesh = None;
+        let mesh = match &self.results {
+            Some(r) => Ok(Arc::new(r.mesh.clone())),
+            None => keystone_solver::analysis_mesh(&self.model).map(Arc::new).map_err(|e| e.to_string()),
+        };
+        let mesh = match mesh {
+            Ok(m) => m,
+            Err(e) => {
+                self.status = format!("The analysis mesh could not be made: {e}");
+                return false;
+            }
+        };
+        if mesh.is_empty() {
+            self.status = "No area is meshed, so there are no FE elements or nodes (Assign › Area mesh…)".into();
+            return false;
+        }
+        let Some(n) = number else {
+            self.status = format!("Type the number of the {} (e.g. 12)", if kind == MeshFind::Element { "element" } else { "node" });
+            return false;
+        };
+        let found = match kind {
+            MeshFind::Element => mesh.element_by_number(n).map(|(area, e)| {
+                let pts = mesh.areas[&area].element_points(e);
+                let k = pts.len() as f64;
+                let c = pts.iter().fold([0.0; 3], |a, p| [a[0] + p[0] / k, a[1] + p[1] / k, a[2] + p[2] / k]);
+                let name = self.model.areas.get(area).map_or_else(String::new, |a| a.name.clone());
+                (area, MeshMarker { label: format!("FE element {n} (area {name})"), point: c, outline: pts })
+            }),
+            MeshFind::Node => mesh.generated.get(n - 1).and_then(|&p| {
+                let area = mesh.area_of_generated((n - 1) as u32)?;
+                let name = self.model.areas.get(area).map_or_else(String::new, |a| a.name.clone());
+                Some((area, MeshMarker { label: format!("~{n} (area {name})"), point: p, outline: Vec::new() }))
+            }),
+        };
+        let Some((area, marker)) = found else {
+            self.status = match kind {
+                MeshFind::Element => format!("There is no FE element {n}: the mesh has {} elements", mesh.element_count()),
+                MeshFind::Node => format!("There is no FE node ~{n}: the mesh made {} joints", mesh.generated.len()),
+            };
+            return false;
+        };
+        self.selection.clear();
+        self.session.selection.areas.insert(area);
+        let tol = self.model.merge_tolerance();
+        if !self.view.contains(&self.model.grid, marker.point, tol) {
+            self.view = crate::state::ViewPlane::ThreeD;
+            if let Some((yaw, pitch)) = self.view.camera_angles(&self.model.grid) {
+                self.camera.set_view(yaw, pitch);
+            }
+        }
+        let sel = self.selection.clone();
+        crate::panels::navigator::zoom_to(self, &sel);
+        self.status = format!("Found {}", marker.label);
+        self.find_mesh = Some(marker);
+        true
+    }
+
     /// Selects the objects lying in the plane through `points` (Select › In
     /// plane by three points). False when the points are on one line.
     pub fn select_in_plane(&mut self, points: [[f64; 3]; 3], mode: SelectMode) -> bool {
@@ -239,6 +338,56 @@ impl State {
         self.status = format!("In plane through 3 points: {}", if n == 0 { "nothing".into() } else { count(&objects) });
         true
     }
+}
+
+impl State {
+    /// Selects the objects lying in the plane of the polygon `corners` and
+    /// wholly within it (Select › In plane by a polygon boundary). False
+    /// when the corners span no plane.
+    pub fn select_in_plane_polygon(&mut self, corners: &[[f64; 3]], mode: SelectMode) -> bool {
+        let Some(objects) = in_plane_polygon(&self.session, corners) else {
+            self.status = "The corners span no plane: pick at least three corners around an area".into();
+            return false;
+        };
+        let n = objects.len();
+        if mode == SelectMode::Replace {
+            self.selection.clear();
+        }
+        self.session.select_objects(&objects, if mode == SelectMode::Replace { SelectMode::Add } else { mode });
+        self.status = format!("In plane by a polygon boundary: {}", if n == 0 { "nothing".into() } else { count(&objects) });
+        true
+    }
+}
+
+/// The objects in the plane of `corners` (within [`plane_tolerance`]) whose
+/// points all lie within the polygon or on its boundary. `None` when the
+/// corners span no plane.
+pub fn in_plane_polygon(session: &keystone_session::Session, corners: &[[f64; 3]]) -> Option<ObjectSet> {
+    use keystone_core::polygon::{PolygonPlane, boundary_distance, inside};
+    let m = &session.model;
+    let plane = PolygonPlane::of_polygon(corners)?;
+    let poly: Vec<[f64; 2]> = corners.iter().map(|&p| plane.to2(p)).collect();
+    if keystone_core::polygon::signed_area(&poly).abs() <= 1e-12 {
+        return None;
+    }
+    let tol = plane_tolerance(m);
+    let rule = SelectionRule::one(&ObjectKind::ALL, Condition::InPlane { point: plane.origin, normal: plane.n, tolerance: tol });
+    let mut objects = session.evaluate_rule(&rule);
+    let within = |p: [f64; 3]| {
+        let q = plane.to2(p);
+        inside(q, &poly) || boundary_distance(q, &poly) <= tol
+    };
+    let all_within = |o: ObjectRef| {
+        let mut set = ObjectSet::default();
+        set.insert(o);
+        found_points(m, &set).into_iter().all(within)
+    };
+    let keep: Vec<ObjectRef> = objects.iter().filter(|&o| all_within(o)).collect();
+    objects = ObjectSet::default();
+    for o in keep {
+        objects.insert(o);
+    }
+    Some(objects)
 }
 
 /// The points that locate `objects` (joints, frame ends, area corners).

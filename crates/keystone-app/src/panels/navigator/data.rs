@@ -131,12 +131,16 @@ fn row_text(state: &State, row: &Row) -> (String, String, String) {
                 Item::SupportType(id) => m.support_types.get(id).map(|t| format!("{}, {}", plural(row.count, "joint"), t.summary())),
                 Item::ReleaseType(id) => m.release_types.get(id).map(|t| format!("{}, {}", plural(row.count, "frame"), t.summary())),
                 Item::Diaphragm(_) => Some(plural(row.count, "joint")),
+                Item::Constraint(id) => m.constraints.get(id).map(|c| format!("{}, {}", keystone_core::ConstraintKind::NAMES[c.kind.index()], plural(row.count, "joint"))),
                 Item::Pattern(id) => m.patterns.get(id).map(|p| format!("{}, {}", p.kind.label(), plural(row.count, "load"))),
                 Item::Case(id) => m.cases.get(id).map(|c| c.type_label().to_string()),
                 Item::Combo(id) => m.combos.get(id).map(|c| c.kind.label().to_string()),
                 Item::Spectrum(id) => m.spectra.get(id).map(|f| f.kind.label().to_string()),
                 Item::TimeFunction(id) => m.time_functions.get(id).map(|f| f.kind.label().to_string()),
-                Item::Group(id) => m.groups.get(id).map(|g| g.objects.summary()),
+                Item::Group(id) => m.groups.get(id).map(|g| {
+                    let flags = crate::dialogs::groups::group_flags(g.locked, state.session.current_group() == Some(id));
+                    if flags.is_empty() { g.objects.summary() } else { format!("{}, {flags}", g.objects.summary()) }
+                }),
                 Item::SavedSelection(id) => m.selection_rules.get(id).map(|r| r.describe(m)),
                 Item::MemberSet(id) => Some(match m.member_set_layout(id) {
                     Ok(l) => format!("{}, L = {}", plural(row.count, "frame"), len(l.length)),
@@ -356,8 +360,22 @@ fn context_menu(ui: &mut Ui, state: &State, entry: Entry, actions: &mut Vec<Acti
         item(ui, true, "Groups table", "Edit the names, colours and members of the groups in the table editor", MenuCommand::Table);
         let by_group = state.display.color_mode == ColorMode::Group;
         item(ui, !by_group, "Colour by group", "Colour every object in the colour of its group (Display tab: which groups)", MenuCommand::ColourByGroup);
-        if let Entry::Item(Item::Group(_)) = entry {
+        if let Entry::Item(Item::Group(id)) = entry {
             item(ui, true, "Assign by clicking", "Click objects in the model windows to add them to this group (Shift-click removes, Esc ends)", MenuCommand::GroupBrush);
+            let locked = state.model.groups.get(id).is_some_and(|g| g.locked);
+            let (text, tip) = if locked {
+                ("Unlock", "Allow edits of the group's objects again")
+            } else {
+                ("Lock", "Protect the group's objects: commands that would move, change or delete them are refused")
+            };
+            item(ui, true, text, tip, MenuCommand::ToggleLock);
+            let current = state.session.current_group() == Some(id);
+            let (text, tip) = if current {
+                ("Stop being the current group", "New drawn objects join no group")
+            } else {
+                ("Make current group", "New joints, frames, areas and floor load areas drawn from now on join this group")
+            };
+            item(ui, true, text, tip, MenuCommand::ToggleCurrent);
         }
     }
     if matches!(entry, Entry::Item(Item::MemberSet(_)) | Entry::Node(Node::Class(Class::MemberSets))) {

@@ -103,6 +103,59 @@ mod tests {
         set_cell(&ctx, TableId::Joints, Some(key), &mut obj, 0, &j.name, None).unwrap();
     }
 
+    /// Frames table: cardinal point (number, name or both), joint offsets in
+    /// global or local axes and "transform stiffness"; the insertion point
+    /// is the one Assign › Insertion point sets.
+    #[test]
+    fn insertion_points_in_the_frames_table() {
+        let m = model();
+        let ctx = Ctx::new(&m);
+        let id = m.frames.first_id().unwrap();
+        let key = Some(RowKey::Frame(id));
+        let mut obj = get(&m, RowKey::Frame(id)).unwrap();
+        let c = cells(&ctx, &obj);
+        assert_eq!(&c[10..], ["10 Centroid", "Global", "0", "0", "0", "0", "0", "0", "Yes"]);
+        let set = |obj: &mut Obj, col: usize, text: &str| set_cell(&ctx, TableId::Frames, key, obj, col, text, None);
+        set(&mut obj, 10, "8").unwrap();
+        let Obj::Frame(f) = &obj else { panic!() };
+        assert_eq!(f.insertion.cardinal, CardinalPoint::TopCenter);
+        set(&mut obj, 10, "shear centre").unwrap();
+        set(&mut obj, 10, "Top center").unwrap();
+        assert!(set(&mut obj, 10, "12").unwrap_err().contains("not a cardinal point"));
+        set(&mut obj, 11, "Local").unwrap();
+        set(&mut obj, 14, "150 mm").unwrap();
+        set(&mut obj, 15, "-0.2").unwrap();
+        set(&mut obj, 18, "no").unwrap();
+        let Obj::Frame(f) = &obj else { panic!() };
+        assert_eq!(f.insertion.cardinal, CardinalPoint::TopCenter);
+        assert!(f.insertion.local && !f.insertion.transform_stiffness);
+        assert_eq!((f.insertion.offset_i, f.insertion.offset_j), ([0.0, 0.0, 0.15], [-0.2, 0.0, 0.0]));
+        assert_eq!(&cells(&ctx, &obj)[10..12], ["8 Top centre", "Local"]);
+        assert_eq!(choices(&m, TableId::Frames, 10).len(), 11);
+    }
+
+    /// Joints table: the constraints column lists and sets the joint's
+    /// constraints by name.
+    #[test]
+    fn constraints_column_in_the_joints_table() {
+        let mut m = model();
+        let body = m.constraints.insert(JointConstraint { name: "BODY1".into(), kind: ConstraintKind::default_of(0) });
+        let eq = m.constraints.insert(JointConstraint { name: "EQ1".into(), kind: ConstraintKind::default_of(5) });
+        let j = m.joints.first_id().unwrap();
+        m.joints[j].constraints = vec![body];
+        let ctx = Ctx::new(&m);
+        let mut obj = get(&m, RowKey::Joint(j)).unwrap();
+        assert_eq!(cells(&ctx, &obj)[11], "BODY1");
+        set_cell(&ctx, TableId::Joints, Some(RowKey::Joint(j)), &mut obj, 11, "BODY1; eq1, BODY1", None).unwrap();
+        let Obj::Joint(nj) = &obj else { panic!() };
+        assert_eq!(nj.constraints, vec![body, eq]);
+        assert_eq!(cells(&ctx, &obj)[11], "BODY1, EQ1");
+        set_cell(&ctx, TableId::Joints, Some(RowKey::Joint(j)), &mut obj, 11, "", None).unwrap();
+        let Obj::Joint(nj) = &obj else { panic!() };
+        assert!(nj.constraints.is_empty());
+        assert!(set_cell(&ctx, TableId::Joints, Some(RowKey::Joint(j)), &mut obj, 11, "NOPE", None).is_err());
+    }
+
     #[test]
     fn frame_edits_are_validated() {
         let m = model();

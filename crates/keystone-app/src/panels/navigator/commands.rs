@@ -19,6 +19,10 @@ pub enum MenuCommand {
     ColourByGroup,
     /// A group: assign to it by clicking (the group brush).
     GroupBrush,
+    /// A group: lock or unlock it.
+    ToggleLock,
+    /// A group: make it the current group, or stop.
+    ToggleCurrent,
 }
 
 /// Context-menu commands of the design nodes (and member sets).
@@ -241,6 +245,10 @@ pub fn run(app: &mut KeystoneApp, nav: &mut Navigator, cmd: MenuCommand, entry: 
                 app.dialogs.groups.open_at(Some(id));
                 nav.current = Some(item);
             }
+            Entry::Item(item @ Item::Constraint(_)) => {
+                app.dialogs.constraints.open_define(&app.state);
+                nav.current = Some(item);
+            }
             Entry::Item(item @ Item::SavedSelection(id)) => {
                 app.dialogs.rules.load(&app.state, id);
                 nav.current = Some(item);
@@ -302,6 +310,19 @@ pub fn run(app: &mut KeystoneApp, nav: &mut Navigator, cmd: MenuCommand, entry: 
                 app.state.set_group_brush(Some(id));
             }
         }
+        MenuCommand::ToggleLock => {
+            if let Entry::Item(Item::Group(id)) = entry {
+                let locked = app.state.model.groups.get(id).is_some_and(|g| g.locked);
+                let r = app.state.session.set_group_locked(id, !locked);
+                app.state.apply(r);
+            }
+        }
+        MenuCommand::ToggleCurrent => {
+            if let Entry::Item(Item::Group(id)) = entry {
+                let next = (app.state.session.current_group() != Some(id)).then_some(id);
+                crate::dialogs::groups::set_current(&mut app.state, next);
+            }
+        }
     }
     nav.seen = app.state.selection.clone();
 }
@@ -342,6 +363,7 @@ fn new_object(app: &mut KeystoneApp, entry: Entry) {
             Some(Class::SupportTypes) => app.dialogs.supports.open(&app.state),
             Some(Class::ReleaseTypes) => app.dialogs.releases.open(&app.state),
             Some(Class::Diaphragms) => d.diaphragms.open(),
+            Some(Class::Constraints) => d.constraints.open_define(&app.state),
             Some(Class::Patterns) => d.patterns.open(),
             Some(Class::Cases) => d.cases.open = true,
             Some(Class::Combos) => d.combos.open = true,

@@ -140,6 +140,9 @@ pub struct DisplayFile {
     pub animate: bool,
     pub fill_diagrams: bool,
     pub show_values: bool,
+    /// Reactions in joint local axes; left out while off (global).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reactions_local: bool,
     /// Which values are written ([`ValueLabels::key`]); left out when the default.
     #[serde(skip_serializing_if = "is_default_labels")]
     pub value_labels: String,
@@ -204,6 +207,7 @@ impl From<&DisplayOptions> for DisplayFile {
             animate: d.animate,
             fill_diagrams: d.fill_diagrams,
             show_values: d.show_values,
+            reactions_local: d.reactions_local,
             value_labels: d.value_labels.key().into(),
             smooth_contours: d.smooth_contours,
             show_frames: d.show_frames,
@@ -232,6 +236,7 @@ impl From<&DisplayFile> for DisplayOptions {
             animate: d.animate,
             fill_diagrams: d.fill_diagrams,
             show_values: d.show_values,
+            reactions_local: d.reactions_local,
             value_labels: ValueLabels::from_key(&d.value_labels),
             smooth_contours: d.smooth_contours,
             deform_component: DeformComponent::default(),

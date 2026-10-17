@@ -396,6 +396,26 @@ mod tests {
         assert_eq!(kind_objects(&m, Entry::Item(Item::Frame(f))).frames.len(), m.frames.len());
     }
 
+    /// Joint constraints in the navigator: one row per constraint with its
+    /// joint count; the row stands for its joints; deleting keeps the joints.
+    #[test]
+    fn joint_constraints_in_the_navigator() {
+        let mut m = slab();
+        assert!(class_groups(&m, Class::Constraints, "").iter().all(|g| g.1.is_empty()));
+        let c = m.constraints.insert(keystone_core::JointConstraint { name: "BODY1".into(), kind: keystone_core::ConstraintKind::default_of(0) });
+        let joints: Vec<JointId> = m.joints.ids().take(3).collect();
+        for &j in &joints {
+            m.joints[j].constraints.push(c);
+        }
+        let rows: Vec<(Item, u32)> = class_groups(&m, Class::Constraints, "").into_iter().flat_map(|g| g.1).collect();
+        assert_eq!(rows, vec![(Item::Constraint(c), 3)]);
+        assert_eq!(Item::Constraint(c).name(&m), Some("BODY1"));
+        assert_eq!(Class::Constraints.len(&m), 1);
+        let o = objects(&m, Entry::Item(Item::Constraint(c)));
+        assert_eq!(o.joints, joints.iter().copied().collect());
+        assert!(class_groups(&m, Class::Constraints, "nothing").iter().all(|g| g.1.is_empty()), "search");
+    }
+
     #[test]
     fn show_only_and_hide_and_show_all() {
         let mut s = State::new(slab());
