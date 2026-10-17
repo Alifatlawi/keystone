@@ -91,6 +91,8 @@ pub(crate) enum Action {
     Sort(usize),
     Copy,
     Delete,
+    /// Turn the loads of a generator into ordinary loads.
+    Disconnect(keystone_core::LoadOwner),
 }
 
 pub struct TableEditor {
@@ -1020,5 +1022,45 @@ mod tests {
         assert_eq!(state.model.joints[j].position[0], 1.25);
         state.undo();
         assert_eq!(state.model.joints[j].position, before);
+    }
+
+    #[test]
+    fn floor_load_area_edits_redistribute_and_disconnect_is_one_step() {
+        use keystone_core::*;
+        let mut m = templates::space_frame(1, 6.0, 1, 5.0, 1, 3.5);
+        m.frame_loads.retain(|_| false);
+        let p = m.add_pattern("FLOOR", PatternType::Live, 0.0);
+        let js: Vec<JointId> = [[0.0, 0.0], [6.0, 0.0], [6.0, 5.0], [0.0, 5.0]].iter().map(|q| m.joint_at([q[0], q[1], 3.5], 1e-9).unwrap()).collect();
+        let la = m.add_load_area(js, Distribution::TwoWay, vec![LoadAreaLoad::uniform(p, 3e3, LoadDirection::Gravity)]);
+        keystone_loads::area_to_frame::update(&mut m);
+        let total = |m: &Model| -> f64 {
+            m.frame_loads
+                .iter()
+                .map(|l| match l.relative_kind(m.frame_length(l.frame)) {
+                    FrameLoadKind::Distributed { start, end, value_start, value_end, .. } => 0.5 * (value_start + value_end) * (end - start) * m.frame_length(l.frame),
+                    _ => 0.0,
+                })
+                .sum()
+        };
+        assert!((total(&m) - 90e3).abs() < 1e-6);
+        let mut state = State::new(m);
+        let mut ed = TableEditor { open: true, ..Default::default() };
+        ed.set_table(TableId::LoadAreas);
+        let ctx = egui::Context::default();
+        ed.sync(&ctx, &mut state);
+        let key = RowKey::LoadArea(la);
+        assert_eq!(ed.commit(&mut state, key, 4, "FLOOR 5"), Ok(true));
+        assert!((total(&state.model) - 150e3).abs() < 1e-6, "redistributed in the same step: {}", total(&state.model));
+        state.undo();
+        assert!((total(&state.model) - 90e3).abs() < 1e-6);
+        // Disconnecting: the loads stay as ordinary loads, the area goes; one undo step.
+        state.disconnect_generated(&[LoadOwner::LoadArea(la)]);
+        assert!(state.model.load_areas.is_empty());
+        assert!(state.model.frame_loads.iter().all(|l| l.generated.is_none()));
+        assert!((total(&state.model) - 90e3).abs() < 1e-6);
+        assert!(state.status.starts_with("Disconnected"), "{}", state.status);
+        state.undo();
+        assert_eq!(state.model.load_areas.len(), 1);
+        assert!(state.model.frame_loads.iter().all(|l| l.generated.is_some()));
     }
 }

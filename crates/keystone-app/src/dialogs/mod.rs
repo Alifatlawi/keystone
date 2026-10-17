@@ -21,7 +21,8 @@ mod diaphragms;
 pub(crate) mod dimensions;
 pub(crate) mod edit_dialogs;
 pub(crate) mod find;
-mod floor_loads;
+pub(crate) mod disconnect;
+pub(crate) mod floor_loads;
 pub(crate) mod free_loads;
 pub(crate) mod floor_stack;
 mod frame_sections;
@@ -106,6 +107,8 @@ pub struct Dialogs {
     pub wind: WindDialog,
     pub snow: SnowDialog,
     pub floor_loads: FloorLoadsDialog,
+    /// Define › Disconnect generated loads….
+    pub disconnect: disconnect::DisconnectDialog,
     pub options: OptionsDialog,
     pub area_mesh: AreaMeshDialog,
     /// Edit › Edit areas › Add opening to selected areas….
@@ -188,6 +191,7 @@ impl Dialogs {
         self.wind.show(ctx, state);
         self.snow.show(ctx, state);
         self.floor_loads.show(ctx, state);
+        self.disconnect.show(ctx, state);
         self.options.show(ctx, state);
         self.area_mesh.show(ctx, state);
         self.add_opening.show(ctx, state);

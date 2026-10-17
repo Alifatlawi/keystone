@@ -195,7 +195,7 @@ pub fn apply(model: &mut Model, def: &WindLoads, outcome: &WindOutcome) -> Appli
         }
         for &(la, value) in &roof.load_areas {
             if let Some(a) = model.load_areas.get_mut(la) {
-                a.loads.push(LoadAreaLoad { pattern, value, direction: LoadDirection::Local3, projected: false });
+                a.loads.push(LoadAreaLoad::uniform(pattern, value, LoadDirection::Local3));
                 out.roof_loads += 1;
             }
         }

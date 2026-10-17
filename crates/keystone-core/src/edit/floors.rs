@@ -114,13 +114,17 @@ fn map_elevations(model: &mut Model, f: &dyn Fn(f64) -> f64, joints: bool) {
                 }
             }
         }
+        // The points of linear pressures on floor load areas move with their floors.
+        let ids: Vec<LoadAreaId> = model.load_areas.iter().filter(|(_, a)| a.loads.iter().any(|l| l.linear.is_some())).map(|(id, _)| id).collect();
+        for id in ids {
+            for l in model.load_areas[id].loads.iter_mut() {
+                if let Some(lin) = &mut l.linear {
+                    *lin = lin.mapped(|p| [p[0], p[1], f(p[2])]);
+                }
+            }
+        }
     }
-    let mut z: Vec<f64> = model.grid.z.iter().map(|&v| f(v)).collect();
-    z.sort_by(|a, b| a.total_cmp(b));
-    z.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
-    if z != model.grid.z {
-        model.grid.z = z;
-    }
+    map_grid_z(model, f);
     let ids: Vec<SectionCutId> = model.section_cuts.ids().collect();
     for id in ids {
         let mut cut = model.section_cuts[id].clone();
@@ -214,15 +218,47 @@ pub fn move_floor_levels(model: &mut Model, new_levels: &[f64], inner: InnerJoin
 }
 
 fn map_elevations_grid_only(model: &mut Model, f: &dyn Fn(f64) -> f64) {
+    map_grid_z(model, f);
+}
+
+/// Moves the global Z grid lines through `f`, with their own labels,
+/// hidden state and bubble ends (a labelled level keeps its label when its
+/// storey moves; before, the label fell back to the automatic one).
+fn map_grid_z(model: &mut Model, f: &dyn Fn(f64) -> f64) {
     let mut z: Vec<f64> = model.grid.z.iter().map(|&v| f(v)).collect();
     z.sort_by(|a, b| a.total_cmp(b));
     z.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
-    model.grid.z = z;
+    if z != model.grid.z {
+        model.grid.z = z;
+    }
+    if model.grid.styles.iter().any(|s| s.axis == 2) {
+        let mut styles = model.grid.styles.clone();
+        for s in styles.iter_mut().filter(|s| s.axis == 2) {
+            s.at = f(s.at);
+        }
+        // Two styles on one line (levels that met): the first one stays.
+        let mut seen: Vec<f64> = Vec::new();
+        styles.retain(|s| {
+            if s.axis != 2 {
+                return true;
+            }
+            if seen.iter().any(|&a| (a - s.at).abs() < 1e-9) {
+                return false;
+            }
+            seen.push(s.at);
+            true
+        });
+        if styles != model.grid.styles {
+            model.grid.styles = styles;
+        }
+    }
 }
 
-/// The frames and areas of storey `k` lying between `bottom` and `top`: all
-/// their joints in that range, not all on the floor below (the floor at the
-/// top and the columns, walls and braces below it).
+/// The frames, areas and floor load areas of storey `k` lying between
+/// `bottom` and `top`: all their joints in that range, not all on the floor
+/// below (the floor at the top and the columns, walls and braces below it),
+/// and the joints in that range (not on the floor below) that carry joint
+/// loads or imposed displacements, so copying a storey copies them too.
 pub fn storey_selection(model: &Model, bottom: f64, top: f64) -> Selection {
     let tol = level_tol(model);
     let belongs = |pts: &mut dyn Iterator<Item = f64>| {
@@ -236,11 +272,74 @@ pub fn storey_selection(model: &Model, bottom: f64, top: f64) -> Selection {
         any_above
     };
     let z = |j: JointId| model.joints[j].position[2];
+    let loaded: BTreeSet<JointId> = model
+        .joint_loads
+        .iter()
+        .filter(|l| l.generated.is_none())
+        .map(|l| l.joint)
+        .chain(model.joint_displacements.iter().map(|l| l.joint))
+        .filter(|&j| model.joints.contains(j) && belongs(&mut std::iter::once(z(j))))
+        .collect();
     Selection {
-        joints: BTreeSet::new(),
+        joints: loaded,
         frames: model.frames.iter().filter(|(_, f)| belongs(&mut [z(f.joint_i), z(f.joint_j)].into_iter())).map(|(id, _)| id).collect(),
         areas: model.areas.iter().filter(|(_, a)| belongs(&mut a.joints.iter().map(|&j| z(j)))).map(|(id, _)| id).collect(),
+        load_areas: model
+            .load_areas
+            .iter()
+            .filter(|(_, a)| a.joints.iter().all(|&j| model.joints.contains(j)) && belongs(&mut a.joints.iter().map(|&j| z(j))))
+            .map(|(id, _)| id)
+            .collect(),
     }
+}
+
+/// The frames that cross elevation `z` (one end below, the other above, by
+/// more than the level tolerance).
+pub fn frames_crossing_level(model: &Model, z: f64) -> Vec<FrameId> {
+    let tol = level_tol(model);
+    model
+        .frames
+        .iter()
+        .filter(|(_, f)| {
+            let (a, b) = (model.joints[f.joint_i].position[2], model.joints[f.joint_j].position[2]);
+            a.min(b) < z - tol && a.max(b) > z + tol
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// The shell areas with corners below and above elevation `z` (walls a new
+/// level crosses; they are not divided).
+pub fn areas_crossing_level(model: &Model, z: f64) -> Vec<AreaId> {
+    let tol = level_tol(model);
+    model
+        .areas
+        .iter()
+        .filter(|(_, a)| {
+            let zs = a.joints.iter().filter_map(|&j| model.joints.get(j)).map(|j| j.position[2]);
+            let (lo, hi) = zs.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+            lo < z - tol && hi > z + tol
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// Divides every frame crossing elevation `z` at the crossing (a joint on
+/// the level, new or existing within the merge tolerance); the frame's loads
+/// are shared between the pieces ([`super::mesh::split_frame`]). Returns the
+/// joints on the level and the new pieces.
+fn split_frames_at_level(model: &mut Model, z: f64) -> Selection {
+    let mut out = Selection::default();
+    let tol = model.merge_tolerance();
+    for f in frames_crossing_level(model, z) {
+        let (a, b) = model.frame_endpoints(f);
+        let t = (z - a[2]) / (b[2] - a[2]);
+        let j = model.joint_at_or_add(lerp(a, b, t), tol);
+        let piece = super::mesh::split_frame(model, f, j, t);
+        out.joints.insert(j);
+        out.frames.insert(piece);
+    }
+    out
 }
 
 /// How [`insert_storeys`] makes room for the new storeys.
@@ -264,7 +363,11 @@ pub enum InsertMode {
 /// whose frames and areas are copied into each new storey, stretched to its
 /// height, with their loads. With [`InsertMode::KeepElevations`] a single
 /// storey is inserted, `heights[0]` above the level, inside the storey above
-/// it (which gets shorter); nothing moves and nothing is copied.
+/// it (which gets shorter); nothing moves and nothing is copied, and the
+/// frames crossing the new level (columns, braces) are divided on it, so
+/// each storey has its own column (the returned selection holds the joints
+/// on the level and the new upper pieces). Walls crossing the level are not
+/// divided ([`areas_crossing_level`] lists them).
 pub fn insert_storeys(
     model: &mut Model,
     level: usize,
@@ -313,7 +416,9 @@ pub fn insert_storeys(
         new_levels.insert(level + 1, z);
         model.set_storeys(storeys_on(&new_levels, &storeys));
         ensure_level_lines(model);
-        return Ok(Selection::default());
+        // Frames crossing the new level are divided there (ETABS breaks
+        // objects at story levels): columns and braces now end on it.
+        return Ok(split_frames_at_level(model, z));
     }
     if let Some(c) = copy_from {
         if c >= storeys.len() {
@@ -422,7 +527,7 @@ pub fn insert_storeys(
         // Index of the source storey after the insertion.
         let src = if c < level { c } else { c + heights.len() };
         let targets: Vec<usize> = (level..level + heights.len()).collect();
-        out = copy_storey(model, src, &targets, &ReplicateOptions { copy_joint_assignments: false, copy_loads: true, copy_groups: false })?;
+        out = copy_storey(model, src, &targets, &ReplicateOptions { copy_joint_assignments: false, copy_loads: true, copy_groups: false, copy_load_areas: true })?;
     }
     Ok(out)
 }
@@ -506,10 +611,15 @@ pub fn delete_storey(model: &mut Model, k: usize, keep_objects: bool) -> Result<
     Ok(())
 }
 
-/// Copies the frames and areas of storey `from` (with their loads) into
-/// each storey of `to` (indices from the bottom), stretched to the target
-/// storey's height. Copies meet the existing joints of the target floors;
-/// members that exist already are skipped. Joints of the copied floor get
+/// Copies the frames, areas and floor load areas of storey `from` (with
+/// their loads, and the joint loads of its joints: [`storey_selection`])
+/// into each storey of `to` (indices from the bottom), stretched to the
+/// target storey's height (RFEM copies "including loading", ETABS's story
+/// replication copies the assignments). Copies meet the existing joints of
+/// the target floors; members and load areas that exist already are skipped
+/// (and joint loads on joints that exist already are not copied, so nothing
+/// is doubled). The generated frame loads of copied load areas are made by
+/// the caller (`keystone_loads::area_to_frame::update`). Joints of the copied floor get
 /// the target storey's diaphragm when the source floor's joints had the
 /// source storey's diaphragm. Returns the new objects.
 pub fn copy_storey(model: &mut Model, from: usize, to: &[usize], opts: &ReplicateOptions) -> Result<Selection, String> {
@@ -538,9 +648,46 @@ pub fn copy_storey(model: &mut Model, from: usize, to: &[usize], opts: &Replicat
         }
         out.frames.extend(new.frames);
         out.areas.extend(new.areas);
-        out.joints.extend(new.joints);
+        out.joints.extend(new.joints.iter().copied().filter(|j| !before.contains(j)));
+        out.load_areas.extend(new.load_areas);
+        if opts.copy_loads {
+            out.joints.extend(copy_joint_loads_to_existing(model, &sel.joints, &Xform::storey(src, dst), &before));
+        }
     }
     Ok(out)
+}
+
+/// The joint loads and imposed displacements of `joints` copied onto the
+/// joints at their transformed positions that existed before the copy
+/// (`before`), in each pattern the target joint has none of (so copying a
+/// storey twice doubles nothing). Replication itself loads only new joints;
+/// a storey copy usually lands on floors whose joints exist. Returns the
+/// joints that received loads.
+fn copy_joint_loads_to_existing(model: &mut Model, joints: &BTreeSet<JointId>, xf: &Xform, before: &BTreeSet<JointId>) -> BTreeSet<JointId> {
+    let tol = model.merge_tolerance();
+    let mut out = BTreeSet::new();
+    for &j in joints {
+        let Some(src) = model.joints.get(j) else { continue };
+        let Some(target) = model.joint_at(xf.point(src.position), tol).filter(|t| before.contains(t) && *t != j) else { continue };
+        let loads: Vec<JointLoad> = model.joint_loads.iter().filter(|l| l.joint == j && l.generated.is_none()).cloned().collect();
+        for l in loads {
+            if model.joint_loads.iter().any(|x| x.joint == target && x.pattern == l.pattern && x.generated.is_none()) {
+                continue;
+            }
+            let values = if l.local { l.values } else { xf.joint_values(l.values) };
+            model.joint_loads.push(JointLoad { local: l.local, ..JointLoad::new(l.pattern, target, values) });
+            out.insert(target);
+        }
+        let disps: Vec<JointDisplacement> = model.joint_displacements.iter().filter(|l| l.joint == j).cloned().collect();
+        for l in disps {
+            if model.joint_displacements.iter().any(|x| x.joint == target && x.pattern == l.pattern) {
+                continue;
+            }
+            model.joint_displacements.push(JointDisplacement { pattern: l.pattern, joint: target, values: xf.joint_values(l.values) });
+            out.insert(target);
+        }
+    }
+    out
 }
 
 /// Which storeys a drawing command also draws on (ETABS "one / similar / all stories").
@@ -611,6 +758,13 @@ pub fn copy_to_floors(model: &mut Model, sel: &Selection, scope: FloorScope) -> 
             groups.entry(k).or_default().joints.insert(j);
         }
     }
+    for &a in &sel.load_areas {
+        let Some(la) = model.load_areas.get(a) else { continue };
+        let zs: Vec<f64> = la.joints.iter().filter_map(|&j| z(model, j)).collect();
+        if let Some(k) = storey_of_points(&levels, &zs, tol) {
+            groups.entry(k).or_default().load_areas.insert(a);
+        }
+    }
     let opts = ReplicateOptions::default();
     for (k, g) in groups {
         let targets: Vec<usize> = match scope {
@@ -624,6 +778,7 @@ pub fn copy_to_floors(model: &mut Model, sel: &Selection, scope: FloorScope) -> 
             out.frames.extend(new.frames);
             out.areas.extend(new.areas);
             out.joints.extend(new.joints);
+            out.load_areas.extend(new.load_areas);
         }
     }
     out

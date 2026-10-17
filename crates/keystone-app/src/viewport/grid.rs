@@ -96,6 +96,28 @@ fn push_chain(out: &mut Vec<DimChain>, state: &State, def: &GridDef, values: &[f
     }
 }
 
+/// The elevations a grid system is limited to by its storey range (ETABS:
+/// a grid system applies to a range of stories), if any.
+fn storey_range(state: &State, def: &GridDef) -> Option<(f64, f64)> {
+    def.storeys.as_ref().and_then(|r| state.model.storey_range_z(r))
+}
+
+/// True when grid system `def` applies at elevation `z` (no storey range,
+/// or `z` within it).
+pub(crate) fn applies_at(state: &State, def: &GridDef, z: f64) -> bool {
+    let tol = state.model.merge_tolerance().max(1e-4);
+    storey_range(state, def).is_none_or(|(lo, hi)| z >= lo - tol && z <= hi + tol)
+}
+
+/// Clips the elevations `(z0, z1)` of vertical grid lines to the system's storey range.
+fn clip_to_range(state: &State, def: &GridDef, (z0, z1): (f64, f64)) -> (f64, f64) {
+    match storey_range(state, def) {
+        Some((lo, hi)) if lo.max(z0) < hi.min(z1) => (lo.max(z0), hi.min(z1)),
+        Some((lo, hi)) => (lo, hi),
+        None => (z0, z1),
+    }
+}
+
 /// The plane of the view when it is horizontal: its elevation.
 fn plan_z(state: &State) -> Option<f64> {
     match state.view.plane(&state.model.grid) {
@@ -159,8 +181,9 @@ fn elevation_of(out: &mut ViewGrid, state: &State, def: &GridDef, axis: usize, k
         GridKind::Cylindrical => visible(def, 0).into_iter().filter(|(_, l)| l.ordinate > 1e-12).collect(),
         GridKind::Cartesian => visible(def, across),
     };
-    let levels: Vec<(usize, &keystone_core::GridLine)> = visible(def, 2);
+    let levels: Vec<(usize, &keystone_core::GridLine)> = visible(def, 2).into_iter().filter(|(_, l)| applies_at(state, def, l.ordinate + def.origin[2])).collect();
     let (z0, z1) = if levels.is_empty() { span(&state.model.grid.z) } else { span(&levels.iter().map(|(_, l)| l.ordinate + def.origin[2]).collect::<Vec<_>>()) };
+    let (z0, z1) = clip_to_range(state, def, (z0, z1));
     // Local (u, z) of the plane → global.
     let point = |u: f64, z: f64| -> [f64; 3] {
         match def.kind {
@@ -200,12 +223,12 @@ fn global_of(out: &mut ViewGrid, state: &State, def: &GridDef, ext: f64) {
     let g = &state.model.grid;
     let xs: Vec<(usize, &keystone_core::GridLine)> = visible(def, 0);
     let ys: Vec<(usize, &keystone_core::GridLine)> = visible(def, 1);
-    let zs: Vec<(usize, &keystone_core::GridLine)> = visible(def, 2);
+    let zs: Vec<(usize, &keystone_core::GridLine)> = visible(def, 2).into_iter().filter(|(_, l)| applies_at(state, def, l.ordinate)).collect();
     let vals = |v: &[(usize, &keystone_core::GridLine)]| v.iter().map(|(_, l)| l.ordinate).collect::<Vec<f64>>();
     let (xv, yv, zv) = (vals(&xs), vals(&ys), vals(&zs));
     let (x0, x1) = span(&xv);
     let (y0, y1) = span(&yv);
-    let (z0, z1) = span(&zv);
+    let (z0, z1) = clip_to_range(state, def, span(&zv));
     let own = |axis: usize, k: usize| g.has_own_label(axis, k).then(|| g.label(axis, k));
     match state.view {
         ViewPlane::ElevationXZ(_) | ViewPlane::ElevationYZ(_) => {
@@ -233,6 +256,9 @@ fn global_of(out: &mut ViewGrid, state: &State, def: &GridDef, ext: f64) {
         }
         _ => {
             let z = plan_z(state).unwrap_or(z0);
+            if !applies_at(state, def, z) {
+                return;
+            }
             plan_of(out, state, def, z, ext);
             if state.view == ViewPlane::ThreeD {
                 for &zl in zv.iter().skip(1) {
@@ -258,10 +284,10 @@ pub(crate) fn view_grid(state: &State) -> ViewGrid {
             if let Some((def, axis, k)) = state.view.system_line(g) {
                 if axis == 2 {
                     let z = def.origin[2] + def.lines[2][k].ordinate;
-                    if global.visible && !global.lines.iter().all(|l| l.is_empty()) {
+                    if global.visible && !global.lines.iter().all(|l| l.is_empty()) && applies_at(state, &global, z) {
                         plan_of(&mut out, state, &global, z, ext);
                     }
-                    for d in g.systems.iter().filter(|d| d.visible) {
+                    for d in g.systems.iter().filter(|d| d.visible && applies_at(state, d, z)) {
                         plan_of(&mut out, state, d, z, ext);
                     }
                 } else {
@@ -277,8 +303,10 @@ pub(crate) fn view_grid(state: &State) -> ViewGrid {
             let plan = plan_z(state);
             if plan.is_some() || state.view == ViewPlane::ThreeD {
                 for d in g.systems.iter().filter(|d| d.visible) {
-                    let z = plan.unwrap_or_else(|| d.levels()[0]);
-                    plan_of(&mut out, state, d, z, ext);
+                    let z = plan.unwrap_or_else(|| storey_range(state, d).map_or(d.levels()[0], |r| r.0));
+                    if applies_at(state, d, z) {
+                        plan_of(&mut out, state, d, z, ext);
+                    }
                 }
             }
         }
@@ -298,7 +326,7 @@ pub(crate) fn grid_points(state: &State) -> Vec<[f64; 3]> {
         if let (Some(z), true) = (plan, def.lines[2].iter().all(|l| !l.visible)) {
             def.lines[2] = vec![keystone_core::GridLine::new(z - def.origin[2], "")];
         }
-        out.extend(def.points().into_iter().filter(|p| state.view.contains(g, *p, tol)));
+        out.extend(def.points().into_iter().filter(|p| state.view.contains(g, *p, tol) && applies_at(state, &def, p[2])));
     }
     out
 }

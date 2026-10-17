@@ -19,7 +19,7 @@
 
 use super::geometry::*;
 use super::layout::Layout;
-use super::methods::{Piece, SideLoads};
+use super::methods::{Field, Piece, SideLoads};
 use keystone_core::Model;
 
 /// The part of a load area under openings.
@@ -127,7 +127,7 @@ fn cuts(poly: &[V2], axis: impl Fn(V2) -> f64, across: impl Fn(V2) -> f64, eps: 
 }
 
 /// Two-way: what the excluded triangles take from each side.
-pub fn two_way_minus(layout: &Layout, faces: &[Vec<V2>], ex: &Excluded) -> SideLoads {
+pub fn two_way_minus(layout: &Layout, faces: &[Vec<V2>], ex: &Excluded, field: Option<&Field>) -> SideLoads {
     let mut out = SideLoads { pieces: vec![Vec::new(); layout.sides.len()], regions: Vec::new() };
     let eps = 1e-12 * layout.size.max(1.0);
     for (k, side) in layout.sides.iter().enumerate() {
@@ -142,7 +142,19 @@ pub fn two_way_minus(layout: &Layout, faces: &[Vec<V2>], ex: &Excluded) -> SideL
             let cs = cuts(&c, |p| side.s(p), |p| side.t(p), eps);
             for w in cs.windows(2) {
                 let ((s0, a0, b0), (s1, a1, b1)) = (w[0], w[1]);
-                out.pieces[k].push(Piece::new(s0, -(b0 - a0), s1, -(b1 - a1)));
+                match field {
+                    None => out.pieces[k].push(Piece::new(s0, -(b0 - a0), s1, -(b1 - a1))),
+                    Some(f) => {
+                        // The chord [a, b] along the normal, weighted by the pressure at its middle.
+                        let q = |s: f64, a: f64, b: f64| {
+                            let foot = side.point(s);
+                            let t = 0.5 * (a + b);
+                            -(b - a) * f.at([foot[0] + side.inward[0] * t, foot[1] + side.inward[1] * t])
+                        };
+                        let (sm, am, bm) = (0.5 * (s0 + s1), 0.5 * (a0 + a1), 0.5 * (b0 + b1));
+                        out.pieces[k].push(Piece::quad(s0, q(s0, a0, b0), q(sm, am, bm), s1, q(s1, a1, b1)));
+                    }
+                }
             }
         }
     }
@@ -151,7 +163,7 @@ pub fn two_way_minus(layout: &Layout, faces: &[Vec<V2>], ex: &Excluded) -> SideL
 
 /// One-way along unit `w`: what the excluded triangles take from the two
 /// ends of each strip (lever rule).
-pub fn one_way_minus(layout: &Layout, w: V2, ex: &Excluded) -> SideLoads {
+pub fn one_way_minus(layout: &Layout, w: V2, ex: &Excluded, field: Option<&Field>) -> SideLoads {
     let nw = [-w[1], w[0]];
     let sides = &layout.sides;
     let mut out = SideLoads { pieces: vec![Vec::new(); sides.len()], regions: Vec::new() };
@@ -207,8 +219,23 @@ pub fn one_way_minus(layout: &Layout, w: V2, ex: &Excluded) -> SideLoads {
                     let (u0, u1) = chord(t);
                     let (e1, e2) = (u_of(at(k1, t)), u_of(at(k2, t)));
                     let c = (e2 - e1).max(1e-300);
-                    let to2 = (((u1 - e1).powi(2) - (u0 - e1).powi(2)) / (2.0 * c)).clamp(0.0, (u1 - u0).max(0.0));
-                    ((u1 - u0).max(0.0) - to2, to2)
+                    let Some(f) = field else {
+                        let to2 = (((u1 - e1).powi(2) - (u0 - e1).powi(2)) / (2.0 * c)).clamp(0.0, (u1 - u0).max(0.0));
+                        return ((u1 - u0).max(0.0) - to2, to2);
+                    };
+                    // ∫ p(u)·(u − e1)/c du and ∫ p(u) du over the chord by
+                    // Simpson's rule (exact: p is linear along the strip).
+                    if u1 <= u0 {
+                        return (0.0, 0.0);
+                    }
+                    let base = at(k1, t);
+                    let p = |u: f64| f.at([base[0] + w[0] * (u - e1), base[1] + w[1] * (u - e1)]);
+                    let um = 0.5 * (u0 + u1);
+                    let h = (u1 - u0) / 6.0;
+                    let total = h * (p(u0) + 4.0 * p(um) + p(u1));
+                    let lever = |u: f64| ((u - e1) / c).clamp(0.0, 1.0);
+                    let to2 = h * (p(u0) * lever(u0) + 4.0 * p(um) * lever(um) + p(u1) * lever(u1));
+                    (total - to2, to2)
                 };
                 for wc in cs.windows(2) {
                     let (a, b) = (wc[0].0, wc[1].0);
@@ -218,8 +245,14 @@ pub fn one_way_minus(layout: &Layout, w: V2, ex: &Excluded) -> SideLoads {
                         let (sa, sb) = (shares(ta), shares(tb));
                         let s1 = &sides[k1];
                         let s2 = &sides[k2];
-                        out.pieces[k1].push(Piece::new(s1.s(at(k1, ta)), -sa.0 * f1, s1.s(at(k1, tb)), -sb.0 * f1));
-                        out.pieces[k2].push(Piece::new(s2.s(at(k2, ta)), -sa.1 * f2, s2.s(at(k2, tb)), -sb.1 * f2));
+                        if field.is_none() {
+                            out.pieces[k1].push(Piece::new(s1.s(at(k1, ta)), -sa.0 * f1, s1.s(at(k1, tb)), -sb.0 * f1));
+                            out.pieces[k2].push(Piece::new(s2.s(at(k2, ta)), -sa.1 * f2, s2.s(at(k2, tb)), -sb.1 * f2));
+                        } else {
+                            let sm = shares(0.5 * (ta + tb));
+                            out.pieces[k1].push(Piece::quad(s1.s(at(k1, ta)), -sa.0 * f1, -sm.0 * f1, s1.s(at(k1, tb)), -sb.0 * f1));
+                            out.pieces[k2].push(Piece::quad(s2.s(at(k2, ta)), -sa.1 * f2, -sm.1 * f2, s2.s(at(k2, tb)), -sb.1 * f2));
+                        }
                     }
                 }
             }
@@ -247,14 +280,21 @@ pub fn normalize(pieces: &[Piece], length: f64) -> Vec<Piece> {
             continue;
         }
         let m = 0.5 * (a + b);
-        let (mut q0, mut q1) = (0.0, 0.0);
+        let (mut q0, mut q1, mut qm, mut curved) = (0.0, 0.0, 0.0, false);
         for p in pieces.iter().filter(|p| p.s0 <= m && m <= p.s1 && p.s1 > p.s0) {
             q0 += p.at(a);
             q1 += p.at(b);
+            qm += p.at(m);
+            curved |= p.b != 0.0;
         }
         let (q0, q1) = (small(q0), small(q1));
-        if q0 != 0.0 || q1 != 0.0 {
-            out.push(Piece { s0: a, s1: b, q0, q1 });
+        if curved {
+            let qm = small(qm);
+            if q0 != 0.0 || q1 != 0.0 || qm != 0.0 {
+                out.push(Piece::quad(a, q0, qm, b, q1));
+            }
+        } else if q0 != 0.0 || q1 != 0.0 {
+            out.push(Piece { s0: a, s1: b, q0, q1, b: 0.0 });
         }
     }
     out

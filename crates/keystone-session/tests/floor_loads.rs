@@ -30,7 +30,7 @@ fn bay() -> (Session, Vec<JointId>, Vec<FrameId>, PatternId, CaseId) {
 }
 
 fn load(pattern: PatternId, kn: f64) -> LoadAreaLoad {
-    LoadAreaLoad { pattern, value: kn * 1e3, direction: LoadDirection::Gravity, projected: false }
+    LoadAreaLoad::uniform(pattern, kn * 1e3, LoadDirection::Gravity)
 }
 
 /// |V2| at both ends and |M3| at midspan of frame `f` (kN, kN·m).
@@ -162,4 +162,59 @@ fn ksm_round_trip_keeps_load_areas_and_marks() {
     let back = Session::from_document_str(&text).unwrap();
     assert_eq!(back.model, s.model);
     assert!(!back.floor_loads_stale());
+}
+
+#[test]
+fn linear_pressure_beam_forces_match_hand_calculation() {
+    // One-way along X, p = 2 kN/m² at x = 0 to 8 kN/m² at x = 6: a strip is
+    // a simple span, so the beam at x = 0 carries 6·(2·2 + 8)/6 = 12 kN/m and
+    // the beam at x = 6 carries 6·(2 + 2·8)/6 = 18 kN/m over 5 m:
+    //   V = 30 / 45 kN, M = wL²/8 = 37.5 / 56.25 kN·m; Σ = 150 kN = 5 kN/m² × 30 m².
+    let (mut s, j, f, p, c) = bay();
+    let field = LinearPressure::along_axis(0, 0.0, 2e3, 6.0, 8e3);
+    s.add_load_areas(&[j], Distribution::OneWay { angle: 0.0 }, &[LoadAreaLoad::varying(p, field, LoadDirection::Gravity)]).unwrap();
+    s.analyze().unwrap();
+    let (vi, vj, m) = beam_forces(&s, c, f[3]);
+    assert!(close(vi, 30.0) && close(vj, 30.0) && close(m, 37.5), "{vi} {vj} {m}");
+    let (vi, vj, m) = beam_forces(&s, c, f[1]);
+    assert!(close(vi, 45.0) && close(vj, 45.0) && close(m, 56.25), "{vi} {vj} {m}");
+    let (r, _) = s.results.as_ref().unwrap().envelope(ResultSource::Case(c)).unwrap();
+    assert!(close(r.base_reaction[2] / 1e3, 150.0), "{}", r.base_reaction[2]);
+    // The linear load survives the file.
+    let back = Session::from_document_str(&s.to_document_string().unwrap()).unwrap();
+    assert_eq!(back.model.load_areas, s.model.load_areas);
+    assert!(!back.floor_loads_stale());
+}
+
+#[test]
+fn copying_a_storey_brings_its_floor_loads() {
+    // Three storeys of a 6 × 5 m bay; the first floor's load area is copied
+    // to the two above and their frame loads are generated in the same step.
+    let mut m = templates::space_frame(1, 6.0, 1, 5.0, 3, 3.5);
+    let g = keystone_core::model::storeys::generate(&m, &keystone_core::model::storeys::StoreySource::GridZ, None).unwrap();
+    m.set_storeys(g.storeys);
+    let p = m.add_pattern("FLOOR", PatternType::Live, 0.0);
+    let mut s = Session::new(m);
+    let c: Vec<JointId> = [[0.0, 0.0], [6.0, 0.0], [6.0, 5.0], [0.0, 5.0]].iter().map(|q| s.model.joint_at([q[0], q[1], 3.5], 1e-9).unwrap()).collect();
+    s.add_load_areas(&[c], Distribution::TwoWay, &[load(p, 4.0)]).unwrap();
+    let steps = s.history().descriptions.len();
+    s.copy_floor(0, &[1, 2]).unwrap();
+    assert_eq!(s.history().descriptions.len(), steps + 1, "one undo step");
+    assert_eq!(s.model.load_areas.len(), 3);
+    assert!(!s.floor_loads_stale(), "the copies' loads were generated with the copy");
+    let total: f64 = s
+        .model
+        .frame_loads
+        .iter()
+        .filter(|l| l.pattern == p && l.generated.is_some())
+        .map(|l| match l.relative_kind(s.model.frame_length(l.frame)) {
+            FrameLoadKind::Distributed { start, end, value_start, value_end, .. } => {
+                0.5 * (value_start + value_end) * (end - start) * s.model.frame_length(l.frame)
+            }
+            _ => 0.0,
+        })
+        .sum();
+    assert!(close(total / 1e3, 3.0 * 4.0 * 30.0), "{total}");
+    s.undo();
+    assert_eq!(s.model.load_areas.len(), 1);
 }

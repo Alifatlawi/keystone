@@ -93,22 +93,55 @@ impl Session {
         if moved {
             edit::move_floor_levels(&mut test, &levels, inner, move_model).map_err(CommandError)?;
         }
+        let renames: Vec<(String, String)> =
+            self.model.storeys_bottom_up().into_iter().zip(&rows).map(|((_, s), r)| (s.name.clone(), r.name.clone())).collect();
         if test.storeys_bottom_up().into_iter().map(|(_, s)| s.clone()).collect::<Vec<_>>() != rows {
             test.set_storeys(rows);
         }
+        // Grid storey ranges and Z labels that name a renamed storey follow it.
+        test.follow_storey_renames(&renames);
         edit::ensure_level_lines(&mut test);
         Ok(self.edit_keeping_results(description, |m| *m = test))
+    }
+
+    /// Labels the Z grid line of every floor level with its storey's name
+    /// (they then move with the levels and follow renamed storeys). One undo
+    /// step that keeps the results.
+    pub fn label_level_lines(&mut self) -> CommandResult {
+        if self.model.storeys.is_empty() {
+            return Err(CommandError("The model has no storeys".into()));
+        }
+        let mut test = self.model.clone();
+        if test.label_level_lines_with_storeys() == 0 {
+            return Ok(None);
+        }
+        Ok(self.edit_keeping_results("Labelled the Z grid lines with the storey names", |m| *m = test))
     }
 
     /// Inserts storeys above floor level `level` (0 = the base); see
     /// [`keystone_core::edit::insert_storeys`]. One undo step.
     pub fn insert_floors(&mut self, level: usize, heights: &[f64], names: &[String], mode: InsertMode, copy_from: Option<usize>) -> CommandResult {
         let mut test = self.model.clone();
-        edit::insert_storeys(&mut test, level, heights, names, mode, copy_from).map_err(CommandError)?;
-        let what = match names {
+        // Walls the new level crosses (keeping the elevations) are not divided: say so.
+        let walls = match (mode, self.model.floor_levels().get(level)) {
+            (InsertMode::KeepElevations, Some(&at)) => edit::areas_crossing_level(&self.model, at + heights.first().copied().unwrap_or(0.0)).len(),
+            _ => 0,
+        };
+        let new = edit::insert_storeys(&mut test, level, heights, names, mode, copy_from).map_err(CommandError)?;
+        if !new.load_areas.is_empty() || mode == InsertMode::KeepElevations {
+            // Copied load areas and divided columns: their floor loads again.
+            keystone_loads::area_to_frame::update(&mut test);
+        }
+        let mut what = match names {
             [one] => format!("Inserted storey {}", one.trim()),
             _ => format!("Inserted {} storeys", names.len()),
         };
+        if mode == InsertMode::KeepElevations && !new.frames.is_empty() {
+            what.push_str(&format!(" ({} frame(s) divided at the new level)", new.frames.len()));
+        }
+        if walls > 0 {
+            what.push_str(&format!("; {walls} wall(s) cross the new level and were not divided"));
+        }
         Ok(self.edit_keeping_results(&what, |m| *m = test))
     }
 
@@ -131,7 +164,10 @@ impl Session {
             return Err(CommandError("Choose the storeys to copy to".into()));
         }
         let mut test = self.model.clone();
-        let new = edit::copy_storey(&mut test, from, &targets, &ReplicateOptions { copy_joint_assignments: false, copy_loads: true, copy_groups: false }).map_err(CommandError)?;
+        let new = edit::copy_storey(&mut test, from, &targets, &ReplicateOptions { copy_joint_assignments: false, copy_loads: true, copy_groups: false, copy_load_areas: true }).map_err(CommandError)?;
+        if !new.load_areas.is_empty() {
+            keystone_loads::area_to_frame::update(&mut test);
+        }
         if new.is_empty() {
             return Err(CommandError(format!("Nothing to copy: storey {name} has no frames or areas that the chosen storeys lack")));
         }
@@ -151,6 +187,7 @@ impl Session {
             frames: m.frames.ids().rev().take_while(|&id| mark.frame.is_none_or(|k| id > k)).collect(),
             areas: m.areas.ids().rev().take_while(|&id| mark.area.is_none_or(|k| id > k)).collect(),
             joints: Default::default(),
+            load_areas: Default::default(),
         };
         let used = sel.all_joints(m);
         sel.joints = m.joints.ids().rev().take_while(|&id| mark.joint.is_none_or(|k| id > k)).filter(|j| !used.contains(j)).collect();

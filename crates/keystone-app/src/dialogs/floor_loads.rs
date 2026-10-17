@@ -56,6 +56,111 @@ fn distribution_ui(ui: &mut Ui, d: &mut Distribution) {
     ui.label(RichText::new(help).small().weak());
 }
 
+/// How a load area load varies (RFEM's load distributions of surface loads).
+pub(crate) const PRESSURE_KINDS: [&str; 5] = ["Uniform", "Linear in X", "Linear in Y", "Linear in Z", "Linear (3 points)"];
+
+/// The global axis of a pressure "linear in X/Y/Z" (as
+/// [`LinearPressure::along_axis`] makes it), if it is one.
+pub(crate) fn linear_axis(f: &LinearPressure) -> Option<usize> {
+    (0..3).find(|&a| *f == LinearPressure::along_axis(a, f.points[0][a], f.values[0], f.points[1][a], f.values[1]))
+}
+
+/// Index into [`PRESSURE_KINDS`].
+pub(crate) fn pressure_kind(l: &LoadAreaLoad) -> usize {
+    match &l.linear {
+        None => 0,
+        Some(f) => linear_axis(f).map_or(4, |a| a + 1),
+    }
+}
+
+/// Changes how a load varies; a new linear load starts constant at the
+/// load's value between the model's extremes.
+pub(crate) fn set_pressure_kind(l: &mut LoadAreaLoad, kind: usize, model: &Model) {
+    if kind == pressure_kind(l) {
+        return;
+    }
+    let (lo, hi) = model.bounds();
+    let v = l.value;
+    l.linear = match kind {
+        0 => None,
+        1..=3 => {
+            let a = kind - 1;
+            let c2 = if hi[a] > lo[a] { hi[a] } else { lo[a] + 1.0 };
+            Some(LinearPressure::along_axis(a, lo[a], v, c2, v))
+        }
+        _ => {
+            let (x1, y1) = (if hi[0] > lo[0] { hi[0] } else { lo[0] + 1.0 }, if hi[1] > lo[1] { hi[1] } else { lo[1] + 1.0 });
+            let z = lo[2];
+            Some(LinearPressure { points: [[lo[0], lo[1], z], [x1, lo[1], z], [lo[0], y1, z]], values: [v; 3] })
+        }
+    };
+}
+
+/// One line of text for a load area load: pattern, value(s), direction.
+pub(crate) fn load_summary(l: &LoadAreaLoad, model: &Model) -> String {
+    let units = model.display_units;
+    let p = |v: f64| format!("{} {}", units.format(Quantity::Pressure, v), Quantity::Pressure.label(&units));
+    let len = |v: f64| format!("{} {}", units.format(Quantity::Length, v), Quantity::Length.label(&units));
+    let value = match &l.linear {
+        None => p(l.value),
+        Some(f) => match linear_axis(f) {
+            Some(a) => {
+                let ax = ["X", "Y", "Z"][a];
+                format!("{} at {ax} = {} to {} at {ax} = {}", p(f.values[0]), len(f.points[0][a]), p(f.values[1]), len(f.points[1][a]))
+            }
+            None => format!("linear {} / {} / {}", p(f.values[0]), p(f.values[1]), p(f.values[2])),
+        },
+    };
+    let proj = if l.projected && l.direction != LoadDirection::Local3 { ", projected" } else { "" };
+    format!("{}: {value} {}{proj}", model.patterns.name_of(l.pattern), l.direction.label())
+}
+
+/// The value cell of a load: one pressure, or the values and positions of
+/// a linear load. Returns true when something changed.
+fn value_ui(ui: &mut Ui, l: &mut LoadAreaLoad, units: &UnitSystem) -> bool {
+    let mut changed = false;
+    let Some(mut f) = l.linear else {
+        return widgets::quantity(ui, &mut l.value, Quantity::Pressure, units).changed();
+    };
+    ui.vertical(|ui| match linear_axis(&f) {
+        Some(a) => {
+            let ax = ["X", "Y", "Z"][a];
+            let (mut c1, mut p1, mut c2, mut p2) = (f.points[0][a], f.values[0], f.points[1][a], f.values[1]);
+            for (k, (p, c)) in [(&mut p1, &mut c1), (&mut p2, &mut c2)].into_iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("p{}", k + 1));
+                    changed |= widgets::quantity(ui, p, Quantity::Pressure, units).changed();
+                    ui.label(format!("at {ax}"));
+                    changed |= widgets::quantity(ui, c, Quantity::Length, units).changed();
+                });
+            }
+            if changed {
+                f = LinearPressure::along_axis(a, c1, p1, c2, p2);
+            }
+        }
+        None => {
+            for k in 0..3 {
+                ui.horizontal(|ui| {
+                    ui.label(format!("p{}", k + 1));
+                    changed |= widgets::quantity(ui, &mut f.values[k], Quantity::Pressure, units).changed();
+                    ui.label("at");
+                    for c in 0..3 {
+                        changed |= widgets::quantity(ui, &mut f.points[k][c], Quantity::Length, units).changed();
+                    }
+                });
+            }
+        }
+    });
+    if changed {
+        if f.affine().is_none() {
+            ui.label(RichText::new("The points lie in a line").color(ui.visuals().error_fg_color));
+        }
+        l.value = f.values[0];
+        l.linear = Some(f);
+    }
+    changed
+}
+
 /// The loads table; returns true when something changed.
 fn loads_ui(ui: &mut Ui, id: &str, loads: &mut Vec<LoadAreaLoad>, model: &Model) -> bool {
     let units = model.display_units;
@@ -64,8 +169,9 @@ fn loads_ui(ui: &mut Ui, id: &str, loads: &mut Vec<LoadAreaLoad>, model: &Model)
     if loads.is_empty() {
         ui.label(RichText::new("No loads: add one per pattern (force per area).").weak());
     } else {
-        egui::Grid::new(id).num_columns(5).striped(true).show(ui, |ui| {
+        egui::Grid::new(id).num_columns(6).striped(true).show(ui, |ui| {
             ui.strong("Pattern");
+            ui.strong("Varies");
             ui.strong("Value");
             ui.strong("Direction");
             ui.strong("Projected");
@@ -77,7 +183,21 @@ fn loads_ui(ui: &mut Ui, id: &str, loads: &mut Vec<LoadAreaLoad>, model: &Model)
                     l.pattern = p.unwrap_or(l.pattern);
                     changed = true;
                 }
-                changed |= widgets::quantity(ui, &mut l.value, Quantity::Pressure, &units).changed();
+                let kind = pressure_kind(l);
+                egui::ComboBox::from_id_salt((id, "kind", k)).selected_text(PRESSURE_KINDS[kind]).show_ui(ui, |ui| {
+                    for (n, text) in PRESSURE_KINDS.iter().enumerate() {
+                        let tip = match n {
+                            0 => "The same pressure everywhere",
+                            4 => "The plane through three points with a pressure at each (the points need not lie on the area)",
+                            _ => "Pressure p1 at one coordinate to p2 at another, constant across",
+                        };
+                        if ui.selectable_label(kind == n, *text).on_hover_text(tip).clicked() {
+                            set_pressure_kind(l, n, model);
+                            changed = true;
+                        }
+                    }
+                });
+                changed |= value_ui(ui, l, &units);
                 egui::ComboBox::from_id_salt((id, "dir", k)).selected_text(l.direction.label()).show_ui(ui, |ui| {
                     for d in LOAD_AREA_DIRECTIONS {
                         let text = if d == LoadDirection::Local3 { "Local 3 (normal)" } else { d.label() };
@@ -105,7 +225,7 @@ fn loads_ui(ui: &mut Ui, id: &str, loads: &mut Vec<LoadAreaLoad>, model: &Model)
     }
     if ui.button("Add load").on_hover_text("A load of another pattern (dead, live, …) in force per area").clicked() {
         if let Some(pattern) = model.patterns.ids().find(|p| !loads.iter().any(|l| l.pattern == *p)).or(model.patterns.first_id()) {
-            loads.push(LoadAreaLoad { pattern, value: 0.0, direction: LoadDirection::Gravity, projected: false });
+            loads.push(LoadAreaLoad::uniform(pattern, 0.0, LoadDirection::Gravity));
             changed = true;
         }
     }

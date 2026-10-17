@@ -5,10 +5,11 @@
 
 use super::geometry::*;
 use super::layout::{Layout, Stretch};
-use super::methods::{self, Piece, SideLoads};
+use super::methods::{self, Field, Piece, SideLoads};
 use super::openings;
 use keystone_core::{
-    Distribution, FrameId, FrameLoad, FrameLoadKind, GeneratedBy, JointId, JointLoad, LoadArea, LoadAreaId, LoadDirection, Model,
+    Distribution, FrameId, FrameLoad, FrameLoadKind, GeneratedBy, JointId, JointLoad, LinearPressure, LoadArea, LoadAreaId, LoadDirection,
+    Model,
 };
 use std::collections::BTreeMap;
 
@@ -72,9 +73,30 @@ fn joint_name(model: &Model, j: JointId) -> &str {
     model.joints.get(j).map(|x| x.name.as_str()).unwrap_or("?")
 }
 
+/// The pressure field of a linear load in the plane coordinates of `layout`.
+pub fn plane_field(layout: &Layout, linear: &LinearPressure) -> Option<Field> {
+    let (c, g) = linear.affine()?;
+    let pl = &layout.plane;
+    let dot = |a: V3, b: V3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    Some(Field { c: c + dot(g, pl.origin), g: [dot(g, pl.e1), dot(g, pl.e2)] })
+}
+
 /// Distributes `area` for a unit pressure.
 pub fn distribute(model: &Model, area: &LoadArea) -> Result<AreaDistribution, String> {
+    distribute_field(model, area, None)
+}
+
+/// Distributes `area` for a unit pressure (`linear` = None) or for the
+/// linear pressure field `linear` (the result is then in force per length,
+/// not per unit pressure). Linear fields give quadratic side loads, written
+/// as statically equivalent linear parts ([`methods::Piece::linear_parts`]).
+pub fn distribute_field(model: &Model, area: &LoadArea, linear: Option<&LinearPressure>) -> Result<AreaDistribution, String> {
     let layout = Layout::new(model, area)?;
+    let field = match linear {
+        None => None,
+        Some(l) => Some(plane_field(&layout, l).ok_or("the three points of a linear load lie in a line")?),
+    };
+    let field = field.as_ref();
     let mut warnings = Vec::new();
     let all_supported = layout.sides.iter().all(|s| s.is_supported());
     let any_supported = layout.sides.iter().any(|s| s.stretches.iter().any(|t| t.frame.is_some()));
@@ -85,19 +107,19 @@ pub fn distribute(model: &Model, area: &LoadArea) -> Result<AreaDistribution, St
     }
     let excluded = openings::excluded(model, &layout);
     let two_way = |layout: &Layout| {
-        let mut loads = methods::two_way(layout);
+        let mut loads = methods::two_way(layout, field);
         if !excluded.triangles.is_empty() {
             let faces: Vec<Vec<V2>> = (0..layout.sides.len()).map(|k| methods::bisector_face(layout, k)).collect();
-            subtract(&mut loads, openings::two_way_minus(layout, &faces, &excluded), layout);
+            subtract(&mut loads, openings::two_way_minus(layout, &faces, &excluded, field), layout);
         }
         loads
     };
     let side_loads: SideLoads = match method {
         Distribution::OneWay { angle } => {
             let (s, c) = angle.to_radians().sin_cos();
-            let mut loads = methods::one_way(&layout, [c, s]);
+            let mut loads = methods::one_way(&layout, [c, s], field);
             if !excluded.triangles.is_empty() {
-                subtract(&mut loads, openings::one_way_minus(&layout, [c, s], &excluded), &layout);
+                subtract(&mut loads, openings::one_way_minus(&layout, [c, s], &excluded, field), &layout);
             }
             loads
         }
@@ -112,7 +134,7 @@ pub fn distribute(model: &Model, area: &LoadArea) -> Result<AreaDistribution, St
                 .filter(|&(_, _, has)| has || !any_supported)
                 .map(|(k, i, _)| (k, i))
                 .collect();
-            methods::tributary(&layout, &sites, &excluded.triangles)
+            methods::tributary(&layout, &sites, &excluded.triangles, field)
         }
     };
     if !excluded.triangles.is_empty() {
@@ -136,7 +158,7 @@ pub fn distribute(model: &Model, area: &LoadArea) -> Result<AreaDistribution, St
             match st.frame {
                 Some(f) => {
                     let out = frames.entry(f.frame).or_default();
-                    for p in pieces {
+                    for p in pieces.iter().flat_map(|p| p.linear_parts(p.parts_needed())) {
                         let (r0, r1) = (f.relative(p.s0), f.relative(p.s1));
                         out.push(if r0 <= r1 { RelPiece { r0, r1, w0: p.q0, w1: p.q1 } } else { RelPiece { r0: r1, r1: r0, w0: p.q1, w1: p.q0 } });
                     }
@@ -284,7 +306,24 @@ pub fn loads(id: LoadAreaId, area: &LoadArea, dist: &AreaDistribution, model: &M
     let mut frame_loads = Vec::new();
     let mut joint_loads: BTreeMap<(keystone_core::PatternId, JointId), [f64; 6]> = BTreeMap::new();
     for l in &area.loads {
-        if !model.patterns.contains(l.pattern) || l.value == 0.0 || !l.value.is_finite() {
+        // A linear load is distributed for its own field (per unit "value").
+        let own;
+        let (dist, value) = match &l.linear {
+            None => (dist, l.value),
+            Some(lin) => {
+                if lin.values.iter().all(|v| *v == 0.0) {
+                    continue;
+                }
+                match distribute_field(model, area, Some(lin)) {
+                    Ok(d) => {
+                        own = d;
+                        (&own, 1.0)
+                    }
+                    Err(_) => continue,
+                }
+            }
+        };
+        if !model.patterns.contains(l.pattern) || value == 0.0 || !value.is_finite() {
             continue;
         }
         // (frame direction, factor on the pressure, unit vector for joint loads)
@@ -306,7 +345,7 @@ pub fn loads(id: LoadAreaId, area: &LoadArea, dist: &AreaDistribution, model: &M
             LoadDirection::Local1 | LoadDirection::Local2 => continue,
         };
         for (direction, factor, unit) in components {
-            let p = l.value * factor;
+            let p = value * factor;
             if p == 0.0 {
                 continue;
             }

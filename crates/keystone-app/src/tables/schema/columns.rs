@@ -210,6 +210,14 @@ const AREA_LOAD_COLS: &[Col] = &[
     fixed("Unit", None),
     fixed("Options", None),
 ];
+const LOAD_AREA_COLS: &[Col] = &[
+    name(),
+    text("Joints"),
+    choice("Distribution"),
+    num("Span angle", Q::Angle),
+    Col { title: "Loads", kind: ColKind::Text, q: Some(Q::Pressure) },
+    fixed("Area", Some(Q::Area)),
+];
 const CASE_COLS: &[Col] = &[name(), fixed("Type", None), fixed("Details", None)];
 const COMBO_COLS: &[Col] = &[name(), choice("Type"), text("Items")];
 const STOREY_COLS: &[Col] = &[name(), num("Elevation", Q::Length), num("Height", Q::Length), choice("Diaphragm")];
@@ -249,6 +257,7 @@ pub fn columns(t: TableId) -> &'static [Col] {
         TableId::JointLoads => JOINT_LOAD_COLS,
         TableId::FrameLoads => FRAME_LOAD_COLS,
         TableId::AreaLoads => AREA_LOAD_COLS,
+        TableId::LoadAreas => LOAD_AREA_COLS,
         TableId::Cases => CASE_COLS,
         TableId::Combos => COMBO_COLS,
         TableId::Storeys => STOREY_COLS,
@@ -283,6 +292,7 @@ pub(crate) const FRAME_LOAD_TYPES: [&str; 8] =
     ["Distributed", "Point", "Temperature", "Point moment", "Temperature gradient", "Axial strain", "Axial displacement", "Curvature strain"];
 pub(crate) const AREA_LOAD_TYPES: [&str; 4] = ["Uniform", "Temperature", "Linear", "Hydrostatic"];
 pub(crate) const CUT_TYPES: [&str; 2] = ["Group", "Plane"];
+pub(crate) const LOAD_AREA_DISTRIBUTIONS: [&str; 3] = ["Two-way", "One-way", "Tributary"];
 
 fn labels<T: Copy>(all: &[T], f: impl Fn(T) -> &'static str) -> Vec<String> {
     all.iter().map(|&v| f(v).to_string()).collect()
@@ -308,6 +318,7 @@ pub fn choices(m: &Model, t: TableId, col: usize) -> Vec<String> {
             labels(&LoadDirection::ALL, LoadDirection::label)
         }
         (TableId::Combos, 1) => labels(&ComboType::ALL, ComboType::label),
+        (TableId::LoadAreas, 2) => LOAD_AREA_DISTRIBUTIONS.map(String::from).to_vec(),
         (TableId::Storeys, 3) => std::iter::once("None".to_string()).chain(names(&m.diaphragms)).collect(),
         (TableId::SectionCuts, 1) => CUT_TYPES.map(String::from).to_vec(),
         (TableId::SectionCuts, 2) => names(&m.groups),

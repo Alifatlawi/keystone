@@ -118,8 +118,19 @@ pub fn set_cell(
         return Err("no such column".into());
     };
     let m = ctx.model;
+    if let Some(owner) = key.and_then(|k| row_owner(m, k)) {
+        return Err(owner.read_only_reason(m));
+    }
     let number = |q: Quantity| number_or_formula(ctx, text, q, unit);
     let options = || choices(m, t, col);
+    // A load cannot join a pattern a generator owns (it would be replaced).
+    let load_pattern = |text: &str| -> Result<PatternId, String> {
+        let p = pick(&m.patterns, text)?;
+        match m.pattern_owner(p) {
+            Some(o) => Err(format!("pattern {} is {}", m.patterns.name_of(p), o.read_only_reason(m))),
+            None => Ok(p),
+        }
+    };
     match c.kind {
         ColKind::Fixed => return Err(format!("{} is computed and cannot be edited", c.title)),
         ColKind::Name => {
@@ -216,13 +227,13 @@ pub fn set_cell(
             _ => {}
         },
         Obj::JointLoad(l) => match col {
-            0 => l.pattern = pick(&m.patterns, text)?,
+            0 => l.pattern = load_pattern(text)?,
             1 => l.joint = ctx.joint_or_err(text)?,
             2..=7 => l.values[col - 2] = number(if col < 5 { Q::Force } else { Q::Moment })?,
             _ => {}
         },
         Obj::FrameLoad(l) => match col {
-            0 => l.pattern = pick(&m.patterns, text)?,
+            0 => l.pattern = load_pattern(text)?,
             1 => {
                 l.frame = ctx
                     .frame(text)
@@ -321,7 +332,7 @@ pub fn set_cell(
             _ => {}
         },
         Obj::AreaLoad(l) => match col {
-            0 => l.pattern = pick(&m.patterns, text)?,
+            0 => l.pattern = load_pattern(text)?,
             1 => {
                 l.area = ctx
                     .area(text)
@@ -393,6 +404,31 @@ pub fn set_cell(
                 _ => {}
             }
         }
+        Obj::LoadArea(a) => match col {
+            1 => {
+                a.joints = text
+                    .split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace())
+                    .filter(|s| !s.is_empty())
+                    .map(|n| ctx.joint_or_err(n))
+                    .collect::<Result<_, _>>()?;
+            }
+            2 => {
+                a.distribution = match parse_choice(text, &options())? {
+                    0 => Distribution::TwoWay,
+                    1 => match a.distribution {
+                        d @ Distribution::OneWay { .. } => d,
+                        _ => Distribution::OneWay { angle: 0.0 },
+                    },
+                    _ => Distribution::Tributary,
+                };
+            }
+            3 => match &mut a.distribution {
+                Distribution::OneWay { angle } => *angle = number(Q::Angle)?,
+                _ => not_used(text, "two-way and tributary distribution (choose one-way for a span direction)")?,
+            },
+            4 => a.loads = parse_load_area_loads(ctx, text, unit, &a.loads)?,
+            _ => {}
+        },
         Obj::Case(_) => {}
         Obj::Combo(cb) => match col {
             1 => cb.kind = ComboType::ALL[parse_choice(text, &options())?],
@@ -420,6 +456,59 @@ pub fn set_cell(
         }
     }
     Ok(())
+}
+
+/// The loads cell of a floor load area: "PATTERN pressure [direction]
+/// [projected]" items separated by semicolons ("DEAD 2; LIVE 3; S 0.8
+/// projected"), pressures in display units or with a unit. An item written
+/// exactly as shown keeps its load unchanged (so the rounding of the display
+/// never changes the other loads, and linear loads and loads of generated
+/// patterns pass through); new linear loads are entered in Define › Floor
+/// load areas…, and generated patterns cannot get new loads.
+fn parse_load_area_loads(ctx: &Ctx, text: &str, unit: Option<&str>, old: &[LoadAreaLoad]) -> Result<Vec<LoadAreaLoad>, String> {
+    let m = ctx.model;
+    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = Vec::new();
+    for item in text.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(l) = old.iter().find(|l| norm(&load_area_load_text(l, m, &ctx.units)) == norm(item)) {
+            out.push(l.clone());
+            continue;
+        }
+        let (name, rest) = item.split_once(char::is_whitespace).ok_or_else(|| format!("'{item}': write a pattern and a pressure, e.g. LIVE 3"))?;
+        let pattern = m.patterns.find(name.trim()).ok_or_else(|| format!("there is no load pattern '{}'", name.trim()))?;
+        if let Some(o) = m.pattern_owner(pattern) {
+            return Err(format!("pattern {} is {}", name.trim(), o.read_only_reason(m)));
+        }
+        let mut rest = rest.trim().to_string();
+        if rest.to_lowercase().contains("linear") {
+            return Err("enter or change linear loads in Define › Floor load areas…".into());
+        }
+        let mut projected = false;
+        if rest.to_lowercase().ends_with("projected") {
+            projected = true;
+            rest.truncate(rest.len() - "projected".len());
+            rest = rest.trim().to_string();
+        }
+        let mut direction = LoadDirection::Gravity;
+        for d in LOAD_AREA_DIRECTIONS {
+            let label = d.label().to_lowercase();
+            if rest.to_lowercase().ends_with(&label) {
+                direction = d;
+                rest.truncate(rest.len() - label.len());
+                rest = rest.trim().to_string();
+                break;
+            }
+        }
+        let value = number_or_formula(ctx, &rest, Q::Pressure, unit).map_err(|e| format!("'{item}': {e}"))?;
+        out.push(LoadAreaLoad { projected: projected && direction != LoadDirection::Local3, ..LoadAreaLoad::uniform(pattern, value, direction) });
+    }
+    // Loads of generated patterns stay with their generator.
+    for l in old.iter().filter(|l| m.pattern_owner(l.pattern).is_some()) {
+        if !out.contains(l) {
+            return Err(format!("the load of pattern {} is {}", m.patterns.name_of(l.pattern), m.pattern_owner(l.pattern).unwrap().read_only_reason(m)));
+        }
+    }
+    Ok(out)
 }
 
 /// Object names separated by commas, semicolons or blanks ("3, 4, 5" or
@@ -594,6 +683,17 @@ pub fn validate(ctx: &Ctx, obj: &Obj) -> Result<(), String> {
             }
             if s.membrane_modifier < 0.0 || s.bending_modifier < 0.0 {
                 return Err("stiffness factors must not be negative".into());
+            }
+        }
+        Obj::LoadArea(a) => {
+            if let Some(p) = a.problems(m).into_iter().next() {
+                return Err(p);
+            }
+            keystone_loads::area_to_frame::layout::Layout::new(m, a).map_err(|e| format!("the corners do not make a floor load area: {e}"))?;
+            if let Distribution::OneWay { angle } = a.distribution {
+                if !angle.is_finite() {
+                    return Err("the span angle must be a number".into());
+                }
             }
         }
         Obj::FrameLoad(l) => {

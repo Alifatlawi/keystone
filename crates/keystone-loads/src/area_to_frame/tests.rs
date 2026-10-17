@@ -28,7 +28,7 @@ fn live(m: &Model) -> PatternId {
 
 fn area(m: &mut Model, joints: Vec<JointId>, d: Distribution, p: f64) -> LoadAreaId {
     let pattern = live(m);
-    m.add_load_area(joints, d, vec![LoadAreaLoad { pattern, value: p, direction: LoadDirection::Gravity, projected: false }])
+    m.add_load_area(joints, d, vec![LoadAreaLoad::uniform(pattern, p, LoadDirection::Gravity)])
 }
 
 /// Load per unit pressure carried by a frame (m²).
@@ -250,7 +250,7 @@ fn sloped_roof_true_and_projected_area() {
         m.add_frame(j[k], j[(k + 1) % 4], beam);
     }
     let pattern = live(&m);
-    let load = |projected| LoadAreaLoad { pattern, value: 1.0, direction: LoadDirection::Gravity, projected };
+    let load = |projected| LoadAreaLoad { projected, ..LoadAreaLoad::uniform(pattern, 1.0, LoadDirection::Gravity) };
     m.add_load_area(j.clone(), Distribution::OneWay { angle: 90.0 }, vec![load(false)]);
     m.add_load_area(j.clone(), Distribution::OneWay { angle: 90.0 }, vec![load(true)]);
     let g = compute(&m);
@@ -263,7 +263,7 @@ fn sloped_roof_true_and_projected_area() {
     // Normal pressure (local 3) on the roof: resultant 30, with X = 0.
     let mut m2 = m.clone();
     m2.load_areas.retain(|_, _| false);
-    m2.add_load_area(j, Distribution::TwoWay, vec![LoadAreaLoad { pattern, value: 1.0, direction: LoadDirection::Local3, projected: false }]);
+    m2.add_load_area(j, Distribution::TwoWay, vec![LoadAreaLoad::uniform(pattern, 1.0, LoadDirection::Local3)]);
     let g = compute(&m2);
     assert!(close(g.reports[0].totals[0].distributed, 30.0, 1e-12));
     assert!(g.frame_loads.iter().all(|l| matches!(l.kind, FrameLoadKind::Distributed { direction: LoadDirection::GlobalY | LoadDirection::GlobalZ, .. })));
@@ -340,7 +340,7 @@ fn cells_from_a_beam_grid() {
     // The girder a–b carries the cells on both sides of the secondary beam.
     let pattern = live(&m);
     for c in &cells {
-        m.add_load_area(c.clone(), Distribution::OneWay { angle: 0.0 }, vec![LoadAreaLoad { pattern, value: 1.0, direction: LoadDirection::Gravity, projected: false }]);
+        m.add_load_area(c.clone(), Distribution::OneWay { angle: 0.0 }, vec![LoadAreaLoad::uniform(pattern, 1.0, LoadDirection::Gravity)]);
     }
     let g = compute(&m);
     assert!(g.messages().is_empty(), "{:?}", g.messages());

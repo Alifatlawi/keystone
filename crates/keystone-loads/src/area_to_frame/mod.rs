@@ -60,8 +60,10 @@ pub mod methods;
 pub mod openings;
 
 pub use cells::{CellGraph, cell_at, cells_of_frames};
-pub use distribute::{AreaDistribution, Receiver, Region, RelPiece, distribute};
+pub use distribute::{AreaDistribution, Receiver, Region, RelPiece, distribute, distribute_field};
 pub use generate::{Applied, AreaReport, Generation, PatternTotal, apply, compute, is_stale, update};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_linear;

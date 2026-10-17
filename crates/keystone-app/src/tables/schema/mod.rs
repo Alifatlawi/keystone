@@ -401,4 +401,103 @@ mod tests {
         let pts: Vec<[f64; 3]> = js.iter().map(|&j| m.joints[j].position).collect();
         assert!((polygon_area(&pts) - 1.0).abs() < 1e-12);
     }
+
+    /// A one-storey 6 × 5 m bay with pattern FLOOR and its corners at z = 3.5.
+    fn bay() -> (Model, PatternId, Vec<JointId>) {
+        let mut m = templates::space_frame(1, 6.0, 1, 5.0, 1, 3.5);
+        let p = m.add_pattern("FLOOR", PatternType::Live, 0.0);
+        let js = [[6.0, 5.0], [0.0, 0.0], [6.0, 0.0], [0.0, 5.0]].iter().map(|q| m.joint_at([q[0], q[1], 3.5], 1e-9).unwrap()).collect();
+        (m, p, js)
+    }
+
+    #[test]
+    fn floor_load_area_table() {
+        let (mut m, _, js) = bay();
+        assert!(TableId::LoadAreas.is_shown(&m) && TableId::LoadAreas.can_add() && TableId::LoadAreas.can_delete());
+        // A new row from the selected corners (put in order around the area).
+        let sel = crate::state::Selection { joints: js.iter().copied().collect(), ..Default::default() };
+        let objs = {
+            let ctx = Ctx::new(&m);
+            assert!(rows_to_add(&ctx, TableId::LoadAreas, &Default::default(), None, None, None).unwrap_err().contains("corner joints"));
+            rows_to_add(&ctx, TableId::LoadAreas, &sel, None, None, None).unwrap()
+        };
+        let key = insert(&mut m, objs.into_iter().next().unwrap());
+        let ctx = Ctx::new(&m);
+        let mut obj = get(&m, key).unwrap();
+        assert!(validate(&ctx, &obj).is_ok());
+        // Distribution, span angle and loads ("pattern pressure [direction] [projected]").
+        set_cell(&ctx, TableId::LoadAreas, Some(key), &mut obj, 2, "One-way", None).unwrap();
+        set_cell(&ctx, TableId::LoadAreas, Some(key), &mut obj, 3, "90", None).unwrap();
+        set_cell(&ctx, TableId::LoadAreas, Some(key), &mut obj, 4, "FLOOR 3; DEAD 2 Local 3; LIVE 1.5 projected", None).unwrap();
+        let Obj::LoadArea(a) = &obj else { panic!() };
+        assert_eq!(a.distribution, Distribution::OneWay { angle: 90.0 });
+        assert_eq!(a.loads.len(), 3);
+        assert_eq!((a.loads[0].value, a.loads[0].direction), (3e3, LoadDirection::Gravity));
+        assert_eq!(a.loads[1].direction, LoadDirection::Local3);
+        assert!(a.loads[2].projected);
+        let c = cells(&ctx, &obj);
+        assert_eq!(c[2..5], ["One-way".to_string(), "90".into(), "FLOOR 3; DEAD 2 Local 3; LIVE 1.5 projected".into()]);
+        assert_eq!(c[5], "30", "the area in m²");
+        assert!(set_cell(&ctx, TableId::LoadAreas, Some(key), &mut obj, 4, "NOPE 3", None).unwrap_err().contains("NOPE"));
+        assert!(set_cell(&ctx, TableId::LoadAreas, Some(key), &mut obj, 4, "FLOOR linear 1/2/3", None).unwrap_err().contains("Define"));
+        // A linear load written as shown passes through unchanged.
+        let lin = LoadAreaLoad::varying(m.patterns.find("FLOOR").unwrap(), LinearPressure::along_axis(0, 0.0, 2e3, 6.0, 8e3), LoadDirection::Gravity);
+        if let Obj::LoadArea(a) = &mut obj {
+            a.loads = vec![lin.clone()];
+        }
+        let shown = cells(&ctx, &obj)[4].clone();
+        assert_eq!(shown, "FLOOR linear 2/8/2");
+        set_cell(&ctx, TableId::LoadAreas, Some(key), &mut obj, 4, &format!("{shown}; DEAD 1"), None).unwrap();
+        let Obj::LoadArea(a) = &obj else { panic!() };
+        assert_eq!(a.loads[0], lin);
+        // Corners that do not make an area are refused.
+        set_cell(&ctx, TableId::LoadAreas, Some(key), &mut obj, 1, &format!("{}, {}", m.joints.name_of(js[0]), m.joints.name_of(js[1])), None).unwrap();
+        assert!(validate(&ctx, &obj).is_err());
+        // Deleting the row deletes the load area.
+        delete_rows(&mut m, &[key]);
+        assert!(m.load_areas.is_empty());
+    }
+
+    #[test]
+    fn generated_load_rows_are_read_only() {
+        let (mut m, p, js) = bay();
+        m.frame_loads.retain(|_| false);
+        let mut js = js;
+        order_corners(&m, &mut js);
+        let la = m.add_load_area(js, Distribution::TwoWay, vec![LoadAreaLoad::uniform(p, 3e3, LoadDirection::Gravity)]);
+        keystone_loads::area_to_frame::update(&mut m);
+        assert!(!m.frame_loads.is_empty());
+        let name = m.load_areas[la].name.clone();
+        // A snow pattern with an ordinary-looking load: the generator owns it.
+        let (s, _) = m.add_pattern_with_case("S", PatternType::Snow, 0.0);
+        let mut snow = keystone_core::loads::snow::SnowLoads::new(keystone_core::loads::snow::SnowCode::En1991_1_3(Default::default()));
+        snow.patterns.push(s);
+        m.snow = Some(snow);
+        let f = m.frames.ids().next().unwrap();
+        m.frame_loads.push(FrameLoad::new(s, f, FrameLoadKind::uniform(LoadDirection::Gravity, 1e3)));
+        let ctx = Ctx::new(&m);
+        let rows = build_rows(&ctx, TableId::FrameLoads);
+        let generated = rows.iter().find(|r| row_owner(&m, r.key) == Some(LoadOwner::LoadArea(la))).expect("a floor load row");
+        assert!(generated.cells[9].contains(&format!("generated: floor load area {name}")), "{:?}", generated.cells);
+        let mut obj = get(&m, generated.key).unwrap();
+        let err = set_cell(&ctx, TableId::FrameLoads, Some(generated.key), &mut obj, 6, "5", None).unwrap_err();
+        assert!(err.contains("generated by floor load area") && err.contains("Disconnect"), "{err}");
+        assert!(delete_blocker(&m, generated.key).is_some());
+        let snow_row = rows.iter().find(|r| row_owner(&m, r.key) == Some(LoadOwner::Snow)).expect("the snow row");
+        assert!(snow_row.cells[9].contains("generated: snow loads"));
+        // No new loads in a generated pattern, by Add row, by editing or by pasting.
+        let sel = crate::state::Selection { frames: [f].into(), ..Default::default() };
+        assert!(rows_to_add(&ctx, TableId::FrameLoads, &sel, Some(s), None, None).unwrap_err().contains("snow loads"));
+        let mut new = rows_to_add(&ctx, TableId::FrameLoads, &sel, Some(p), None, None).unwrap().remove(0);
+        assert!(set_cell(&ctx, TableId::FrameLoads, None, &mut new, 0, "S", None).is_err());
+        let text = format!("Pattern\tFrame\tValue start\nS\t{}\t7\n", m.frames.name_of(f));
+        let plan = crate::tables::paste::plan_paste(&ctx, TableId::FrameLoads, &text).unwrap();
+        assert!(plan.ops.is_empty() && plan.report.skipped[0].contains("snow loads"), "{:?}", plan.report);
+        // Ordinary rows stay editable.
+        let plain = m.add_pattern("OWN", PatternType::Other, 0.0);
+        m.frame_loads.push(FrameLoad::new(plain, f, FrameLoadKind::uniform(LoadDirection::Gravity, 1e3)));
+        let key = RowKey::FrameLoad(m.frame_loads.len() - 1);
+        assert_eq!(row_owner(&m, key), None);
+        assert!(delete_blocker(&m, key).is_none());
+    }
 }

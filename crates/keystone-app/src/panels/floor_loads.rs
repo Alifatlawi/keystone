@@ -32,6 +32,7 @@ pub(crate) fn group(ui: &mut Ui, state: &mut State, ids: &BTreeSet<LoadAreaId>) 
         _ => format!("Floor load area ({} selected)", areas.len()),
     };
     let mut new_distribution = None;
+    let mut disconnect = false;
     egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt("props_load_area").default_open(true).show(ui, |ui| {
         let first = areas[0].1.distribution;
         let same = areas.iter().all(|a| a.1.distribution == first);
@@ -62,9 +63,7 @@ pub(crate) fn group(ui: &mut Ui, state: &mut State, ids: &BTreeSet<LoadAreaId>) 
                 } else {
                     ui.vertical(|ui| {
                         for l in &a.loads {
-                            let v = format!("{} {}", units.format(Quantity::Pressure, l.value), Quantity::Pressure.label(&units));
-                            let proj = if l.projected { ", projected" } else { "" };
-                            ui.label(format!("{}: {v} {}{proj}", model.patterns.name_of(l.pattern), l.direction.label()));
+                            ui.label(crate::dialogs::floor_loads::load_summary(l, model));
                         }
                     });
                 }
@@ -87,7 +86,16 @@ pub(crate) fn group(ui: &mut Ui, state: &mut State, ids: &BTreeSet<LoadAreaId>) 
             }
         });
         ui.label(RichText::new("Loads and span direction: Define › Floor load areas…").small().weak());
+        disconnect = ui
+            .button("Disconnect")
+            .on_hover_text("Turn the frame and joint loads generated from these load areas into ordinary loads and remove the load areas (one undo step)")
+            .clicked();
     });
+    if disconnect {
+        let owners: Vec<LoadOwner> = ids.iter().map(|&a| LoadOwner::LoadArea(a)).collect();
+        state.disconnect_generated(&owners);
+        return;
+    }
     if let Some(d) = new_distribution {
         let up = state.session.change_load_areas(ids, "Changed floor load area distribution", |a| a.distribution = d);
         if let Some(c) = up.changed {

@@ -98,7 +98,7 @@ pub fn apply(model: &mut Model, def: &SnowLoads, outcome: &SnowOutcome) -> Appli
         }
         for &(la, value) in &loads.load_areas {
             if let Some(a) = model.load_areas.get_mut(la) {
-                a.loads.push(LoadAreaLoad { pattern, value, direction: LoadDirection::Gravity, projected: true });
+                a.loads.push(LoadAreaLoad { projected: true, ..LoadAreaLoad::uniform(pattern, value, LoadDirection::Gravity) });
                 out.load_area_loads += 1;
             }
         }

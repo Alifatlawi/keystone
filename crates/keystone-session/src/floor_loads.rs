@@ -10,7 +10,7 @@
 //! analysis".
 
 use crate::{Changed, CommandError, Session};
-use keystone_core::{Distribution, JointId, LoadArea, LoadAreaId, LoadAreaLoad};
+use keystone_core::{Disconnected, Distribution, JointId, LoadArea, LoadAreaId, LoadAreaLoad, LoadOwner};
 use keystone_loads::area_to_frame::{self, Applied, Generation, layout::Layout};
 use std::collections::{BTreeSet, HashSet};
 
@@ -115,6 +115,23 @@ impl Session {
         let mut out = (Generation::default(), Applied::default());
         let changed = self.edit(description, |m| out = area_to_frame::update(m));
         FloorLoadsUpdated { changed, generation: out.0, applied: out.1 }
+    }
+
+    /// Turns the generated loads of `owners` (floor load areas, the snow,
+    /// wind or seismic generator) into ordinary loads: one undo step
+    /// (see [`keystone_core::disconnect`]). Disconnected load areas are
+    /// deleted, their loads stay.
+    pub fn disconnect_generated(&mut self, owners: &[LoadOwner]) -> Result<(Option<Changed>, Disconnected), CommandError> {
+        let owners: Vec<LoadOwner> = owners.iter().copied().filter(|o| self.model.load_owners().contains(o)).collect();
+        if owners.is_empty() {
+            return Err(CommandError("Nothing to disconnect: choose a generator or floor load area that has generated loads".into()));
+        }
+        let names: Vec<String> = owners.iter().map(|o| o.label(&self.model)).collect();
+        let what = if names.len() > 3 { format!("{} generators and load areas", names.len()) } else { names.join(", ") };
+        let mut done = Disconnected::default();
+        let changed = self.edit(&format!("Disconnected the loads of {what}"), |m| done = keystone_core::disconnect(m, &owners));
+        self.selection.prune(&self.model);
+        Ok((changed, done))
     }
 
     /// Regenerates the floor loads if they are stale (before an analysis).

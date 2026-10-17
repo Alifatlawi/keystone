@@ -87,6 +87,9 @@ pub enum TableId {
     JointLoads,
     FrameLoads,
     AreaLoads,
+    /// Floor load areas: corners, distribution, span and loads (edits
+    /// distribute them to the beams again in the same undo step).
+    LoadAreas,
     Cases,
     Combos,
     /// Storeys (shown when the model has any; edits keep the results).
@@ -125,7 +128,7 @@ impl Category {
         match self {
             Self::Geometry => &[Joints, Frames, Areas, MemberSets, Groups, Storeys, SectionCuts],
             Self::Properties => &[Materials, FrameSections, ShellSections],
-            Self::Loads => &[Patterns, JointLoads, FrameLoads, AreaLoads, Cases, Combos, GeneratedLoads],
+            Self::Loads => &[Patterns, JointLoads, FrameLoads, AreaLoads, LoadAreas, Cases, Combos, GeneratedLoads],
             Self::Results => &[],
         }
     }
@@ -146,6 +149,7 @@ impl TableId {
             Self::JointLoads => "Joint loads",
             Self::FrameLoads => "Frame loads",
             Self::AreaLoads => "Area loads",
+            Self::LoadAreas => "Floor load areas",
             Self::Cases => "Load cases",
             Self::Combos => "Combinations",
             Self::Storeys => "Storeys",

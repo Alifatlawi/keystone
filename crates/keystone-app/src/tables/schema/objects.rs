@@ -18,6 +18,7 @@ pub enum RowKey {
     JointLoad(usize),
     FrameLoad(usize),
     AreaLoad(usize),
+    LoadArea(LoadAreaId),
     Case(CaseId),
     Combo(ComboId),
     Storey(StoreyId),
@@ -76,6 +77,7 @@ pub enum Obj {
     JointLoad(JointLoad),
     FrameLoad(FrameLoad),
     AreaLoad(AreaLoad),
+    LoadArea(LoadArea),
     Case(LoadCase),
     Combo(Combination),
     Storey(Storey),
@@ -159,6 +161,7 @@ impl<'a> Ctx<'a> {
             TableId::Cases => m.cases.find(n).map(RowKey::Case),
             TableId::Combos => m.combos.find(n).map(RowKey::Combo),
             TableId::Storeys => m.storeys.find(n).map(RowKey::Storey),
+            TableId::LoadAreas => m.load_areas.find(n).map(RowKey::LoadArea),
             TableId::SectionCuts => m.section_cuts.find(n).map(RowKey::SectionCut),
             _ => None,
         }
@@ -187,6 +190,7 @@ pub fn table_of(key: RowKey) -> Option<TableId> {
         RowKey::JointLoad(_) => TableId::JointLoads,
         RowKey::FrameLoad(_) => TableId::FrameLoads,
         RowKey::AreaLoad(_) => TableId::AreaLoads,
+        RowKey::LoadArea(_) => TableId::LoadAreas,
         RowKey::Case(_) => TableId::Cases,
         RowKey::Combo(_) => TableId::Combos,
         RowKey::Storey(_) => TableId::Storeys,
@@ -210,6 +214,7 @@ pub fn get(m: &Model, key: RowKey) -> Option<Obj> {
         RowKey::JointLoad(k) => Obj::JointLoad(m.joint_loads.get(k)?.clone()),
         RowKey::FrameLoad(k) => Obj::FrameLoad(m.frame_loads.get(k)?.clone()),
         RowKey::AreaLoad(k) => Obj::AreaLoad(m.area_loads.get(k)?.clone()),
+        RowKey::LoadArea(id) => Obj::LoadArea(m.load_areas.get(id)?.clone()),
         RowKey::Case(id) => Obj::Case(m.cases.get(id)?.clone()),
         RowKey::Combo(id) => Obj::Combo(m.combos.get(id)?.clone()),
         RowKey::Storey(id) => Obj::Storey(m.storeys.get(id)?.clone()),
@@ -218,6 +223,17 @@ pub fn get(m: &Model, key: RowKey) -> Option<Obj> {
         RowKey::Generated(_) => Obj::Wind(Box::new(m.wind.clone()?)),
         RowKey::Result(_) => return None,
     })
+}
+
+/// The generator that owns the load of a row (floor load area, snow, wind,
+/// seismic): such rows are read-only until disconnected.
+pub fn row_owner(m: &Model, key: RowKey) -> Option<LoadOwner> {
+    match key {
+        RowKey::JointLoad(k) => m.joint_loads.get(k).and_then(|l| m.load_owner(l.pattern, l.generated)),
+        RowKey::FrameLoad(k) => m.frame_loads.get(k).and_then(|l| m.load_owner(l.pattern, l.generated)),
+        RowKey::AreaLoad(k) => m.area_loads.get(k).and_then(|l| m.pattern_owner(l.pattern)),
+        _ => None,
+    }
 }
 
 /// Writes an edited object back to its row.
@@ -240,6 +256,7 @@ pub fn put(m: &mut Model, key: RowKey, obj: Obj) {
         (RowKey::JointLoad(k), Obj::JointLoad(v)) => set(m.joint_loads.get_mut(k), v),
         (RowKey::FrameLoad(k), Obj::FrameLoad(v)) => set(m.frame_loads.get_mut(k), v),
         (RowKey::AreaLoad(k), Obj::AreaLoad(v)) => set(m.area_loads.get_mut(k), v),
+        (RowKey::LoadArea(id), Obj::LoadArea(v)) => set(m.load_areas.get_mut(id), v),
         (RowKey::Case(id), Obj::Case(v)) => set(m.cases.get_mut(id), v),
         (RowKey::Combo(id), Obj::Combo(v)) => set(m.combos.get_mut(id), v),
         (RowKey::Storey(id), Obj::Storey(v)) => set(m.storeys.get_mut(id), v),
@@ -272,6 +289,7 @@ pub fn insert(m: &mut Model, obj: Obj) -> RowKey {
             m.area_loads.push(v);
             RowKey::AreaLoad(m.area_loads.len() - 1)
         }
+        Obj::LoadArea(v) => RowKey::LoadArea(m.load_areas.insert(v)),
         Obj::Case(v) => RowKey::Case(m.cases.insert(v)),
         Obj::Combo(v) => RowKey::Combo(m.combos.insert(v)),
         Obj::Storey(v) => RowKey::Storey(m.storeys.insert(v)),
@@ -307,6 +325,7 @@ pub fn obj_name(m: &Model, obj: &Obj) -> String {
         Obj::Section(v) => v.name.clone(),
         Obj::Shell(v) => v.name.clone(),
         Obj::Pattern(v) => v.name.clone(),
+        Obj::LoadArea(v) => v.name.clone(),
         Obj::Case(v) => v.name.clone(),
         Obj::Combo(v) => v.name.clone(),
         Obj::Storey(v) => v.name.clone(),
@@ -343,6 +362,7 @@ pub(crate) fn set_name(obj: &mut Obj, name: String) {
         Obj::Section(v) => v.name = name,
         Obj::Shell(v) => v.name = name,
         Obj::Pattern(v) => v.name = name,
+        Obj::LoadArea(v) => v.name = name,
         Obj::Case(v) => v.name = name,
         Obj::Combo(v) => v.name = name,
         Obj::Storey(v) => v.name = name,
