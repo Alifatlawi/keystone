@@ -158,6 +158,11 @@ pub struct Model {
     /// with (see [`crate::loads::JointPattern`]). Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Arena::is_empty")]
     pub joint_patterns: Arena<JointPatternId, JointPattern>,
+    /// Pattern (skip) live loads: per source live pattern the arrangement
+    /// options and what the generator made (see
+    /// [`crate::loads::pattern_live`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_patterns: Vec<crate::loads::LivePatternSet>,
 }
 
 impl Default for Model {
@@ -222,6 +227,7 @@ impl Model {
             frame_modifier_sets: Arena::new(),
             area_modifier_sets: Arena::new(),
             joint_patterns: Arena::new(),
+            live_patterns: Vec::new(),
         }
     }
 
@@ -539,6 +545,9 @@ impl Model {
         if let Some(s) = &mut self.snow {
             s.patterns.retain(|&p| p != id);
         }
+        for s in &mut self.live_patterns {
+            s.patterns.retain(|&p| p != id);
+        }
         let users: Vec<LoadAreaId> =
             self.load_areas.iter().filter(|(_, a)| a.loads.iter().any(|l| l.pattern == id)).map(|(k, _)| k).collect();
         for k in users {
@@ -586,6 +595,9 @@ impl Model {
         if let Some(s) = &mut self.snow {
             s.cases.retain(|&c| c != id);
         }
+        for s in &mut self.live_patterns {
+            s.cases.retain(|&c| c != id);
+        }
         if let Some(s) = &mut self.combination_settings {
             s.remove_case(id);
         }
@@ -593,6 +605,12 @@ impl Model {
 
     pub fn delete_combo(&mut self, id: ComboId) {
         self.combos.remove(id);
+        for s in &mut self.live_patterns {
+            if s.envelope == Some(id) {
+                s.envelope = None;
+            }
+            s.replaced.retain(|&c| c != id);
+        }
         if let Some(s) = &mut self.combination_settings {
             s.remove_combo(id);
         }

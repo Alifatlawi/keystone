@@ -50,3 +50,34 @@ fn design_run_with_live_load_reduction() {
     let edge = s.model.frames.iter().find(|(_, f)| f.joint_i == ja && f.joint_j == jb2).map(|(id, _)| id).unwrap();
     assert_eq!(run.row(edge).unwrap().ratio, plain.row(edge).unwrap().ratio);
 }
+
+#[test]
+fn pattern_live_loads_as_one_undo_step() {
+    let mut m = templates::continuous_beam(&[6.0, 6.0, 6.0]);
+    templates::legacy_test_combinations(&mut m);
+    let mut s = Session::new(m);
+    let before = s.model.clone();
+    let live = s.model.patterns.find("LIVE").unwrap();
+    let preview = s.preview_pattern_live_loads(&LivePatternSet::new(live)).unwrap();
+    assert_eq!(preview.arrangements.len(), 4);
+    assert_eq!(s.model, before);
+    let g = s.generate_pattern_live_loads(&LivePatternSet::new(live)).unwrap();
+    assert!(g.changed.is_some());
+    assert_eq!(g.applied.cases.len(), 4);
+    assert_eq!(s.model.live_patterns.len(), 1);
+    // Generated loads belong to the generator; Disconnect keeps them as ordinary loads.
+    assert_eq!(s.model.pattern_owner(g.applied.patterns[0]), Some(LoadOwner::PatternLive(live)));
+    s.undo();
+    assert_eq!(s.model, before);
+    s.redo();
+    assert_eq!(s.model.live_patterns.len(), 1);
+    s.analyze().unwrap();
+    let mut d = s.model.clone();
+    let out = disconnect(&mut d, &[LoadOwner::PatternLive(live)]);
+    assert_eq!((out.patterns, out.cases), (4, 4));
+    assert_eq!(d.pattern_owner(g.applied.patterns[0]), None);
+    // Removing puts everything back.
+    assert!(s.remove_pattern_live_loads(live).is_some());
+    assert_eq!(s.model.combos.values().collect::<Vec<_>>(), before.combos.values().collect::<Vec<_>>());
+    assert_eq!(s.model.patterns.len(), before.patterns.len());
+}
