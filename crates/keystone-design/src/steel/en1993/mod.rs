@@ -1,5 +1,7 @@
 //! Steel member checks to EN 1993-1-1 (Eurocode 3) for rolled I/H sections,
-//! channels, rectangular and circular hollow sections and solid bars.
+//! channels, rectangular and circular hollow sections, solid bars, single
+//! angles, tees and double angles (the last three in `angles.rs`, which lists
+//! its methods and sources).
 //!
 //! Implemented from the design rules of the standard; comments cite clauses
 //! (e.g. "6.3.2.2"). All quantities are SI (N, m, Pa). Axis naming follows
@@ -24,8 +26,9 @@
 //! ([`Ec3MemberCheck::trace`]); [`trace_frame_at`] builds the same trace for
 //! any station and result source on demand.
 //!
-//! Not covered (reported as not supported, never as passing): tees, angles
-//! and general sections; class 4 channels and class 4 CHS; webs needing a
+//! Not covered (reported as not supported, never as passing): general
+//! sections; class 4 channels and class 4 CHS; angles, tees and double angles
+//! that are class 4 in bending; webs needing a
 //! shear buckling check (hw/tw > 72ε/η). Not checked: torsion (6.2.7),
 //! bearing / transverse forces (EN 1993-1-5 section 6), net-section holes
 //! other than through the Anet/A ratio, Annex A (Method 1), 6.3.4, and
@@ -51,6 +54,7 @@ pub const REGISTRATION: Registration = Registration {
     }),
 };
 
+mod angles;
 pub mod buckling;
 pub mod check;
 pub mod classify;

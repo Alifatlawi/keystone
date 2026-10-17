@@ -156,6 +156,14 @@ impl Ec3MemberCheck {
         }
     }
 
+    pub(crate) fn empty_for(model: &Model, frame: FrameId) -> Self {
+        Self::empty(model, frame)
+    }
+
+    pub(crate) fn unsupported_with(self, reason: impl Into<String>) -> Self {
+        self.unsupported(reason)
+    }
+
     fn unsupported(mut self, reason: impl Into<String>) -> Self {
         self.status = CheckStatus::NotSupported(reason.into());
         self.ratio = 0.0;
@@ -418,7 +426,7 @@ fn check_segment(
 /// keeps the user's values; a thickness above the ranges keeps the
 /// material's values with a note. Materials without grade data are not
 /// affected.
-fn thickness_strengths(sec: &mut SteelSection, material: &keystone_core::Material, out: &mut Ec3MemberCheck) {
+pub(crate) fn thickness_strengths(sec: &mut SteelSection, material: &keystone_core::Material, out: &mut Ec3MemberCheck) {
     let Some(g) = material.grade.as_ref() else { return };
     let Some(first) = g.thickness.first() else { return };
     let same = |a: f64, b: f64| (a - b).abs() <= 1.0e-6 * a.abs().max(1.0);
@@ -579,6 +587,9 @@ pub(crate) fn check_frame_with(
     params: &Ec3Params,
     traces: Traces,
 ) -> Ec3MemberCheck {
+    if crate::steel::en1993::angles::is_open_shape(model, frame_id) {
+        return crate::steel::en1993::angles::check_frame_with(model, frame_id, results, combos, params, traces);
+    }
     let mut out = Ec3MemberCheck::empty(model, frame_id);
     let prep = match prepare(model, frame_id, params, &mut out) {
         Ok(p) => p,
@@ -857,6 +868,9 @@ pub fn trace_frame_at(
     station_index: usize,
     params: &Ec3Params,
 ) -> Option<CheckTrace> {
+    if crate::steel::en1993::angles::is_open_shape(model, frame) {
+        return crate::steel::en1993::angles::trace_frame_at(model, frame, results, source, side, station_index, params);
+    }
     let mut scratch = Ec3MemberCheck::empty(model, frame);
     let prep = prepare(model, frame, params, &mut scratch).ok()?;
     let (fr, envelope) = frame_result(results, frame, source, side)?;
@@ -925,7 +939,11 @@ pub fn moment_factor_bounds(
             let Some(&length) = fr.stations.last() else { continue };
             any = true;
             let col = |k: usize| fr.forces.iter().map(|f| f[k]).collect::<Vec<f64>>();
-            let (m2, m3) = (col(4), col(5));
+            // Single angles are designed about their principal axes u-u and v-v.
+            let (m2, m3) = match crate::steel::en1993::angles::principal_diagrams(model, frame, &fr) {
+                Some((mu, mv)) => (mv, mu),
+                None => (col(4), col(5)),
+            };
             // The y-y and z-z spans around every point a segment check can take
             // as its representative point (each span once).
             let mut spans: [std::collections::BTreeSet<(u64, u64)>; 2] = Default::default();
