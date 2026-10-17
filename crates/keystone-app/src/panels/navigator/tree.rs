@@ -41,7 +41,7 @@ impl Category {
 
     pub fn classes(self) -> &'static [Class] {
         match self {
-            Category::Structure => &[Class::Joints, Class::Frames, Class::Areas, Class::Supports, Class::Releases],
+            Category::Structure => &[Class::Joints, Class::Frames, Class::Areas, Class::Openings, Class::Supports, Class::Releases],
             Category::Properties => &[Class::Materials, Class::Sections, Class::ShellSections, Class::SupportTypes, Class::ReleaseTypes, Class::Diaphragms, Class::Constraints],
             Category::Loading => &[
                 Class::Patterns,
@@ -78,6 +78,8 @@ pub enum Class {
     Joints,
     Frames,
     Areas,
+    /// Openings (shown when the model has any).
+    Openings,
     Materials,
     Sections,
     ShellSections,
@@ -131,6 +133,7 @@ impl Class {
             Class::Joints => "Joints",
             Class::Frames => "Frames",
             Class::Areas => "Areas",
+            Class::Openings => "Openings",
             Class::Materials => "Materials",
             Class::Sections => "Frame sections",
             Class::ShellSections => "Shell sections",
@@ -173,6 +176,7 @@ impl Class {
             Class::Joints => Icon::DrawJoint,
             Class::Frames => Icon::DrawFrame,
             Class::Areas => Icon::DrawArea,
+            Class::Openings => Icon::DrawArea,
             Class::Materials => Icon::Materials,
             Class::Sections => Icon::FrameSections,
             Class::ShellSections => Icon::ShellSections,
@@ -213,6 +217,7 @@ impl Class {
             Class::Releases => m.frames.values().any(|f| release_key(f) != 0),
             Class::Loads => !m.joint_loads.is_empty() || !m.joint_displacements.is_empty() || !m.frame_loads.is_empty() || !m.area_loads.is_empty(),
             Class::LoadAreas => !m.load_areas.is_empty(),
+            Class::Openings => !m.openings.is_empty(),
             Class::FreeLoads => !m.free_loads.is_empty(),
             Class::JointPatterns => !m.joint_patterns.is_empty(),
             Class::SeismicLoads => m.seismic.is_some(),
@@ -230,7 +235,7 @@ impl Class {
     }
 
     pub(crate) fn is_geometry(self) -> bool {
-        matches!(self, Class::Joints | Class::Frames | Class::Areas)
+        matches!(self, Class::Joints | Class::Frames | Class::Areas | Class::Openings)
     }
 
     /// Classes whose items cannot be deleted while something uses them.
@@ -243,6 +248,7 @@ impl Class {
             Class::Joints => m.joints.len(),
             Class::Frames => m.frames.len(),
             Class::Areas => m.areas.len(),
+            Class::Openings => m.openings.len(),
             Class::Materials => m.materials.len(),
             Class::Sections => m.sections.len(),
             Class::ShellSections => m.shell_sections.len(),
@@ -301,6 +307,7 @@ pub enum Item {
     Joint(JointId),
     Frame(FrameId),
     Area(AreaId),
+    Opening(OpeningId),
     Material(MaterialId),
     Section(SectionId),
     ShellSection(ShellSectionId),
@@ -334,6 +341,7 @@ impl Item {
             Item::Joint(_) => Class::Joints,
             Item::Frame(_) => Class::Frames,
             Item::Area(_) => Class::Areas,
+            Item::Opening(_) => Class::Openings,
             Item::Material(_) => Class::Materials,
             Item::Section(_) => Class::Sections,
             Item::ShellSection(_) => Class::ShellSections,
@@ -365,6 +373,7 @@ impl Item {
             Item::Joint(id) => &m.joints.get(id)?.name,
             Item::Frame(id) => &m.frames.get(id)?.name,
             Item::Area(id) => &m.areas.get(id)?.name,
+            Item::Opening(id) => &m.openings.get(id)?.name,
             Item::Material(id) => &m.materials.get(id)?.name,
             Item::Section(id) => &m.sections.get(id)?.name,
             Item::ShellSection(id) => &m.shell_sections.get(id)?.name,
@@ -401,6 +410,7 @@ impl Item {
             Item::Joint(_) => "Joint",
             Item::Frame(_) => "Frame",
             Item::Area(_) => "Area",
+            Item::Opening(_) => "Opening",
             Item::Material(_) => "Material",
             Item::Section(_) => "Frame section",
             Item::ShellSection(_) => "Shell section",
@@ -440,6 +450,7 @@ impl Item {
             Item::Joint(_)
             | Item::Frame(_)
             | Item::Area(_)
+            | Item::Opening(_)
             | Item::SupportType(_)
             | Item::ReleaseType(_)
             | Item::Constraint(_)
@@ -594,6 +605,8 @@ pub(crate) fn class_groups(m: &Model, class: Class, needle: &str) -> Groups {
         Class::MemberSets => flat(m.member_sets.iter().filter(|(_, x)| hit(&x.name)).map(|(id, x)| (Item::MemberSet(id), x.frames.len() as u32)).collect()),
         Class::Groups => flat(m.groups.iter().filter(|(_, x)| hit(&x.name)).map(|(id, x)| (Item::Group(id), x.objects.len() as u32)).collect()),
         Class::SavedSelections => flat(m.selection_rules.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::SavedSelection(id), 0)).collect()),
+        // Openings with the number of areas each cuts.
+        Class::Openings => flat(m.openings.iter().filter(|(_, x)| hit(&x.name)).map(|(id, _)| (Item::Opening(id), m.opening_areas(id).len() as u32)).collect()),
         Class::LoadAreas => flat(m.load_areas.iter().filter(|(_, x)| hit(&x.name)).map(|(id, x)| (Item::LoadArea(id), x.loads.len() as u32)).collect()),
         Class::FreeLoads => flat(
             m.free_loads

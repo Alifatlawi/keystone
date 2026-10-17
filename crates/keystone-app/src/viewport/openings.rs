@@ -103,9 +103,18 @@ pub(crate) fn draw(painter: &egui::Painter, state: &State, rect: Rect, pal: &Pal
         shown.iter().filter(|(_, s)| contains(s, h)).min_by(|a, b| screen_area(&a.1).total_cmp(&screen_area(&b.1))).map(|x| x.0)
     });
     shown.sort_by_key(|(id, _)| state.selection.openings.contains(id));
+    // Colour by group: an opening takes the colour of its first coloured group.
+    let group_colour = |id: OpeningId| -> Option<Color32> {
+        if state.display.color_mode != keystone_render::ColorMode::Group {
+            return None;
+        }
+        let shown = crate::selection::coloured_groups(state);
+        m.groups.iter().find(|(g, x)| shown.contains(g) && x.objects.openings.contains(&id)).map(|(_, x)| Color32::from_rgb(x.color[0], x.color[1], x.color[2]))
+    };
     for (id, screen) in &shown {
         let selected = state.selection.openings.contains(id);
-        let color = if selected { pal.selected } else { pal.text.gamma_multiply(if hovered == Some(*id) { 0.9 } else { 0.6 }) };
+        let base = group_colour(*id).unwrap_or(pal.text);
+        let color = if selected { pal.selected } else { base.gamma_multiply(if hovered == Some(*id) { 0.9 } else { 0.6 }) };
         if selected {
             fill_polygon(painter, screen, pal.selected.gamma_multiply(0.12));
         }

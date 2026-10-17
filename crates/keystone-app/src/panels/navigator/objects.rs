@@ -17,6 +17,7 @@ pub fn objects(m: &Model, entry: Entry) -> Selection {
             Class::Joints => s.joints = m.joints.ids().collect(),
             Class::Frames => s.frames = m.frames.ids().collect(),
             Class::Areas => s.areas = m.areas.ids().collect(),
+            Class::Openings => s.openings = m.openings.ids().collect(),
             Class::MemberSets => s.frames = m.member_set_index().into_keys().collect(),
             Class::Supports => s.joints = m.joints.iter().filter(|(_, j)| support_key(j).is_some()).map(|(id, _)| id).collect(),
             Class::Releases => s.frames = m.frames.iter().filter(|(_, f)| release_key(f) != 0).map(|(id, _)| id).collect(),
@@ -58,6 +59,9 @@ pub fn objects(m: &Model, entry: Entry) -> Selection {
             }
             Item::Area(id) => {
                 s.areas.insert(id);
+            }
+            Item::Opening(id) => {
+                s.openings.insert(id);
             }
             Item::Material(mat) => {
                 s.frames = m.frames.iter().filter(|(_, f)| m.sections.get(f.section).is_some_and(|x| x.material == mat)).map(|(id, _)| id).collect();
@@ -137,6 +141,7 @@ fn from_objects(s: &mut Selection, m: &Model, o: &keystone_core::groups::ObjectS
     s.frames = o.frames_with_sets(m);
     s.areas = o.areas.clone();
     s.load_areas = o.load_areas.clone();
+    s.openings = o.openings.clone();
 }
 
 /// The frames a design node stands for: steel or concrete frames, frames in
@@ -174,13 +179,13 @@ pub(crate) fn design_count(state: &State, class: Class, built: usize) -> usize {
 /// its whole class, everything else for [`objects`].
 pub(crate) fn kind_objects(m: &Model, entry: Entry) -> Selection {
     match entry {
-        Entry::Item(i @ (Item::Joint(_) | Item::Frame(_) | Item::Area(_))) => objects(m, Entry::Node(Node::Class(i.class()))),
+        Entry::Item(i @ (Item::Joint(_) | Item::Frame(_) | Item::Area(_) | Item::Opening(_))) => objects(m, Entry::Node(Node::Class(i.class()))),
         _ => objects(m, entry),
     }
 }
 
 pub(crate) fn count(s: &Selection) -> usize {
-    s.joints.len() + s.frames.len() + s.areas.len()
+    s.joints.len() + s.frames.len() + s.areas.len() + s.openings.len()
 }
 
 // Hiding goes through the active window's partial view (`state.visibility`),
@@ -258,6 +263,7 @@ pub(crate) fn delete(state: &mut State, entry: Entry) {
                 return;
             }
             state.edit(&format!("Deleted {n} object(s)"), |m| {
+                m.delete_openings(&sel.openings);
                 m.delete_areas(&sel.areas);
                 m.delete_frames(&sel.frames);
                 m.delete_joints(&sel.joints);
@@ -324,6 +330,7 @@ fn remove(m: &mut Model, item: Item) {
         Item::Joint(id) => m.delete_joints(&[id].into()),
         Item::Frame(id) => m.delete_frames(&[id].into()),
         Item::Area(id) => m.delete_areas(&[id].into()),
+        Item::Opening(id) => m.delete_openings(&[id].into()),
         Item::Material(id) => {
             m.materials.remove(id);
         }

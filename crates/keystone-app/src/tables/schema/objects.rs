@@ -9,6 +9,7 @@ pub enum RowKey {
     Joint(JointId),
     Frame(FrameId),
     Area(AreaId),
+    Opening(OpeningId),
     MemberSet(MemberSetId),
     Group(GroupId),
     Material(MaterialId),
@@ -30,12 +31,13 @@ pub enum RowKey {
     Result(usize),
 }
 
-/// A joint, frame or area that a row is about (for selection).
+/// A joint, frame, area or opening that a row is about (for selection).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ObjRef {
     Joint(JointId),
     Frame(FrameId),
     Area(AreaId),
+    Opening(OpeningId),
 }
 
 impl ObjRef {
@@ -44,6 +46,7 @@ impl ObjRef {
             Self::Joint(j) => sel.joints.contains(&j),
             Self::Frame(f) => sel.frames.contains(&f),
             Self::Area(a) => sel.areas.contains(&a),
+            Self::Opening(o) => sel.openings.contains(&o),
         }
     }
 
@@ -59,6 +62,7 @@ impl ObjRef {
             Self::Joint(j) => set(&mut sel.joints, j, on),
             Self::Frame(f) => set(&mut sel.frames, f, on),
             Self::Area(a) => set(&mut sel.areas, a, on),
+            Self::Opening(o) => set(&mut sel.openings, o, on),
         }
     }
 }
@@ -69,6 +73,7 @@ pub enum Obj {
     Joint(Joint),
     Frame(Frame),
     Area(Area),
+    Opening(Opening),
     MemberSet(MemberSet),
     Group(keystone_core::groups::Group),
     Material(Material),
@@ -178,6 +183,7 @@ impl<'a> Ctx<'a> {
             TableId::Frames => self.frame(n).map(RowKey::Frame),
             TableId::Areas => self.area(n).map(RowKey::Area),
             TableId::MemberSets => m.member_sets.find(n).map(RowKey::MemberSet),
+            TableId::Openings => m.openings.find(n).map(RowKey::Opening),
             TableId::Groups => m.groups.find(n).map(RowKey::Group),
             TableId::Materials => m.materials.find(n).map(RowKey::Material),
             TableId::FrameSections => m.sections.find(n).map(RowKey::Section),
@@ -207,6 +213,7 @@ pub fn table_of(key: RowKey) -> Option<TableId> {
         RowKey::Frame(_) => TableId::Frames,
         RowKey::Area(_) => TableId::Areas,
         RowKey::MemberSet(_) => TableId::MemberSets,
+        RowKey::Opening(_) => TableId::Openings,
         RowKey::Group(_) => TableId::Groups,
         RowKey::Material(_) => TableId::Materials,
         RowKey::Section(_) => TableId::FrameSections,
@@ -232,6 +239,7 @@ pub fn get(m: &Model, key: RowKey) -> Option<Obj> {
         RowKey::Frame(id) => Obj::Frame(m.frames.get(id)?.clone()),
         RowKey::Area(id) => Obj::Area(m.areas.get(id)?.clone()),
         RowKey::MemberSet(id) => Obj::MemberSet(m.member_sets.get(id)?.clone()),
+        RowKey::Opening(id) => Obj::Opening(m.openings.get(id)?.clone()),
         RowKey::Group(id) => Obj::Group(m.groups.get(id)?.clone()),
         RowKey::Material(id) => Obj::Material(m.materials.get(id)?.clone()),
         RowKey::Section(id) => Obj::Section(m.sections.get(id)?.clone()),
@@ -275,6 +283,7 @@ pub fn put(m: &mut Model, key: RowKey, obj: Obj) {
         (RowKey::Frame(id), Obj::Frame(v)) => set(m.frames.get_mut(id), v),
         (RowKey::Area(id), Obj::Area(v)) => set(m.areas.get_mut(id), v),
         (RowKey::MemberSet(id), Obj::MemberSet(v)) => set(m.member_sets.get_mut(id), v),
+        (RowKey::Opening(id), Obj::Opening(v)) => set(m.openings.get_mut(id), v),
         (RowKey::Group(id), Obj::Group(v)) => set(m.groups.get_mut(id), v),
         (RowKey::Material(id), Obj::Material(v)) => set(m.materials.get_mut(id), v),
         (RowKey::Section(id), Obj::Section(v)) => set(m.sections.get_mut(id), v),
@@ -304,6 +313,7 @@ pub fn insert(m: &mut Model, obj: Obj) -> RowKey {
         Obj::Frame(v) => RowKey::Frame(m.frames.insert(v)),
         Obj::Area(v) => RowKey::Area(m.areas.insert(v)),
         Obj::MemberSet(v) => RowKey::MemberSet(m.member_sets.insert(v)),
+        Obj::Opening(v) => RowKey::Opening(m.openings.insert(v)),
         Obj::Group(v) => RowKey::Group(m.groups.insert(v)),
         Obj::Material(v) => RowKey::Material(m.materials.insert(v)),
         Obj::Section(v) => RowKey::Section(m.sections.insert(v)),
@@ -342,6 +352,7 @@ pub fn obj_ref(key: RowKey, obj: &Obj) -> Option<ObjRef> {
         (RowKey::Joint(id), _) => Some(ObjRef::Joint(id)),
         (RowKey::Frame(id), _) => Some(ObjRef::Frame(id)),
         (RowKey::Area(id), _) => Some(ObjRef::Area(id)),
+        (RowKey::Opening(id), _) => Some(ObjRef::Opening(id)),
         (_, Obj::JointLoad(l)) => Some(ObjRef::Joint(l.joint)),
         (_, Obj::FrameLoad(l)) => Some(ObjRef::Frame(l.frame)),
         (_, Obj::AreaLoad(l)) => Some(ObjRef::Area(l.area)),
@@ -355,6 +366,7 @@ pub fn obj_name(m: &Model, obj: &Obj) -> String {
         Obj::Joint(v) => v.name.clone(),
         Obj::Frame(v) => v.name.clone(),
         Obj::Area(v) => v.name.clone(),
+        Obj::Opening(v) => v.name.clone(),
         Obj::MemberSet(v) => v.name.clone(),
         Obj::Group(v) => v.name.clone(),
         Obj::Material(v) => v.name.clone(),
@@ -393,6 +405,7 @@ pub(crate) fn set_name(obj: &mut Obj, name: String) {
         Obj::Joint(v) => v.name = name,
         Obj::Frame(v) => v.name = name,
         Obj::Area(v) => v.name = name,
+        Obj::Opening(v) => v.name = name,
         Obj::MemberSet(v) => v.name = name,
         Obj::Group(v) => v.name = name,
         Obj::Material(v) => v.name = name,

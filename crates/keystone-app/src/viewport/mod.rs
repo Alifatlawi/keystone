@@ -1090,7 +1090,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                 let opening = hovered_opening.filter(|_| hovered_joint.is_none() && hovered_frame.is_none());
                 if state.group_brush.is_some() {
                     // Assign › To group by clicking: Shift removes from the group.
-                    if let Some(o) = picked {
+                    if let Some(o) = opening.map(keystone_core::groups::ObjectRef::Opening).or(picked) {
                         let mut one = keystone_core::groups::ObjectSet::default();
                         one.insert(o);
                         state.brush(&one, modifiers.shift);

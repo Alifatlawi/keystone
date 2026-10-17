@@ -694,6 +694,7 @@ impl<'a> Evaluator<'a> {
             ObjectRef::Area(a) => m.areas.get(a)?.joints.iter().map(|&j| pos(j)).collect(),
             ObjectRef::LoadArea(a) => m.load_areas.get(a)?.joints.iter().map(|&j| pos(j)).collect(),
             ObjectRef::MemberSet(_) => None,
+            ObjectRef::Opening(o) => m.openings.get(o)?.joints.iter().map(|&j| pos(j)).collect(),
         }
     }
 
@@ -705,6 +706,7 @@ impl<'a> Evaluator<'a> {
             ObjectRef::Area(id) => &m.areas.get(id)?.name,
             ObjectRef::LoadArea(id) => &m.load_areas.get(id)?.name,
             ObjectRef::MemberSet(id) => &m.member_sets.get(id)?.name,
+            ObjectRef::Opening(id) => &m.openings.get(id)?.name,
         })
     }
 

@@ -78,6 +78,8 @@ pub enum TableId {
     Areas,
     /// Member sets (frames designed as one member).
     MemberSets,
+    /// Openings: corner joints, shape, areas cut (shown when the model has any).
+    Openings,
     /// Groups: name, colour and members (edits keep the results).
     Groups,
     Materials,
@@ -129,7 +131,7 @@ impl Category {
     pub fn tables(self) -> &'static [TableId] {
         use TableId::*;
         match self {
-            Self::Geometry => &[Joints, Frames, Areas, MemberSets, Groups, Storeys, SectionCuts],
+            Self::Geometry => &[Joints, Frames, Areas, Openings, MemberSets, Groups, Storeys, SectionCuts],
             Self::Properties => &[Materials, FrameSections, ShellSections],
             Self::Loads => &[Patterns, JointLoads, FrameLoads, AreaLoads, LoadAreas, FreeLoads, Cases, Combos, GeneratedLoads],
             Self::Results => &[],
@@ -144,6 +146,7 @@ impl TableId {
             Self::Frames => "Frames",
             Self::Areas => "Areas",
             Self::MemberSets => "Member sets",
+            Self::Openings => "Openings",
             Self::Groups => "Groups",
             Self::Materials => "Materials",
             Self::FrameSections => "Frame sections",
@@ -165,7 +168,9 @@ impl TableId {
 
     pub fn category(self) -> Category {
         match self {
-            Self::Joints | Self::Frames | Self::Areas | Self::MemberSets | Self::Groups | Self::Storeys | Self::SectionCuts => Category::Geometry,
+            Self::Joints | Self::Frames | Self::Areas | Self::Openings | Self::MemberSets | Self::Groups | Self::Storeys | Self::SectionCuts => {
+                Category::Geometry
+            }
             Self::Materials | Self::FrameSections | Self::ShellSections => Category::Properties,
             Self::Result(_) => Category::Results,
             _ => Category::Loads,
@@ -176,10 +181,10 @@ impl TableId {
         matches!(self, Self::Result(_))
     }
 
-    /// Rows are the joints, frames or areas themselves: the row selection is the
-    /// object selection of the model windows.
+    /// Rows are the joints, frames, areas or openings themselves: the row
+    /// selection is the object selection of the model windows.
     pub fn rows_are_objects(self) -> bool {
-        matches!(self, Self::Joints | Self::Frames | Self::Areas)
+        matches!(self, Self::Joints | Self::Frames | Self::Areas | Self::Openings)
     }
 
     /// Rows can be added (button, or pasting unknown names).
@@ -199,6 +204,7 @@ impl TableId {
             Self::SectionCuts => !m.section_cuts.is_empty(),
             Self::GeneratedLoads => m.seismic.is_some() || m.wind.is_some(),
             Self::FreeLoads => !m.free_loads.is_empty(),
+            Self::Openings => !m.openings.is_empty(),
             _ => true,
         }
     }

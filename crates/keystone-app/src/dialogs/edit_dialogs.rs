@@ -76,7 +76,10 @@ impl Default for EditDialogs {
 
 fn selection_summary(ui: &mut Ui, s: &State) {
     let sel = &s.selection;
-    let text = format!("Selection: {} joint(s), {} frame(s), {} area(s)", sel.joints.len(), sel.frames.len(), sel.areas.len());
+    let mut text = format!("Selection: {} joint(s), {} frame(s), {} area(s)", sel.joints.len(), sel.frames.len(), sel.areas.len());
+    if !sel.openings.is_empty() {
+        text.push_str(&format!(", {} opening(s)", sel.openings.len()));
+    }
     ui.label(RichText::new(text).weak());
 }
 
@@ -139,13 +142,13 @@ impl EditDialogs {
             selection_summary(ui, s);
             ui.label("Offset");
             vector_rows(ui, "move_delta", &mut self.move_delta, ["dX", "dY", "dZ"], &u);
-            ui.label(RichText::new("Unselected frames attached to moved joints stretch with them; coincident joints are merged.").small().weak());
+            ui.label(RichText::new("Unselected frames attached to moved joints stretch with them; coincident joints are merged. Openings move with their areas.").small().weak());
             apply = ui.add_enabled(!s.selection.is_empty(), egui::Button::new("Move")).clicked();
         });
         if apply {
             let sel = s.edit_selection();
             let delta = self.move_delta;
-            let n = sel.all_joints(&s.model).len();
+            let n = sel.with_area_openings(&s.model, false).all_joints(&s.model).len();
             let mut merged = 0;
             s.edit(&format!("Moved {n} joint(s)"), |m| merged = edit::move_objects(m, &sel, delta));
             if merged > 0 {
@@ -230,6 +233,9 @@ impl EditDialogs {
             ui.add_enabled(!s.model.groups.is_empty(), egui::Checkbox::new(&mut self.options.copy_groups, "Add the copies to the groups of the originals"))
                 .on_hover_text("Each copy joins every group its original belongs to (frames, areas and the selected joints)")
                 .on_disabled_hover_text("The model has no groups");
+            if !s.model.openings.is_empty() {
+                ui.label(RichText::new("Openings in the selected areas are copied with them; a selected opening alone is copied into the areas it then overlaps.").small().weak());
+            }
             apply = ui.add_enabled(!s.selection.is_empty(), egui::Button::new("Replicate")).clicked();
         });
         if apply {
@@ -244,6 +250,12 @@ impl EditDialogs {
             plane_point[self.mirror_axis] = self.mirror_value;
             let what = ["Replicated (linear)", "Replicated (radial)", "Mirrored"][tab];
             let joints_before = s.model.joints.len();
+            let copies = match tab {
+                0 => count,
+                1 => rcount,
+                _ => 1,
+            };
+            let openings_wanted = sel.with_area_openings(&s.model, true).openings.len() * copies;
             s.edit(what, |m| {
                 created = match tab {
                     0 => edit::replicate_linear(m, &sel, delta, count, &opts),
@@ -256,12 +268,20 @@ impl EditDialogs {
                 }
             });
             s.status = format!(
-                "{what}: {} joint(s), {} frame(s), {} area(s), {} floor load area(s) created",
+                "{what}: {} joint(s), {} frame(s), {} area(s), {} floor load area(s){} created",
                 s.model.joints.len().saturating_sub(joints_before),
                 created.frames.len(),
                 created.areas.len(),
-                created.load_areas.len()
+                created.load_areas.len(),
+                if openings_wanted > 0 { format!(", {} opening(s)", created.openings.len()) } else { String::new() },
             );
+            let skipped = openings_wanted.saturating_sub(created.openings.len());
+            if skipped > 0 {
+                s.status.push_str(&format!(
+                    "; {skipped} opening cop{} not made (it would cut no area, repeat an opening or overlap another opening)",
+                    if skipped == 1 { "y" } else { "ies" }
+                ));
+            }
             open = false;
         }
         self.replicate = open;

@@ -431,6 +431,7 @@ pub fn marker_point(m: &Model, o: ObjectRef) -> Option<[f64; 3]> {
             centre(la.joints.iter().filter_map(|&j| m.joints.get(j)).map(|j| j.position).collect())
         }
         ObjectRef::MemberSet(_) => None,
+        ObjectRef::Opening(o) => m.opening_points(o).and_then(centre),
     }
 }
 

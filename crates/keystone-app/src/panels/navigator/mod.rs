@@ -650,4 +650,28 @@ mod tests {
         s.undo();
         assert!(s.model.seismic.is_some());
     }
+    #[test]
+    fn openings_are_listed_selected_and_deleted() {
+        let mut s = State::new(slab());
+        assert!(!build_tree(&s.model, &open_all(&s.model), "").iter().any(|r| r.entry == Entry::Node(Node::Class(Class::Openings))));
+        let a = s.model.areas.first_id().unwrap();
+        let r = s.session.add_opening_in_areas(&[a].into(), keystone_session::openings::OpeningShape::Rectangle { width: 1.0, height: 1.0 }, [0.0, 0.0]);
+        s.apply(r);
+        let m = &s.model;
+        let o = m.openings.first_id().unwrap();
+        let rows = build_tree(m, &open_all(m), "");
+        let row = rows.iter().find(|r| r.entry == Entry::Item(Item::Opening(o))).expect("the opening under Structure");
+        assert_eq!(row.count, 1, "it cuts one area");
+        assert_eq!(count(&objects(m, Entry::Node(Node::Class(Class::Openings)))), 1);
+        assert_eq!(objects(m, Entry::Item(Item::Opening(o))).openings, [o].into());
+        // A group holding the opening selects it.
+        let g = s.session.create_group("HOLES", &keystone_core::groups::ObjectSet { openings: [o].into(), ..Default::default() });
+        s.apply(g);
+        let g = s.model.groups.first_id().unwrap();
+        assert_eq!(objects(&s.model, Entry::Item(Item::Group(g))).openings, [o].into());
+        delete(&mut s, Entry::Item(Item::Opening(o)));
+        assert!(s.model.openings.is_empty() && s.model.groups[g].objects.is_empty());
+        s.undo();
+        assert!(s.model.openings.contains(o));
+    }
 }

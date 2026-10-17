@@ -56,7 +56,9 @@ pub(crate) fn objects_in(
 /// them), else they become the selection (Shift or Ctrl adds).
 pub(crate) fn finish(state: &mut State, objects: &ObjectSet, openings: &BTreeSet<OpeningId>, modifiers: egui::Modifiers) {
     if state.group_brush.is_some() {
-        state.brush(objects, modifiers.shift);
+        let mut all = objects.clone();
+        all.openings.extend(openings.iter().copied());
+        state.brush(&all, modifiers.shift);
         return;
     }
     let mode = if modifiers.shift || modifiers.command { SelectMode::Add } else { SelectMode::Replace };
@@ -213,6 +215,7 @@ pub(crate) fn draw_find_marker(painter: &egui::Painter, state: &State, project: 
             keystone_core::groups::ObjectRef::Area(a) => state.model.areas.get(a).map(|x| x.name.clone()),
             keystone_core::groups::ObjectRef::LoadArea(a) => state.model.load_areas.get(a).map(|x| x.name.clone()),
             keystone_core::groups::ObjectRef::MemberSet(_) => None,
+            keystone_core::groups::ObjectRef::Opening(o) => state.model.openings.get(o).map(|x| format!("O{}", x.name)),
         };
         if let Some(name) = name {
             painter.text(from - vec2(2.0, 2.0), Align2::RIGHT_BOTTOM, name, FontId::proportional(13.0), pal.selected);

@@ -133,6 +133,13 @@ const AREA_COLS: &[Col] = &[
     choice("Shell section"),
     fixed("Area", Some(Q::Area)),
 ];
+const OPENING_COLS: &[Col] = &[
+    name(),
+    text("Joints"),
+    fixed("Shape", None),
+    fixed("Area", Some(Q::Area)),
+    fixed("Cuts areas", None),
+];
 const MEMBER_SET_COLS: &[Col] = &[
     name(),
     text("Frames"),
@@ -148,6 +155,7 @@ const GROUP_COLS: &[Col] = &[
     text("Areas"),
     text("Floor load areas"),
     text("Member sets"),
+    text("Openings"),
     fixed("Objects", None),
 ];
 const MATERIAL_COLS: &[Col] = &[
@@ -273,6 +281,7 @@ pub fn columns(t: TableId) -> &'static [Col] {
         TableId::Frames => FRAME_COLS,
         TableId::Areas => AREA_COLS,
         TableId::MemberSets => MEMBER_SET_COLS,
+        TableId::Openings => OPENING_COLS,
         TableId::Groups => GROUP_COLS,
         TableId::Materials => MATERIAL_COLS,
         TableId::FrameSections => SECTION_COLS,

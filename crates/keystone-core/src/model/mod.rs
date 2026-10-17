@@ -37,7 +37,7 @@ pub use frame::*;
 pub use grid::*;
 pub use joint::*;
 pub use options::*;
-pub use openings::{NetArea, Opening};
+pub use openings::{NetArea, Opening, auto_mesh};
 pub use section_cuts::{CutAxes, CutDefinition, CutOrigin, SectionCut};
 pub use standards::{AxisNaming, ProjectStandards, Region, SpectrumStandard, UnitTemplate};
 pub use storeys::{Storey, StoreySource};

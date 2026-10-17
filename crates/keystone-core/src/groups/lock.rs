@@ -46,6 +46,7 @@ pub fn object_label(m: &Model, o: ObjectRef) -> String {
         ObjectRef::Area(id) => m.areas.get(id).map(|x| x.name.clone()),
         ObjectRef::LoadArea(id) => m.load_areas.get(id).map(|x| x.name.clone()),
         ObjectRef::MemberSet(id) => m.member_sets.get(id).map(|x| x.name.clone()),
+        ObjectRef::Opening(id) => m.openings.get(id).map(|x| x.name.clone()),
     };
     let kind = match o {
         ObjectRef::Joint(_) => "joint",
@@ -53,6 +54,7 @@ pub fn object_label(m: &Model, o: ObjectRef) -> String {
         ObjectRef::Area(_) => "area",
         ObjectRef::LoadArea(_) => "floor load area",
         ObjectRef::MemberSet(_) => "member set",
+        ObjectRef::Opening(_) => "opening",
     };
     match name {
         Some(n) => format!("{kind} {n}"),
@@ -89,7 +91,12 @@ fn changed_objects(before: &Model, after: &Model, group: GroupId) -> Vec<ObjectR
             out.push(ObjectRef::MemberSet(s));
         }
     }
-    // Joints that the group's frames, areas and load areas connect: they
+    for &o in &objects.openings {
+        if after.openings.get(o) != before.openings.get(o) {
+            out.push(ObjectRef::Opening(o));
+        }
+    }
+    // Joints that the group's frames, areas, load areas and openings connect: they
     // may not move or disappear (the locked object would move with them).
     for j in objects.all_joints(before) {
         if objects.joints.contains(&j) {
@@ -197,6 +204,28 @@ mod tests {
         after.frames[beam].angle = 90.0;
         assert_eq!(lock_violation(&m, &after), None);
         assert!(!any_locked(&m));
+    }
+
+    #[test]
+    fn a_locked_opening_cannot_change_move_or_go() {
+        let mut m = templates::portal_frame_2d(1, 6.0, 1, 3.0);
+        let js = [[1.0, 0.0, 1.0], [2.0, 0.0, 1.0], [2.0, 0.0, 2.0]].iter().map(|&p| m.add_joint(p)).collect::<Vec<_>>();
+        let o = m.add_opening(js.clone());
+        let g = m.add_group("HOLE", &ObjectSet { openings: BTreeSet::from([o]), ..Default::default() });
+        assert_eq!(m.group_objects(g).summary(), "1 opening");
+        m.groups[g].locked = true;
+        let mut after = m.clone();
+        after.delete_openings(&BTreeSet::from([o]));
+        let v = lock_violation(&m, &after).expect("deleting a locked opening");
+        assert_eq!(v.objects, vec![ObjectRef::Opening(o)]);
+        assert!(v.message.contains(&format!("opening {}", m.openings[o].name)), "{}", v.message);
+        let mut after = m.clone();
+        after.joints[js[0]].position[0] = 1.5;
+        assert_eq!(lock_violation(&m, &after).unwrap().objects, vec![ObjectRef::Joint(js[0])], "its corners keep their place");
+        // Deleting an unlocked opening takes it out of its groups.
+        m.groups[g].locked = false;
+        m.delete_openings(&BTreeSet::from([o]));
+        assert!(m.groups[g].objects.is_empty());
     }
 
     #[test]

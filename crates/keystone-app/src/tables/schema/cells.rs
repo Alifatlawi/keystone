@@ -561,6 +561,17 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                 area,
             ]
         }
+        Obj::Opening(o) => {
+            let joints = o.joints.iter().map(|&j| m.joints.name_of(j)).collect::<Vec<_>>().join(", ");
+            let (shape, area, cuts) = match o.joints.iter().map(|&j| m.joints.get(j).map(|x| x.position)).collect::<Option<Vec<_>>>() {
+                Some(pts) if pts.len() >= 3 => {
+                    let cuts = m.openings.find(&o.name).map(|id| m.opening_areas(id)).unwrap_or_default();
+                    (opening_shape(&pts, u), f(polygon_area(&pts), Q::Area), cuts.iter().map(|&a| m.areas.name_of(a)).collect::<Vec<_>>().join(", "))
+                }
+                _ => (String::new(), String::new(), String::new()),
+            };
+            vec![o.name.clone(), joints, shape, area, cuts]
+        }
         Obj::MemberSet(set) => {
             let frames = set.frames.iter().map(|&f| m.frames.name_of(f)).collect::<Vec<_>>().join(", ");
             let (length, continuity) = match keystone_core::groups::member_set::layout(m, &set.frames) {
@@ -795,6 +806,7 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
                 list(o.areas.iter().map(|&x| m.areas.name_of(x)).collect()),
                 list(o.load_areas.iter().map(|&x| m.load_areas.name_of(x)).collect()),
                 list(o.member_sets.iter().map(|&x| m.member_sets.name_of(x)).collect()),
+                list(o.openings.iter().map(|&x| m.openings.name_of(x)).collect()),
                 o.summary(),
             ]
         }
@@ -840,6 +852,22 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
     }
 }
 
+/// How an opening's corners read: "Rectangle 1.200 × 0.800 m" for four
+/// corners at right angles, else "Polygon (n corners)".
+pub fn opening_shape(pts: &[[f64; 3]], u: &UnitSystem) -> String {
+    let d = |a: [f64; 3], b: [f64; 3]| [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    if pts.len() == 4 {
+        let sides: Vec<[f64; 3]> = (0..4).map(|k| d(pts[k], pts[(k + 1) % 4])).collect();
+        let len: Vec<f64> = sides.iter().map(|s| dot(*s, *s).sqrt()).collect();
+        let square = (0..4).all(|k| dot(sides[k], sides[(k + 1) % 4]).abs() <= 1e-9 * len[k] * len[(k + 1) % 4]);
+        if square {
+            return format!("Rectangle {} × {}", fmt_quantity(len[0], Q::Length, u), fmt_quantity(len[1], Q::Length, u));
+        }
+    }
+    format!("Polygon ({} corners)", pts.len())
+}
+
 /// A group colour as "#RRGGBB".
 pub fn group_colour_text(c: [u8; 3]) -> String {
     format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
@@ -868,6 +896,11 @@ pub fn build_rows(ctx: &Ctx, t: TableId) -> Vec<Row> {
             .areas
             .iter()
             .map(|(id, v)| row(RowKey::Area(id), Obj::Area(v.clone())))
+            .collect(),
+        TableId::Openings => m
+            .openings
+            .iter()
+            .map(|(id, v)| row(RowKey::Opening(id), Obj::Opening(v.clone())))
             .collect(),
         TableId::MemberSets => m
             .member_sets

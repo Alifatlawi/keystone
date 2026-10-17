@@ -10,7 +10,7 @@ pub struct Selection {
     pub areas: BTreeSet<AreaId>,
     /// Floor load areas (copied by Replicate; moved only with their joints).
     pub load_areas: BTreeSet<LoadAreaId>,
-    /// Openings (not part of the editing operations' selection).
+    /// Openings (moved, copied and deleted with the selection; group members).
     pub openings: BTreeSet<OpeningId>,
 }
 
@@ -43,6 +43,7 @@ impl Selection {
             frames: self.frames.clone(),
             areas: self.areas.clone(),
             load_areas: self.load_areas.clone(),
+            openings: self.openings.clone(),
         }
     }
 }

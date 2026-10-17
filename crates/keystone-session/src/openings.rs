@@ -10,7 +10,7 @@
 use crate::commands::{CommandError, CommandResult};
 use crate::Session;
 use keystone_core::polygon::{P2, PolygonPlane, is_simple, signed_area};
-use keystone_core::{AreaId, AreaMesh, MeshMethod, Model, OpeningId, ShellSectionId};
+use keystone_core::{AreaId, AreaMesh, Model, OpeningId, ShellSectionId};
 use std::collections::BTreeSet;
 
 /// The shape of an opening placed in an area by [`Session::add_opening_in_areas`].
@@ -54,16 +54,7 @@ impl OpeningShape {
     }
 }
 
-/// The automatic mesh given to polygon areas and areas with openings: a
-/// "nice" element size (1, 2 or 5 × 10ⁿ m) about a sixth of the square root
-/// of the area, between 0.1 and 1 m.
-pub fn auto_mesh(points: &[[f64; 3]]) -> AreaMesh {
-    let a = keystone_core::polygon_area(points);
-    let target = (a.sqrt() / 6.0).clamp(0.1, 1.0);
-    let p = 10f64.powf(target.log10().floor());
-    let size = [5.0, 2.0, 1.0].iter().map(|m| m * p).find(|&s| s <= target * 1.000_001).unwrap_or(p);
-    AreaMesh::new(MeshMethod::Auto { size: size.clamp(0.1, 1.0) })
-}
+pub use keystone_core::model::auto_mesh;
 
 /// Why the polygon `points` cannot be an area or an opening (`None` when it
 /// can): fewer than 3 distinct corners, not plane within the tolerance, edges
@@ -251,7 +242,7 @@ fn meshed_note(meshed: &[(AreaId, AreaMesh)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use keystone_core::{Material, ShellKind, ShellSection};
+    use keystone_core::{Material, MeshMethod, ShellKind, ShellSection};
 
     fn session() -> (Session, ShellSectionId) {
         let mut m = Model::new("t");

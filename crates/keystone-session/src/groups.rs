@@ -37,6 +37,7 @@ impl Selection {
             areas: self.areas.clone(),
             load_areas: self.load_areas.clone(),
             member_sets: Default::default(),
+            openings: self.openings.clone(),
         }
     }
 }
@@ -106,13 +107,14 @@ impl Session {
         self.selection.frames = now.frames;
         self.selection.areas = now.areas;
         self.selection.load_areas = now.load_areas;
+        self.selection.openings = now.openings;
         self.selection_len()
     }
 
     /// Number of selected objects.
     pub fn selection_len(&self) -> usize {
         let s = &self.selection;
-        s.joints.len() + s.frames.len() + s.areas.len() + s.load_areas.len()
+        s.joints.len() + s.frames.len() + s.areas.len() + s.load_areas.len() + s.openings.len()
     }
 
     /// Selects the objects of group `id` (see [`Session::select_objects`]).

@@ -290,6 +290,12 @@ pub fn storey_selection(model: &Model, bottom: f64, top: f64) -> Selection {
             .filter(|(_, a)| a.joints.iter().all(|&j| model.joints.contains(j)) && belongs(&mut a.joints.iter().map(|&j| z(j))))
             .map(|(id, _)| id)
             .collect(),
+        openings: model
+            .openings
+            .iter()
+            .filter(|(_, o)| o.joints.iter().all(|&j| model.joints.contains(j)) && belongs(&mut o.joints.iter().map(|&j| z(j))))
+            .map(|(id, _)| id)
+            .collect(),
     }
 }
 
