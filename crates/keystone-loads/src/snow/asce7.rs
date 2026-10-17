@@ -149,6 +149,47 @@ struct RoofLoads {
     minimum: bool,
 }
 
+/// A dome's load as a profile turning about the axis: `pts` are (plan
+/// radius, load) knots, linear between them, with an optional step
+/// (radius, load added inside it: rain-on-snow); drawn on both halves of
+/// the section through the centre (`both`) or on the +u half only (an
+/// unbalanced load, downwind to the right).
+#[allow(clippy::too_many_arguments)]
+fn radial_profile(centre: [f64; 2], pts: &[(f64, f64)], step: Option<(f64, f64)>, pg: f64, what: &str, clause: &str, both: bool, downwind: Option<f64>) -> Profile {
+    let mut knots: Vec<(f64, f64, f64)> = pts.iter().map(|&(r, q)| (r, q, q)).collect();
+    if let Some((rs, add)) = step {
+        // Insert the step radius, then add the surcharge inside it.
+        if let Some(w) = knots.windows(2).position(|w| w[0].0 < rs && rs < w[1].0) {
+            let (a, b) = (knots[w], knots[w + 1]);
+            let q = a.2 + (b.1 - a.2) * (rs - a.0) / (b.0 - a.0);
+            knots.insert(w + 1, (rs, q, q));
+        }
+        for k in &mut knots {
+            if k.0 < rs - 1e-12 {
+                k.1 += add;
+                k.2 += add;
+            } else if (k.0 - rs).abs() <= 1e-12 {
+                k.1 += add;
+            }
+        }
+    }
+    let u0 = centre[0];
+    let mut pieces = Vec::new();
+    for w in knots.windows(2) {
+        let ((r0, _, q0), (r1, q1, _)) = (w[0], w[1]);
+        if r1 - r0 <= 0.0 {
+            continue;
+        }
+        pieces.push(Piece { u: [u0 + r0, u0 + r1], q: [q0, q1], coef: [q0 / pg, q1 / pg], what: what.into(), clause: clause.into() });
+        if both {
+            pieces.push(Piece { u: [u0 - r1, u0 - r0], q: [q1, q0], coef: [q1 / pg, q0 / pg], what: what.into(), clause: clause.into() });
+        }
+    }
+    let mut p = Profile::new(pieces);
+    p.radial = Some(super::profile::Radial { centre, u0, downwind, on_plan: 0.0 });
+    p
+}
+
 /// Every load value of a profile (pieces and patches), for comparisons.
 fn values(p: &Profile) -> Vec<f64> {
     p.pieces.iter().flat_map(|x| x.q).chain(p.patches.iter().flat_map(|x| x.q)).collect()
@@ -202,6 +243,9 @@ pub fn compute(p: &Asce7Snow, roofs: &[(&SnowRoof, &RoofGeometry)]) -> Result<(T
         let slippery = roof.slippery && !roof.obstructed;
         let (flat_to, label) = curve(ct, slippery);
         tr.note(format!("Slope factor from {label} (7.4.1, 7.4.4)."));
+        if !roof.overhang.is_empty() || !roof.guards.is_empty() {
+            tr.note("Snow overhanging the edges and snow guards are EN 1991-1-3 rules (6.3, 6.4); ASCE 7-22 has none: ignored.");
+        }
         let folded = g.shape == Shape::MultiSpan;
         if folded {
             tr.note("Multiple folded plate, sawtooth and barrel vault roofs: Cs = 1.0, no reduction for slope, ps = pf (7.4.3).");
@@ -224,6 +268,36 @@ pub fn compute(p: &Asce7Snow, roofs: &[(&SnowRoof, &RoofGeometry)]) -> Result<(T
             }
         };
         let (balanced, ps) = match g.shape {
+            Shape::Dome => {
+                let dm = g.dome.as_ref().ok_or_else(|| format!("roof '{}': no sphere found", roof.name))?;
+                let rb = tr.input("7.4.2", "Plan radius of the dome at the eaves", "rb", dm.radius, l);
+                let sphere = tr.input("7.4.2", "Radius of the dome's sphere", "R", dm.sphere, l);
+                tr.value("7.4.2", "Rise of the dome (crown above the eaves)", "h", "", &[], dm.z_crown() - dm.z_eave, l);
+                let eave = tr.value("7.4.2, Fig. 7.4-2", "Slope at the eaves", "θe", "asin({rb}/{R})", &[("rb", rb, l), ("R", sphere, l)], dm.slope_at(rb), d);
+                let case = if eave < 30.0 { 1 } else if eave <= 70.0 { 2 } else { 3 };
+                tr.note(format!(
+                    "Dome: balanced load as for curved roofs along every meridian (7.4.2; the ASCE snow load guide: \"balanced loads for domes are the same as the corresponding balanced loads for curved roofs\"), Figure 7.4-2 Case {case} (slope at the eaves {}).",
+                    ["< 30°", "30° to 70°", "> 70°"][case - 1]
+                ));
+                let mut knots: Vec<f64> = vec![0.0, flat_to.min(30.0), 30.0, 70.0, eave].into_iter().filter(|&x| x <= eave + 1e-9).collect();
+                knots.sort_by(f64::total_cmp);
+                knots.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+                let pts: Vec<(f64, f64)> = knots.iter().map(|&x| (if x >= eave - 1e-9 { dm.radius } else { dm.radius_at(x) }, pf * cs(x, ct, slippery))).collect();
+                let w_ft = dm.radius / FOOT;
+                let ros = if ros_applies {
+                    let lim = w_ft / 50.0;
+                    let r = dm.radius_at(lim);
+                    tr.note(format!("Rain-on-snow (7.10): 8 psf where the slope is below W/50 = {lim:.2}° (W = {w_ft:.1} ft, eave to crown), within {r:.3} m of the axis."));
+                    Some((r, 8.0 * PSF))
+                } else {
+                    None
+                };
+                tr.note("Balanced load: Cs from the curve of Figure 7.4-1 at the crown, the end of the Cs = 1 part, the 30° and 70° points and the eaves, linear in the plan radius between them; free of snow beyond 70° (7.4.2).");
+                let centre = dm.centre;
+                let ps = radial_profile(centre, &pts, None, pg, "pf·Cs(θ) (Fig. 7.4-2)", "7.4.2, Fig. 7.4-2", true, None);
+                let bal = radial_profile(centre, &pts, ros, pg, "pf·Cs(θ) (Fig. 7.4-2, + rain-on-snow)", "7.4.2, Fig. 7.4-2", true, None);
+                (bal, ps)
+            }
             Shape::Flat | Shape::Monopitch | Shape::Duopitch | Shape::MultiSpan => {
                 let mut b = Vec::new();
                 let mut s = Vec::new();
@@ -292,11 +366,11 @@ pub fn compute(p: &Asce7Snow, roofs: &[(&SnowRoof, &RoofGeometry)]) -> Result<(T
         };
         let low_slope = match g.shape {
             Shape::Hip => g.faces().iter().all(|f| f.pitch < 15.0),
-            Shape::Curved => false,
+            Shape::Curved | Shape::Dome => false,
             _ => g.sides.iter().all(|s| s.pitch < 15.0),
         };
         let minimum = low_slope && matches!(g.shape, Shape::Flat | Shape::Monopitch | Shape::Duopitch | Shape::Hip);
-        if matches!(g.shape, Shape::MultiSpan | Shape::Curved) {
+        if matches!(g.shape, Shape::MultiSpan | Shape::Curved | Shape::Dome) {
             tr.note("The minimum snow load (7.3.3) is for monoslope, hip and gable roofs: not applied to this roof.");
         }
         loads.push(RoofLoads { balanced, ps, minimum });
@@ -459,6 +533,43 @@ pub fn compute(p: &Asce7Snow, roofs: &[(&SnowRoof, &RoofGeometry)]) -> Result<(T
                     if eave < 30.0 { "Cs at the eaves" } else if eave <= 70.0 { "Cs of 30° at the 30° point, Cs at the eaves at the eaves" } else { "Cs of 30° at the 30° point, zero at the 70° point" }
                 ));
                 extras.push(Extra { case: format!("UB{}", k + 1), title: format!("Unbalanced, wind towards {half}#"), clause: "7.6.2".into(), profile: Profile::new(pieces) });
+            }
+        }
+        // Domes (7.6.4).
+        if p.unbalanced && g.shape == Shape::Dome {
+            let dm = g.dome.as_ref().unwrap();
+            let eave = dm.slope_at(dm.radius);
+            let end_r = if eave > 70.0 { dm.radius_at(70.0) } else { dm.radius };
+            let secant = ((dm.z_crown() - dm.z_at(end_r)) / end_r).atan().to_degrees();
+            let sec = tr.value("7.6.2", "Slope of the line from the eaves (or the 70° point) to the crown", "θsec", "", &[], secant, d);
+            if !(10.0..=60.0).contains(&sec) {
+                tr.note(format!("Unbalanced loads on the dome: the line slope {sec:.2}° is below 10° or above 60°, not taken into account (7.6.2, 7.6.4)."));
+            } else {
+                let slippery = roof.slippery && !roof.obstructed;
+                let cs30 = cs(30.0, ct, slippery);
+                let cse = cs(eave, ct, slippery);
+                let mut knots: Vec<(f64, f64)> = vec![(0.0, 0.5 * pf)];
+                if eave < 30.0 {
+                    knots.push((dm.radius, 2.0 * pf * cse / ce));
+                } else {
+                    knots.push((dm.radius_at(30.0), 2.0 * pf * cs30 / ce));
+                    if eave <= 70.0 {
+                        knots.push((dm.radius, 2.0 * pf * cse / ce));
+                    } else {
+                        knots.push((dm.radius_at(70.0), 0.0));
+                    }
+                }
+                let n = roof.dome_directions.clamp(1, 16) as usize;
+                for k in 0..n {
+                    let az = 360.0 * k as f64 / n as f64;
+                    let prof = radial_profile(dm.centre, &knots, None, pg, "0.5·pf at the crown to 2·pf·Cs/Ce (downwind sector)", "7.6.4, 7.6.2, Fig. 7.4-2", false, Some(az));
+                    extras.push(Extra { case: format!("UB{}", k + 1), title: format!("Unbalanced, wind towards {}°#", crate::trace::fmt_sig(az)), clause: "7.6.4".into(), profile: prof });
+                }
+                tr.note(format!(
+                    "Unbalanced loads on the dome (7.6.4): the curved-roof load of 7.6.2 (0.5·pf at the crown rising linearly to 2·pf·Cs/Ce, {}) on the downwind 90° sector, falling linearly to zero over 22.5° on each side, no snow on the 225° upwind sector; {n} wind direction(s) every {}° from +X.",
+                    if eave < 30.0 { "Cs at the eaves" } else if eave <= 70.0 { "Cs of 30° at the 30° point, Cs at the eaves at the eaves" } else { "Cs of 30° at the 30° point, zero at the 70° point" },
+                    crate::trace::fmt_sig(360.0 / n as f64)
+                ));
             }
         }
         let flat_base = |what: &str| Profile::new(vec![Piece::uniform(g.u, pf, pf / pg, what.to_string(), "7.4")]);
@@ -652,8 +763,8 @@ fn partial_loads(roof: &SnowRoof, g: &RoofGeometry, pl: &keystone_core::snow::Pa
     let axis = if global == g.axis.across() { 0 } else { 1 };
     let name = ["X", "Y"][global];
     let range = if axis == 0 { g.u } else { g.along };
-    if matches!(g.shape, Shape::Hip) {
-        return Err(format!("roof '{}': partial loads (7.5) on hipped roofs are not generated", roof.name));
+    if matches!(g.shape, Shape::Hip | Shape::Dome) {
+        return Err(format!("roof '{}': partial loads (7.5) on {} roofs are not generated", roof.name, if g.shape == Shape::Hip { "hipped" } else { "dome" }));
     }
     if g.shape == Shape::Duopitch && axis == 0 && g.sides.iter().all(|s| (2.38..=30.3).contains(&s.pitch)) {
         tr.note(format!("Partial loads (7.5): members along {name} span perpendicular to the ridge of a gable roof with slopes between 1/2 on 12 and 7 on 12: not required (the unbalanced loads of 7.6.1 cover them)."));

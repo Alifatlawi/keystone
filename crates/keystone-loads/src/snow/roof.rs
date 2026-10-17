@@ -27,6 +27,11 @@
 //! no cross-section fits, from the eave rectangle and the highest points,
 //! and every object must lie on one of the four planes.
 //!
+//! Domes are found last: every point on one sphere centred on a vertical
+//! axis (a cap, no more than a hemisphere), the lowest points on one eave
+//! ring, points on three levels or more. Their geometry keeps the sphere
+//! ([`Dome`]); `u` runs along X through the centre.
+//!
 //! Every corner of the roof's areas and load areas and every end of its
 //! frames must lie on the roof found, which is checked object by object.
 
@@ -79,6 +84,9 @@ pub enum Shape {
     Curved,
     /// A hipped roof (four slopes, or a pyramid).
     Hip,
+    /// A dome: a spherical cap on a vertical axis, eaves on one level,
+    /// drawn with plane facets.
+    Dome,
 }
 
 impl Shape {
@@ -90,6 +98,7 @@ impl Shape {
             Self::MultiSpan => "Multi-span (valleys)",
             Self::Curved => "Curved (cylindrical)",
             Self::Hip => "Hipped",
+            Self::Dome => "Dome",
         }
     }
 }
@@ -208,6 +217,46 @@ pub struct Hip {
     pub z_ridge: f64,
 }
 
+/// A dome: the sphere its facets' corners lie on, centred on a vertical
+/// axis, and its eave ring.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Dome {
+    /// Plan centre (global X, Y).
+    pub centre: [f64; 2],
+    /// Plan radius of the eave ring (m).
+    pub radius: f64,
+    /// Radius of the sphere (m) and the elevation of its centre.
+    pub sphere: f64,
+    pub z_centre: f64,
+    pub z_eave: f64,
+    /// Elevation of the highest point of the roof and the plan radius
+    /// there (0 at a closed crown; the ring round an opening otherwise).
+    pub z_top: f64,
+    pub top_radius: f64,
+}
+
+impl Dome {
+    /// Slope of the tangent to the horizontal at plan radius `r` (degrees).
+    pub fn slope_at(&self, r: f64) -> f64 {
+        (r / self.sphere).clamp(0.0, 1.0).asin().to_degrees()
+    }
+
+    /// Plan radius where the slope is `theta` degrees (at most the eave radius).
+    pub fn radius_at(&self, theta: f64) -> f64 {
+        (self.sphere * theta.to_radians().sin()).min(self.radius)
+    }
+
+    /// Elevation of the crown of the sphere (above an opening too).
+    pub fn z_crown(&self) -> f64 {
+        self.z_centre + self.sphere
+    }
+
+    /// Elevation of the sphere at plan radius `r`.
+    pub fn z_at(&self, r: f64) -> f64 {
+        self.z_centre + (self.sphere * self.sphere - r * r).max(0.0).sqrt()
+    }
+}
+
 /// A plane part of a roof in plan, for loads that differ from slope to
 /// slope where the slopes are not strips across the ridge (hip ends).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -246,6 +295,10 @@ pub struct RoofGeometry {
     /// The ridge and ends of a hipped roof.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hip: Option<Hip>,
+    /// The sphere and eave ring of a dome (its plan is the square round
+    /// the eave ring; `u` along X, `v` along Y).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dome: Option<Dome>,
 }
 
 impl RoofGeometry {
@@ -649,7 +702,7 @@ fn fit(objects: &[Object], axis: Axis, tol: f64) -> Result<RoofGeometry, String>
             (Shape::MultiSpan, sides)
         }
     };
-    let g = RoofGeometry { axis, shape, u: [ulo, uhi], along: [vlo, vhi], sides, tol, valleys, arc, hip: None };
+    let g = RoofGeometry { axis, shape, u: [ulo, uhi], along: [vlo, vhi], sides, tol, valleys, arc, hip: None, dome: None };
     for o in objects {
         let off = |p: &[f64; 3]| {
             g.sides
@@ -759,6 +812,110 @@ fn fit_hip(objects: &[Object], axis: Option<Axis>, tol: f64) -> Result<RoofGeome
         valleys: Vec::new(),
         arc: None,
         hip: Some(Hip { ridge: ur, ridge_v: [r0, r1], end_pitch: [pitch(grads[2]), pitch(grads[3])], z_eave: ze, z_ridge: zr }),
+        dome: None,
+    })
+}
+
+/// Solves a small dense linear system by Gaussian elimination with partial pivoting.
+fn solve<const N: usize>(mut a: [[f64; N]; N], mut b: [f64; N]) -> Option<[f64; N]> {
+    for c in 0..N {
+        let p = (c..N).max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs()))?;
+        if a[p][c].abs() < 1e-12 {
+            return None;
+        }
+        a.swap(c, p);
+        b.swap(c, p);
+        for r in c + 1..N {
+            let f = a[r][c] / a[c][c];
+            for k in c..N {
+                a[r][k] -= f * a[c][k];
+            }
+            b[r] -= f * b[c];
+        }
+    }
+    let mut x = [0.0; N];
+    for r in (0..N).rev() {
+        let s: f64 = (r + 1..N).map(|k| a[r][k] * x[k]).sum();
+        x[r] = (b[r] - s) / a[r][r];
+    }
+    Some(x)
+}
+
+/// A dome: every point of the objects on one sphere whose centre is below
+/// the lowest points (a cap, not more than a hemisphere), the lowest points
+/// on a level ring round the vertical axis, and points on at least three
+/// levels (the eave, a ring between and the top: a cone or a pyramid is no
+/// dome).
+fn fit_dome(objects: &[Object], tol: f64) -> Result<RoofGeometry, String> {
+    let mut pts: Vec<[f64; 3]> = Vec::new();
+    for p in objects.iter().flat_map(|o| o.pts.iter()) {
+        if !pts.iter().any(|q| (0..3).all(|k| (p[k] - q[k]).abs() <= tol)) {
+            pts.push(*p);
+        }
+    }
+    if pts.len() < 4 {
+        return Err("too few points for a dome".into());
+    }
+    let n = pts.len() as f64;
+    let mean = [0, 1, 2].map(|k| pts.iter().map(|p| p[k]).sum::<f64>() / n);
+    // x² + y² + z² = 2a·x + 2b·y + 2c·z + d about the mean point, least squares.
+    let mut ata = [[0.0; 4]; 4];
+    let mut atb = [0.0; 4];
+    for p in &pts {
+        let q = [p[0] - mean[0], p[1] - mean[1], p[2] - mean[2]];
+        let row = [2.0 * q[0], 2.0 * q[1], 2.0 * q[2], 1.0];
+        let rhs = q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
+        for i in 0..4 {
+            for j in 0..4 {
+                ata[i][j] += row[i] * row[j];
+            }
+            atb[i] += row[i] * rhs;
+        }
+    }
+    let [a, b, c, d] = solve(ata, atb).ok_or("the points lie on one plane")?;
+    let radius = (d + a * a + b * b + c * c).max(0.0).sqrt();
+    let centre = [a + mean[0], b + mean[1], c + mean[2]];
+    for o in objects {
+        if let Some(p) = o.pts.iter().find(|p| ((p[0] - centre[0]).hypot(p[1] - centre[1]).hypot(p[2] - centre[2]) - radius).abs() > tol) {
+            return Err(format!("{} is not on one sphere with the rest (the point at {:.3}, {:.3}, {:.3} m)", o.name, p[0], p[1], p[2]));
+        }
+    }
+    let r_of = |p: &[f64; 3]| (p[0] - centre[0]).hypot(p[1] - centre[1]);
+    let ze = pts.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min);
+    let zt = pts.iter().map(|p| p[2]).fold(f64::NEG_INFINITY, f64::max);
+    if ze < centre[2] - tol {
+        return Err("the dome reaches below its widest circle (more than a hemisphere)".into());
+    }
+    let mut levels: Vec<f64> = pts.iter().map(|p| p[2]).collect();
+    levels.sort_by(f64::total_cmp);
+    levels.dedup_by(|x, y| (*x - *y).abs() <= tol);
+    if levels.len() < 3 {
+        return Err("a dome needs points on three levels or more (the eaves, a ring between and the top)".into());
+    }
+    let rb = pts.iter().map(r_of).fold(0.0, f64::max);
+    if let Some(p) = pts.iter().find(|p| p[2] <= ze + tol && (r_of(p) - rb).abs() > tol) {
+        return Err(format!("the lowest points do not form one eave ring round the axis (the point at {:.3}, {:.3}, {:.3} m)", p[0], p[1], p[2]));
+    }
+    let top_r = pts.iter().filter(|p| p[2] >= zt - tol).map(r_of).fold(0.0, f64::max);
+    let dome = Dome { centre: [centre[0], centre[1]], radius: rb, sphere: radius, z_centre: centre[2], z_eave: ze, z_top: zt, top_radius: if top_r <= tol { 0.0 } else { top_r } };
+    let rise = dome.z_crown() - ze;
+    let secant = (rise / rb).atan().to_degrees();
+    let (xc, yc) = (centre[0], centre[1]);
+    let sides = vec![
+        Side { name: "−X half".into(), u: [xc - rb, xc], pitch: secant, z_eave: ze, z_ridge: dome.z_crown(), high_at_end: true },
+        Side { name: "+X half".into(), u: [xc, xc + rb], pitch: secant, z_eave: ze, z_ridge: dome.z_crown(), high_at_end: false },
+    ];
+    Ok(RoofGeometry {
+        axis: Axis::Y,
+        shape: Shape::Dome,
+        u: [xc - rb, xc + rb],
+        along: [yc - rb, yc + rb],
+        sides,
+        tol,
+        valleys: Vec::new(),
+        arc: Some(Arc { centre: [xc, centre[2]], radius }),
+        hip: None,
+        dome: Some(dome),
     })
 }
 
@@ -776,12 +933,11 @@ pub fn geometry(model: &Model, roof: &SnowRoof) -> Result<RoofGeometry, String> 
     }
     let tol = (1e-4 * size).max(1e-6);
     let wrap = |e: String| format!("roof '{}': {e}", roof.name);
-    // A profile along the axis, else a hipped roof with its ridge along it.
+    // A profile along the axis, else a hipped roof with its ridge along it, else a dome.
     let along = |axis: Axis| {
         fit(&objects, axis, tol).or_else(|e| match fit_hip(&objects, Some(axis), tol) {
             Ok(g) => Ok(g),
-            Err((true, eh)) => Err(eh),
-            Err((false, _)) => Err(e),
+            Err((looks, eh)) => fit_dome(&objects, tol).map_err(|_| if looks { eh } else { e }),
         })
     };
     match roof.ridge {
@@ -806,8 +962,11 @@ pub fn geometry(model: &Model, roof: &SnowRoof) -> Result<RoofGeometry, String> 
                 (Ok(g), Err(_)) | (Err(_), Ok(g)) => Ok(g),
                 (Err(ex), Err(ey)) => match fit_hip(&objects, None, tol) {
                     Ok(g) => Ok(g),
-                    Err((true, eh)) => Err(wrap(eh)),
-                    Err((false, _)) => Err(wrap(format!("no ridge direction fits (ridge along X: {ex}; along Y: {ey}); not a hipped roof either"))),
+                    Err((looks, eh)) => match fit_dome(&objects, tol) {
+                        Ok(g) => Ok(g),
+                        Err(_) if looks => Err(wrap(eh)),
+                        Err(ed) => Err(wrap(format!("no ridge direction fits (ridge along X: {ex}; along Y: {ey}); not a hipped roof or a dome either ({ed})"))),
+                    },
                 },
             }
         }

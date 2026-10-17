@@ -111,6 +111,85 @@ impl Patch {
     }
 }
 
+/// A line load on a roof, per unit length of a straight line in plan
+/// along u or v: snow overhanging an edge (EN 1991-1-3 6.3) or the force
+/// of sliding snow on a snow guard (6.4).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EdgeLoad {
+    /// The line in roof coordinates (u, v), along u or along v.
+    pub from: [f64; 2],
+    pub to: [f64; 2],
+    /// Vertical load per unit length (N/m, downward).
+    pub q: f64,
+    /// Horizontal load per unit length (N/m) in roof coordinates (u, v).
+    pub h: [f64; 2],
+    /// The value of the code's formula (se or Fs, N/m) for the results table.
+    pub value: f64,
+    pub what: String,
+    pub clause: String,
+}
+
+impl EdgeLoad {
+    /// Plan length of the line (m).
+    pub fn length(&self) -> f64 {
+        (self.to[0] - self.from[0]).hypot(self.to[1] - self.from[1])
+    }
+
+    /// Index of the roof coordinate the line runs along (0 = u, 1 = v).
+    pub fn axis(&self) -> usize {
+        if (self.to[1] - self.from[1]).abs() > (self.to[0] - self.from[0]).abs() { 1 } else { 0 }
+    }
+}
+
+/// A load that turns about a vertical axis (a dome): the profile's pieces
+/// give the load at plan radius `r` as their value at `u = u0 + r`, times
+/// an angular factor for an unbalanced load.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Radial {
+    /// Plan centre (global X, Y).
+    pub centre: [f64; 2],
+    /// `u` of the centre.
+    pub u0: f64,
+    /// Downwind direction (degrees from +X) of an unbalanced load: the
+    /// full load within ±45° of it, falling linearly to zero over the next
+    /// 22.5° on each side, none on the 225° upwind (ASCE 7-22 7.6.4).
+    /// `None`: the same all round.
+    pub downwind: Option<f64>,
+    /// The total on the plan of the roof's objects (N), set when the loads
+    /// are placed (the faceted dome's plan is a polygon inside the circle).
+    pub on_plan: f64,
+}
+
+/// Half-angle of the downwind sector with the full unbalanced load on a
+/// dome, and the width of the tapers beside it (degrees, ASCE 7-22 7.6.4).
+pub const DOME_SECTOR: f64 = 45.0;
+pub const DOME_TAPER: f64 = 22.5;
+
+impl Radial {
+    /// The angular factor at a plan point (global X, Y).
+    pub fn factor(&self, x: f64, y: f64) -> f64 {
+        let Some(az) = self.downwind else { return 1.0 };
+        let phi = (y - self.centre[1]).atan2(x - self.centre[0]).to_degrees();
+        let d = (phi - az).rem_euclid(360.0);
+        let d = d.min(360.0 - d);
+        if d <= DOME_SECTOR {
+            1.0
+        } else if d < DOME_SECTOR + DOME_TAPER {
+            1.0 - (d - DOME_SECTOR) / DOME_TAPER
+        } else {
+            0.0
+        }
+    }
+
+    /// ∫ factor dφ round the axis (radians).
+    pub fn angle(&self) -> f64 {
+        match self.downwind {
+            None => std::f64::consts::TAU,
+            Some(_) => (2.0 * DOME_SECTOR + DOME_TAPER).to_radians(),
+        }
+    }
+}
+
 /// The load across one roof, pieces in increasing `u`, and loads on
 /// parts of it in plan.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -119,13 +198,19 @@ pub struct Profile {
     /// Loads on parts of the roof, added to the pieces.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub patches: Vec<Patch>,
+    /// Line loads on the roof (overhanging snow, snow guards), added to the rest.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<EdgeLoad>,
+    /// The pieces turn about a vertical axis (domes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radial: Option<Radial>,
 }
 
 impl Profile {
     pub fn new(mut pieces: Vec<Piece>) -> Self {
         pieces.retain(|p| p.width() > 0.0);
         pieces.sort_by(|a, b| a.u[0].total_cmp(&b.u[0]));
-        Self { pieces, patches: Vec::new() }
+        Self { pieces, patches: Vec::new(), lines: Vec::new(), radial: None }
     }
 
     /// The profile with loads on parts of the roof added.
@@ -134,9 +219,43 @@ impl Profile {
         self
     }
 
-    /// Total load on a roof whose plan extends `length` along the ridge (N).
+    /// The load at plan radius `r` of a radial profile (before the angular factor).
+    pub fn radial_at(&self, r: f64) -> f64 {
+        let Some(rad) = &self.radial else { return 0.0 };
+        let u = rad.u0 + r;
+        self.pieces.iter().rev().find(|p| p.u[0] >= rad.u0 - 1e-9 && p.u[0] <= u && u <= p.u[1]).map_or(0.0, |p| p.at(u))
+    }
+
+    /// A radial profile's total over the full circle of plan radius `rb`:
+    /// ∫ q(r)·r dr · ∫ factor dφ (exact for the linear pieces).
+    pub fn radial_circle_total(&self, rb: f64) -> f64 {
+        let Some(rad) = &self.radial else { return 0.0 };
+        let mut s = 0.0;
+        for p in self.pieces.iter().filter(|p| p.u[0] >= rad.u0 - 1e-9) {
+            let (r0, r1) = (p.u[0] - rad.u0, (p.u[1] - rad.u0).min(rb));
+            if r1 > r0 {
+                let (q0, q1) = (p.at(rad.u0 + r0), p.at(rad.u0 + r1));
+                s += (r1 - r0) * (q0 * (2.0 * r0 + r1) + q1 * (r0 + 2.0 * r1)) / 6.0;
+            }
+        }
+        s * rad.angle()
+    }
+
+    /// Total vertical load on a roof whose plan extends `length` along the
+    /// ridge (N); a radial profile gives its total on the roof's objects.
     pub fn total(&self, length: f64) -> f64 {
-        self.resultant() * length + self.patches.iter().map(Patch::total).sum::<f64>()
+        if let Some(rad) = &self.radial {
+            return rad.on_plan;
+        }
+        self.resultant() * length + self.patches.iter().map(Patch::total).sum::<f64>() + self.lines.iter().map(|l| l.q * l.length()).sum::<f64>()
+    }
+
+    /// The load per plan area at roof coordinates (u, v): the piece that
+    /// holds `u` (the later one at a joint) plus the patches that hold the point.
+    pub fn at_point(&self, u: f64, v: f64) -> f64 {
+        let piece = self.pieces.iter().rev().find(|p| p.u[0] <= u && u <= p.u[1]).map_or(0.0, |p| p.at(u));
+        let patches: f64 = self.patches.iter().filter(|p| keystone_core::polygon::inside([u, v], &p.poly)).map(|p| p.at_point(u, v)).sum();
+        piece + patches
     }
 
     /// ∫ q du between `a` and `b` (a ≤ b), exact for the linear pieces.

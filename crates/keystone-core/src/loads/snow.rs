@@ -40,11 +40,16 @@ pub struct En1991Snow {
     /// (5.3.5(1) NOTE 1 as amended by A1:2015: nationally determined,
     /// recommended 2.0).
     pub mu4_max: f64,
+    /// The coefficient k of snow overhanging the edge of a roof given by the
+    /// National Annex (6.3(2) NOTE); `None`: the recommended k = 3/d ≤ d·γ.
+    /// Not written when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overhang_k: Option<f64>,
 }
 
 impl Default for En1991Snow {
     fn default() -> Self {
-        Self { sk: 1000.0, ce: 1.0, ct: 1.0, mu1_0: 0.8, altitude: 0.0, nordic: false, mu4_max: 2.0 }
+        Self { sk: 1000.0, ce: 1.0, ct: 1.0, mu1_0: 0.8, altitude: 0.0, nordic: false, mu4_max: 2.0, overhang_k: None }
     }
 }
 
@@ -164,6 +169,45 @@ pub struct SnowRoof {
     /// ASCE 7-22 7.5 partial loads on continuous members. Not written when unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub partial: Option<PartialLoading>,
+    /// Edges (eaves) of the roof where snow overhangs it, cantilevered
+    /// beyond the walls (EN 1991-1-3 6.3: a line load se at the edge). Not
+    /// written when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub overhang: Vec<RoofEdge>,
+    /// Snow guards, snow fences or other obstacles that hold sliding snow
+    /// (EN 1991-1-3 6.4: a line load Fs at each guard). Not written when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guards: Vec<SnowGuard>,
+    /// Wind directions of the unbalanced loads on a dome (ASCE 7-22 7.6.4),
+    /// evenly spaced round the axis starting from +X (1 to 16). Not written
+    /// at the default of 4.
+    #[serde(skip_serializing_if = "is_default_directions")]
+    pub dome_directions: u8,
+}
+
+/// The default number of wind directions on a dome.
+pub const DOME_DIRECTIONS: u8 = 4;
+
+fn is_default_directions(n: &u8) -> bool {
+    *n == DOME_DIRECTIONS
+}
+
+/// A snow guard (snow fence or another obstacle on which snow sliding
+/// down the roof comes to rest), running parallel to an eave of the roof
+/// (EN 1991-1-3 6.4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SnowGuard {
+    /// The eave (an edge of the roof's plan) the slope with the guard falls to.
+    pub edge: RoofEdge,
+    /// Plan distance of the guard from that edge (m); 0: at the eave.
+    pub offset: f64,
+}
+
+impl Default for SnowGuard {
+    fn default() -> Self {
+        Self { edge: RoofEdge::MinY, offset: 0.0 }
+    }
 }
 
 /// An edge of a roof's plan rectangle (global axes).
@@ -289,6 +333,9 @@ impl Default for SnowRoof {
             step: None,
             obstructions: Vec::new(),
             partial: None,
+            overhang: Vec::new(),
+            guards: Vec::new(),
+            dome_directions: DOME_DIRECTIONS,
         }
     }
 }
@@ -356,12 +403,18 @@ mod tests {
         s.roofs[0].frames = vec![f];
         s.roofs[0].frame_width = 4.5;
         s.roofs[0].step = Some(RoofStep { at_end: true, ..Default::default() });
+        s.roofs[0].overhang = vec![RoofEdge::MaxY];
+        s.roofs[0].guards = vec![SnowGuard { edge: RoofEdge::MinY, offset: 1.5 }];
         s.patterns = vec![p];
         s.cases = vec![c];
         m.snow = Some(s);
         let text = serde_json::to_string(&m).unwrap();
         let back: Model = serde_json::from_str(&text).unwrap();
         assert_eq!(back, m);
+        // New options are left out of files at their defaults.
+        let plain_roof = serde_json::to_string(&SnowRoof::default()).unwrap();
+        assert!(!plain_roof.contains("overhang") && !plain_roof.contains("guards") && !plain_roof.contains("dome"), "{plain_roof}");
+        assert!(!serde_json::to_string(&En1991Snow::default()).unwrap().contains("overhang_k"));
         let old: Model = serde_json::from_str(&plain).unwrap();
         assert!(old.snow.is_none());
         m.delete_case(c);
