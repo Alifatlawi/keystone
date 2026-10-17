@@ -14,7 +14,7 @@
 
 use super::check::{
     BeamGeometry, ColumnDemand, ColumnSetup, beam_geometry_in, beam_sample, column_setup,
-    column_shear, design_frame, frame_material, resolve_kind, source_demands,
+    column_shear, frame_material, resolve_kind, source_demands,
 };
 use crate::concrete::section::{CapacityRatio, ColumnSection, ColumnShape};
 use super::params::{
@@ -486,6 +486,91 @@ pub(super) fn beam_trace(
     }
     beam_sample(geo, be, params, mat, f, Some(&mut t));
     t
+}
+
+/// Records the sway magnification of one axis (6.6.4.6).
+fn sway_sheet(trace: &mut CheckTrace, mag: &Magnification, input: &super::AxisInput, k: f64, mat: &ConcreteMaterial, transverse: bool) {
+    let Some(t) = &mag.sway else { return };
+    let st = &t.stability;
+    let heading = if mag.axis == "M3" {
+        "Sway magnification, bending about local 3 (M3)"
+    } else {
+        "Sway magnification, bending about local 2 (M2)"
+    };
+    let mut r = sheet(trace, heading);
+    r.note(|| {
+        format!(
+            "storey from {:.3} m to {:.3} m with {} columns; sway in global {} ({})",
+            st.levels[0], st.levels[1], st.columns, st.direction,
+            if mag.axis == "M3" { "the direction of local 2" } else { "the direction of local 3" }
+        )
+    });
+    let k_s = r.value(aci!("6.6.4.4.3"), "Effective length factor of a sway member, at least 1.0", "k", "max({k}, 1.0)", &[("k", k, U::Dimensionless)], k.max(1.0), U::Dimensionless);
+    let lu = r.given(aci!("6.2.5.1"), "Unsupported length", "ℓu", t.lu, U::Length);
+    let klu = r.value(aci!("6.2.5.1"), "Effective length (sway)", "kℓu", "{k}·{ℓu}", &[("k", k_s, U::Dimensionless), ("ℓu", lu, U::Length)], mag.klu, U::Length);
+    let rg = r.value(aci!("6.2.5.2"), "Radius of gyration", "r", "√({Ig}/{Ag})", &[("Ig", input.ig, U::Inertia), ("Ag", input.ag, U::Area)], mag.r, U::Length);
+    let klu_r = r.value(aci!("6.2.5.1 (a)"), "Slenderness ratio", "kℓu/r", "{kℓu}/{r}", &[("kℓu", klu, U::Length), ("r", rg, U::Length)], mag.klu_r, U::Dimensionless);
+    if !mag.slender {
+        r.check(aci!("6.2.5.1 (a)"), "Slenderness of a sway column may be neglected", "kℓu/r", klu_r, Comparison::LessOrEqual, 22.0);
+        return;
+    }
+    r.note(|| format!("kℓu/r = {klu_r:.1} > 22: slenderness effects are considered (6.2.5.1 (a), 6.6.4.6)"));
+    let pu = r.given(aci!("6.6.4.4.1"), "Total factored vertical load of the storey (all columns)", "ΣPu", st.sum_pu, U::Force);
+    r.given(aci!("6.6.4.6.2"), "Critical loads of the storey's concrete columns (k ≥ 1, EI = 0.4·Ec·Ig/(1 + βds))", "ΣPc", st.sum_pc, U::Force);
+    if let Some(q) = st.q {
+        let vus = r.given(aci!("6.6.4.4.1"), "Storey shear under the sway cases", "Vus", st.vus, U::Force);
+        let d0 = r.given(aci!("6.6.4.4.1"), "First-order storey drift under the sway cases (mean of the columns)", "Δo", st.delta_o, U::Length);
+        let lc = r.given(aci!("6.6.4.4.1"), "Column length, centre to centre of the joints (mean)", "lc", st.lc, U::Length);
+        r.value(aci!("6.6.4.4.1"), "Stability index", "Q", "{ΣPu}·{Δo}/({Vus}·{lc})", &[("ΣPu", pu, U::Force), ("Δo", d0, U::Length), ("Vus", vus, U::Force), ("lc", lc, U::Length)], q, U::Dimensionless);
+    }
+    r.note(|| st.method.to_string());
+    let Some(ds) = st.delta_s else {
+        r.note(|| "ΣPu ≥ 0.75·ΣPc: the storey is unstable (6.6.4.6.2 (b))".into());
+        return;
+    };
+    let ds = r.given(aci!("6.6.4.6.2"), "Sway moment magnifier", "δs", ds, U::Dimensionless);
+    for (end, sym) in [(0usize, "i"), (1, "j")] {
+        let m = r.given(aci!("6.6.4.6.1"), &format!("First-order end moment at {sym}"), &format!("M{sym}"), t.m_ends[end], U::Moment);
+        let ms = r.given(aci!("6.6.4.6.1"), &format!("Its sway part (sway cases) at {sym}"), &format!("Ms,{sym}"), t.ms_ends[end], U::Moment);
+        r.value(
+            aci!("6.6.4.6.1"),
+            &format!("End moment with sway magnification at {sym}"),
+            &format!("M{sym},2"),
+            &format!("({{M{sym}}} − {{Ms,{sym}}}) + {{δs}}·{{Ms,{sym}}}"),
+            &[(format!("M{sym}").as_str(), m, U::Moment), (format!("Ms,{sym}").as_str(), ms, U::Moment), ("δs", ds, U::Dimensionless)],
+            t.magnified_ends[end],
+            U::Moment,
+        );
+    }
+    r.note(|| "second-order effects along the length (6.6.4.6.4): the non-sway procedure of 6.6.4.5 with M1, M2 from the magnified end moments and k = 1.0 (6.6.4.4.3)".into());
+    let pu_c = r.given(aci!("6.6.4.5"), "Factored axial compression of the column", "Pu", mag.pu, U::Force);
+    let pc = r.value(
+        aci!("6.6.4.4.2"),
+        "Critical buckling load (k = 1.0, EI = 0.4·Ec·Ig/(1 + βdns))",
+        "Pc",
+        "π²·0.4·{Ec}·{Ig}/(1 + {βdns})/{ℓu}²",
+        &[("Ec", mat.ec, U::Stress), ("Ig", input.ig, U::Inertia), ("βdns", input.beta_dns, U::Dimensionless), ("ℓu", lu, U::Length)],
+        mag.pc,
+        U::Force,
+    );
+    r.given(aci!("6.6.4.6.4"), "Smaller magnified end moment", "M1", mag.m1, U::Moment);
+    r.given(aci!("6.6.4.6.4"), "Larger magnified end moment", "M2", mag.m2, U::Moment);
+    let cm = if transverse {
+        r.given(aci!("6.6.4.5.3 (b)"), "Equivalent uniform moment factor (transverse load)", "Cm", mag.cm, U::Dimensionless)
+    } else {
+        r.value(aci!("6.6.4.5.3 (a)"), "Equivalent uniform moment factor", "Cm", "0.6 − 0.4·{M1/M2}", &[("M1/M2", mag.m1_m2, U::Dimensionless)], mag.cm, U::Dimensionless)
+    };
+    match mag.delta {
+        Some(d) => {
+            let d = r.value(aci!("6.6.4.5.2"), "Magnifier along the length, at least 1.0", "δ", "max({Cm}/(1 − {Pu}/(0.75·{Pc})), 1)", &[("Cm", cm, U::Dimensionless), ("Pu", pu_c, U::Force), ("Pc", pc, U::Force)], d, U::Dimensionless);
+            let m2min = r.given(aci!("6.6.4.5.4"), "Minimum moment", "M2,min", mag.m2_min, U::Moment);
+            let mc = r.value(aci!("6.6.4.5.1"), "Design moment of the column", "Mc", "{δ}·max({M2}, {M2,min})", &[("δ", d, U::Dimensionless), ("M2", mag.m2, U::Moment), ("M2,min", m2min, U::Moment)], mag.mc, U::Moment);
+            let first = r.given(aci!("6.2.5.3"), "Largest first-order end moment", "M,1st", t.m_first, U::Moment);
+            let ratio = r.value(aci!("6.2.5.3"), "Second-order moment over the first-order moment", "Mc/M,1st", "{Mc}/{M,1st}", &[("Mc", mc, U::Moment), ("M,1st", first, U::Moment)], t.second_to_first, U::Dimensionless);
+            r.check(aci!("6.2.5.3"), "Second-order moment at most 1.4 times the first-order moment", "Mc/M,1st", ratio, Comparison::LessOrEqual, 1.4);
+        }
+        None => r.note(|| "Pu ≥ 0.75·Pc: the column is unstable (6.6.4.5.2)".into()),
+    }
 }
 
 /// Records one axis of the slenderness evaluation.
@@ -978,7 +1063,11 @@ pub(super) fn column_trace(
             U::Force,
         );
     }
-    if params.sway {
+    if params.sway && demand.slenderness.iter().any(|m| m.sway.is_some()) {
+        for (k, mag) in demand.slenderness.iter().enumerate() {
+            sway_sheet(&mut t, mag, if k == 0 { &setup.axis3 } else { &setup.axis2 }, if k == 0 { params.k33 } else { params.k22 }, mat, demand.transverse[k]);
+        }
+    } else if params.sway {
         let mut r = sheet(&mut t, "Slenderness (sway storey)");
         r.note(|| {
             "sway column: moments are taken from the analysis; slenderness effects must come \
@@ -1339,6 +1428,22 @@ pub fn trace_frame_at(
     station_index: usize,
     params: &ConcreteDesignParams,
 ) -> Option<CheckTrace> {
+    trace_frame_at_with(model, frame, results, source, side, station_index, params, None)
+}
+
+/// [`trace_frame_at`] with the design settings of every frame (for the storey
+/// sums of sway magnification; `None` uses `params` for all columns).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn trace_frame_at_with(
+    model: &Model,
+    frame: FrameId,
+    results: &AnalysisResults,
+    source: ResultSource,
+    side: EnvelopeSide,
+    station_index: usize,
+    params: &ConcreteDesignParams,
+    settings: Option<&super::params::ConcreteDesignSettings>,
+) -> Option<CheckTrace> {
     let params = &params.resolved(model);
     let (shape, mat) = frame_material(model, frame, params).ok()?;
     let (max, min) = results.envelope(source)?;
@@ -1372,7 +1477,7 @@ pub fn trace_frame_at(
             let (section, note) = match params.column_mode {
                 ColumnMode::Check => (setup.section.clone(), None),
                 ColumnMode::Design => {
-                    let design = design_frame(model, frame, results, &[source], params);
+                    let design = super::check::design_frame_with(model, frame, results, &[source], params, crate::common::dispatch::Traces::Skip, settings);
                     let col = design.column?;
                     (
                         setup.section.with_bar_area(col.bar_area),
@@ -1384,7 +1489,8 @@ pub fn trace_frame_at(
                     )
                 }
             };
-            let (demands, _) = source_demands(&setup, params, source, side, fr)?;
+            let sway = super::check::sway_of(model, results, frame, source, side, params, settings, &mut Vec::new());
+            let (demands, _) = source_demands(&setup, params, source, side, fr, sway.as_ref())?;
             let demand = demands.get(station_index)?;
             Some(column_trace(
                 model, results, frame, &setup, params, &mat, &section, demand, None, None, note,

@@ -178,7 +178,7 @@ impl SetMember {
 
     fn design_aci_with(&self, results: &AnalysisResults, sources: &[ResultSource], params: &ConcreteDesignParams, traces: Traces) -> ConcreteDesign {
         let r = self.results(results, sources);
-        crate::concrete::aci318::check::design_frame_with(&self.model, self.frame, &r, sources, params, traces)
+        crate::concrete::aci318::check::design_frame_with(&self.model, self.frame, &r, sources, params, traces, None)
     }
 
     /// EN 1992-1-1 design of the whole set (concrete).
@@ -941,7 +941,7 @@ pub(crate) fn design_concrete_frames_aci(
         model,
         MaterialKind::Concrete,
         frames,
-        |f| crate::concrete::aci318::check::design_frame_with(model, f, results, sources, settings.params_for(f), traces),
+        |f| crate::concrete::aci318::check::design_frame_with(model, f, results, sources, settings.params_for(f), traces, Some(settings)),
         |m| m.design_aci_with(results, sources, m.params(&settings.overrides, &settings.defaults), traces),
     )
 }
@@ -999,7 +999,7 @@ pub(crate) fn trace_aci_concrete_at(
 ) -> Option<CheckTrace> {
     match set_member_of_kind(model, frame, MaterialKind::Concrete) {
         Some(Ok(m)) => m.trace_aci_concrete_at(model, results, source, side, index, m.params(&settings.overrides, &settings.defaults)),
-        _ => crate::concrete::aci318::trace::trace_frame_at(model, frame, results, source, side, index, settings.params_for(frame)),
+        _ => crate::concrete::aci318::trace::trace_frame_at_with(model, frame, results, source, side, index, settings.params_for(frame), Some(settings)),
     }
 }
 

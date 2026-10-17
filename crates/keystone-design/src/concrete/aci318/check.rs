@@ -9,7 +9,7 @@ use super::beam::{
     torsion_threshold_traced,
 };
 use crate::concrete::flange::SlabFlange;
-use super::column::{AxisInput, Magnification, magnify_nonsway};
+use super::column::{AxisInput, Magnification, magnify_nonsway, magnify_sway};
 use crate::concrete::diagram::{ColumnInteraction, DemandPoint};
 use crate::concrete::section::{CapacityRatio, ColumnSection, ColumnShape};
 use super::params::{
@@ -301,7 +301,7 @@ pub fn design_frame(
     combos: &[ResultSource],
     params: &ConcreteDesignParams,
 ) -> ConcreteDesign {
-    design_frame_with(model, frame_id, results, combos, params, Traces::Keep)
+    design_frame_with(model, frame_id, results, combos, params, Traces::Keep, None)
 }
 
 /// [`design_frame`], building the calculation record of the governing point or not.
@@ -312,6 +312,7 @@ pub(crate) fn design_frame_with(
     combos: &[ResultSource],
     params: &ConcreteDesignParams,
     traces: Traces,
+    settings: Option<&ConcreteDesignSettings>,
 ) -> ConcreteDesign {
     let mut out = ConcreteDesign::empty(model, frame_id);
     out.notes.extend(params.input_notes(model));
@@ -331,7 +332,7 @@ pub(crate) fn design_frame_with(
     match kind {
         ConcreteMemberKind::Beam => design_beam(model, out, &shape, results, combos, params, &mat, traces),
         ConcreteMemberKind::Column => {
-            design_column(model, out, &shape, results, combos, params, &mat, traces)
+            design_column(model, out, &shape, results, combos, params, &mat, traces, settings)
         }
     }
 }
@@ -1141,14 +1142,16 @@ pub(crate) fn column_setup(
 }
 
 /// Design actions of every station of one result (both axes magnified for
-/// non-sway slender columns) and the first station where the column is
-/// unstable. `None` when the result has no stations.
+/// slender columns: non-sway, or sway with the storey's δs in `sway`) and the
+/// first station where the column is unstable. `None` when the result has
+/// no stations.
 pub(super) fn source_demands(
     setup: &ColumnSetup,
     params: &ConcreteDesignParams,
     source: ResultSource,
     side: EnvelopeSide,
     fr: &FrameResult,
+    sway: Option<&super::sway::ColumnSway>,
 ) -> Option<(Vec<ColumnDemand>, Option<ConcreteGoverning>)> {
     let n = fr.forces.len();
     if n == 0 {
@@ -1165,7 +1168,17 @@ pub(super) fn source_demands(
     };
     let (first, last) = (fr.forces[0], fr.forces[n - 1]);
     let flags = [transverse(1), transverse(2)];
-    let mags = if params.sway {
+    let mags = if let (true, Some(sw)) = (params.sway, sway) {
+        // 6.6.4.6: about local 3 (sway along local 2) and about local 2.
+        let (ms_first, ms_last) = (sw.ms.first().copied().unwrap_or([0.0; 2]), sw.ms.get(n - 1).copied().unwrap_or([0.0; 2]));
+        let sway_axis = |input: &AxisInput, k: f64, slot: usize, end: usize| {
+            // ℓu from k·ℓu; k of a sway member at least 1.0 (6.6.4.4.3).
+            let lu = input.klu / k;
+            let sway_input = AxisInput { klu: k.max(1.0) * lu, ..*input };
+            magnify_sway(&sway_input, lu, pu, [first[end], last[end]], [ms_first[slot], ms_last[slot]], flags[slot], &sw.axes[slot])
+        };
+        vec![sway_axis(&setup.axis3, params.k33, 0, 5), sway_axis(&setup.axis2, params.k22, 1, 4)]
+    } else if params.sway {
         Vec::new()
     } else {
         vec![
@@ -1175,25 +1188,38 @@ pub(super) fn source_demands(
     };
     let mut unstable: Option<ConcreteGoverning> = None;
     let mut demands = Vec::with_capacity(n);
-    for (&x, f) in fr.stations.iter().zip(&fr.forces) {
+    for (i, (&x, f)) in fr.stations.iter().zip(&fr.forces).enumerate() {
         let mut design = [-f[0], f[4], f[5]];
-        for (mag, (slot, end)) in mags.iter().zip([(2usize, 5usize), (1, 4)]) {
+        for (k, (mag, (slot, end))) in mags.iter().zip([(2usize, 5usize), (1, 4)]).enumerate() {
             if !mag.slender {
                 continue;
             }
             let Some(_) = mag.delta else {
                 if unstable.is_none() {
+                    let item = match &mag.sway {
+                        Some(t) if t.stability.delta_s.is_none() => format!("sway magnification ({}): ΣPu ≥ 0.75·ΣPc of the storey", mag.axis),
+                        _ => format!("moment magnification ({}): Pu ≥ 0.75·Pc", mag.axis),
+                    };
+                    unstable = Some(ConcreteGoverning { source, side, station: x, item, forces: *f, design });
+                }
+                continue;
+            };
+            if let Some(t) = &mag.sway {
+                if t.second_to_first > 1.4 && unstable.is_none() {
                     unstable = Some(ConcreteGoverning {
                         source,
                         side,
                         station: x,
-                        item: format!("moment magnification ({}): Pu ≥ 0.75·Pc", mag.axis),
+                        item: format!("6.2.5.3 ({}): second-order moment {:.2} × the first-order moment, above 1.4", mag.axis, t.second_to_first),
                         forces: *f,
                         design,
                     });
                 }
-                continue;
-            };
+                // Mns + δs·Ms at the station (6.6.4.6.1).
+                if let (Some(ds), Some(ms)) = (t.stability.delta_s, sway.and_then(|s| s.ms.get(i))) {
+                    design[slot] += (ds - 1.0) * ms[k];
+                }
+            }
             // Sign of the station moment, else of the larger end moment.
             let m = design[slot];
             let reference = if m != 0.0 {
@@ -1217,6 +1243,41 @@ pub(super) fn source_demands(
         });
     }
     Some((demands, unstable))
+}
+
+/// The sway magnification of a column for one result when it is asked for
+/// (a sway column with a method other than `Off`); why not, in `notes`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sway_of(
+    model: &Model,
+    results: &AnalysisResults,
+    frame: FrameId,
+    source: ResultSource,
+    side: EnvelopeSide,
+    params: &ConcreteDesignParams,
+    settings: Option<&ConcreteDesignSettings>,
+    notes: &mut Vec<String>,
+) -> Option<super::sway::ColumnSway> {
+    if !params.sway || params.sway_magnification.is_off() {
+        return None;
+    }
+    let mut add = |n: String| {
+        if !notes.contains(&n) {
+            notes.push(n);
+        }
+    };
+    match super::sway::column_sway(model, results, frame, source, side, params, settings) {
+        Ok(s) => {
+            for n in &s.notes {
+                add(format!("{}: {n}", model.source_name(source)));
+            }
+            Some(s)
+        }
+        Err(why) => {
+            add(format!("sway magnification (6.6.4.6) is not applied: {why}"));
+            None
+        }
+    }
 }
 
 /// Shear about both axes (with the axial force) and whether torsion
@@ -1316,6 +1377,7 @@ fn design_column(
     params: &ConcreteDesignParams,
     mat: &ConcreteMaterial,
     traces: Traces,
+    settings: Option<&ConcreteDesignSettings>,
 ) -> ConcreteDesign {
     let setup = match column_setup(shape, params, mat, out.length) {
         Ok(s) => s,
@@ -1334,7 +1396,8 @@ fn design_column(
     let mut unstable: Option<ConcreteGoverning> = None;
     let mut klu_r_max = 0.0f64;
     for &(source, side, fr) in &sides {
-        let Some((d, u)) = source_demands(&setup, params, source, side, fr) else {
+        let sway = sway_of(model, results, out.frame, source, side, params, settings, &mut out.notes);
+        let Some((d, u)) = source_demands(&setup, params, source, side, fr, sway.as_ref()) else {
             continue;
         };
         klu_r_max = klu_r_max
@@ -1453,7 +1516,15 @@ fn design_column(
                 .into(),
         );
     }
-    if params.sway {
+    if params.sway && !params.sway_magnification.is_off() {
+        if demands.iter().any(|d| d.slenderness.iter().any(|m| m.slender)) {
+            out.notes.push(
+                "slender sway column (k·ℓu/r > 22, 6.2.5.1 (a)): end moments Mns + δs·Ms (6.6.4.6.1) and \
+                 the non-sway check along the length (6.6.4.6.4); see the check sheet for δs"
+                    .into(),
+            );
+        }
+    } else if params.sway {
         let limit = 22.0;
         if klu_r_max > limit {
             out.notes.push(format!(

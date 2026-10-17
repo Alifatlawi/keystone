@@ -71,6 +71,7 @@ pub mod beam;
 pub mod check;
 pub mod column;
 pub mod params;
+pub mod sway;
 pub mod trace;
 
 pub use beam::{
@@ -83,7 +84,7 @@ pub use check::{
     Governed, design_frame, design_model, resolve_kind,
 };
 pub use column::{
-    AxisInput, Magnification, cm_factor, critical_load, end_moment_ratio, magnifier,
+    AxisInput, Magnification, SwayTerms, cm_factor, critical_load, end_moment_ratio, magnifier, magnify_sway,
     magnify_nonsway, nonsway_limit,
 };
 pub use trace::trace_frame_at;
