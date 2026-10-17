@@ -472,7 +472,7 @@ fn rs_case(
     mc: ModalCombination,
     dc: DirectionalCombination,
 ) -> CaseId {
-    m.cases.insert(LoadCase::new("RS", LoadCaseKind::ResponseSpectrum { modal_case: modal, loads, modal_combination: mc, directional_combination: dc, damping: 0.05 }))
+    m.cases.insert(LoadCase::new("RS", LoadCaseKind::ResponseSpectrum { modal_case: modal, loads, modal_combination: mc, directional_combination: dc, damping: 0.05, rules: SpectrumRules::default() }))
 }
 
 fn spectrum_result(r: &AnalysisResults, case: CaseId) -> &SpectrumResult {

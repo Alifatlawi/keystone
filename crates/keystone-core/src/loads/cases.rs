@@ -37,6 +37,11 @@ pub enum LoadCaseKind {
         directional_combination: DirectionalCombination,
         /// Modal damping ratio used by CQC (0.05 = 5%).
         damping: f64,
+        /// Code rules applied to the results: scaling to the static base
+        /// shear and accidental torsion (left out of the file when off, so
+        /// earlier files and their results are unchanged).
+        #[serde(default, skip_serializing_if = "SpectrumRules::is_off")]
+        rules: SpectrumRules,
     },
     /// Linear time history analysis. The structure starts at rest; the
     /// response is computed at `steps` equal steps of `dt` after t = 0.
@@ -159,6 +164,89 @@ pub struct SpectrumLoad {
     pub direction: usize,
     pub function: SpectrumId,
     pub scale: f64,
+}
+
+/// Code rules on the results of a response spectrum case.
+///
+/// * Scaling (ASCE 7-22 12.9.1.4): where the spectrum base shear Vt of a
+///   horizontal direction is less than the static (equivalent lateral force)
+///   base shear V, the forces of that direction are multiplied by V/Vt; the
+///   displacements follow [`DisplacementScaling`]. EN 1998-1 has no such rule.
+/// * Accidental torsion (ASCE 7-22 12.9.1.5 with 12.8.4.2, EN 1998-1
+///   4.3.3.3.3): the effects of the static storey moments Mt = e·Fi of the
+///   seismic load definition (its torsion patterns, Fi of the static
+///   distribution) are added with either sign to each direction's results.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpectrumRules {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scaling: Option<BaseShearScaling>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub torsion: bool,
+}
+
+impl SpectrumRules {
+    pub fn is_off(&self) -> bool {
+        self.scaling.is_none() && !self.torsion
+    }
+
+    /// What the codes of a project require: ASCE 7-22 scales to 100 % of V
+    /// and adds accidental torsion; EN 1998-1 asks for accidental torsion
+    /// only (no scaling rule in 4.3.3.3).
+    pub fn for_code(us: bool) -> Self {
+        Self { scaling: us.then(BaseShearScaling::default), torsion: true }
+    }
+}
+
+/// Scaling of a response spectrum case to the static base shear, per
+/// horizontal direction (only ever up: a factor below 1 is not applied).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BaseShearScaling {
+    /// Static base shear V of X and Y (N); `None` takes V of the seismic
+    /// load definition of the model (as last generated).
+    #[serde(skip_serializing_if = "is_none_pair")]
+    pub base_shear: [Option<f64>; 2],
+    /// Fraction of V the spectrum base shear must reach: 1.0 (100 %) in
+    /// ASCE 7-22 12.9.1.4.1; other codes ask for other values.
+    pub ratio: f64,
+    pub displacements: DisplacementScaling,
+}
+
+fn is_none_pair(v: &[Option<f64>; 2]) -> bool {
+    v.iter().all(Option::is_none)
+}
+
+impl Default for BaseShearScaling {
+    fn default() -> Self {
+        Self { base_shear: [None, None], ratio: 1.0, displacements: DisplacementScaling::CodeMinimum }
+    }
+}
+
+/// How the displacements of a scaled response spectrum case are scaled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DisplacementScaling {
+    /// ASCE 7-22 12.9.1.4.2: only where Cs of the static base shear is set by
+    /// the minimum of Eq. 12.8-7 and Vt < Cs·W, by Cs·W/Vt; otherwise the
+    /// displacements are not scaled.
+    #[default]
+    CodeMinimum,
+    /// Not scaled.
+    Unscaled,
+    /// By the same factor as the forces.
+    AsForces,
+}
+
+impl DisplacementScaling {
+    pub const ALL: [DisplacementScaling; 3] = [Self::CodeMinimum, Self::Unscaled, Self::AsForces];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CodeMinimum => "Only where the minimum Cs governs (12.9.1.4.2)",
+            Self::Unscaled => "Not scaled",
+            Self::AsForces => "As the forces",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

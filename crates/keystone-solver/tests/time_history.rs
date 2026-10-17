@@ -534,6 +534,7 @@ fn ground_motion_envelope_is_bounded_by_the_records_spectrum() {
         modal_combination: ModalCombination::Cqc,
         directional_combination: DirectionalCombination::Srss,
         damping: zeta,
+        rules: SpectrumRules::default(),
     }));
     let ms = th_case(
         &mut m,

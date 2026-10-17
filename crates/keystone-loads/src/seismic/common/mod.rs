@@ -33,6 +33,11 @@ pub struct DirectionResult {
     /// Overturning moment at the base Σ Fx·hx (N·m).
     pub overturning: f64,
     pub trace: TraceSection,
+    /// Equation setting the coefficient (ASCE 7-22), "" where none applies.
+    pub governing: &'static str,
+    /// The coefficient is the code's minimum, so ASCE 7-22 12.9.1.4.2
+    /// scales the drifts of a response spectrum analysis.
+    pub minimum: bool,
 }
 
 /// Storey forces of a direction from the distribution shape `shape`
@@ -112,6 +117,7 @@ pub fn storey_forces(
             eccentricity: e,
             torsion: a * f * e,
             amplification: a,
+            moment: 0.0,
         });
     }
     (out, distribution::base_overturning(&forces, &h))

@@ -113,6 +113,7 @@ fn add_spectrum_cases(m: &mut Model) {
             modal_combination: ModalCombination::Cqc,
             directional_combination: DirectionalCombination::Srss,
             damping: 0.05,
+            rules: SpectrumRules::default(),
         }));
     }
 }

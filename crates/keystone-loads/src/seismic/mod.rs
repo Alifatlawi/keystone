@@ -5,8 +5,10 @@
 //!   torsion, calculation traces and irregularity indicators;
 //! * [`asce7`]: ASCE 7-22 equivalent lateral force procedure (12.8);
 //! * [`en1998`]: EN 1998-1 lateral force method (4.3.3.2);
+//! * [`user`]: a base shear coefficient or storey forces given by the user;
 //! * [`generate`]: writes the forces into the model as generated Quake
-//!   patterns and linear static cases.
+//!   patterns and linear static cases, and records the base shear (and the
+//!   torsion pattern) of each direction for response spectrum cases.
 //!
 //! [`compute`] evaluates a [`SeismicLoads`] definition without changing the
 //! model (the dialog's preview); [`generate()`] computes and writes it (one
@@ -16,6 +18,7 @@ pub mod asce7;
 pub mod common;
 pub mod en1998;
 pub mod generate;
+pub mod user;
 
 pub use common::irregularity::{Indicators, StoreyIndicator, indicators};
 pub use common::{Direction, DirectionResult, Storey, StoreyForce, Storeys, TraceSection, TraceStep, TraceUnit};
@@ -122,6 +125,8 @@ pub fn compute(model: &Model, def: &SeismicLoads, results: Option<&AnalysisResul
             };
             en1998::lateral_force::compute(p, &storeys, &dirs, ratio, results, top)?
         }
+        SeismicCode::UserCoefficient(p) => user::coefficient(p, &storeys, &dirs, ratio)?,
+        SeismicCode::UserForces(p) => user::forces(p, &storeys, &dirs, ratio)?,
     };
     let mut st = TraceSection::new("Storeys and seismic mass (mass source)");
     for n in &storeys.notes {
@@ -157,7 +162,7 @@ fn torsion_amplification(model: &Model, def: &SeismicLoads, storeys: &Storeys, r
     let n = storeys.storeys.len();
     let stored = |d: &SeismicLoads| match &d.code {
         SeismicCode::Asce7_22(p) => p.ax.clone(),
-        SeismicCode::En1998_1(_) => Vec::new(),
+        _ => Vec::new(),
     };
     // The loads in the model were generated with Ax = 1 when their definition stored none.
     let generated = model.seismic.as_ref().filter(|s| s.torsion != TorsionMode::None && stored(s).is_empty() && !s.cases.is_empty());
@@ -195,7 +200,7 @@ pub fn generate(model: &mut Model, def: &SeismicLoads, results: Option<&Analysis
 pub fn combination_hint(model: &Model) -> Option<(f64, f64, f64)> {
     match &model.seismic.as_ref()?.code {
         SeismicCode::Asce7_22(p) => Some((vertical_sds(p), p.rho, p.omega0)),
-        SeismicCode::En1998_1(_) => None,
+        _ => None,
     }
 }
 

@@ -336,10 +336,57 @@ impl Default for En1998Lf {
     }
 }
 
+/// Equivalent static loads from a base shear coefficient given by the user:
+/// V = C·W, distributed over the height as Fx = V·wx·hx^k / Σ wi·hi^k (the
+/// form of ASCE 7-22 12.8-12/12.8-13). For codes not built in (SBC 301,
+/// ECP 201, UBC 97, …) the engineer works out C and k by hand.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UserCoefficient {
+    /// Base shear coefficient C = V/W for X and Y.
+    pub c: [f64; 2],
+    /// Height exponent k for X and Y (1: linear, 2: parabolic).
+    pub k: [f64; 2],
+}
+
+impl Default for UserCoefficient {
+    fn default() -> Self {
+        Self { c: [0.1, 0.1], k: [1.0, 1.0] }
+    }
+}
+
+/// Storey forces given by the user, applied at each storey's centre of mass
+/// (shared by its joints in proportion to their mass, as the generated
+/// equivalent lateral forces are) or at a given plan point.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UserStoreyForces {
+    pub rows: Vec<UserStoreyForce>,
+}
+
+/// The forces of one storey.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UserStoreyForce {
+    /// Storey name as the generator lists the storeys (model storey or L1, L2, …).
+    pub storey: String,
+    /// Force in X (applied with the X loads) and in Y (with the Y loads), N.
+    pub force: [f64; 2],
+    /// Moment about Z applied with the X loads and with the Y loads, N·m.
+    pub moment: [f64; 2],
+    /// Plan point [x, y] where the forces act (m); `None`: the centre of mass.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub point: Option<[f64; 2]>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SeismicCode {
     Asce7_22(Asce7Elf),
     En1998_1(En1998Lf),
+    /// V = C·W with a height exponent k (any code applied by hand).
+    UserCoefficient(UserCoefficient),
+    /// Forces typed per storey (any code applied by hand).
+    UserForces(UserStoreyForces),
 }
 
 impl SeismicCode {
@@ -347,8 +394,34 @@ impl SeismicCode {
         match self {
             Self::Asce7_22(_) => "ASCE 7-22",
             Self::En1998_1(_) => "EN 1998-1",
+            Self::UserCoefficient(_) => "User coefficient",
+            Self::UserForces(_) => "User storey forces",
         }
     }
+}
+
+/// The base shear of one direction as the generator last wrote it, for
+/// response spectrum cases scaled to it or adding its accidental torsion.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneratedDirection {
+    /// 0 = X, 1 = Y.
+    pub direction: usize,
+    /// Base shear V and seismic weight W (N).
+    pub base_shear: f64,
+    pub weight: f64,
+    /// Equation setting the base shear coefficient (ASCE 7-22 "12.8-3" …),
+    /// empty where the code has none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub governing: String,
+    /// The base shear coefficient is the code's minimum (ASCE 7-22
+    /// 12.9.1.4.2 scales drifts only then).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub minimum: bool,
+    /// The pattern holding the accidental torsional moments of this direction
+    /// alone (moments for +e), when one was generated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub torsion: Option<PatternId>,
 }
 
 /// How accidental torsion is applied.
@@ -423,6 +496,14 @@ pub struct SeismicLoads {
     /// Cases the generator made.
     #[serde(default)]
     pub cases: Vec<CaseId>,
+    /// Also write the accidental torsion of each direction as its own
+    /// pattern when the moments are in the lateral patterns, for response
+    /// spectrum cases (with separate torsion patterns they exist anyway).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spectrum_torsion: bool,
+    /// Base shear per direction of the last generation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generated: Vec<GeneratedDirection>,
 }
 
 impl SeismicLoads {
@@ -439,7 +520,14 @@ impl SeismicLoads {
             orthogonal: false,
             patterns: Vec::new(),
             cases: Vec::new(),
+            spectrum_torsion: false,
+            generated: Vec::new(),
         }
+    }
+
+    /// What the last generation wrote for a direction (0 = X, 1 = Y).
+    pub fn generated_direction(&self, direction: usize) -> Option<&GeneratedDirection> {
+        self.generated.iter().find(|g| g.direction == direction)
     }
 
     pub fn is_generated_pattern(&self, id: PatternId) -> bool {

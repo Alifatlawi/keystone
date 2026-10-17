@@ -443,6 +443,7 @@ pub fn mixed_building(p: &MixedBuilding) -> Model {
             modal_combination: ModalCombination::Cqc,
             directional_combination: DirectionalCombination::Srss,
             damping: 0.05,
+            rules: SpectrumRules::default(),
         }));
     }
     // No combinations: the front ends add the ASCE 7-22 ones from the

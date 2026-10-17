@@ -168,6 +168,26 @@ impl StaticResult {
         out
     }
 
+    /// For every value of [`flatten`](Self::flatten): true where it is a
+    /// displacement (joint, station and mesh displacements), false where it
+    /// is a force or moment.
+    pub fn displacement_mask(&self) -> Vec<bool> {
+        let n = self.flatten().len();
+        let mut t = self.with_values(&vec![0.0; n]);
+        let one = |v: &mut [f64]| v.iter_mut().for_each(|x| *x = 1.0);
+        t.displacements.values_mut().for_each(|d| one(d));
+        for f in t.frames.values_mut() {
+            f.deflections.iter_mut().for_each(|d| one(d));
+        }
+        for a in t.areas.values_mut() {
+            if let Some(m) = &mut a.mesh {
+                m.displacements.iter_mut().for_each(|d| one(d));
+            }
+        }
+        t.frame_nodes.iter_mut().for_each(|d| one(d));
+        t.flatten().into_iter().map(|v| v == 1.0).collect()
+    }
+
     /// Zeroes values that are pure round-off: smaller than `relative` times the
     /// largest value of the same kind (translations, rotations, forces, moments).
     pub fn clean_roundoff(&mut self, relative: f64) {

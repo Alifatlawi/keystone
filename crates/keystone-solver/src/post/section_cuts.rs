@@ -598,12 +598,14 @@ fn forces_of(
                 let v = g.evaluate(model, s);
                 Some(CutForces { max: v, min: v })
             }
-            CaseResult::Spectrum(_) => {
+            CaseResult::Spectrum(s) => {
                 let case = model.cases.get(id)?;
                 let LoadCaseKind::ResponseSpectrum { modal_case, .. } = &case.kind else { return None };
                 let modal = results.modal(*modal_case)?;
                 let shapes: Vec<Vec<f64>> = modal.modes.iter().map(|m| g.evaluate(model, &m.shape).to_vec()).collect();
-                let peak = crate::analysis::spectrum::spectrum_peaks(model, case, modal, &shapes).ok()?;
+                // The case's scaling and accidental torsion, as its results got them.
+                let adjust = s.rules.as_ref().map(|r| crate::analysis::spectrum::Adjust::from_result(r, |t| g.evaluate(model, t).to_vec()));
+                let peak = crate::analysis::spectrum::spectrum_peaks(model, case, modal, &shapes, adjust.as_ref()).ok()?;
                 let max: [f64; 6] = std::array::from_fn(|k| peak.get(k).copied().unwrap_or(0.0));
                 Some(CutForces { max, min: max.map(|v| -v) })
             }
