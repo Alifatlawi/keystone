@@ -238,6 +238,11 @@ pub struct DesignSettings {
     /// written when it is the legacy standard.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "registered_standard")]
     pub concrete_standard: Option<DesignStandard>,
+    /// Live load reduction of the design forces (ASCE 7-22 4.7/4.8, EN
+    /// 1991-1-1 6.3.1.2; [`crate::common::live_reduction`]); `None` = off,
+    /// not written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_reduction: Option<keystone_loads::live_reduction::LiveReduction>,
 }
 
 impl DesignSettings {
@@ -502,6 +507,9 @@ impl DesignSettings {
         self.concrete.overrides.retain(|f, _| model.frames.contains(*f));
         for list in [&mut self.steel_combos, &mut self.concrete_combos].into_iter().flatten() {
             list.retain(|s| source_exists(model, *s));
+        }
+        if let Some(l) = &mut self.live_reduction {
+            l.prune(model);
         }
         *self != before
     }

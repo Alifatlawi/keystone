@@ -16,12 +16,18 @@
 //! * [`snow`]: snow loads on roofs by EN 1991-1-3 (5.2, 5.3) and ASCE 7-22
 //!   (Chapter 7), one pattern per load arrangement, on areas, floor load
 //!   areas and frames;
+//! * [`live_reduction`]: live load reduction factors per member (ASCE 7-22
+//!   4.7/4.8, EN 1991-1-1 6.3.1.2) from the tributary floor areas;
+//! * [`pattern_live`]: pattern (skip) live loading: the live loads arranged
+//!   span by span (EN 1992-1-1 5.1.3, ACI 318-19 6.4) and enveloped;
 //! * [`trace`]: calculation traces shared by the generators.
 
 pub mod area_to_frame;
 pub mod combinations;
 pub mod imperfection;
+pub mod live_reduction;
 pub mod notional;
+pub mod pattern_live;
 pub mod seismic;
 pub mod snow;
 pub mod trace;

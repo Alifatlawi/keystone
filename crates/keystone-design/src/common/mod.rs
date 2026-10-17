@@ -3,11 +3,13 @@
 //! the project's code profile, calculation traces, check status, design
 //! settings and their code selection, the dispatch to the selected code,
 //! member result rows, member sets, optimisation, the serviceability
-//! checks, progress and cancellation of design runs and envelope design.
+//! checks, progress and cancellation of design runs, envelope design and
+//! live load reduction of the design forces.
 
 pub mod dispatch;
 pub mod edition;
 pub mod envelope;
+pub mod live_reduction;
 pub mod member_rows;
 pub mod member_sets;
 pub mod ndp;

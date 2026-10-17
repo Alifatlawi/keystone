@@ -103,6 +103,7 @@ pub enum Cmd {
     SeismicLoads,
     WindLoads,
     SnowLoads,
+    PatternLiveLoads,
     FloorLoadAreas,
     DisconnectGenerated,
     JointPatterns,
@@ -249,6 +250,7 @@ pub enum Cmd {
     ConcreteDisplay,
     ConcreteClear,
     DesignTable,
+    LiveLoadReduction,
     DesignLabels,
     CheckSheet,
     OptimiseSteel,
@@ -724,6 +726,7 @@ pub static COMMANDS: &[Command] = &[
     c(SeismicLoads, "Seismic loads…", "Generate equivalent lateral force patterns by ASCE 7-22 (12.8) or EN 1998-1 (4.3.3.2) from the mass source").run(|a, _| a.dialogs.seismic.open()),
     c(WindLoads, "Wind loads…", "Generate wind storey force patterns for buildings by ASCE 7-22 (Chapters 26-27) or EN 1991-1-4 (7.2.2)").run(|a, _| a.dialogs.wind.open()),
     c(SnowLoads, "Snow loads…", "Generate snow load patterns on roofs (areas, floor load areas, rafters) by EN 1991-1-3 or ASCE 7-22 Chapter 7").run(|a, _| a.dialogs.snow.open()),
+    c(PatternLiveLoads, "Pattern live loads…", "Arrange a live load pattern span by span (alternate and adjacent spans, checkerboard of panels; EN 1992-1-1 5.1.3, ACI 318-19 6.4) as generated cases enveloped in the combinations").run(|a, _| a.dialogs.pattern_live.open(&a.state)),
     c(FloorLoadAreas, "Floor load areas…", "Floor loads carried to the beams around each area (one-way, two-way or tributary), for floors modelled without shells").run(|a, _| a.dialogs.floor_loads.open()),
     c(DisconnectGenerated, "Disconnect generated loads…", "Turn loads made by floor load areas or the snow, wind and seismic generators into ordinary loads you can edit").run(|a, _| a.dialogs.disconnect.open = true),
     c(JointPatterns, "Joint patterns…", "Named values per joint (A·x + B·y + C·z + D, or given per joint) that pressures, temperatures and strains can vary by: water pressure on a tank wall, a temperature field").run(|a, _| a.dialogs.joint_patterns.open()),
@@ -1006,6 +1009,7 @@ pub static COMMANDS: &[Command] = &[
         a.table_editor.open = true;
         a.table_editor.set_table(crate::tables::schema::TableId::Result(crate::tables::schema::ResultTable::Design));
     }),
+    c(LiveLoadReduction, "Live load reduction…", "Reduce the live load design forces per member by the tributary area or the floors supported (ASCE 7-22 4.7/4.8, EN 1991-1-1 6.3.1.2)").run(|a, _| a.dialogs.live_reduction.open(&a.state)),
     c(DesignLabels, "Design labels", "Show ratios and required steel on the members while design results are displayed").check(|a| a.state.design_ui.display.labels).run(|a, _| a.state.design_ui.display.labels = !a.state.design_ui.display.labels),
     c(CheckSheet, "Check sheet…", "Calculation record of the selected member's design check").when(one_designed_frame).run(|a, _| {
         if let Some(&f) = a.state.selection.frames.iter().next() {

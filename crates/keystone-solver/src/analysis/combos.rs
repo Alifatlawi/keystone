@@ -5,6 +5,9 @@ use crate::results::{CaseResult, ComboResult, StaticResult};
 use keystone_core::{CaseId, ComboId, ComboType, Model, ResultSource};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Evaluates every combination of `model` from the case results (nested
+/// combinations once each). Also used on reduced copies of the case results
+/// (live load reduction in design).
 pub fn evaluate_combinations(
     model: &Model,
     cases: &BTreeMap<CaseId, CaseResult>,
