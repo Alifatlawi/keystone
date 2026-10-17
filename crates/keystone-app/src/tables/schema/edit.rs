@@ -144,6 +144,17 @@ pub fn set_cell(
                     Some(pick(&m.diaphragms, t)?)
                 };
             }
+            11 => {
+                // Constraint names separated by commas or semicolons; empty: none.
+                let mut list = Vec::new();
+                for name in text.split([',', ';']).map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none")) {
+                    let id = pick(&m.constraints, name)?;
+                    if !list.contains(&id) {
+                        list.push(id);
+                    }
+                }
+                j.constraints = list;
+            }
             _ => {}
         },
         Obj::Frame(fr) => match col {
@@ -154,6 +165,11 @@ pub fn set_cell(
             6 => fr.offsets.i = number(Q::Length)?,
             7 => fr.offsets.j = number(Q::Length)?,
             8 => fr.offsets.rigid_factor = number(Q::Dimensionless)?,
+            10 => fr.insertion.cardinal = super::columns::parse_cardinal(text)?,
+            11 => fr.insertion.local = parse_choice(text, &options())? == 1,
+            12..=14 => fr.insertion.offset_i[col - 12] = number(Q::Length)?,
+            15..=17 => fr.insertion.offset_j[col - 15] = number(Q::Length)?,
+            18 => fr.insertion.transform_stiffness = parse_bool(text)?,
             _ => {}
         },
         Obj::Area(a) => match col {

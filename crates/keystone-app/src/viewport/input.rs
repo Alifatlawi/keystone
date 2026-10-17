@@ -122,7 +122,7 @@ pub(crate) fn pick_clicks(state: &mut State, response: &egui::Response, snap: Op
             crate::drawing::place_point(state, p);
         }
     }
-    if response.secondary_clicked() && !crate::dimensions::finish_area(state) {
+    if response.secondary_clicked() && !crate::dimensions::finish_area(state) && !crate::drawing::points::finish_plane_polygon(state) {
         let measuring = matches!(state.aids.picking, Some(crate::drawing::Picking::Measure(..) | crate::drawing::Picking::Dimension(..)));
         state.aids.picking = None;
         state.status = if measuring { "Measuring and dimensioning ended".into() } else { "Point picking cancelled".into() };

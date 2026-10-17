@@ -184,6 +184,10 @@ pub(crate) fn results_tab(ui: &mut Ui, app: &mut KeystoneApp) {
     }
 
     if let ResultView::Reactions(src) = view {
+        if s.model.joints.values().any(|j| j.is_supported() && j.rotation().is_some()) {
+            ui.checkbox(&mut s.display.reactions_local, "In joint local axes")
+                .on_hover_text("Reactions of joints with local axes (inclined supports) in their axes 1, 2, 3, here and in the joint reactions table; off: global X, Y, Z");
+        }
         heading(ui, "Σ loads = Σ reactions");
         if let Some(b) = s.post.balance(&s.session).iter().find(|b| b.source == src) {
             let (lines, status) = crate::viewport::balance_lines(&s.units(), b);

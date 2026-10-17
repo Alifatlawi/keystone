@@ -328,6 +328,10 @@ pub struct DisplayOptions {
     pub fill_diagrams: bool,
     /// Result values are written on diagrams, contours, deformed shapes and reactions.
     pub show_values: bool,
+    /// Support reactions (display and table) in each joint's local axes
+    /// 1, 2, 3 instead of global X, Y, Z (joints without local axes are
+    /// the same either way).
+    pub reactions_local: bool,
     /// Which result values are written (with `show_values`).
     pub value_labels: ValueLabels,
     /// Shell contours averaged at shared joints (off: each element's own values).
@@ -472,6 +476,7 @@ impl Default for DisplayOptions {
             animate: true,
             fill_diagrams: true,
             show_values: true,
+            reactions_local: false,
             value_labels: ValueLabels::default(),
             smooth_contours: true,
             deform_component: DeformComponent::default(),
@@ -564,6 +569,9 @@ pub struct State {
     /// Objects found by Select › Find by label…, marked with an arrow until
     /// the next click in a model window.
     pub find_marker: Vec<keystone_core::groups::ObjectRef>,
+    /// An analysis mesh element or generated joint found by number (Select ›
+    /// Find by label…: FE element / FE node), marked like `find_marker`.
+    pub find_mesh: Option<crate::selection::MeshMarker>,
     /// The selection polygon being clicked ([`SelectShape::Polygon`]).
     pub polygon: crate::selection::PolygonDraft,
     /// Colours of "colour by group" (see `selection::group_colours`).
@@ -586,6 +594,42 @@ pub enum SelectShape {
     /// A polygon of clicked corners (double-click, Enter or right-click
     /// closes it): clockwise a window, counter-clockwise crossing.
     Polygon,
+    /// A parallelogram of three clicked corners (RFEM's rhomboid, for
+    /// isometric views): first side to the right a window, to the left crossing.
+    Rhomboid,
+    /// An ellipse: centre, end of one semi-axis, the other semi-axis.
+    Ellipse,
+    /// A circular ring: centre, then the two radii.
+    Ring,
+}
+
+impl SelectShape {
+    /// The three-click shape of the screen geometry, if this is one.
+    pub fn click_shape(self) -> Option<keystone_render::screen::ClickShape> {
+        use keystone_render::screen::ClickShape;
+        match self {
+            SelectShape::Rhomboid => Some(ClickShape::Rhomboid),
+            SelectShape::Ellipse => Some(ClickShape::Ellipse),
+            SelectShape::Ring => Some(ClickShape::Ring),
+            _ => None,
+        }
+    }
+
+    /// What the next click of a three-click shape picks (`n` points so far).
+    pub fn click_prompt(self, n: usize) -> &'static str {
+        match (self, n) {
+            (SelectShape::Rhomboid, 0) => "Rhomboid: click the first corner",
+            (SelectShape::Rhomboid, 1) => "Rhomboid: click the second corner of the first side (to the right: window, to the left: crossing)",
+            (SelectShape::Rhomboid, _) => "Rhomboid: click a corner of the opposite side",
+            (SelectShape::Ellipse, 0) => "Ellipse: click the centre",
+            (SelectShape::Ellipse, 1) => "Ellipse: click the end of the first semi-axis (to the right: window, to the left: crossing)",
+            (SelectShape::Ellipse, _) => "Ellipse: click the width of the second semi-axis",
+            (SelectShape::Ring, 0) => "Ring: click the centre",
+            (SelectShape::Ring, 1) => "Ring: click the first radius (to the right: window, to the left: crossing)",
+            (SelectShape::Ring, _) => "Ring: click the second radius",
+            _ => "",
+        }
+    }
 }
 
 impl std::ops::Deref for State {
@@ -652,6 +696,7 @@ impl State {
             select_shape: SelectShape::Box,
             group_brush: None,
             find_marker: Vec::new(),
+            find_mesh: None,
             polygon: Default::default(),
             group_colours: Default::default(),
             assign_cache: Default::default(),

@@ -44,6 +44,8 @@ define_ids!(
     ConstraintId,
     SupportTypeId,
     ReleaseTypeId,
+    FrameModifierSetId,
+    AreaModifierSetId,
 );
 
 /// Entities with a user-visible, unique name.

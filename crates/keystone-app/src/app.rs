@@ -461,8 +461,9 @@ impl KeystoneApp {
                 self.state.status = "Polygon selection cancelled".into();
             } else if self.state.group_brush.is_some() {
                 self.state.set_group_brush(None);
-            } else if !self.state.find_marker.is_empty() {
+            } else if !self.state.find_marker.is_empty() || self.state.find_mesh.is_some() {
                 self.state.find_marker.clear();
+                self.state.find_mesh = None;
             } else if self.state.tool != Tool::Select {
                 self.state.tool = Tool::Select;
             } else {

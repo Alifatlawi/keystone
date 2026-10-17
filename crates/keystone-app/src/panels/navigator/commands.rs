@@ -245,6 +245,10 @@ pub fn run(app: &mut KeystoneApp, nav: &mut Navigator, cmd: MenuCommand, entry: 
                 app.dialogs.groups.open_at(Some(id));
                 nav.current = Some(item);
             }
+            Entry::Item(item @ Item::Constraint(_)) => {
+                app.dialogs.constraints.open_define(&app.state);
+                nav.current = Some(item);
+            }
             Entry::Item(item @ Item::SavedSelection(id)) => {
                 app.dialogs.rules.load(&app.state, id);
                 nav.current = Some(item);
@@ -359,6 +363,7 @@ fn new_object(app: &mut KeystoneApp, entry: Entry) {
             Some(Class::SupportTypes) => app.dialogs.supports.open(&app.state),
             Some(Class::ReleaseTypes) => app.dialogs.releases.open(&app.state),
             Some(Class::Diaphragms) => d.diaphragms.open(),
+            Some(Class::Constraints) => d.constraints.open_define(&app.state),
             Some(Class::Patterns) => d.patterns.open(),
             Some(Class::Cases) => d.cases.open = true,
             Some(Class::Combos) => d.combos.open = true,

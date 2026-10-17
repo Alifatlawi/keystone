@@ -147,12 +147,25 @@ pub fn design(state: &crate::state::State, u: &UnitSystem) -> (Vec<String>, Vec<
 
 /// Headers and rows of a result table. `source` limits per-case tables to one
 /// output case (`None`: every static case and combination).
+#[cfg(test)]
 pub fn build(
     m: &Model,
     r: &AnalysisResults,
     u: &UnitSystem,
     t: ResultTable,
     source: Option<ResultSource>,
+) -> (Vec<String>, Vec<Row>) {
+    build_with(m, r, u, t, source, false)
+}
+
+/// [`build`] with joint reactions in joint local axes when `reactions_local`.
+pub fn build_with(
+    m: &Model,
+    r: &AnalysisResults,
+    u: &UnitSystem,
+    t: ResultTable,
+    source: Option<ResultSource>,
+    reactions_local: bool,
 ) -> (Vec<String>, Vec<Row>) {
     let all = tables::static_sources(m, r);
     let sources: Vec<(ResultSource, String)> = match source {
@@ -166,7 +179,7 @@ pub fn build(
         ResultTable::JointDisplacements => {
             (tables::joint_displacements(m, r, &sources, u), Some(0))
         }
-        ResultTable::JointReactions => (tables::joint_reactions(m, r, &sources, u), Some(0)),
+        ResultTable::JointReactions => (tables::joint_reactions_in(m, r, &sources, u, reactions_local), Some(0)),
         ResultTable::BaseReactions => (tables::base_reactions(r, &sources, u), None),
         ResultTable::FrameForces => (tables::frame_forces(m, r, &sources, u), Some(0)),
         ResultTable::AreaForces => (tables::area_forces(m, r, &sources, u), Some(0)),

@@ -104,6 +104,7 @@ const JOINT_COLS: &[Col] = &[
     flag("RY"),
     flag("RZ"),
     choice("Diaphragm"),
+    text("Constraints"),
 ];
 const FRAME_COLS: &[Col] = &[
     name(),
@@ -116,6 +117,15 @@ const FRAME_COLS: &[Col] = &[
     num("Offset J", Q::Length),
     num("Rigid factor", Q::Dimensionless),
     fixed("Length", Some(Q::Length)),
+    choice("Cardinal point"),
+    choice("Joint offsets in"),
+    num("Offset I X/1", Q::Length),
+    num("Offset I Y/2", Q::Length),
+    num("Offset I Z/3", Q::Length),
+    num("Offset J X/1", Q::Length),
+    num("Offset J Y/2", Q::Length),
+    num("Offset J Z/3", Q::Length),
+    flag("Transform stiffness"),
 ];
 const AREA_COLS: &[Col] = &[
     name(),
@@ -284,6 +294,29 @@ pub(crate) const FRAME_LOAD_TYPES: [&str; 8] =
 pub(crate) const AREA_LOAD_TYPES: [&str; 4] = ["Uniform", "Temperature", "Linear", "Hydrostatic"];
 pub(crate) const CUT_TYPES: [&str; 2] = ["Group", "Plane"];
 
+/// The axes of the insertion point's joint offsets (frames table).
+pub(crate) const OFFSET_AXES: [&str; 2] = ["Global", "Local"];
+
+/// A cardinal point as the frames table shows it: "10 Centroid".
+pub(crate) fn cardinal_label(c: CardinalPoint) -> String {
+    format!("{} {}", c.number(), c.label())
+}
+
+/// A cardinal point from its number (1–11), its label or both ("8", "Top
+/// centre", "8 Top centre").
+pub(crate) fn parse_cardinal(text: &str) -> Result<CardinalPoint, String> {
+    let t = text.trim();
+    let first = t.split_whitespace().next().unwrap_or("");
+    if let Some(c) = first.parse::<u8>().ok().and_then(CardinalPoint::from_number) {
+        return Ok(c);
+    }
+    CardinalPoint::ALL
+        .iter()
+        .copied()
+        .find(|c| c.label().eq_ignore_ascii_case(t) || c.label().replace("centre", "center").eq_ignore_ascii_case(t))
+        .ok_or_else(|| format!("'{t}' is not a cardinal point: give 1–11 (10 centroid, 11 shear centre) or a name such as Top centre"))
+}
+
 fn labels<T: Copy>(all: &[T], f: impl Fn(T) -> &'static str) -> Vec<String> {
     all.iter().map(|&v| f(v).to_string()).collect()
 }
@@ -295,6 +328,8 @@ pub fn choices(m: &Model, t: TableId, col: usize) -> Vec<String> {
             .chain(names(&m.diaphragms))
             .collect(),
         (TableId::Frames, 3) => names(&m.sections),
+        (TableId::Frames, 10) => CardinalPoint::ALL.iter().map(|c| cardinal_label(*c)).collect(),
+        (TableId::Frames, 11) => OFFSET_AXES.map(String::from).to_vec(),
         (TableId::Areas, 2) => names(&m.shell_sections),
         (TableId::Materials, 1) => labels(&MaterialKind::ALL, MaterialKind::label),
         (TableId::FrameSections | TableId::ShellSections, 1) => names(&m.materials),

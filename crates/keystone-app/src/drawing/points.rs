@@ -100,10 +100,15 @@ fn pick_point(state: &mut State, p: [f64; 3]) {
     let tol = state.model.merge_tolerance();
     let Some(picking) = &mut state.aids.picking else { return };
     let points = match picking {
-        Picking::Guide(v) | Picking::WorkPlane(v) | Picking::SelectPlane(v) => v,
+        Picking::Guide(v) | Picking::WorkPlane(v) | Picking::SelectPlane(v) | Picking::SelectPlanePolygon(v) => v,
         Picking::Measure(..) | Picking::Dimension(..) => return crate::dimensions::pick_point(state, p),
     };
     if points.iter().any(|q| crate::util::same_point(*q, p, tol)) {
+        // The first corner again closes a plane polygon.
+        let closes = matches!(picking, Picking::SelectPlanePolygon(v) if v.len() >= 3 && crate::util::same_point(v[0], p, tol));
+        if closes {
+            finish_plane_polygon(state);
+        }
         return;
     }
     points.push(p);
@@ -128,10 +133,32 @@ fn pick_point(state: &mut State, p: [f64; 3]) {
             state.select_in_plane([v[0], v[1], v[2]], keystone_session::SelectMode::Replace);
         }
         Picking::SelectPlane(v) => state.status = format!("Select in plane: pick point {} of 3 (Esc cancels)", v.len() + 1),
+        Picking::SelectPlanePolygon(v) => state.status = plane_polygon_prompt(v.len()),
         Picking::Guide(_) => state.status = "Guide line: pick the second point".into(),
         Picking::WorkPlane(v) => state.status = format!("Work plane: pick point {} of 3", v.len() + 1),
         Picking::Measure(..) | Picking::Dimension(..) => {}
     }
+}
+
+/// The prompt of Select › In plane by a polygon boundary with `n` corners picked.
+pub fn plane_polygon_prompt(n: usize) -> String {
+    if n < 3 {
+        format!("In plane by a polygon boundary: pick corner {} (Esc cancels)", n + 1)
+    } else {
+        format!("In plane by a polygon boundary: pick corner {} — the first corner, Enter or right-click closes it (Esc cancels)", n + 1)
+    }
+}
+
+/// Closes the plane polygon being picked (three corners or more) and
+/// selects the objects within it. True when it did.
+pub fn finish_plane_polygon(state: &mut State) -> bool {
+    let Some(Picking::SelectPlanePolygon(v)) = state.aids.picking.clone() else { return false };
+    if v.len() < 3 {
+        return false;
+    }
+    state.aids.picking = None;
+    state.select_in_plane_polygon(&v, keystone_session::SelectMode::Replace);
+    true
 }
 
 /// Keyboard input for the drawing aids, before the workbench shortcuts:
@@ -139,6 +166,10 @@ fn pick_point(state: &mut State, p: [f64; 3]) {
 /// build a length, Backspace edits it, Enter draws the frame with that length
 /// along the current direction and Escape clears it.
 pub fn keys(ctx: &egui::Context, state: &mut State) {
+    if matches!(&state.aids.picking, Some(Picking::SelectPlanePolygon(v)) if v.len() >= 3) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+        finish_plane_polygon(state);
+        return;
+    }
     if matches!(state.aids.picking, Some(Picking::Measure(..))) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
         crate::dimensions::finish_area(state);
         return;

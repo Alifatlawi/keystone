@@ -820,7 +820,10 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     // the information window (on an object) or the context menu (empty space).
     let picking = state.aids.picking.is_some() && !flying;
     let chain_active = picking
-        || (state.tool == Tool::Select && state.select_shape == SelectShape::Polygon && !state.select_line && !state.draw_cut)
+        || (state.tool == Tool::Select
+            && (state.select_shape == SelectShape::Polygon || state.select_shape.click_shape().is_some())
+            && !state.select_line
+            && !state.draw_cut)
         || (state.tool == Tool::DrawFrame && state.draw_from.is_some())
         || state.drafting_polygon()
         || (state.tool == Tool::DrawLoadArea && !state.floor.draft.is_empty());
@@ -843,6 +846,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             if response.clicked_by(PointerButton::Primary) || response.drag_started_by(PointerButton::Primary) {
                 // A click in the window ends the find marker (as RFEM's arrow).
                 state.find_marker.clear();
+                state.find_mesh = None;
             }
             if response.drag_started_by(PointerButton::Primary) {
                 vp.box_start = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos());
@@ -917,7 +921,29 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                 }
             }
             let polygon = state.select_shape == SelectShape::Polygon && !line;
-            if polygon {
+            let shape = state.select_shape.click_shape().filter(|_| !line);
+            if let Some(shape) = shape {
+                // Select › Shapes: rhomboid, ellipse or ring from three clicks.
+                if let Some(points) = region_select::shape_clicks(state, &response, key, hover) {
+                    let pts: Vec<_> = points.iter().map(|p| region_select::sp(*p)).collect();
+                    match shape.region(&pts) {
+                        Some((region, crossing)) if region.is_usable() => {
+                            let (objects, openings) = region_select::objects_in(state, vp, rect, &joints, &region, crossing);
+                            region_select::finish(state, &objects, &openings, modifiers);
+                        }
+                        _ => state.status = "The shape has no area: click points that are apart".into(),
+                    }
+                }
+                if state.polygon.window == key && !state.polygon.points.is_empty() {
+                    if let Some(h) = hover {
+                        region_select::paint_shape(&painter, shape, &state.polygon.points, h, &pal);
+                    }
+                }
+                if response.hovered() {
+                    let n = if state.polygon.window == key { state.polygon.points.len() } else { 0 };
+                    state.status = format!("{} (Esc cancels)", state.select_shape.click_prompt(n));
+                }
+            } else if polygon {
                 // Select › Polygon: clicked corners (clockwise: window, counter-clockwise: crossing).
                 if let Some(points) = region_select::polygon_clicks(state, &response, key, hover) {
                     let region = region_select::outline_region(&points);

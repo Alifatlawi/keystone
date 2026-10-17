@@ -105,6 +105,7 @@ pub enum Cmd {
     FloorLoadAreas,
     Spectra,
     TimeFunctions,
+    NamedSets,
     Groups,
     SectionCuts,
     Parameters,
@@ -160,7 +161,11 @@ pub enum Cmd {
     SelectIntersecting,
     SelectLasso,
     SelectPolygon,
+    SelectRhomboid,
+    SelectEllipse,
+    SelectRing,
     SelectPlanePoints,
+    SelectPlanePolygon,
     FindObject,
     SelectAllJoints,
     SelectAllFrames,
@@ -401,6 +406,7 @@ fn select_shape(app: &mut KeystoneApp, shape: SelectShape) {
         SelectShape::Box => "Box selection: left to right selects what lies wholly inside, right to left also what it touches".into(),
         SelectShape::Lasso => "Lasso: drag around the objects (clockwise: wholly inside, counter-clockwise: touching too)".into(),
         SelectShape::Polygon => "Polygon: click the corners (clockwise: wholly inside, counter-clockwise: touching too)".into(),
+        s @ (SelectShape::Rhomboid | SelectShape::Ellipse | SelectShape::Ring) => format!("{} (Esc cancels)", s.click_prompt(0)),
     };
 }
 
@@ -705,6 +711,7 @@ pub static COMMANDS: &[Command] = &[
     c(FloorLoadAreas, "Floor load areas…", "Floor loads carried to the beams around each area (one-way, two-way or tributary), for floors modelled without shells").run(|a, _| a.dialogs.floor_loads.open()),
     c(Spectra, "Response spectrum functions…", "Define response spectrum functions").short("Response spectra").icon(Icon::Spectrum).run(|a, _| a.dialogs.spectra.open = true),
     c(TimeFunctions, "Time functions…", "Define time functions and ground motion records").run(|a, _| a.dialogs.time_functions.open()),
+    c(NamedSets, "Named property sets…", "Named sets of frame and area property modifiers, assigned to the selection; objects that carry a set follow its edits").run(|a, _| a.dialogs.named_sets.open()),
     c(Groups, "Groups…", "Named groups of objects: create from the selection, rename, colour, select, show or hide").run(|a, _| a.dialogs.groups.open_at(None)),
     c(SectionCuts, "Section cuts…", "Resultant forces through a cut by group or by plane, for every load case and combination").run(|a, _| a.dialogs.section_cuts.open_at(&a.state, None)),
     c(Parameters, "Parameters…", "Named numbers usable in numeric fields, e.g. span/2 + 0.3").run(|a, _| a.aids.parameters = true),
@@ -812,10 +819,18 @@ pub static COMMANDS: &[Command] = &[
     }),
     c(SelectLasso, "Lasso", "Drag a freehand outline around objects: clockwise selects what lies wholly inside, counter-clockwise also what it touches (Alt+drag draws a lasso at any time)").check(|a| a.state.select_shape == SelectShape::Lasso).run(|a, _| select_shape(a, SelectShape::Lasso)),
     c(SelectPolygon, "Polygon", "Click the corners of a polygon around objects; double-click, Enter, right-click or the first corner closes it. Clockwise selects what lies wholly inside, counter-clockwise also what it touches").check(|a| a.state.select_shape == SelectShape::Polygon).run(|a, _| select_shape(a, SelectShape::Polygon)),
+    c(SelectRhomboid, "Rhomboid", "Click three corners of a parallelogram around objects (handy in 3D views where a box does not fit): first side drawn to the right selects what lies wholly inside, to the left also what it touches").check(|a| a.state.select_shape == SelectShape::Rhomboid).run(|a, _| select_shape(a, SelectShape::Rhomboid)),
+    c(SelectEllipse, "Ellipse", "Click the centre, the end of one semi-axis and the width of the other: first semi-axis to the right selects what lies wholly inside, to the left also what it touches").check(|a| a.state.select_shape == SelectShape::Ellipse).run(|a, _| select_shape(a, SelectShape::Ellipse)),
+    c(SelectRing, "Circular ring", "Click the centre and the two radii: the objects in the ring between the circles (first radius to the right: wholly inside, to the left: touching too)").check(|a| a.state.select_shape == SelectShape::Ring).run(|a, _| select_shape(a, SelectShape::Ring)),
     c(SelectPlanePoints, "In plane by three points", "Pick three points in a model window (snapped like drawing): the objects lying in their plane are selected").run(|a, _| {
         a.set_tool(Tool::Select);
         a.state.aids.picking = Some(crate::drawing::Picking::SelectPlane(Vec::new()));
         a.state.status = "Select in plane: pick point 1 of 3 (Esc cancels)".into();
+    }),
+    c(SelectPlanePolygon, "In plane by a polygon boundary", "Pick the corners of a plane polygon in a model window (snapped like drawing; the first corner again, Enter or right-click closes it): the objects lying in its plane and wholly within it are selected").run(|a, _| {
+        a.set_tool(Tool::Select);
+        a.state.aids.picking = Some(crate::drawing::Picking::SelectPlanePolygon(Vec::new()));
+        a.state.status = crate::drawing::points::plane_polygon_prompt(0);
     }),
     c(FindObject, "Find by label…", "Find a joint, frame, area or floor load area by its label or number: it is selected, zoomed to and marked with an arrow").key(Modifiers::COMMAND, Key::F).run(|a, _| a.dialogs.find.open = true),
     c(SelectAllJoints, "All joints", "Select every joint").run(|a, _| select_all_of(a, ObjectKind::Joint)),

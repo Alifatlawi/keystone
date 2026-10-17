@@ -268,6 +268,12 @@ pub fn joint_displacements(model: &Model, results: &AnalysisResults, sources: &[
 }
 
 pub fn joint_reactions(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: impl Into<TableFmt>) -> Table {
+    joint_reactions_in(model, results, sources, u, false)
+}
+
+/// Joint reactions in global axes, or (`local`) in each joint's local axes
+/// 1, 2, 3 (joints without local axes: the global axes).
+pub fn joint_reactions_in(model: &Model, results: &AnalysisResults, sources: &[(ResultSource, String)], u: impl Into<TableFmt>, local: bool) -> Table {
     let t: TableFmt = u.into();
     let u = &t.units;
     let f = u.label(Quantity::Force);
@@ -279,11 +285,16 @@ pub fn joint_reactions(model: &Model, results: &AnalysisResults, sources: &[(Res
     for (src, name) in sources {
         for (step, r) in sides(results, *src) {
             for (jid, v) in &r.reactions {
-                rows.push(u, vec![model.joints.name_of(*jid).to_string(), name.clone(), step.to_string()], v, &FORCE_Q);
+                let v = match (local, model.joints.get(*jid)) {
+                    (true, Some(j)) => j.to_local6(v),
+                    _ => *v,
+                };
+                rows.push(u, vec![model.joints.name_of(*jid).to_string(), name.clone(), step.to_string()], &v, &FORCE_Q);
             }
         }
     }
-    Table { name: "Joint reactions", headers, rows: rows.finish() }
+    let name = if local { "Joint reactions (joint local axes)" } else { "Joint reactions" };
+    Table { name, headers, rows: rows.finish() }
 }
 
 /// Forces the joint constraints exert on their joints (global axes).
@@ -765,6 +776,54 @@ mod tests {
                 assert!(v == 0.0 || v.abs() >= 1e-6, "noise {cell}");
             }
         }
+    }
+
+    /// Reactions in joint local axes: a beam on a pin and a roller whose
+    /// rolling plane is tilted 30° (B = 30°, restrained along local 3) under
+    /// a uniform load. Globally the roller reaction is R·(−sin 30°, 0, cos 30°)
+    /// with R = V/cos 30°; in its local axes it is (0, 0, R): the hand
+    /// rotation F_local = R·F of the global values. The default table stays global.
+    #[test]
+    fn joint_reactions_in_joint_local_axes() {
+        let mut m = templates::continuous_beam(&[6.0]);
+        let ids: Vec<JointId> = m.joints.ids().collect();
+        let roller = ids[1];
+        m.joints[roller].restraint = [false, false, true, false, false, false];
+        m.joints[roller].local_axes = Some([0.0, 30.0, 0.0]);
+        let r = analyze(&m).unwrap();
+        let sources = static_sources(&m, &r);
+        let global = joint_reactions(&m, &r, &sources, &UnitSystem::KN_M_C);
+        let local = joint_reactions_in(&m, &r, &sources, &UnitSystem::KN_M_C, true);
+        assert_eq!(global.name, "Joint reactions");
+        assert_eq!(local.name, "Joint reactions (joint local axes)");
+        assert_eq!(global.headers, local.headers);
+        let (sn, cs) = 30f64.to_radians().sin_cos();
+        let name = m.joints[roller].name.clone();
+        let pin = m.joints[ids[0]].name.clone();
+        let mut checked = 0;
+        for (g, l) in global.rows.iter().zip(&local.rows) {
+            let num = |row: &Vec<String>, k: usize| row[3 + k].parse::<f64>().unwrap();
+            if g[0] == pin {
+                assert_eq!(g, l, "a joint without local axes is the same in both");
+                continue;
+            }
+            assert_eq!(g[0], name);
+            // Global: the reaction lies along local 3 = (−sin 30°, 0, cos 30°).
+            let (fx, fz) = (num(g, 0), num(g, 2));
+            let size = fz / cs;
+            assert!((fx + size * sn).abs() < 1e-3 * size.abs(), "{g:?}");
+            // Local: the hand rotation of the global values (1e-6 of R: table rounding).
+            let rot = m.joints[roller].rotation().unwrap();
+            let gv = [num(g, 0), num(g, 1), num(g, 2)];
+            for k in 0..3 {
+                let hand = rot[k][0] * gv[0] + rot[k][1] * gv[1] + rot[k][2] * gv[2];
+                assert!((num(l, k) - hand).abs() <= 1e-3 * size.abs().max(1.0), "F{} {} vs {hand}", k + 1, num(l, k));
+            }
+            assert!(num(l, 0).abs() < 1e-3 * size.abs() && num(l, 1).abs() < 1e-9, "no reaction along the rolling plane: {l:?}");
+            assert!((num(l, 2) - size).abs() < 1e-3 * size.abs(), "F3 = R: {l:?}");
+            checked += 1;
+        }
+        assert!(checked >= 2, "dead and live");
     }
 
     #[test]

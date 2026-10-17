@@ -46,11 +46,22 @@ pub fn paint_guides(painter: &Painter, state: &State, rect: Rect) {
         }
     }
     // Points picked so far for a new guide line or work plane.
-    if let Some(p @ (Picking::Guide(_) | Picking::WorkPlane(_) | Picking::SelectPlane(_))) = &state.aids.picking {
+    if let Some(p @ (Picking::Guide(_) | Picking::WorkPlane(_) | Picking::SelectPlane(_) | Picking::SelectPlanePolygon(_))) = &state.aids.picking {
+        let polygon = matches!(p, Picking::SelectPlanePolygon(_));
         let p = p.points();
-        for q in p {
-            if let Some(s) = state.camera.project_checked(rect, *q) {
-                painter.circle_stroke(s, 4.5, Stroke::new(1.5, c.guide));
+        let screen: Vec<Option<egui::Pos2>> = p.iter().map(|q| state.camera.project_checked(rect, *q)).collect();
+        for s in screen.iter().flatten() {
+            painter.circle_stroke(*s, 4.5, Stroke::new(1.5, c.guide));
+        }
+        if polygon {
+            // The boundary so far, dashed back to the first corner.
+            for w in screen.windows(2) {
+                if let (Some(a), Some(b)) = (w[0], w[1]) {
+                    painter.line_segment([a, b], Stroke::new(1.5, c.guide));
+                }
+            }
+            if let (true, Some(Some(a)), Some(Some(b))) = (screen.len() >= 3, screen.last(), screen.first()) {
+                painter.extend(Shape::dashed_line(&[*a, *b], Stroke::new(1.0, c.guide), 6.0, 4.0));
             }
         }
     }

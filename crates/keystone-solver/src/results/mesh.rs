@@ -214,6 +214,44 @@ impl AnalysisMesh {
     pub fn is_empty(&self) -> bool {
         self.areas.is_empty()
     }
+
+    /// Number of mesh elements of every meshed area.
+    pub fn element_count(&self) -> usize {
+        self.areas.values().map(|a| a.elements.len()).sum()
+    }
+
+    /// The area and element index of mesh element number `n`. Elements are
+    /// numbered from 1 over the meshed areas in the order of their ids,
+    /// each area's elements in its order (like the generated joints "~n",
+    /// the numbers change when the mesh is made again).
+    pub fn element_by_number(&self, n: usize) -> Option<(AreaId, usize)> {
+        let mut k = n.checked_sub(1)?;
+        for (&id, a) in &self.areas {
+            if k < a.elements.len() {
+                return Some((id, k));
+            }
+            k -= a.elements.len();
+        }
+        None
+    }
+
+    /// The number of element `e` of area `area` (see [`AnalysisMesh::element_by_number`]).
+    pub fn element_number(&self, area: AreaId, e: usize) -> Option<usize> {
+        let mut first = 1;
+        for (&id, a) in &self.areas {
+            if id == area {
+                return (e < a.elements.len()).then_some(first + e);
+            }
+            first += a.elements.len();
+        }
+        None
+    }
+
+    /// The meshed area that uses generated joint `k` (index into
+    /// [`AnalysisMesh::generated`]), if any.
+    pub fn area_of_generated(&self, k: u32) -> Option<AreaId> {
+        self.areas.iter().find(|(_, a)| a.nodes.contains(&MeshNodeId::Generated(k))).map(|(&id, _)| id)
+    }
 }
 
 /// Results of a meshed area for one case.
@@ -231,6 +269,32 @@ pub struct MeshedAreaResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mesh_elements_are_numbered_over_the_areas() {
+        let area = |n: usize| MeshedArea {
+            nodes: Vec::new(),
+            positions: Vec::new(),
+            elements: vec![[0, 1, 2, 3]; n],
+            quality: Vec::new(),
+            method: String::new(),
+        };
+        let mut mesh = AnalysisMesh::default();
+        mesh.areas.insert(AreaId(7), area(3));
+        mesh.areas.insert(AreaId(2), area(4));
+        assert_eq!(mesh.element_count(), 7);
+        // Area 2 first (id order): elements 1–4, then area 7: 5–7.
+        assert_eq!(mesh.element_by_number(1), Some((AreaId(2), 0)));
+        assert_eq!(mesh.element_by_number(4), Some((AreaId(2), 3)));
+        assert_eq!(mesh.element_by_number(5), Some((AreaId(7), 0)));
+        assert_eq!(mesh.element_by_number(7), Some((AreaId(7), 2)));
+        assert_eq!((mesh.element_by_number(0), mesh.element_by_number(8)), (None, None));
+        for n in 1..=7 {
+            let (a, e) = mesh.element_by_number(n).unwrap();
+            assert_eq!(mesh.element_number(a, e), Some(n));
+        }
+        assert_eq!(mesh.element_number(AreaId(7), 3), None);
+    }
 
     #[test]
     fn quality_of_known_shapes() {
