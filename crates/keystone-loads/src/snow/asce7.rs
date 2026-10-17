@@ -15,6 +15,9 @@
 //!   members from ridge to eave, pg on the leeward side and nothing windward;
 //!   otherwise 0.3·ps windward and ps plus a surcharge hd·γ/√S over
 //!   8·hd·√S/3 from the ridge leeward, hd by Eq. 7.6-1 with lu = W.
+//! * Domes (7.4.2, 7.6.4): balanced as curved roofs along every meridian;
+//!   unbalanced the curved-roof load of 7.6.2 on the downwind 90° sector,
+//!   tapering to zero over 22.5° each side, per wind direction.
 //! * Drift height (Eq. 7.6-1): hd = 1.5·√(pg^0.74·lu^0.70·W2^1.7/γ) (ft, psf,
 //!   pcf), snow density γ = 0.13·pg + 14 ≤ 30 pcf (Eq. 7.7-1).
 //! * Drifts on a lower roof at a taller part (7.7.1): leeward (lu = upper

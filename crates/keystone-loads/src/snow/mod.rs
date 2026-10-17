@@ -6,7 +6,9 @@
 //! * [`profile`]: the load across a roof as a piecewise linear function of
 //!   the plan coordinate across the ridge;
 //! * [`en1991_1_3`]: EN 1991-1-3 shape coefficients and load arrangements;
-//! * [`asce7`]: ASCE 7-22 Chapter 7 flat, sloped, minimum and unbalanced loads;
+//! * [`asce7`]: ASCE 7-22 Chapter 7 flat, sloped, minimum and unbalanced
+//!   loads (domes: radial profiles placed facet by facet, `place_radial`);
+//! * [`edges`]: EN 1991-1-3 overhanging snow and snow guards (line loads);
 //! * [`generate`]: writes one Snow pattern per load arrangement (and cases).
 //!
 //! Snow acts per horizontal projection. Areas get area loads per plan area
