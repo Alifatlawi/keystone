@@ -35,6 +35,7 @@ pub use common::dispatch::{
 };
 pub use common::edition::{AnnexId, ClauseRef, CodeEdition, CodeFamily, DesignStandard};
 pub use common::envelope::{DesignMode, EnvelopeBasis, EnvelopeValues, envelope_basis};
+pub use common::live_reduction::{ReducedBasis, live_reduction_basis};
 pub use common::progress::{Cancelled, DesignProgress};
 pub use common::profile::{CodeProfile, ProfileEntry};
 pub use common::registry::EditionWarning;

@@ -2485,6 +2485,7 @@ name = "keystone-design"
 version = "0.1.0"
 dependencies = [
  "keystone-core",
+ "keystone-loads",
  "keystone-solver",
  "rayon",
  "serde",

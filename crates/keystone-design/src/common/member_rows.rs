@@ -57,6 +57,9 @@ pub struct MemberRow {
     /// Concrete columns: longitudinal steel ratio.
     pub rho: Option<f64>,
     pub notes: Vec<String>,
+    /// Live load reduction factor of the member's design forces (the
+    /// smallest of its cases), when live load reduction is on.
+    pub live_reduction: Option<f64>,
 }
 
 impl MemberRow {
@@ -78,6 +81,7 @@ impl MemberRow {
             provided: None,
             rho: None,
             notes: notes.to_vec(),
+            live_reduction: None,
         }
     }
 

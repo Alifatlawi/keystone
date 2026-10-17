@@ -20,6 +20,7 @@ use keystone_design::common::serviceability::settings::{DeflectionInputs, DriftI
 use keystone_design::common::serviceability::{DriftCheck, MemberDeflection};
 use keystone_design::common::trace::CheckTrace;
 use keystone_design::{
+    ReducedBasis,
     Cancelled, CheckStatus, CodeProfile, ConcreteResults, DesignMode, DesignProgress, DesignSettings, EnvelopeBasis, EnvelopeValues,
     SteelCheckResults, Traces,
 };
@@ -106,6 +107,9 @@ pub struct DesignRun {
     /// The envelope an envelope-mode run designed from (its `sources` are the
     /// envelope combinations of this basis, not of the session's model).
     pub envelope: Option<Arc<EnvelopeBasis>>,
+    /// The reduced design forces and the factors of a run with live load
+    /// reduction ([`keystone_design::common::live_reduction`]).
+    pub live_reduction: Option<Arc<ReducedBasis>>,
 }
 
 impl DesignRun {
@@ -126,7 +130,7 @@ impl DesignRun {
             DesignKind::Steel => settings.steel_label(),
             DesignKind::Concrete => settings.concrete_label(),
         };
-        Self { kind, results_rev, settings, sources, code, standard, output, rows, index, elapsed_ms, traces: Traces::Keep, envelope: None }
+        Self { kind, results_rev, settings, sources, code, standard, output, rows, index, elapsed_ms, traces: Traces::Keep, envelope: None, live_reduction: None }
     }
 
     /// Marks the output as made without calculation records ([`Traces::Skip`]).
@@ -136,13 +140,22 @@ impl DesignRun {
     }
 
     /// The model and results the run designed from: the envelope's for an
-    /// envelope-mode run, otherwise `model` and `results` (the session's).
-    /// Check sheets, traces and combination names of the run use these.
+    /// envelope-mode run, the reduced results with live load reduction,
+    /// otherwise `model` and `results` (the session's). Check sheets, traces
+    /// and combination names of the run use these.
     pub fn basis<'a>(&'a self, model: &'a Model, results: &'a AnalysisResults) -> (&'a Model, &'a AnalysisResults) {
-        match &self.envelope {
-            Some(e) => (&e.model, &e.results),
-            None => (model, results),
+        match (&self.envelope, &self.live_reduction) {
+            (Some(e), _) => (&e.model, &e.results),
+            (None, Some(r)) => (model, &r.results),
+            (None, None) => (model, results),
         }
+    }
+
+    /// The live load reduction factor of a member's design forces (the
+    /// smallest of its live load cases), when the run reduced them.
+    pub fn live_reduction_factor(&self, frame: FrameId) -> Option<f64> {
+        let r = &self.live_reduction.as_ref()?.reductions;
+        r.members.get(&frame).map(|m| m.smallest())
     }
 
     /// Name of a result source of the run ("Envelope 2" in envelope mode).
@@ -170,7 +183,7 @@ impl DesignRun {
     pub fn trace(&self, model: &Model, results: &AnalysisResults, frame: FrameId) -> Option<Cow<'_, CheckTrace>> {
         let k = *self.index.get(&frame)?;
         if let Some(t) = self.output.trace(k) {
-            return Some(Cow::Borrowed(t));
+            return Some(self.with_reduction(frame, Cow::Borrowed(t)));
         }
         if self.traces.keep() {
             return None;
@@ -189,7 +202,19 @@ impl DesignRun {
                 &self.settings.concrete,
             )),
         };
-        again.trace(0).cloned().map(Cow::Owned)
+        again.trace(0).cloned().map(|t| self.with_reduction(frame, Cow::Owned(t)))
+    }
+
+    /// The record with the member's live load reduction as its first section.
+    fn with_reduction<'a>(&self, frame: FrameId, t: Cow<'a, CheckTrace>) -> Cow<'a, CheckTrace> {
+        match self.live_reduction.as_ref().filter(|r| r.reductions.members.contains_key(&frame)) {
+            Some(r) => {
+                let mut t = t.into_owned();
+                keystone_design::common::live_reduction::add_to_trace(&mut t, &r.reductions, frame);
+                Cow::Owned(t)
+            }
+            None => t,
+        }
     }
 
     /// Section and design actions of a concrete column (interaction diagram).
@@ -223,6 +248,13 @@ pub fn run_design(kind: DesignKind, model: &Model, results: &AnalysisResults, re
     let user_sources = match kind {
         DesignKind::Steel => settings.steel_sources(model),
         DesignKind::Concrete => settings.concrete_sources(model),
+    };
+    // Live load reduction: the design runs on results whose live load
+    // member forces are multiplied by each member's factor.
+    let reduced = keystone_design::live_reduction_basis(model, results, settings.live_reduction.as_ref()).map(Arc::new);
+    let results = match &reduced {
+        Some(r) => &r.results,
+        None => results,
     };
     // Envelope mode designs from four envelope combinations of the user's
     // ones, kept with the run (its model and results); EN 1993-1-1 also
@@ -262,9 +294,16 @@ pub fn run_design(kind: DesignKind, model: &Model, results: &AnalysisResults, re
             (settings.concrete_code.label().to_string(), RunOutput::Concrete(designs), rows)
         }
     };
+    let mut rows = rows;
+    if let Some(r) = &reduced {
+        for row in &mut rows {
+            row.live_reduction = r.reductions.members.get(&row.frame).map(|m| m.smallest());
+        }
+    }
     let mut run = DesignRun::new(kind, results_rev, settings.clone(), sources, code, output, rows, t0.elapsed().as_secs_f64() * 1e3)
         .without_traces();
     run.envelope = envelope;
+    run.live_reduction = reduced;
     run
 }
 

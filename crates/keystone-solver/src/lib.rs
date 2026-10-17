@@ -10,6 +10,6 @@ pub mod polygons;
 pub mod post;
 pub mod results;
 
-pub use analysis::{AnalysisInputs, DiaphragmRigidity, analysis_mesh, analyze, analyze_with, centres_of_rigidity, gravity_joint_loads, joint_masses, pattern_joint_forces};
+pub use analysis::{AnalysisInputs, DiaphragmRigidity, analysis_mesh, analyze, analyze_with, evaluate_combinations, centres_of_rigidity, gravity_joint_loads, joint_masses, pattern_joint_forces};
 pub use error::AnalysisError;
 pub use results::*;
