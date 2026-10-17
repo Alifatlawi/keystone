@@ -16,7 +16,7 @@ _Last updated: 2026-10-17._
 ## What is next (in order)
 
 1. **Optional now:** a Windows test build for the tester (only when the owner asks; see below).
-2. **Rest of Phase 8** — the open `[ ]` items in `roadmap.md` Phase 8 (seismic Cs Method 1, EN multispan wind, floor-load table/disconnect, joint patterns, curved frames/rectangular areas, constraints extras, group lock / current group, floors extras, building tools extras). None blocks Phase 9.
+2. **Rest of Phase 8** — the open `[ ]` items in `roadmap.md` Phase 8 (EN multispan wind, floor-load table/disconnect, joint patterns, curved frames/rectangular areas, constraints extras, group lock / current group, floors extras, building tools extras). None blocks Phase 9.
 3. **Phase 9:** results extras, live report editor (PDF/Word), tables export, DXF/IFC exchange, SAP2000 `.s2k` import, Python API, workbench extras.
 4. Phases 10–13 as in the roadmap. SBC/ECP need the official documents first (see open questions).
 
