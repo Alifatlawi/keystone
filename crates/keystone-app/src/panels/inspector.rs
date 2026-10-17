@@ -224,7 +224,11 @@ fn joint_load_rows(state: &State, joints: &BTreeSet<JointId>, units: &UnitSystem
                 format!("{} {} {}", names[k], fmt_num(units.to_display(q, l.values[k])), q.label(units))
             })
             .collect();
-        let kind = if l.local { "Load (local)".to_string() } else { "Load".to_string() };
+        let kind = match (l.local, l.system.as_deref()) {
+            (true, _) => "Load (local)".to_string(),
+            (false, Some(s)) => format!("Load (in {s})"),
+            (false, None) => "Load".to_string(),
+        };
         rows.push((m.patterns.name_of(l.pattern).to_string(), generated_kind(m, kind, m.load_owner(l.pattern, l.generated)), parts.join(", ")));
     }
     for l in m.joint_displacements.iter().filter(|l| joints.contains(&l.joint)) {

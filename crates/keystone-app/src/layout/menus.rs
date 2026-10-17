@@ -96,6 +96,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(ProjectStandards),
             Sep,
             C(Grid),
+            C(CoordSystems),
             C(Materials),
             C(FrameSections),
             C(SectionDesigner),

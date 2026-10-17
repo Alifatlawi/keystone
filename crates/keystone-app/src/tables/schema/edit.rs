@@ -261,7 +261,12 @@ pub fn set_cell(
             1 => l.joint = ctx.joint_or_err(text)?,
             2..=7 => l.values[col - 2] = number(if col < 5 { Q::Force } else { Q::Moment })?,
             // The cell may carry "; generated: …" after the axes.
-            8 => l.local = parse_choice(text.split(';').next().unwrap_or(text), &options())? == 1,
+            8 => {
+                let opts = options();
+                let k = parse_choice(text.split(';').next().unwrap_or(text), &opts)?;
+                l.local = k == 1;
+                l.system = (k >= 2).then(|| opts[k].clone());
+            }
             _ => {}
         },
         Obj::FrameLoad(l) => match col {

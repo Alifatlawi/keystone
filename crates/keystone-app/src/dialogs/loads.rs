@@ -132,6 +132,8 @@ struct JointForm {
     kind: JointType,
     force: [f64; 6],
     local: bool,
+    /// The user coordinate system of global loads (`None`: global).
+    system: Option<String>,
     /// Translations (m) and rotations (rad).
     displacement: [f64; 6],
 }
@@ -201,6 +203,26 @@ struct FrameForm {
     joint_pattern: Option<JointPatternId>,
     /// Several frames get one load on the list of frames.
     as_list: bool,
+    /// The user coordinate system of X, Y, Z directions (`None`: global).
+    system: Option<String>,
+}
+
+/// True for the directions a user coordinate system turns (X, Y, Z).
+fn turns_with_system(d: LoadDirection) -> bool {
+    matches!(d, LoadDirection::GlobalX | LoadDirection::GlobalY | LoadDirection::GlobalZ)
+}
+
+/// The "Coordinate system" row of the frame and area load windows, enabled
+/// for X, Y and Z.
+fn system_row(ui: &mut Ui, salt: &str, system: &mut Option<String>, direction: LoadDirection, m: &Model) {
+    if m.grid.systems.is_empty() && m.grid.coordinate_systems.is_empty() && system.is_none() {
+        return;
+    }
+    ui.label("Coordinate system");
+    ui.add_enabled_ui(turns_with_system(direction), |ui| super::coord_systems::system_combo(ui, salt, system, m))
+        .response
+        .on_disabled_hover_text("Gravity and local directions do not depend on a coordinate system");
+    ui.end_row();
 }
 
 impl FrameForm {
@@ -211,6 +233,11 @@ impl FrameForm {
             l.absolute = self.absolute && self.kind.has_distances();
             l.projected = self.projected && self.direction.is_global() && matches!(self.kind, FrameType::Uniform | FrameType::Trapezoidal);
             l.joint_pattern = self.joint_pattern.filter(|_| l.kind.takes_joint_pattern());
+            let dir = match l.kind {
+                FrameLoadKind::Distributed { direction, .. } | FrameLoadKind::Point { direction, .. } | FrameLoadKind::PointMoment { direction, .. } => Some(direction),
+                _ => None,
+            };
+            l.system = self.system.clone().filter(|_| dir.is_some_and(turns_with_system));
             l
         };
         let positions = || -> Result<Vec<f64>, String> {
@@ -329,6 +356,8 @@ struct AreaForm {
     /// A value per strain component (ε, γ dimensionless; κ in 1/m).
     strains: [f64; 6],
     joint_pattern: Option<JointPatternId>,
+    /// The user coordinate system of X, Y, Z directions (`None`: global).
+    system: Option<String>,
 }
 
 impl AreaForm {
@@ -349,6 +378,7 @@ impl AreaForm {
         let mut l = AreaLoad::new(PatternId(0), AreaId(0), kind);
         l.projected = self.projected && self.kind.is_force() && self.direction.is_global();
         l.joint_pattern = self.joint_pattern.filter(|_| self.kind.takes_joint_pattern());
+        l.system = self.system.clone().filter(|_| self.kind.is_force() && turns_with_system(self.direction));
         Ok(l)
     }
 }
@@ -410,6 +440,7 @@ impl LoadDialogs {
                 kind: JointType::Force,
                 force: [0.0, 0.0, -10.0e3, 0.0, 0.0, 0.0],
                 local: false,
+                system: None,
                 displacement: [0.0, 0.0, -0.01, 0.0, 0.0, 0.0],
             });
         }
@@ -445,6 +476,7 @@ impl LoadDialogs {
                     shortest,
                     joint_pattern: None,
                     as_list: true,
+                    system: None,
                 });
             }
         }
@@ -470,6 +502,7 @@ impl LoadDialogs {
                 strain: ShellStrain::E11,
                 strains: [1.0e-4, 1.0e-4, 1.0e-4, 1.0e-3, 1.0e-3, 1.0e-3],
                 joint_pattern: None,
+                system: None,
             });
         }
     }
@@ -520,6 +553,13 @@ impl LoadDialogs {
                                     .on_hover_text("Along the joint's local axes (Assign › Joint local axes…); joints without them use the global axes");
                             });
                         });
+                        let m = &state.model;
+                        if !m.grid.systems.is_empty() || !m.grid.coordinate_systems.is_empty() || form.system.is_some() {
+                            ui.horizontal(|ui| {
+                                ui.label("Coordinate system");
+                                ui.add_enabled_ui(!form.local, |ui| super::coord_systems::system_combo(ui, "joint_load_system", &mut form.system, m));
+                            });
+                        }
                         let names = if form.local { naming.local_loads() } else { ["FX", "FY", "FZ", "MX", "MY", "MZ"] };
                         egui::Grid::new("joint_load_values").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                             for k in 0..6 {
@@ -568,8 +608,8 @@ impl LoadDialogs {
                 let mode = form.common.mode;
                 match form.kind {
                     JointType::Force => {
-                        let (values, local) = (form.force, form.local);
-                        state.edit("Assigned joint loads", |m| m.assign_joint_loads(&joints, pattern, values, local, mode));
+                        let (values, local, system) = (form.force, form.local, form.system.clone());
+                        state.edit("Assigned joint loads", |m| m.assign_joint_loads_in(&joints, pattern, values, local, system, mode));
                     }
                     JointType::Displacement => {
                         let values = form.displacement;
@@ -614,6 +654,7 @@ impl LoadDialogs {
                             }
                         });
                         ui.end_row();
+                        system_row(ui, "frame_load_system", &mut form.system, form.direction, &state.model);
                     }
                     FrameType::Moment => {
                         ui.label("About axis");
@@ -624,6 +665,7 @@ impl LoadDialogs {
                             }
                         });
                         ui.end_row();
+                        system_row(ui, "frame_moment_system", &mut form.system, form.moment_axis, &state.model);
                     }
                     FrameType::Gradient => {
                         ui.label("Across");
@@ -829,6 +871,7 @@ impl LoadDialogs {
                         }
                     });
                     ui.end_row();
+                    system_row(ui, "area_load_system", &mut form.system, form.direction, &state.model);
                     ui.label("Area");
                     ui.add_enabled_ui(form.direction.is_global(), |ui| {
                         ui.horizontal(|ui| {
@@ -1256,7 +1299,11 @@ fn fmt_q(u: &UnitSystem, q: Quantity, v: f64) -> String {
 
 /// (type and direction, value) of a frame load, for lists.
 pub(crate) fn frame_load_summary(l: &FrameLoad, u: &UnitSystem, naming: AxisNaming) -> (String, String) {
-    let dir = |d: LoadDirection| crate::terms::frame_direction(naming, d);
+    // X, Y, Z of a user system: "X (Roof)".
+    let dir = |d: LoadDirection| match l.system.as_deref() {
+        Some(s) if turns_with_system(d) => d.label_in(Some(s)),
+        _ => crate::terms::frame_direction(naming, d),
+    };
     let at = |x: f64| if l.absolute { fmt_q(u, Quantity::Length, x) } else { format!("{}·L", crate::util::fmt_num(x)) };
     let projected = if l.uses_projection() { ", projected" } else { "" };
     match l.kind {
@@ -1283,7 +1330,10 @@ pub(crate) fn frame_load_summary(l: &FrameLoad, u: &UnitSystem, naming: AxisNami
 
 /// (type and direction, value) of an area load, for lists.
 pub(crate) fn area_load_summary(l: &AreaLoad, u: &UnitSystem, naming: AxisNaming) -> (String, String) {
-    let dir = |d: LoadDirection| crate::terms::area_direction(naming, d);
+    let dir = |d: LoadDirection| match l.system.as_deref() {
+        Some(s) if turns_with_system(d) => d.label_in(Some(s)),
+        _ => crate::terms::area_direction(naming, d),
+    };
     let projected = if l.projected && l.kind.direction().is_some_and(|d| d.is_global()) { ", projected" } else { "" };
     match &l.kind {
         AreaLoadKind::Uniform { direction, value } => (format!("Uniform, {}{projected}", dir(*direction)), fmt_q(u, Quantity::Pressure, *value)),
@@ -1382,6 +1432,7 @@ mod tests {
             shortest: 6.0,
             joint_pattern: None,
             as_list: true,
+            system: None,
         }
     }
 
@@ -1402,6 +1453,7 @@ mod tests {
             strain: ShellStrain::K22,
             strains: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
             joint_pattern: Some(JointPatternId(1)),
+            system: None,
         };
         let l = f.load().unwrap();
         assert_eq!(l.kind, AreaLoadKind::Strain { strain: ShellStrain::K22, value: 5.0 });

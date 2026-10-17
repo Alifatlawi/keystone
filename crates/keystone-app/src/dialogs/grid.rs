@@ -365,6 +365,9 @@ impl GridDialog {
         if let Some(w) = names.windows(2).find(|w| w[0] == w[1]) {
             return Err(format!("Two grid systems are named {}", w[0]));
         }
+        // Grid systems are also load coordinate systems: renames follow in
+        // the loads, systems loads use stay (see `coord_systems.rs`).
+        let renames = super::coord_systems::grid_renames(&self.drafts.iter().skip(1).map(|d| (d.loaded.as_ref().map(|l| l.name.clone()), d.name.trim().to_string())).collect::<Vec<_>>(), &state.model)?;
         let glue: Vec<(GridDef, keystone_core::LineMoves)> = if self.glue {
             self.drafts.iter().filter_map(|d| Some((d.loaded.clone()?, d.moves()))).filter(|(_, m)| m.iter().any(|v| !v.is_empty())).collect()
         } else {
@@ -373,6 +376,7 @@ impl GridDialog {
         let old = state.model.grid.clone();
         let mut moved = 0;
         let f = |m: &mut Model| {
+            super::coord_systems::apply_renames(m, &renames);
             m.grid.set_all(&defs);
             for (def, mv) in &glue {
                 moved += keystone_core::glue_joints(m, def, mv);

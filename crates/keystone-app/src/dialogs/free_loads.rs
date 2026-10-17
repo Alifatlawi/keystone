@@ -80,6 +80,9 @@ pub(crate) struct FreeForm {
     pub(crate) limit: bool,
     pub(crate) range: [f64; 2],
     pub(crate) comment: String,
+    /// The user coordinate system of the plane, the coordinates and X, Y, Z
+    /// (`None`: global).
+    pub(crate) system: Option<String>,
     status: String,
 }
 
@@ -106,6 +109,7 @@ impl FreeForm {
             limit: false,
             range: [0.0, 0.0],
             comment: String::new(),
+            system: None,
             status: String::new(),
         };
         f.coordinates_from_selection(state);
@@ -116,14 +120,16 @@ impl FreeForm {
     /// areas' extent (or a selected joint for points and line starts).
     fn coordinates_from_selection(&mut self, state: &State) {
         let m = &state.model;
+        // Plane coordinates in the load's coordinate system.
+        let frame = FreeFrame { plane: self.plane, system: m.load_axes(self.system.as_deref()) };
         let pts: Vec<[f64; 3]> = state.selection.areas.iter().filter(|a| m.areas.contains(**a)).flat_map(|&a| m.area_points(a)).collect();
         if let Some(j) = state.selection.joints.iter().find_map(|&j| m.joints.get(j)) {
-            self.a = self.plane.to2(j.position);
+            self.a = frame.to2(j.position);
         }
         if pts.is_empty() {
             return;
         }
-        let q: Vec<[f64; 2]> = pts.iter().map(|&p| self.plane.to2(p)).collect();
+        let q: Vec<[f64; 2]> = pts.iter().map(|&p| frame.to2(p)).collect();
         let lo = [q.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min), q.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min)];
         let hi = [q.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max), q.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max)];
         let third = |k: usize, t: f64| lo[k] + (hi[k] - lo[k]) * t;
@@ -132,8 +138,7 @@ impl FreeForm {
         }
         self.b = [third(0, 2.0 / 3.0), third(1, 2.0 / 3.0)];
         self.radius = ((hi[0] - lo[0]).min(hi[1] - lo[1]) / 6.0).max(0.05);
-        let w = self.plane.axes()[2];
-        let (w0, w1) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p[w]), b.max(p[w])));
+        let (w0, w1) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &p| (a.min(frame.w_of(p)), b.max(frame.w_of(p))));
         self.range = [w0, w1];
     }
 
@@ -208,6 +213,7 @@ impl FreeForm {
             l.range = Some([self.range[0].min(self.range[1]), self.range[0].max(self.range[1])]);
         }
         l.comment = self.comment.trim().to_string();
+        l.system = self.system.clone();
         match l.problem() {
             Some(p) => Err(p),
             None => Ok(l),
@@ -240,7 +246,8 @@ pub(crate) fn summary(l: &FreeLoad, u: &UnitSystem) -> String {
     let proj = if l.projected { ", projected" } else { "" };
     let proj = if l.rotation != 0.0 { format!("{proj}, turned {}°", crate::util::fmt_num(l.rotation)) } else { proj.to_string() };
     let note = if l.comment.is_empty() { String::new() } else { format!(" — {}", l.comment) };
-    format!("{}: {value}, {}, plane {}{proj}, {on}{note}", l.type_label(), l.direction.label(), ["XY", "YZ", "XZ"][FreePlane::ALL.iter().position(|&p| p == l.plane).unwrap_or(0)])
+    let system = l.system.as_deref().map_or(String::new(), |s| format!(" of {s}"));
+    format!("{}: {value}, {}, plane {}{system}{proj}, {on}{note}", l.type_label(), l.direction.label_in(l.system.as_deref()), ["XY", "YZ", "XZ"][FreePlane::ALL.iter().position(|&p| p == l.plane).unwrap_or(0)])
 }
 
 fn coordinate_row(ui: &mut Ui, label: &str, p: &mut [f64; 2], names: [&str; 3], units: &UnitSystem) {
@@ -277,6 +284,17 @@ pub(crate) fn show(form: &mut FreeForm, ctx: &Context, state: &mut State) -> boo
         sketch(ui, form, &units);
         let names = form.plane.axis_names();
         egui::Grid::new("free_load_values").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+            let m = &state.model;
+            if !m.grid.systems.is_empty() || !m.grid.coordinate_systems.is_empty() || form.system.is_some() {
+                ui.label("Coordinate system");
+                let before = form.system.clone();
+                super::coord_systems::system_combo(ui, "free_load_system", &mut form.system, m)
+                    .on_hover_text("The load plane, its coordinates, the acting range and X, Y, Z are those of this system (gravity stays global −Z)");
+                if form.system != before {
+                    form.coordinates_from_selection(state);
+                }
+                ui.end_row();
+            }
             ui.label("Load plane");
             egui::ComboBox::from_id_salt("free_plane").selected_text(form.plane.label()).show_ui(ui, |ui| {
                 for p in FreePlane::ALL {
@@ -586,6 +604,7 @@ mod tests {
             limit: false,
             range: [0.0, 0.0],
             comment: "drift".into(),
+            system: None,
             status: String::new(),
         }
     }
