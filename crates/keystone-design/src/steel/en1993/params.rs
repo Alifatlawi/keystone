@@ -97,7 +97,28 @@ pub struct Ec3Params {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cm: Option<[f64; 3]>,
     /// Net over gross area, Anet/A, for the ultimate resistance of the net section (6.2.3).
+    /// For angles connected through one leg it should include the reduction of
+    /// EN 1993-1-8 3.10.3 (6.2.3(5)).
     pub net_area_ratio: f64,
+    /// Single angles: web member of a truss connected by two or more bolts or
+    /// welded, checked in compression with the effective slenderness of Annex
+    /// BB.1.2 (eccentricities neglected). Off: principal axes with the analysis
+    /// moments. Not written while off.
+    #[serde(skip_serializing_if = "is_false")]
+    pub angle_web_member: bool,
+    /// Double angles: centre-to-centre spacing of the interconnections (m),
+    /// checked against 15·imin of 6.4.4; 0 = not given (the double angle is
+    /// taken as one integral member). Not written while 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub connector_spacing: f64,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 impl Default for Ec3Params {
@@ -121,6 +142,8 @@ impl Default for Ec3Params {
             c1: None,
             cm: None,
             net_area_ratio: 1.0,
+            angle_web_member: false,
+            connector_spacing: 0.0,
         }
     }
 }
@@ -173,6 +196,7 @@ impl Ec3Params {
         if !(self.net_area_ratio > 0.0 && self.net_area_ratio <= 1.0) {
             return Err("net area ratio Anet/A must be in (0, 1]".into());
         }
+        nonneg(self.connector_spacing, "connector spacing")?;
         Ok(())
     }
 }

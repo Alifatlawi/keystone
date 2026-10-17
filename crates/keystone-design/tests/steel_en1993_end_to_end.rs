@@ -184,10 +184,9 @@ fn unsupported_cases_are_reported_not_passed() {
     let results = keystone_solver::analyze(&simple_beam().0).unwrap();
     let checks = en1993::check_model(&m, &results, &[source], &en1993::Ec3DesignSettings::default());
     let by = |id| checks.iter().find(|c| c.frame == id).unwrap();
-    match &by(a).status {
-        CheckStatus::NotSupported(r) => assert!(r.contains("EN 1993-1-1"), "{r}"),
-        s => panic!("angle: {s:?}"),
-    }
+    // Angles are supported since the angle/tee/double-angle checks; this frame
+    // has no results in the analysed model.
+    assert_eq!(by(a).status, CheckStatus::NoResults);
     match &by(t).status {
         CheckStatus::NotSupported(r) => assert!(r.contains("shear buckling"), "{r}"),
         s => panic!("tube: {s:?}"),
