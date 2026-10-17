@@ -54,16 +54,21 @@ type V3 = [f64; 3];
 type M3 = [[f64; 3]; 3];
 
 /// A set of model objects. Frames and areas implicitly include their joints.
+/// Floor load areas are copied by replication
+/// ([`ReplicateOptions::copy_load_areas`]); they do not add their corners to
+/// [`Selection::all_joints`], so moving a selection never moves joints only
+/// because a selected load area uses them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Selection {
     pub joints: BTreeSet<JointId>,
     pub frames: BTreeSet<FrameId>,
     pub areas: BTreeSet<AreaId>,
+    pub load_areas: BTreeSet<LoadAreaId>,
 }
 
 impl Selection {
     pub fn is_empty(&self) -> bool {
-        self.joints.is_empty() && self.frames.is_empty() && self.areas.is_empty()
+        self.joints.is_empty() && self.frames.is_empty() && self.areas.is_empty() && self.load_areas.is_empty()
     }
 
     /// Every joint selected directly or used by a selected frame or area.
@@ -112,11 +117,17 @@ pub struct ReplicateOptions {
     /// membership to the user, and a group such as "Core walls of level 3"
     /// should not grow with every copy.
     pub copy_groups: bool,
+    /// Selected floor load areas are copied with their loads. On by default:
+    /// replicating a floor's beams brings its floor loads, as replication
+    /// copies "all loads" in SAP2000 and RFEM copies "including loading".
+    /// Their frame loads are generated again by the caller
+    /// (`keystone_loads::area_to_frame::update`).
+    pub copy_load_areas: bool,
 }
 
 impl Default for ReplicateOptions {
     fn default() -> Self {
-        Self { copy_joint_assignments: true, copy_loads: true, copy_groups: false }
+        Self { copy_joint_assignments: true, copy_loads: true, copy_groups: false, copy_load_areas: true }
     }
 }
 
@@ -180,3 +191,6 @@ mod tests;
 
 #[cfg(test)]
 mod tools_tests;
+
+#[cfg(test)]
+mod load_copy_tests;

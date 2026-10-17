@@ -224,6 +224,9 @@ impl EditDialogs {
             ui.separator();
             ui.checkbox(&mut self.options.copy_joint_assignments, "Copy supports, springs and masses of selected joints");
             ui.checkbox(&mut self.options.copy_loads, "Copy loads (all patterns)");
+            ui.add_enabled(!s.selection.load_areas.is_empty(), egui::Checkbox::new(&mut self.options.copy_load_areas, "Copy the selected floor load areas with their loads"))
+                .on_hover_text("Each selected floor load area is copied with the frames; its loads are distributed to the beams of the copy")
+                .on_disabled_hover_text("No floor load areas are selected");
             ui.add_enabled(!s.model.groups.is_empty(), egui::Checkbox::new(&mut self.options.copy_groups, "Add the copies to the groups of the originals"))
                 .on_hover_text("Each copy joins every group its original belongs to (frames, areas and the selected joints)")
                 .on_disabled_hover_text("The model has no groups");
@@ -247,12 +250,17 @@ impl EditDialogs {
                     1 => edit::replicate_radial(m, &sel, point, axis, angle, rcount, &opts),
                     _ => edit::replicate_mirror(m, &sel, MirrorPlane { point: plane_point, normal }, &opts),
                 };
+                if !created.load_areas.is_empty() {
+                    // The copies' floor loads, in the same undo step.
+                    keystone_loads::area_to_frame::update(m);
+                }
             });
             s.status = format!(
-                "{what}: {} joint(s), {} frame(s), {} area(s) created",
+                "{what}: {} joint(s), {} frame(s), {} area(s), {} floor load area(s) created",
                 s.model.joints.len().saturating_sub(joints_before),
                 created.frames.len(),
-                created.areas.len()
+                created.areas.len(),
+                created.load_areas.len()
             );
             open = false;
         }

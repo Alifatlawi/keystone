@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::groups::ObjectRef;
+use crate::loads::{Distribution, LoadAreaLoad};
 use crate::model::{AxesReference, AxesTarget};
 
 /// `p' = origin + M (p - origin) + t`.
@@ -164,6 +165,83 @@ pub(super) fn xform_area_kind(kind: &AreaLoadKind, xf: &Xform) -> Vec<AreaLoadKi
     }
 }
 
+/// The axes of a load area's plane as the distribution uses them
+/// (`keystone_loads::area_to_frame::geometry::PlaneFrame`): the upward
+/// (Newell) normal, local 1 = global X projected on the plane (global Y
+/// when X is nearly normal to it), local 2 = normal × local 1.
+fn load_area_axes(pts: &[V3]) -> Option<(V3, V3, V3)> {
+    let mut s = [0.0; 3];
+    for (k, a) in pts.iter().enumerate() {
+        let b = pts[(k + 1) % pts.len()];
+        s[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        s[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        s[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    if !(norm(s) > 0.0) {
+        return None;
+    }
+    let mut n = unit(s);
+    if n[2] < -1e-9 {
+        n = scale(n, -1.0);
+    }
+    let project = |a: V3| sub(a, scale(n, dot(a, n)));
+    let x = project([1.0, 0.0, 0.0]);
+    let e1 = if norm(x) > 0.1 { unit(x) } else { unit(project([0.0, 1.0, 0.0])) };
+    Some((n, e1, cross(n, e1)))
+}
+
+/// The one-way span direction of a copied load area: the original's span
+/// direction carried by the transform, measured in the copy's plane.
+fn xform_distribution(d: Distribution, from: &[V3], to: &[V3], xf: &Xform) -> Distribution {
+    let Distribution::OneWay { angle } = d else { return d };
+    if xf.is_translation() {
+        return d;
+    }
+    let (Some((_, a1, a2)), Some((_, b1, b2))) = (load_area_axes(from), load_area_axes(to)) else { return d };
+    let (s, c) = angle.to_radians().sin_cos();
+    let span = xf.vector(add(scale(a1, c), scale(a2, s)));
+    let mut new = dot(span, b2).atan2(dot(span, b1)).to_degrees();
+    // A span is a line: keep the angle in (−90°, 90°], and clean round-off.
+    if new > 90.0 + 1e-9 {
+        new -= 180.0;
+    } else if new <= -90.0 + 1e-9 {
+        new += 180.0;
+    }
+    if (new - new.round()).abs() < 1e-9 {
+        new = new.round();
+    }
+    Distribution::OneWay { angle: new }
+}
+
+/// The loads of a copied load area: global directions turn with the copy
+/// (split into components when needed), local 3 (the upward normal) keeps
+/// its sense relative to the surface, linear pressures move their points.
+fn xform_load_area_load(l: &LoadAreaLoad, from: &[V3], to: &[V3], xf: &Xform) -> Vec<LoadAreaLoad> {
+    let linear = l.linear.map(|f| f.mapped(|p| xf.point(p)));
+    let comps: Vec<(LoadDirection, f64)> = match l.direction {
+        LoadDirection::Local3 => {
+            let s = match (load_area_axes(from), load_area_axes(to)) {
+                (Some((n, ..)), Some((m, ..))) if dot(xf.vector(n), m) < 0.0 => -1.0,
+                _ => 1.0,
+            };
+            vec![(LoadDirection::Local3, s)]
+        }
+        d => xf.direction(d, false),
+    };
+    comps
+        .into_iter()
+        .map(|(direction, s)| LoadAreaLoad {
+            direction,
+            value: l.value * s,
+            linear: linear.map(|mut f| {
+                f.values = f.values.map(|v| v * s);
+                f
+            }),
+            ..l.clone()
+        })
+        .collect()
+}
+
 /// Copies the selection `count` times at `delta`, `2·delta`, ... Returns the
 /// selection of newly created objects (joints: copies of explicitly selected joints).
 pub fn replicate_linear(model: &mut Model, sel: &Selection, delta: V3, count: usize, opts: &ReplicateOptions) -> Selection {
@@ -207,7 +285,12 @@ pub fn replicate_mirror(model: &mut Model, sel: &Selection, plane: MirrorPlane, 
 
 pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], opts: &ReplicateOptions) -> Selection {
     let tol = model.merge_tolerance();
-    let used = sel.all_joints(model);
+    let load_areas: Vec<LoadAreaId> =
+        if opts.copy_load_areas { sel.load_areas.iter().copied().filter(|&a| model.load_areas.contains(a)).collect() } else { Vec::new() };
+    let mut used = sel.all_joints(model);
+    for &a in &load_areas {
+        used.extend(model.load_areas[a].joints.iter().copied().filter(|&j| model.joints.contains(j)));
+    }
     let mut out = Selection::default();
     // Snapshot the sources so that earlier copies (merged into source joints) never feed later ones.
     let sources: BTreeMap<JointId, crate::model::Joint> =
@@ -358,6 +441,28 @@ pub(super) fn replicate(model: &mut Model, sel: &Selection, xforms: &[Xform], op
                     }
                 }
             }
+        }
+        // Floor load areas, with their loads (their frame loads are generated
+        // again by the caller).
+        for &lid in &load_areas {
+            let src = model.load_areas[lid].clone();
+            let Some(mut joints) = src.joints.iter().map(|j| map.get(j).copied()).collect::<Option<Vec<JointId>>>() else { continue };
+            if xf.reflects {
+                joints[1..].reverse();
+            }
+            let key: BTreeSet<JointId> = joints.iter().copied().collect();
+            let duplicate = key.len() != joints.len()
+                || model.load_areas.values().any(|a| a.joints.len() == joints.len() && a.joints.iter().copied().collect::<BTreeSet<_>>() == key);
+            if duplicate {
+                continue;
+            }
+            let pts = |m: &Model, js: &[JointId]| js.iter().map(|&j| m.joints[j].position).collect::<Vec<V3>>();
+            let (from, to) = (pts(model, &src.joints), pts(model, &joints));
+            let distribution = xform_distribution(src.distribution, &from, &to, xf);
+            let loads = src.loads.iter().flat_map(|l| xform_load_area_load(l, &from, &to, xf)).collect();
+            let nl = model.add_load_area(joints, distribution, loads);
+            out.load_areas.insert(nl);
+            members.push((ObjectRef::LoadArea(lid), ObjectRef::LoadArea(nl)));
         }
     }
     if opts.copy_groups && !model.groups.is_empty() {

@@ -90,7 +90,7 @@ fn replicate_without_loads_or_assignments() {
     let mut sel = portal(&mut f);
     sel.joints.extend(f.m.joints.ids());
     let n = f.m.frame_loads.len();
-    let opts = ReplicateOptions { copy_joint_assignments: false, copy_loads: false, copy_groups: false };
+    let opts = ReplicateOptions { copy_joint_assignments: false, copy_loads: false, copy_groups: false, copy_load_areas: false };
     replicate_linear(&mut f.m, &sel, [0.0, 5.0, 0.0], 1, &opts);
     assert_eq!(f.m.frames.len(), 6);
     assert_eq!(f.m.frame_loads.len(), n);

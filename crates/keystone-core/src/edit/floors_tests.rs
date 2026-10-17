@@ -185,7 +185,9 @@ fn inserting_a_level_with_kept_elevations() {
     let mut m = base.clone();
     insert_storeys(&mut m, 1, &[1.5], &["Mezzanine".into()], InsertMode::KeepElevations, None).unwrap();
     levels_eq(&m, &[0.0, 3.5, 5.0, 7.0, 10.5]);
-    assert_eq!(elevations(&m), elevations(&base), "nothing moves");
+    // Nothing moves; the columns crossing the new level are divided on it.
+    assert_eq!(elevations(&m), vec![0.0, 3.5, 5.0, 7.0, 10.5]);
+    assert_eq!(m.frames.len(), base.frames.len() + 4);
     let st = m.storeys_bottom_up();
     assert!(close(st[1].1.height, 1.5) && close(st[2].1.height, 2.0));
     assert!(insert_storeys(&mut m.clone(), 1, &[4.0], &["X".into()], InsertMode::KeepElevations, None).is_err(), "outside the storey");

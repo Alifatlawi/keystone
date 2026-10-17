@@ -8,7 +8,7 @@ pub struct Selection {
     pub joints: BTreeSet<JointId>,
     pub frames: BTreeSet<FrameId>,
     pub areas: BTreeSet<AreaId>,
-    /// Floor load areas (not part of the editing operations' selection).
+    /// Floor load areas (copied by Replicate; moved only with their joints).
     pub load_areas: BTreeSet<LoadAreaId>,
     /// Openings (not part of the editing operations' selection).
     pub openings: BTreeSet<OpeningId>,
@@ -38,6 +38,11 @@ impl Selection {
 
     /// The selection as the core editing operations take it.
     pub fn to_edit(&self) -> keystone_core::edit::Selection {
-        keystone_core::edit::Selection { joints: self.joints.clone(), frames: self.frames.clone(), areas: self.areas.clone() }
+        keystone_core::edit::Selection {
+            joints: self.joints.clone(),
+            frames: self.frames.clone(),
+            areas: self.areas.clone(),
+            load_areas: self.load_areas.clone(),
+        }
     }
 }
