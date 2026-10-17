@@ -409,6 +409,7 @@ impl<'a> Prepared<'a> {
             areas,
             generated_reactions,
             constraint_forces,
+            frame_nodes: displacements[self.curve_node_start.min(displacements.len())..].to_vec(),
             base_reaction: base,
         }
     }
@@ -417,6 +418,8 @@ impl<'a> Prepared<'a> {
     /// joint map, generated joints from the meshed areas' results).
     pub(crate) fn node_displacements(&self, r: &StaticResult) -> Vec<[f64; 6]> {
         let mut out: Vec<[f64; 6]> = r.displacements.values().copied().collect();
+        out.resize(self.curve_node_start, [0.0; 6]);
+        out.extend(r.frame_nodes.iter().copied());
         out.resize(self.node_count(), [0.0; 6]);
         for (o, nodes) in self.area_nodes.iter().enumerate() {
             let (Some(nodes), Some(res)) = (nodes, r.areas.get(&self.area_ids[o]).and_then(|a| a.mesh.as_ref())) else { continue };

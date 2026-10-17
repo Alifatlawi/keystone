@@ -7,7 +7,7 @@ use crate::linalg::skyline::Skyline;
 use crate::linalg::sparse::{SparsePattern, SparseSymbolic, SparseSymmetric};
 use crate::linalg::{SolverKind, SymmetricMatrix};
 use crate::assembly::{assemble_all, DofMap, Master, MasterSource, Owner};
-use super::area_mesh::{self, EdgeConstraint, GeneratedJoint};
+use super::area_mesh::{self, EdgeConstraint, GeneratedJoint, NodeOwner};
 use super::frame_mesh::{self, ObjectStations, Piece};
 use crate::results::AnalysisMesh;
 use keystone_core::*;
@@ -32,6 +32,9 @@ pub(crate) struct Prepared<'a> {
     /// them: their restraints and springs act in these axes.
     pub(crate) joint_rot: Vec<Option<Matrix3<f64>>>,
     pub(crate) generated: Vec<GeneratedJoint>,
+    /// First node generated at a segment point of a curved frame (they
+    /// follow the area mesh's generated joints; `node_count()` without any).
+    pub(crate) curve_node_start: usize,
     /// Generated joints tied to edges of unmeshed areas.
     pub(crate) edge_constraints: Vec<EdgeConstraint>,
     /// The area mesh for results and display (empty without meshed areas).
@@ -111,13 +114,18 @@ impl<'a> Prepared<'a> {
             area_mesh::BuiltMesh::default()
         };
         positions.extend(built.generated.iter().map(|g| g.position));
-        // Joint local axes per node (generated mesh joints have none).
+        warnings.extend(built.warnings.iter().cloned());
+        let mut generated = built.generated;
+        // Curved frames: their segment points are analysis nodes (a model
+        // joint there, or a node generated for the frame).
+        let curve_node_start = positions.len();
+        let curve_nodes = Self::curve_nodes(model, &joint_ids, &mut positions, &mut generated);
+        // Joint local axes per node (generated joints have none).
         let joint_rot: Vec<Option<Matrix3<f64>>> = joint_ids
             .iter()
             .map(|&id| model.joints[id].rotation().map(|r| Matrix3::from_fn(|i, k| r[i][k])))
-            .chain(std::iter::repeat_n(None, built.generated.len()))
+            .chain(std::iter::repeat_n(None, generated.len()))
             .collect();
-        warnings.extend(built.warnings.iter().cloned());
 
         let interior = if model.options.auto_mesh_frames {
             frame_mesh::interior_joints(model, &positions)
@@ -136,6 +144,9 @@ impl<'a> Prepared<'a> {
             let jj = joint_index[&frame.joint_j];
             let zero_length = || AnalysisError::InvalidModel(format!("frame '{}' has zero length", frame.name));
             local_axes(positions[ji], positions[jj], frame.local_angle(positions[ji], positions[jj])).ok_or_else(zero_length)?;
+            // A curved frame: its segments with local axes carried along the arc.
+            let curved = curve_nodes.get(&fid);
+            let segment_angles: Vec<f64> = if curved.is_some() { model.frame_segments(fid).iter().map(|s| s.2).collect() } else { Vec::new() };
             let section = &model.sections[frame.section];
             let material = &model.materials[section.material];
             let p = section.properties();
@@ -144,7 +155,15 @@ impl<'a> Prepared<'a> {
             // Rigid links from the joints to the centroid line (insertion
             // point and joint offsets), unless the frame asks for the joint
             // line to be analysed.
-            let ecc = if frame.insertion.transform_stiffness { model.frame_eccentricity(fid) } else { None };
+            let ecc = if frame.insertion.transform_stiffness && curved.is_none() { model.frame_eccentricity(fid) } else { None };
+            if curved.is_some() && frame.insertion.is_eccentric() && frame.insertion.transform_stiffness {
+                warnings.push(
+                    Message::warning(format!("Frame '{}' is curved: its insertion point and joint offsets are not applied in the analysis", frame.name))
+                        .object(ObjectRef::Frame(fid))
+                        .cause("the analysis models a curved frame on its axis through the joints")
+                        .help("Draw the curved frame on its centroid line, or use straight frames with insertion points."),
+                );
+            }
             let link = |t: f64| -> [f64; 3] {
                 let e = ecc.as_ref().expect("eccentric frame");
                 std::array::from_fn(|k| e.offset_i[k] + (e.offset_j[k] - e.offset_i[k]) * t)
@@ -178,7 +197,7 @@ impl<'a> Prepared<'a> {
             // A tapered section is laid out along the clear length (between
             // the end offsets, as SAP2000 does); inside the offsets it keeps
             // its end shapes.
-            let object_length = distance(at(ji, 0.0), at(jj, 1.0));
+            let object_length = if curved.is_some() { model.frame_length(fid) } else { distance(at(ji, 0.0), at(jj, 1.0)) };
             let (off_i, off_j) = (frame.offsets.i.max(0.0), frame.offsets.j.max(0.0));
             let layout = section.layout((object_length - off_i - off_j).max(0.0));
             if layout.as_ref().is_some_and(|l| l.squeezed) {
@@ -193,7 +212,7 @@ impl<'a> Prepared<'a> {
             }
             // Nodes along the object: its ends and the interior joints that split it.
             let mut nodes = vec![(ji, 0.0)];
-            if let Some(split) = interior.get(&fid) {
+            if let Some(split) = curved.or_else(|| interior.get(&fid)) {
                 nodes.extend(split.iter().copied());
             }
             nodes.push((jj, 1.0));
@@ -202,7 +221,8 @@ impl<'a> Prepared<'a> {
             for (k, w) in nodes.windows(2).enumerate() {
                 let ((a, t0), (b, t1)) = (w[0], w[1]);
                 let (pa, pb) = (at(a, t0), at(b, t1));
-                let rot = local_axes(pa, pb, frame.local_angle(pa, pb)).ok_or_else(zero_length)?;
+                let angle = if curved.is_some() { segment_angles[k] } else { frame.local_angle(pa, pb) };
+                let rot = local_axes(pa, pb, angle).ok_or_else(zero_length)?;
                 let length = distance(pa, pb);
                 let eccentricity = ecc.is_some().then(|| [link(t0), link(t1)]);
                 // End releases and offsets of the object apply at its ends only.
@@ -371,7 +391,8 @@ impl<'a> Prepared<'a> {
             joint_index,
             positions,
             joint_rot,
-            generated: built.generated,
+            generated,
+            curve_node_start,
             edge_constraints: built.constraints,
             mesh: built.public,
             area_shells,
@@ -404,6 +425,62 @@ impl<'a> Prepared<'a> {
         prepared.number_equations();
         prepared.solver = SolverKind::choose(model.options.equation_solver, prepared.neq);
         Ok(prepared)
+    }
+
+    /// The analysis nodes at the segment points of every curved frame
+    /// (between its ends, with their relative position k/n along it): a
+    /// model joint lying there, or a node generated for the frame (added to
+    /// `positions` and `generated`; it joins the diaphragm both ends share).
+    fn curve_nodes(model: &Model, joint_ids: &[JointId], positions: &mut Vec<[f64; 3]>, generated: &mut Vec<GeneratedJoint>) -> HashMap<FrameId, Vec<(usize, f64)>> {
+        let mut out = HashMap::new();
+        if !model.frames.values().any(|f| f.curve.is_some()) {
+            return out;
+        }
+        let tol = model.merge_tolerance();
+        // Model joints by cell of the tolerance, for "is there a joint here".
+        let key = |p: [f64; 3]| p.map(|c| (c / tol).floor() as i64);
+        let mut cells: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+        for (k, &id) in joint_ids.iter().enumerate() {
+            cells.entry(key(model.joints[id].position)).or_default().push(k);
+        }
+        let joint_near = |p: [f64; 3]| -> Option<usize> {
+            let c = key(p);
+            let mut best: Option<(f64, usize)> = None;
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        for &k in cells.get(&[c[0] + dx, c[1] + dy, c[2] + dz]).into_iter().flatten() {
+                            let d = distance(model.joints[joint_ids[k]].position, p);
+                            if d <= tol && best.is_none_or(|(bd, _)| d < bd) {
+                                best = Some((d, k));
+                            }
+                        }
+                    }
+                }
+            }
+            best.map(|b| b.1)
+        };
+        for (fid, f) in model.frames.iter() {
+            if !model.frame_is_curved(fid) {
+                continue;
+            }
+            let pts = model.frame_points(fid);
+            let n = pts.len() - 1;
+            let ends = [model.joints[f.joint_i].diaphragm, model.joints[f.joint_j].diaphragm];
+            let diaphragm = if ends[0] == ends[1] { ends[0] } else { None };
+            let mut nodes = Vec::with_capacity(n.saturating_sub(1));
+            for (k, &p) in pts.iter().enumerate().take(n).skip(1) {
+                let t = k as f64 / n as f64;
+                let node = joint_near(p).filter(|&j| joint_ids[j] != f.joint_i && joint_ids[j] != f.joint_j).unwrap_or_else(|| {
+                    generated.push(GeneratedJoint { position: p, owner: NodeOwner::Frame(fid, t), restraint: [false; 6], diaphragm });
+                    positions.push(p);
+                    positions.len() - 1
+                });
+                nodes.push((node, t));
+            }
+            out.insert(fid, nodes);
+        }
+        out
     }
 
     /// Output stations per frame object: evenly spaced, plus load discontinuities,
@@ -562,7 +639,10 @@ impl<'a> Prepared<'a> {
     /// Name of node `j` for messages: the joint's name, or "~n (area A)".
     pub(crate) fn node_name(&self, j: usize) -> String {
         match self.generated_joint(j) {
-            Some(g) => format!("~{} (mesh of area {})", j - self.joint_ids.len() + 1, self.model.areas.name_of(g.area)),
+            Some(g) => match g.owner {
+                NodeOwner::Area(a) => format!("~{} (mesh of area {})", j - self.joint_ids.len() + 1, self.model.areas.name_of(a)),
+                NodeOwner::Frame(f, _) => format!("~{} (segment point of curved frame {})", j - self.joint_ids.len() + 1, self.model.frames.name_of(f)),
+            },
             None => self.model.joints[self.joint_ids[j]].name.clone(),
         }
     }
@@ -578,7 +658,15 @@ impl<'a> Prepared<'a> {
             if v.iter().all(|&x| x == 0.0) {
                 continue;
             }
-            for (j, w) in area_mesh::corner_weights(self.model, g.area, g.position) {
+            let weights = match g.owner {
+                NodeOwner::Area(a) => area_mesh::corner_weights(self.model, a, g.position),
+                // A segment point of a curved frame: shared by its position along the frame.
+                NodeOwner::Frame(f, t) => {
+                    let fr = &self.model.frames[f];
+                    vec![(fr.joint_i, 1.0 - t), (fr.joint_j, t)]
+                }
+            };
+            for (j, w) in weights {
                 let j = self.joint_index[&j];
                 for d in 0..N {
                     values[j][d] += w * v[d];

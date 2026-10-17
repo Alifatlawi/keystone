@@ -480,6 +480,9 @@ fn prepare<'a>(
     if section.is_tapered() {
         return Err(crate::common::tapered_refusal(section, "EN 1993-1-1 check"));
     }
+    if model.frame_is_curved(frame_id) {
+        return Err(crate::common::curved_refusal(frame, "EN 1993-1-1 check"));
+    }
     if !SteelShape::from_shape(&section.shape).is_ok_and(|s| !s.is_angle_or_tee()) {
         return Err(format!(
             "{} sections are not supported by the EN 1993-1-1 checks",

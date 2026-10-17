@@ -15,8 +15,8 @@
 //! results are reported along it. Positions along a curved frame (load
 //! positions, output stations, its length) are measured along that chain of
 //! segments, the shape that is analysed; the chain's length approaches the
-//! arc's as the segments get shorter (a 90° arc in 9 segments of 10° is
-//! 0.13 % shorter than the arc).
+//! arc's as the segments get shorter (a 90° arc in 18 segments of 5°, the
+//! default, is 0.03 % shorter than the arc).
 //!
 //! **Local axes along the arc.** Local 1 of each segment runs along it. Local
 //! 2 and 3 keep the same position relative to the curve on every segment: they
@@ -51,8 +51,10 @@ impl Default for CurveSegments {
 }
 
 /// Default largest angle of a segment (degrees): chords then lie within
-/// 0.4 % of the radius from the arc and the chain is 0.13 % shorter.
-pub const DEFAULT_MAX_ANGLE: f64 = 10.0;
+/// 0.1 % of the radius from the arc, the chain is 0.03 % shorter, and a
+/// quarter-circle cantilever (18 segments) is within 0.2 % of the closed-form
+/// deflection in its plane and 0.5 % out of it (tests/curved_frames.rs).
+pub const DEFAULT_MAX_ANGLE: f64 = 5.0;
 /// Most segments of one curved frame.
 pub const MAX_SEGMENTS: usize = 360;
 
@@ -466,7 +468,7 @@ mod tests {
         let arc = c.arc(a, b).unwrap();
         let pts = c.points(a, b);
         let angles = segment_angles(&arc, &pts, 0.0, None);
-        assert_eq!(angles.len(), 18);
+        assert_eq!(angles.len(), 36);
         for (w, ang) in pts.windows(2).zip(angles) {
             let [_, e2, e3] = frame_axes(w[0], w[1], ang).unwrap();
             let out = unit(sub(mid(w[0], w[1]), arc.centre)).unwrap();

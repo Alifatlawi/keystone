@@ -42,6 +42,19 @@ pub fn designed_refusal(check: &str) -> String {
 /// varying section need the section designed station by station. None of
 /// this exists yet, so the check refuses rather than check the start
 /// section as if it ran the whole length.
+/// Why a curved frame is not designed: the member checks are for straight
+/// members (SAP2000 designs each straight segment of a curved frame as a
+/// member of its own; arches need in-plane and out-of-plane buckling of the
+/// arch as a whole, which no straight-member rule covers).
+pub fn curved_refusal(frame: &keystone_core::Frame, check: &str) -> String {
+    format!(
+        "frame '{}' is curved, which the {check} does not support: its member rules are for straight members (arches and \
+         curved beams need the buckling of the curved member as a whole). The analysis results of the member are valid; \
+         check it by hand or with dedicated software",
+        frame.name
+    )
+}
+
 pub fn tapered_refusal(section: &keystone_core::FrameSection, check: &str) -> String {
     format!(
         "section '{}' is tapered (non-prismatic), which the {check} does not support: its member stability rules are for \

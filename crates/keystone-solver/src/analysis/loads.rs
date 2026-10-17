@@ -143,9 +143,15 @@ impl<'a> Prepared<'a> {
                 match kind {
                     FrameLoadKind::Distributed { direction, start, end, value_start, value_end } => {
                         let (mut a, mut b) = (start.clamp(0.0, 1.0), end.clamp(0.0, 1.0));
-                        // Per projected length: value × |e₁ × d| per true length (the pieces are collinear).
-                        let rot = &self.elements[pieces[0].element].rot;
-                        let factor = l.intensity_factor([rot[(0, 0)], rot[(0, 1)], rot[(0, 2)]]);
+                        // Per projected length: value × |e₁ × d| per true length
+                        // (the pieces of a straight frame are collinear; each
+                        // segment of a curved frame has its own factor).
+                        let factor_of = |e: usize| {
+                            let rot = &self.elements[e].rot;
+                            l.intensity_factor([rot[(0, 0)], rot[(0, 1)], rot[(0, 2)]])
+                        };
+                        let curved = l.projected && self.model.frame_is_curved(l.frame);
+                        let factor = if curved { 1.0 } else { factor_of(pieces[0].element) };
                         let (mut wa, mut wb) = (value_start * f * factor, value_end * f * factor);
                         if b < a {
                             std::mem::swap(&mut a, &mut b);
@@ -153,7 +159,8 @@ impl<'a> Prepared<'a> {
                         }
                         for seg in frame_mesh::split_distributed(pieces, &lengths, a, b, wa, wb) {
                             let e = pieces[seg.piece].element;
-                            push_dist(&mut out.elements[e], &self.elements[e], direction, seg.a, seg.b, seg.wa, seg.wb);
+                            let r = if curved { factor_of(e) } else { 1.0 };
+                            push_dist(&mut out.elements[e], &self.elements[e], direction, seg.a, seg.b, seg.wa * r, seg.wb * r);
                         }
                     }
                     FrameLoadKind::Point { direction, at, value } => {

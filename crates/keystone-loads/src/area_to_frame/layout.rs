@@ -181,6 +181,10 @@ fn stretches(model: &Model, a3: V3, b3: V3, length: f64, ja: JointId, jb: JointI
     let mut frames: Vec<FrameOnSide> = Vec::new();
     let mut breaks: Vec<(f64, JointId)> = vec![(0.0, ja), (length, jb)];
     for (id, f) in model.frames.iter() {
+        // A curved frame does not run along a straight side (its arc leaves it).
+        if model.frame_is_curved(id) {
+            continue;
+        }
         let (Some(pi), Some(pj)) = (model.joints.get(f.joint_i), model.joints.get(f.joint_j)) else { continue };
         let (Some(s_i), Some(s_j)) = (on_line(pi.position), on_line(pj.position)) else { continue };
         let (lo, hi) = (s_i.min(s_j), s_i.max(s_j));

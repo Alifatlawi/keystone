@@ -69,6 +69,13 @@ pub struct StaticResult {
     /// and moments between its joints this way (e.g. across a section cut).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub constraint_forces: BTreeMap<JointId, [f64; 6]>,
+    /// Displacements [UX, UY, UZ, RX, RY, RZ] of the analysis nodes at the
+    /// segment points of curved frames that are not model joints, in the
+    /// analysis's node order (used by modal time history; the deflections
+    /// along a curved frame are in its [`FrameResult`]). Not written to
+    /// result files.
+    #[serde(skip)]
+    pub frame_nodes: Vec<[f64; 6]>,
     /// Sum of reactions [Fx, Fy, Fz, Mx, My, Mz] about the global origin.
     pub base_reaction: [f64; 6],
 }
@@ -113,6 +120,9 @@ impl StaticResult {
         for r in self.constraint_forces.values() {
             v.extend_from_slice(r);
         }
+        for d in &self.frame_nodes {
+            v.extend_from_slice(d);
+        }
         v.extend_from_slice(&self.base_reaction);
         v
     }
@@ -150,6 +160,9 @@ impl StaticResult {
         }
         for r in out.constraint_forces.values_mut() {
             fill(r);
+        }
+        for d in &mut out.frame_nodes {
+            fill(d);
         }
         fill(&mut out.base_reaction);
         out

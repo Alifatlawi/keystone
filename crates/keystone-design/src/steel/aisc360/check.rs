@@ -230,6 +230,9 @@ fn steel_section(
     if section.is_tapered() {
         return Err(crate::common::tapered_refusal(section, "steel code check"));
     }
+    if model.frame_is_curved(frame_id) {
+        return Err(crate::common::curved_refusal(frame, "steel code check"));
+    }
     SteelSection::new(&section.shape, material)
 }
 
