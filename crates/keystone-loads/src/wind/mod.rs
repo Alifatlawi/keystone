@@ -103,6 +103,7 @@ pub fn compute(model: &Model, def: &WindLoads) -> Result<WindOutcome, String> {
             return Err(format!("Wind along {}: the building has no width across the wind; give the plan dimensions.", d.label()));
         }
     }
+    let mut envelope = None;
     let (parameters, directions, patterns) = match &def.code {
         WindCode::Asce7_22(p) => {
             if !(p.v > 0.0 && p.kzt > 0.0 && p.kd > 0.0 && p.ke.is_none_or(|k| k > 0.0)) {
@@ -127,10 +128,8 @@ pub fn compute(model: &Model, def: &WindLoads) -> Result<WindOutcome, String> {
                     (g, r, common::asce7_patterns(&dirs, p.cases, p.minimum))
                 }
                 Asce7Procedure::Envelope(env) => {
-                    if !def.roofs.is_empty() {
-                        return Err("Roof pressures are not generated with the envelope procedure (Chapter 28) here: remove the roofs, or use the directional procedure for them. The storey forces include the roof's horizontal part from the roof angle.".into());
-                    }
-                    let (g, r) = asce7::envelope::compute(p, env, &storeys, &dirs, def.roof_options.parapet)?;
+                    let (g, r, par) = asce7::envelope::compute(p, env, &storeys, &dirs, def.roof_options.parapet, !def.roofs.is_empty())?;
+                    envelope = Some(par);
                     (g, r, common::asce7_envelope_patterns(&dirs, env.torsion, p.minimum))
                 }
             }
@@ -175,7 +174,11 @@ pub fn compute(model: &Model, def: &WindLoads) -> Result<WindOutcome, String> {
             if s.diaphragm.is_some() { ", one rigid diaphragm" } else { "" }
         ));
     }
-    let (patterns, roofs, roof_loads) = if def.roofs.is_empty() { (patterns, Vec::new(), Vec::new()) } else { roof_pressures(model, def, &storeys, &directions, patterns)? };
+    let (patterns, roofs, roof_loads) = if def.roofs.is_empty() {
+        (patterns, Vec::new(), Vec::new())
+    } else {
+        roof_pressures(model, def, &storeys, &directions, patterns, envelope.as_ref())?
+    };
     Ok(WindOutcome { code: def.code.label(), storeys, storey_trace: st, parameters, directions, patterns, roofs, roof_loads })
 }
 
@@ -194,6 +197,7 @@ fn roof_pressures(
     storeys: &WindStoreys,
     directions: &[WindDirectionResult],
     patterns: Vec<WindPattern>,
+    envelope: Option<&asce7::envelope::EnvelopeParams>,
 ) -> Result<RoofParts, String> {
     let names: std::collections::BTreeSet<&str> = def.roofs.iter().map(|r| r.name.as_str()).collect();
     if names.len() != def.roofs.len() {
@@ -213,6 +217,51 @@ fn roof_pressures(
             return Err(format!("Roof '{}': the tributary width of the frames must be positive.", r.name));
         }
         let g = common::roof::geometry(model, r)?;
+        if let Some(par) = envelope {
+            asce7::envelope::check_roof(par, &g).map_err(|e| format!("Roof '{}' (envelope procedure): {e}.", r.name))?;
+            let mut tr = TraceSection::new(format!("Roof '{}': roof pressures, envelope procedure (Chapter 28)", r.name));
+            let n = TraceUnit::Dimensionless;
+            tr.note(format!(
+                "{} roof, ridge along {}, plan {:.3} × {:.3} m. p = qh·Kd·[(GCpf) − (GCpi)] (28.3-1) with qh·Kd = {:.1} Pa, a = {:.3} m, he = {:.3} m; zones of Figure 28.3-1 (Load Cases 1 and 2) and Figure 28.3-2 (3 and 4) as the storey forces use them, every corner the windward corner in turn (28.3.2.1).",
+                g.shape.label(),
+                ["Y", "X"][g.axis.across()],
+                g.u[1] - g.u[0],
+                g.along[1] - g.along[0],
+                par.q,
+                par.a,
+                par.he
+            ));
+            tr.note("28.3.2.1: zones 2E and 3E lie along the roof edge perpendicular to the ridge nearest the windward corner, 2a wide; for a flat roof the zone 2/3 boundary is at mid-width; a negative (GCpf) of zone 2 or 2E applies over min(0.5·L, 2.5·he) from the windward edge and zone 3 or 3E beyond, to the ridge. The same split is applied to 2T (Load Case 3), as in the storey forces (the text names zones 2 and 2E). In Load Case 2 (wind along the ridge) zone 2 is kept over its whole slope: from which edge the 2.5·he distance is measured there is not stated (the more negative value is kept).");
+            if g.shape == Shape::Duopitch {
+                tr.note("Load Cases 2 and 4 (wind along the ridge): zones 2/2E on one slope and 3/3E on the other give the roof a horizontal force across the wind direction; it acts through the roof loads (the storey forces of the walls have none across the wind).");
+            }
+            let mut per: [[Variants; 2]; 2] = Default::default();
+            for dr in directions {
+                let d = dr.direction;
+                for (si, sign) in [1.0, -1.0].into_iter().enumerate() {
+                    let mut v = Vec::new();
+                    for torsional in if par.torsion { vec![false, true] } else { vec![false] } {
+                        for corner in [1.0, -1.0] {
+                            v.push(asce7::envelope::roof_zones(par, &g, storeys, d, sign, corner, torsional));
+                        }
+                    }
+                    per[d.index()][si] = v;
+                }
+            }
+            for (zi, z) in per[directions[0].direction.index()][0][0].iter().enumerate() {
+                tr.value("Fig. 28.3-1", &format!("Zone {}, wind towards +{}, windward corner a", z.name, directions[0].direction.label()), &format!("p{}", zi + 1), "qh·Kd·{GCpf}", &[("GCpf", z.cp, n)], z.p, TraceUnit::Pressure);
+            }
+            let ints = if opts.internal {
+                let pi = tr.value("28.3-1", "Internal pressure on the roof", "pi", "qh·Kd·{GCpi}", &[("GCpi", par.gcpi, n)], par.q * par.gcpi, TraceUnit::Pressure);
+                [pi, -pi]
+            } else {
+                [0.0, 0.0]
+            };
+            variants.push(per);
+            internal.push(ints);
+            roofs.push(WindRoofOutcome { name: r.name.clone(), geometry: g, trace: tr, zones: Vec::new() });
+            continue;
+        }
         let supported = matches!((&def.code, g.shape), (_, Shape::Flat | Shape::Monopitch | Shape::Duopitch) | (WindCode::En1991_1_4(_), Shape::Hip));
         if !supported {
             let why = match (&def.code, g.shape) {
@@ -256,7 +305,7 @@ fn roof_pressures(
         WindCode::Asce7_22(_) => "roof Cp of Fig. 27.3-1",
         WindCode::En1991_1_4(_) => "roof cpe,10 of 7.2.3–7.2.5",
     };
-    let patterns = common::with_roof_patterns(patterns, &count, opts.internal, case);
+    let patterns = if envelope.is_some() { common::with_envelope_roof_patterns(patterns, opts.internal) } else { common::with_roof_patterns(patterns, &count, opts.internal, case) };
     let mut loads = Vec::new();
     for (k, pat) in patterns.iter().enumerate() {
         let mut out = RoofLoads::default();

@@ -122,10 +122,7 @@ fn reactions_balance_and_low_rise_limits() {
     let mut tm = tall.clone();
     let e = wind::generate(&mut tm, &def).unwrap_err();
     assert!(e.contains("low-rise") && e.contains("28.1.3"), "{e}");
-    // Roof pressures are not combined with it.
-    let mut d2 = def.clone();
-    d2.roofs = vec![WindRoof::default()];
-    assert!(wind::compute(&m, &d2).unwrap_err().contains("envelope procedure"));
+    // Roof pressures with the envelope procedure: see wind_rules_7_22.rs.
 }
 
 /// Table 26.10-1, note: in Chapter 28 (envelope procedure), exposure B,

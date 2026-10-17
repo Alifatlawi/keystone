@@ -327,8 +327,11 @@ impl WindDialog {
     fn roofs_ui(&mut self, ui: &mut Ui, state: &State) {
         let u = &state.model.display_units;
         let asce = self.code == Code::Asce;
+        let envelope = asce && matches!(self.asce.procedure, Asce7Procedure::Envelope(_));
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Roof pressures").strong()).on_hover_text(if asce {
+            ui.label(RichText::new("Roof pressures").strong()).on_hover_text(if envelope {
+                "Envelope procedure: zones 2, 3, 2E, 3E of Figure 28.3-1 (2T, 3T of Figure 28.3-2) on flat and gable roofs, every corner windward in turn; the storey forces then leave out the roof's horizontal part (the roof loads carry it)"
+            } else if asce {
                 "Figure 27.3-1 roof Cp: windward and leeward slopes by θ and h/L, or bands from the windward edge; both values where two are given"
             } else {
                 "7.2.3–7.2.5: zones F, G, H, I, J with cpe,10 (recommended values); four combinations on duopitch roofs"
@@ -425,7 +428,7 @@ impl WindDialog {
                     ui.add(egui::DragValue::new(&mut o.parapet_solidity).speed(0.01).range(0.8..=1.0).max_decimals(2));
                     ui.end_row();
                 }
-                ui.label("Friction (7.5)").on_hover_text("Friction on roof surfaces parallel to the wind beyond min(2b, 4h) from the upwind edge, Ffr = cfr·qp·Afr; disregarded where the parallel surfaces are at most 4 × the perpendicular ones (5.3(4)). Shell areas only");
+                ui.label("Friction (7.5)").on_hover_text("Friction on roof surfaces parallel to the wind beyond min(2b, 4h) from the upwind edge, Ffr = cfr·qp·Afr; disregarded where the parallel surfaces are at most 4 × the perpendicular ones (5.3(4)). On shell areas, floor load areas (carried to their beams) and rafters/purlins (over their tributary width)");
                 ui.horizontal(|ui| {
                     for (label, v, tip) in [("None", None, "No friction"), ("Smooth 0.01", Some(0.01), "Steel, smooth concrete (Table 7.10)"), ("Rough 0.02", Some(0.02), "Rough concrete, tar-boards"), ("Very rough 0.04", Some(0.04), "Ripples, ribs, folds")] {
                         ui.selectable_value(&mut o.friction, v, label).on_hover_text(tip);

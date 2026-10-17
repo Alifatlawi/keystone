@@ -117,4 +117,54 @@ fn ui_seismic_wind_rules() {
     h.get_by_label("From the top displacement, T1 = 2·√d (4.9)").click();
     h.run_steps(4);
     shot(&mut h, "seismic_08_en1998_top_displacement");
+
+    let mut h = envelope_roof(true);
+    shot(&mut h, "wind_07_envelope_roof_zones");
+}
+
+/// A 48 × 32 ft gable (eaves 18 ft, ridge 26 ft along X: θ = 26.57°), one
+/// area per slope, with a saved envelope-procedure definition whose roof is
+/// those areas (largest pressure per area); the wind window opened on it.
+fn envelope_roof(gpu: bool) -> Harness<'static, KeystoneApp> {
+    use keystone_core::wind::*;
+    use keystone_core::*;
+    const FT: f64 = 0.3048;
+    let mut m = Model::new("gable");
+    let steel = m.materials.insert(Material::steel("STEEL", 345.0e6, 450.0e6));
+    let col = m.sections.insert(FrameSection::new("COL", steel, SectionShape::Pipe { diameter: 0.4, thickness: 0.02 }));
+    let shell = m.shell_sections.insert(ShellSection::new("ROOF", steel, ShellKind::Shell, 0.01));
+    let (lx, ly, eave, ridge) = (48.0 * FT, 32.0 * FT, 18.0 * FT, 26.0 * FT);
+    let mut j = |p: [f64; 3]| m.joint_at_or_add(p, 1e-9);
+    let (a, b, c, d, e, f) = (j([0.0, 0.0, eave]), j([lx, 0.0, eave]), j([lx, 0.5 * ly, ridge]), j([0.0, 0.5 * ly, ridge]), j([lx, ly, eave]), j([0.0, ly, eave]));
+    let areas = vec![m.add_area(vec![a, b, c, d], shell), m.add_area(vec![d, c, e, f], shell)];
+    for p in [[0.0, 0.0], [lx, 0.0], [lx, ly], [0.0, ly]] {
+        let top = m.joint_at_or_add([p[0], p[1], eave], 1e-9);
+        let base = m.add_joint([p[0], p[1], 0.0]);
+        m.joints[base].restraint = restraint::FIXED;
+        m.add_frame(base, top, col);
+    }
+    let env = Asce7Envelope { roof_angle: (8.0f64 / 16.0).atan().to_degrees(), ridge_along_x: true, torsion: true };
+    let mut def = WindLoads::new(WindCode::Asce7_22(Asce7Wind { v: 115.0 * 0.44704, procedure: Asce7Procedure::Envelope(env), ..Default::default() }));
+    def.roofs = vec![WindRoof { name: "R1".into(), areas, ..Default::default() }];
+    def.roof_options.fit = ZoneFit::Governing;
+    m.wind = Some(def);
+    let mut h = harness(gpu);
+    h.state_mut().state_mut().replace_model(m, None);
+    open(&mut h, "Wind loads…");
+    h
+}
+
+#[test]
+fn wind_envelope_roof_pressures_from_the_window() {
+    let mut h = envelope_roof(false);
+    assert!(h.get_all_by_label("Roof zones").next().is_some(), "the preview lists the roof zones");
+    let steps = h.state().state().history().descriptions.len();
+    h.get_by_label("Regenerate").click();
+    h.run_steps(3);
+    let s = h.state().state();
+    assert_eq!(s.history().descriptions.len(), steps + 1, "one undo step");
+    let w = s.model.wind.as_ref().expect("generated");
+    // 2 directions × 2 senses × 2 corners × (LC 1/2, 3/4) × ±GCpi, and the minimum per direction.
+    assert_eq!(w.patterns.len(), 34);
+    assert!(!s.model.area_loads.is_empty());
 }

@@ -199,12 +199,18 @@ pub fn apply(model: &mut Model, def: &WindLoads, outcome: &WindOutcome) -> Appli
                 out.roof_loads += 1;
             }
         }
+        for &(la, direction, value) in &roof.load_areas_global {
+            if let Some(a) = model.load_areas.get_mut(la) {
+                a.loads.push(LoadAreaLoad { pattern, value, direction, projected: false });
+                out.roof_loads += 1;
+            }
+        }
         for (frame, kind) in &roof.frames {
             model.frame_loads.push(FrameLoad::new(pattern, *frame, kind.clone()));
             out.roof_loads += 1;
         }
     }
-    if had_load_areas || outcome.roof_loads.iter().any(|r| !r.load_areas.is_empty()) {
+    if had_load_areas || outcome.roof_loads.iter().any(|r| !r.load_areas.is_empty() || !r.load_areas_global.is_empty()) {
         let (generation, _) = crate::area_to_frame::update(model);
         out.notes.extend(generation.messages().into_iter().filter(|m| m.severity == keystone_core::message::Severity::Error).map(|m| m.to_string()));
     }

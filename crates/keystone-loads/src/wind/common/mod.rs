@@ -188,6 +188,47 @@ pub fn with_roof_patterns(patterns: Vec<WindPattern>, variants: &dyn Fn(Directio
     out
 }
 
+/// The envelope procedure's patterns with roof pressures: every Load Case
+/// 1/2 and torsional 3/4 pattern carries the roof zones of its wind sense
+/// and windward corner ([`RoofCase::variant`]: 0/1 the basic case with the
+/// corner at the +/− end, 2/3 the torsional case), once per internal
+/// pressure sign when `internal`; the minimum load (28.3.6) stays on the
+/// walls.
+pub fn with_envelope_roof_patterns(patterns: Vec<WindPattern>, internal: bool) -> Vec<WindPattern> {
+    let mut out = Vec::new();
+    for p in patterns {
+        let roofed = matches!(p.set, ForceSet::Design | ForceSet::EnvelopeTorsional) && p.forces.len() == 1 && p.torsion.len() == 1;
+        if !roofed {
+            out.push(p);
+            continue;
+        }
+        let (d, ws) = p.forces[0];
+        let corner = p.torsion[0].1 * ws;
+        let variant = usize::from(corner < 0.0) + if p.set == ForceSet::EnvelopeTorsional { 2 } else { 0 };
+        let ints: &[i8] = if internal { &[1, -1] } else { &[0] };
+        for &i in ints {
+            let mut q = p.clone();
+            q.suffix = format!("{}{}", p.suffix, ["", "+i", "-i"][match i {
+                1 => 1,
+                -1 => 2,
+                _ => 0,
+            }]);
+            q.case = format!(
+                "{} with roof pressures{}",
+                p.case,
+                match i {
+                    1 => ", internal pressure +",
+                    -1 => ", internal pressure −",
+                    _ => "",
+                }
+            );
+            q.roof = Some(RoofCase { direction: d, sign: ws, variant, internal: i });
+            out.push(q);
+        }
+    }
+    out
+}
+
 /// Storey shears bottom-up.
 pub fn shears(forces: &[f64]) -> Vec<f64> {
     (0..forces.len()).map(|k| forces[k..].iter().sum()).collect()
