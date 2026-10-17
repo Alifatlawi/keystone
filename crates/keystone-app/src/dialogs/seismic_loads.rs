@@ -104,13 +104,15 @@ pub(crate) fn fmt_trace(units: &UnitSystem, v: f64, unit: TraceUnit) -> String {
         TraceUnit::Pressure => Some(Quantity::Pressure),
         TraceUnit::Area => Some(Quantity::Area),
         TraceUnit::LineLoad => Some(Quantity::ForcePerLength),
-        TraceUnit::Dimensionless | TraceUnit::Time | TraceUnit::Acceleration | TraceUnit::Velocity => None,
+        TraceUnit::UnitWeight => Some(Quantity::UnitWeight),
+        TraceUnit::Dimensionless | TraceUnit::Time | TraceUnit::Acceleration | TraceUnit::Velocity | TraceUnit::Angle => None,
     };
     match (q, unit) {
         (Some(q), _) => format!("{} {}", fmt_num(units.to_display(q, v)), q.label(units)),
         (None, TraceUnit::Time) => format!("{} s", fmt_num(v)),
         (None, TraceUnit::Acceleration) => format!("{} g", fmt_num(v)),
         (None, TraceUnit::Velocity) => format!("{} m/s", fmt_num(v)),
+        (None, TraceUnit::Angle) => format!("{}°", fmt_num(v)),
         _ => fmt_num(v),
     }
 }

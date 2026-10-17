@@ -16,10 +16,14 @@
 //! * [`snow`]: snow loads on roofs by EN 1991-1-3 (5.2, 5.3) and ASCE 7-22
 //!   (Chapter 7), one pattern per load arrangement, on areas, floor load
 //!   areas and frames;
+//! * [`earth`]: earth and water pressure on basement walls and tanks (at
+//!   rest by EN 1997-1 9.5.2, active by Rankine or Coulomb, or a given
+//!   coefficient; surcharge, groundwater, fluid), one pattern per kind;
 //! * [`trace`]: calculation traces shared by the generators.
 
 pub mod area_to_frame;
 pub mod combinations;
+pub mod earth;
 pub mod imperfection;
 pub mod notional;
 pub mod seismic;

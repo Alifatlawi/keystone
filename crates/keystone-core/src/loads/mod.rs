@@ -17,6 +17,7 @@ mod load_area;
 mod opening;
 mod patterns;
 pub mod combination_settings;
+pub mod earth;
 pub mod mass_source;
 pub mod seismic;
 pub mod snow;

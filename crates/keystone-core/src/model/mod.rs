@@ -109,6 +109,11 @@ pub struct Model {
     /// cases it generated (see [`crate::loads::snow`]). Left out of the file when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snow: Option<crate::loads::snow::SnowLoads>,
+    /// Earth and water pressure on walls: the definition and the patterns
+    /// and cases it generated (see [`crate::loads::earth`]). Left out of
+    /// the file when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earth: Option<crate::loads::earth::EarthPressureLoads>,
     /// Floor load areas: surface loads distributed to the frames on their
     /// edges (see [`crate::loads::LoadArea`]). Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Arena::is_empty")]
@@ -223,6 +228,7 @@ impl Model {
             seismic: None,
             wind: None,
             snow: None,
+            earth: None,
             load_areas: Arena::new(),
             groups: Arena::new(),
             selection_rules: Arena::new(),
@@ -464,6 +470,9 @@ impl Model {
         if let Some(s) = &mut self.snow {
             s.retain_objects(|a| !ids.contains(&a), |_| true, |_| true);
         }
+        if let Some(e) = &mut self.earth {
+            e.retain_areas(|a| !ids.contains(&a));
+        }
         if let Some(w) = &mut self.wind {
             w.retain_objects(|a| !ids.contains(&a), |_| true, |_| true);
         }
@@ -564,6 +573,9 @@ impl Model {
         if let Some(s) = &mut self.snow {
             s.patterns.retain(|&p| p != id);
         }
+        if let Some(e) = &mut self.earth {
+            e.patterns.retain(|&p| p != id);
+        }
         let users: Vec<LoadAreaId> =
             self.load_areas.iter().filter(|(_, a)| a.loads.iter().any(|l| l.pattern == id)).map(|(k, _)| k).collect();
         for k in users {
@@ -610,6 +622,9 @@ impl Model {
         }
         if let Some(s) = &mut self.snow {
             s.cases.retain(|&c| c != id);
+        }
+        if let Some(e) = &mut self.earth {
+            e.cases.retain(|&c| c != id);
         }
         if let Some(s) = &mut self.combination_settings {
             s.remove_case(id);
