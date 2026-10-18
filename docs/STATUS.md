@@ -2,7 +2,7 @@
 
 This is the hand-over note for the next working session (human or AI). Read it first, then [`roadmap.md`](roadmap.md) (the full plan with done/open items per phase) and [`architecture.md`](architecture.md) (code structure and decisions). Open questions for the engineer are in [`research/open-questions.md`](research/open-questions.md).
 
-_Last updated: 2026-10-18 (Phase 8 coding finished; final check pending)._
+_Last updated: 2026-10-18 (Phase 8 closed)._
 
 ## Where we stopped
 
@@ -12,23 +12,12 @@ _Last updated: 2026-10-18 (Phase 8 coding finished; final check pending)._
   - T-B material library; T-C section tables flow, type-ahead names, section drawing, root-radius fillets; T-D floors and the RFEM-style grid table (labels, spacings, "3*6, 7.5" patterns, rotated and cylindrical grids); T-E combinations; T-F load input windows; T-G support and hinge types, partial fixity, cracked-stiffness presets; T-H dynamics (modes to a mass target, mass presets, EC8 spectra); T-I design inputs (cover, imperfections); T-J results display (labels with units, extremes, Σ loads = Σ reactions, results tree); T-K OK/Cancel/Apply in every editor and EN or SAP terminology per project standard.
 - **Phase 8 breadth done since then:** snow loads (EN 1991-1-3, ASCE 7-22, many roof shapes), seismic and wind completion (ASCE 7-22 rules, EN δ, roof pressures, ASCE Ch. 28 envelope), free and partial surface loads, strain and lack-of-fit loads, tapered members (exact element, PCA tables reproduced), Section Designer (polygons, FE torsion/warping), DXF background layers with tracing, dimensions and a measure tool, lasso/polygon selection, find by label, colour by group, similar floors for select/assign, a fix bundle (shell drilling torque leak, review weight modifiers, AISC Pns = Fy·Ae).
 - **Batch 8 (Phase 8 rest, part 1) merged:** ASCE Cs Method 1, Type 1 strength criterion, Ev cap, EN T1 = 2√d, Ch. 28 roof zones, EN friction; floor load areas table, linear floor loads, Disconnect for generated loads, storey copy with loads, level insert; joint patterns, shell strain/gradient loads, list member loads, free-load rotation/moments, free loads table; curved frames, rectangular areas, work planes on grids, quick draw on rotated grids; group lock, current group, joints coloured by group, selection shapes, named modifier sets, reactions in joint local axes; AISC H3 torsion, H2 any shape, E6, storey Δ2nd/Δ1st and B2; ACI/EN T and L beams, concrete member sets, ACI sway magnification, EN nominal stiffness.
-- **Last full check (at `249fef4`):** 1,494 tests pass; the verification models' analysis and design outputs match the baseline; 378 screenshots recorded as the baseline in `target/baseline` (local only, not in git).
-- **Phase 8 coding is finished (2026-10-18).** Batches 9 and 10 (10 agents) are done. 9 of them are merged into `phase8` at `9311027` (pushed), each with a compile check and the tests of the touched crates:
-  - constraints/springs (joint loads in joint local axes, rotational line springs, spring forces in results, Auto constraint axes, mesh joints joining constraints);
-  - building tools (storey drift at the centre of mass, centres of rigidity of flexible storeys, rigid floors in vertical cuts, result lines along slabs);
-  - openings/meshing/tapered (Openings table and groups, copy/mirror with areas, opening loads, curved and circular area edges, tapered sections in tables);
-  - seismic (spectrum scaled to the static base shear, accidental torsion in spectrum cases, user coefficient and user storey forces);
-  - live loads (live load reduction ASCE 7-22 / EN 1991-1-1, pattern (skip) live loading);
-  - slabs/walls (ribbed, waffle and hollow-block slab sections with orthotropic shells; line supports and line hinges on area edges);
-  - snow extras (EN overhang and snow guards, ASCE domes, varying snow on load areas);
-  - user coordinate systems for loads and inclined grids.
-- **Not yet merged:** earth and water pressure generator — local branch `worktree-agent-a657c27024f0e09e3` (last commit `d5dffad`, based on `65e1ce2`), backed up on GitHub as `wip/phase8-earth-pressure`. Its report: Define › Earth and water pressure…, new `AreaLoadKind::ZProfile`, `LoadOwner::Earth`, `Model::earth`; open question 34 must be renumbered on merge (last is 37).
-- **What is left to close Phase 8 (do these next, in order):**
-  1. Merge the earth pressure branch into an integration worktree (`../Keystone-integrate`, branch `integrate-b9`, or a fresh one from `phase8`), resolve conflicts keeping both sides, `cargo check --workspace --all-targets`, tests of core/solver/loads/session/app.
-  2. Run the ONE full check of the phase: `KEYSTONE_BASELINE=<main repo>/target/baseline scripts/check-baseline.sh --ui` (about 45 min; a run was started at `9311027` when the session closed and may not have finished). Fix failures. Review the screenshot differences (most will be new rows/columns/menu items; several agents listed the expected ones in their reports: constraints_02/04, building_04/05, openings_02–09, selection_07, te_11, snow windows, seismic windows, dyn_06, grid windows, Define/Draw/Assign/Design menus). Then record the run's outputs as the new baseline (copy `shots`, `cli`, `now.txt` → `tests.txt`, `ui_now.txt` → `ui_tests.txt`, commit hash into `target/baseline`).
-  3. Fast-forward `phase8`, push, update this file and the roadmap; delete the GitHub branch `wip/phase8-earth-pressure` (the owner runs branch deletions himself; the auto-mode classifier blocks them) and remove the old agent worktrees/branches under `.claude/worktrees`.
-  4. Ask the owner before merging `phase8` into `main` (he runs `! git -C ~/Developer/Keystone push origin origin/phase8:refs/heads/main` if the classifier blocks it).
-  5. **Windows test build for the tester** (the owner wants it right after Phase 8): push `phase8` to `windows-build`, download the `Keystone-windows` artifact (see "Windows test builds" below).
+- **Phase 8 is closed (2026-10-18).** All batches merged into `phase8`, including batches 9 and 10 (constraints/springs, building tools, openings/meshing/tapered, seismic spectrum rules and user coefficients, live load reduction and pattern live loads, ribbed/waffle/hollow-block slabs with line supports and hinges, snow extras, user coordinate systems and inclined grids, earth and water pressure).
+- **Last full check (at `ffd494b`, the end-of-phase check):** 1,659 tests pass; the verification models' analysis and design outputs are identical to the baseline; 411 screenshots reviewed (changes are new rows, columns, menu items and navigator entries) and recorded as the baseline in `target/baseline` (local only). Note: `ui_design_progress_and_cancel` failed once under full load (timing) and passes alone.
+- **What is left before Phase 9:**
+  1. Ask the owner before merging `phase8` into `main` (he runs `! git -C ~/Developer/Keystone push origin origin/phase8:refs/heads/main` if the classifier blocks it).
+  2. **Windows test build for the tester** (the owner wants it right after Phase 8): push `phase8` to `windows-build`, download the `Keystone-windows` artifact (see "Windows test builds" below).
+  3. Clean-up: the owner deletes the GitHub branch `wip/phase8-earth-pressure` (merged); remove the old agent worktrees and their branches under `.claude/worktrees` (all merged).
 - **Then Phase 9** (reports, file exchange, Python API, wall pier/spandrel forces, …). Suggested order after that: the core of Phase 12 (SBC/ECP once the documents exist, shear walls, slab design, footings), then Phase 13 (installers, selling), Phases 10–11 later.
 
 ## What is next (in order)
