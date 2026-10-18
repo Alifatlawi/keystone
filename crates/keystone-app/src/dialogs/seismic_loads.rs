@@ -839,7 +839,7 @@ fn strength_ui(ui: &mut Ui, rows: &mut Vec<LateralStrength>, storeys: &[String],
                         ui.selectable_value(&mut r.storey, Some(n.clone()), n);
                     }
                 });
-                if ui.small_button("✕").on_hover_text("Remove this element").clicked() {
+                if ui.small_button("x").on_hover_text("Remove this element").clicked() {
                     remove = Some(k);
                 }
                 ui.end_row();
@@ -870,7 +870,7 @@ fn walls_table(ui: &mut Ui, id: &str, title: &str, rows: &mut Vec<(f64, f64, usi
                 ui.radio_value(&mut r.2, 0, "X");
                 ui.radio_value(&mut r.2, 1, "Y");
             });
-            if ui.small_button("✕").on_hover_text("Remove this wall").clicked() {
+            if ui.small_button("x").on_hover_text("Remove this wall").clicked() {
                 remove = Some(k);
             }
             ui.end_row();
@@ -958,7 +958,7 @@ fn user_forces_ui(ui: &mut Ui, p: &mut UserStoreyForces, storeys: &[(String, [f6
                     ui.label(RichText::new("centre of mass").weak());
                 }
             });
-            if !known && ui.small_button("✕").on_hover_text("Remove this row").clicked() {
+            if !known && ui.small_button("x").on_hover_text("Remove this row").clicked() {
                 remove = Some(k);
             } else if known {
                 ui.label("");
