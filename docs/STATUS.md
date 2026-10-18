@@ -17,7 +17,7 @@ _Last updated: 2026-10-18 (Phase 8 closed)._
 - **What is left before Phase 9:**
   1. ~~Merge into `main`~~ done: `main` = `b7275a0` (owner OK 2026-10-18).
   2. **Windows test build for the tester** (the owner wants it right after Phase 8): push `phase8` to `windows-build`, download the `Keystone-windows` artifact (see "Windows test builds" below).
-  3. Clean-up: the owner deletes the GitHub branch `wip/phase8-earth-pressure` (merged); remove the old agent worktrees and their branches under `.claude/worktrees` (all merged).
+  3. Clean-up done 2026-10-18 (agent worktrees, branches and build folders removed; ~260 GB freed). Left for the owner: delete the merged GitHub branch `wip/phase8-earth-pressure`. The sccache cache (~10 GB) is kept on purpose: it makes the next builds much faster.
 - **Then Phase 9** (reports, file exchange, Python API, wall pier/spandrel forces, …). Suggested order after that: the core of Phase 12 (SBC/ECP once the documents exist, shear walls, slab design, footings), then Phase 13 (installers, selling), Phases 10–11 later.
 
 ## What is next (in order)
