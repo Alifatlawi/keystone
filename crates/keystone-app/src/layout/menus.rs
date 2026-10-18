@@ -117,6 +117,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(WindLoads),
             C(SnowLoads),
             C(PatternLiveLoads),
+            C(EarthPressure),
             C(FloorLoadAreas),
             C(DisconnectGenerated),
             C(JointPatterns),

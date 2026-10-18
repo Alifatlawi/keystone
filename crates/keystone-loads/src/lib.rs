@@ -20,10 +20,14 @@
 //!   4.7/4.8, EN 1991-1-1 6.3.1.2) from the tributary floor areas;
 //! * [`pattern_live`]: pattern (skip) live loading: the live loads arranged
 //!   span by span (EN 1992-1-1 5.1.3, ACI 318-19 6.4) and enveloped;
+//! * [`earth`]: earth and water pressure on basement walls and tanks (at
+//!   rest by EN 1997-1 9.5.2, active by Rankine or Coulomb, or a given
+//!   coefficient; surcharge, groundwater, fluid), one pattern per kind;
 //! * [`trace`]: calculation traces shared by the generators.
 
 pub mod area_to_frame;
 pub mod combinations;
+pub mod earth;
 pub mod imperfection;
 pub mod live_reduction;
 pub mod notional;

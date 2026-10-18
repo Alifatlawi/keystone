@@ -339,7 +339,7 @@ pub(crate) const SHAPES: [&str; 10] = [
 ];
 pub(crate) const FRAME_LOAD_TYPES: [&str; 8] =
     ["Distributed", "Point", "Temperature", "Point moment", "Temperature gradient", "Axial strain", "Axial displacement", "Curvature strain"];
-pub(crate) const AREA_LOAD_TYPES: [&str; 11] = [
+pub(crate) const AREA_LOAD_TYPES: [&str; 12] = [
     "Uniform",
     "Temperature",
     "Linear",
@@ -351,6 +351,7 @@ pub(crate) const AREA_LOAD_TYPES: [&str; 11] = [
     "Curvature k11",
     "Curvature k22",
     "Twist k12",
+    "Profile in Z",
 ];
 pub(crate) const CUT_TYPES: [&str; 2] = ["Group", "Plane"];
 pub(crate) const LOAD_AREA_DISTRIBUTIONS: [&str; 3] = ["Two-way", "One-way", "Tributary"];

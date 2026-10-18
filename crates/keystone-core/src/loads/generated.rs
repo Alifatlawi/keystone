@@ -6,9 +6,9 @@
 //! * a floor load area owns the frame and joint loads marked with
 //!   [`GeneratedBy::LoadArea`] (replaced whenever the area is distributed
 //!   again);
-//! * the snow, wind, seismic and pattern live load generators own whole
-//!   patterns (and the cases they made): every load in such a pattern is
-//!   replaced when the generator runs again.
+//! * the snow, wind, seismic, pattern live load and earth pressure generators
+//!   own whole patterns (and the cases they made): every load in such a
+//!   pattern is replaced when the generator runs again.
 //!
 //! [`disconnect`] turns the loads of the chosen owners into ordinary loads
 //! in one model change: the marks are removed and a disconnected load area
@@ -36,6 +36,8 @@ pub enum LoadOwner {
     /// An arrangement pattern made by Define › Pattern live loads from the
     /// live load pattern given (its source).
     PatternLive(PatternId),
+    /// A pattern made by Define › Earth and water pressure.
+    Earth,
 }
 
 impl LoadOwner {
@@ -47,6 +49,7 @@ impl LoadOwner {
             Self::Wind => "wind loads".into(),
             Self::Seismic => "seismic loads".into(),
             Self::PatternLive(p) => format!("pattern live loads of {}", model.patterns.get(p).map_or("?", |x| x.name.as_str())),
+            Self::Earth => "earth and water pressure".into(),
         }
     }
 
@@ -58,6 +61,7 @@ impl LoadOwner {
             Self::Wind => "Define › Wind loads…",
             Self::Seismic => "Define › Seismic loads…",
             Self::PatternLive(_) => "Define › Pattern live loads…",
+            Self::Earth => "Define › Earth and water pressure…",
         }
     }
 
@@ -81,6 +85,8 @@ impl Model {
             Some(LoadOwner::Wind)
         } else if self.seismic.as_ref().is_some_and(|s| s.is_generated_pattern(p)) {
             Some(LoadOwner::Seismic)
+        } else if self.earth.as_ref().is_some_and(|e| e.is_generated_pattern(p)) {
+            Some(LoadOwner::Earth)
         } else {
             self.live_patterns.iter().find(|s| s.is_generated_pattern(p)).map(|s| LoadOwner::PatternLive(s.source))
         }
@@ -115,6 +121,9 @@ impl Model {
         }
         for s in self.live_patterns.iter().filter(|s| !s.patterns.is_empty()) {
             out.insert(LoadOwner::PatternLive(s.source));
+        }
+        if self.earth.as_ref().is_some_and(|e| !e.patterns.is_empty()) {
+            out.insert(LoadOwner::Earth);
         }
         out.into_iter().collect()
     }
@@ -178,6 +187,10 @@ pub fn disconnect(model: &mut Model, owners: &[LoadOwner]) -> Disconnected {
                     s.replaced.clear();
                     (std::mem::take(&mut s.patterns).len(), std::mem::take(&mut s.cases).len())
                 }
+                None => (0, 0),
+            },
+            LoadOwner::Earth => match &mut model.earth {
+                Some(e) => (std::mem::take(&mut e.patterns).len(), std::mem::take(&mut e.cases).len()),
                 None => (0, 0),
             },
             LoadOwner::LoadArea(_) => (0, 0),

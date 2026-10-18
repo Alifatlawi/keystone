@@ -178,6 +178,17 @@ pub(super) fn xform_area_kind(kind: &AreaLoadKind, xf: &Xform, axes: Option<&cra
                 .map(|(d, s)| AreaLoadKind::Hydrostatic { direction: d, level, unit_weight: unit_weight * s })
                 .collect()
         }
+        // The profile's heights move with the copy (kept from the top down).
+        AreaLoadKind::ZProfile { direction, points } => {
+            let mut moved: Vec<[f64; 2]> = points.iter().map(|p| [xf.point([0.0, 0.0, p[0]])[2], p[1]]).collect();
+            if moved.len() > 1 && moved[0][0] < moved[moved.len() - 1][0] {
+                moved.reverse();
+            }
+            xf.direction(*direction, false)
+                .into_iter()
+                .map(|(d, s)| AreaLoadKind::ZProfile { direction: d, points: moved.iter().map(|p| [p[0], p[1] * s]).collect() })
+                .collect()
+        }
     }
 }
 

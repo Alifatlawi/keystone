@@ -333,13 +333,19 @@ impl<'a> Prepared<'a> {
                             }
                         }
                         AreaLoadKind::Strain { strain, value } => add_strain(strain.index(), value * f),
-                        AreaLoadKind::Uniform { .. } | AreaLoadKind::Linear { .. } | AreaLoadKind::Hydrostatic { .. } => {
+                        AreaLoadKind::Uniform { .. } | AreaLoadKind::Linear { .. } | AreaLoadKind::Hydrostatic { .. } | AreaLoadKind::ZProfile { .. } => {
                             // Varying loads: the value at each corner, interpolated
                             // over the element by its shape functions.
                             let g = g.expect("force load");
+                            // A profile in Z is taken from the element's side of a step.
+                            let zc = (0..4).map(|c| self.positions[corner_node(c)][2]).sum::<f64>() / 4.0;
                             for corner in 0..4 {
                                 let p = self.positions[corner_node(corner)];
-                                let v = l.kind.value_at(p).unwrap_or(0.0) * f * factor * pv[corner];
+                                let at = match &l.kind {
+                                    AreaLoadKind::ZProfile { points, .. } if zc > p[2] => Some(keystone_core::z_profile_value_above(points, p[2])),
+                                    k => k.value_at(p),
+                                };
+                                let v = at.unwrap_or(0.0) * f * factor * pv[corner];
                                 for k in 0..3 {
                                     out.shells[s].nodal[corner][k] += g[k] * v;
                                 }
