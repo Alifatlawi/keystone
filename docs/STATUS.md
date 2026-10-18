@@ -2,7 +2,7 @@
 
 This is the hand-over note for the next working session (human or AI). Read it first, then [`roadmap.md`](roadmap.md) (the full plan with done/open items per phase) and [`architecture.md`](architecture.md) (code structure and decisions). Open questions for the engineer are in [`research/open-questions.md`](research/open-questions.md).
 
-_Last updated: 2026-10-18 (plan)._
+_Last updated: 2026-10-18 (Phase 8 coding finished; final check pending)._
 
 ## Where we stopped
 
@@ -13,21 +13,23 @@ _Last updated: 2026-10-18 (plan)._
 - **Phase 8 breadth done since then:** snow loads (EN 1991-1-3, ASCE 7-22, many roof shapes), seismic and wind completion (ASCE 7-22 rules, EN δ, roof pressures, ASCE Ch. 28 envelope), free and partial surface loads, strain and lack-of-fit loads, tapered members (exact element, PCA tables reproduced), Section Designer (polygons, FE torsion/warping), DXF background layers with tracing, dimensions and a measure tool, lasso/polygon selection, find by label, colour by group, similar floors for select/assign, a fix bundle (shell drilling torque leak, review weight modifiers, AISC Pns = Fy·Ae).
 - **Batch 8 (Phase 8 rest, part 1) merged:** ASCE Cs Method 1, Type 1 strength criterion, Ev cap, EN T1 = 2√d, Ch. 28 roof zones, EN friction; floor load areas table, linear floor loads, Disconnect for generated loads, storey copy with loads, level insert; joint patterns, shell strain/gradient loads, list member loads, free-load rotation/moments, free loads table; curved frames, rectangular areas, work planes on grids, quick draw on rotated grids; group lock, current group, joints coloured by group, selection shapes, named modifier sets, reactions in joint local axes; AISC H3 torsion, H2 any shape, E6, storey Δ2nd/Δ1st and B2; ACI/EN T and L beams, concrete member sets, ACI sway magnification, EN nominal stiffness.
 - **Last full check (at `249fef4`):** 1,494 tests pass; the verification models' analysis and design outputs match the baseline; 378 screenshots recorded as the baseline in `target/baseline` (local only, not in git).
-- **Batch 9 wave 1 in progress (stopped 2026-10-18 by the usage limit, all work saved):** three agents, each on its own branch, also backed up on GitHub as `wip/batch9-*`:
-  - `wip/batch9-constraints-springs` (local `worktree-agent-a1c8bff7d05d70047`): joint loads in joint local axes, rotational line springs, spring forces in the results, Auto constraint axes. Uncommitted work saved as a WIP commit.
-  - `wip/batch9-building-tools` (local `worktree-agent-a05253a7ac9873697`): storey drift at the centre of mass, centres of rigidity of flexible storeys and rigid-floor forces in vertical cuts are committed; result lines along slabs are a WIP commit.
-  - `wip/batch9-openings` (local `worktree-agent-acf140441ec5b75a7`): Openings table, groups, copy/mirror with their areas are committed; opening loads are a WIP commit.
-  To continue, resume each agent (same session) or start a new agent on the branch with the original brief; WIP commits may not compile yet. Then merge into an integration worktree, run the full check, push `phase8`.
-- **Plan to finish Phase 8 (agreed with the owner 2026-10-18), 3 agents at a time:**
-  1. Finish batch 9 wave 1 (the three paused agents above), merge, full check.
-  2. **Batch 10 — the top Phase 8 gaps from `research/feature-gaps.md`** (before the remaining batch 9 items, since they matter more to a building engineer):
-     - Seismic: accidental torsion in response spectrum cases; spectrum results scaled to the static base shear automatically (with the Cd/Ie displacement factor); user-coefficient seismic loads and user storey forces (lets SBC/ECP be applied by hand).
-     - Live loads: live load reduction (ASCE 7-22 4.7, EN 1991-1-1 αA/αn); automatic pattern (skip) live loading (EN 1992-1-1 5.1.3, ACI 318-19 6.4).
-     - Slabs and walls: line supports and line hinges along slab and wall edges; ribbed, waffle and hollow-block slab properties.
-     - Then: earth and water pressure generator for basement and tank walls.
-  3. Batch 9 wave 2: snow extras (overhang, snow guards, domes, linear snow on load areas), inclined/spherical grids and loads in a user coordinate system, plus whatever wave 1 left open.
-  4. Final full Phase 8 check; merge into `main` only with the owner's OK; then the **Windows test build for the tester** (the owner wants it right after Phase 8).
-  The other 72 gaps in `research/feature-gaps.md` are in the roadmap under their phases (9–12).
+- **Phase 8 coding is finished (2026-10-18).** Batches 9 and 10 (10 agents) are done. 9 of them are merged into `phase8` at `9311027` (pushed), each with a compile check and the tests of the touched crates:
+  - constraints/springs (joint loads in joint local axes, rotational line springs, spring forces in results, Auto constraint axes, mesh joints joining constraints);
+  - building tools (storey drift at the centre of mass, centres of rigidity of flexible storeys, rigid floors in vertical cuts, result lines along slabs);
+  - openings/meshing/tapered (Openings table and groups, copy/mirror with areas, opening loads, curved and circular area edges, tapered sections in tables);
+  - seismic (spectrum scaled to the static base shear, accidental torsion in spectrum cases, user coefficient and user storey forces);
+  - live loads (live load reduction ASCE 7-22 / EN 1991-1-1, pattern (skip) live loading);
+  - slabs/walls (ribbed, waffle and hollow-block slab sections with orthotropic shells; line supports and line hinges on area edges);
+  - snow extras (EN overhang and snow guards, ASCE domes, varying snow on load areas);
+  - user coordinate systems for loads and inclined grids.
+- **Not yet merged:** earth and water pressure generator — local branch `worktree-agent-a657c27024f0e09e3` (last commit `d5dffad`, based on `65e1ce2`), backed up on GitHub as `wip/phase8-earth-pressure`. Its report: Define › Earth and water pressure…, new `AreaLoadKind::ZProfile`, `LoadOwner::Earth`, `Model::earth`; open question 34 must be renumbered on merge (last is 37).
+- **What is left to close Phase 8 (do these next, in order):**
+  1. Merge the earth pressure branch into an integration worktree (`../Keystone-integrate`, branch `integrate-b9`, or a fresh one from `phase8`), resolve conflicts keeping both sides, `cargo check --workspace --all-targets`, tests of core/solver/loads/session/app.
+  2. Run the ONE full check of the phase: `KEYSTONE_BASELINE=<main repo>/target/baseline scripts/check-baseline.sh --ui` (about 45 min; a run was started at `9311027` when the session closed and may not have finished). Fix failures. Review the screenshot differences (most will be new rows/columns/menu items; several agents listed the expected ones in their reports: constraints_02/04, building_04/05, openings_02–09, selection_07, te_11, snow windows, seismic windows, dyn_06, grid windows, Define/Draw/Assign/Design menus). Then record the run's outputs as the new baseline (copy `shots`, `cli`, `now.txt` → `tests.txt`, `ui_now.txt` → `ui_tests.txt`, commit hash into `target/baseline`).
+  3. Fast-forward `phase8`, push, update this file and the roadmap; delete the GitHub branch `wip/phase8-earth-pressure` (the owner runs branch deletions himself; the auto-mode classifier blocks them) and remove the old agent worktrees/branches under `.claude/worktrees`.
+  4. Ask the owner before merging `phase8` into `main` (he runs `! git -C ~/Developer/Keystone push origin origin/phase8:refs/heads/main` if the classifier blocks it).
+  5. **Windows test build for the tester** (the owner wants it right after Phase 8): push `phase8` to `windows-build`, download the `Keystone-windows` artifact (see "Windows test builds" below).
+- **Then Phase 9** (reports, file exchange, Python API, wall pier/spandrel forces, …). Suggested order after that: the core of Phase 12 (SBC/ECP once the documents exist, shear walls, slab design, footings), then Phase 13 (installers, selling), Phases 10–11 later.
 
 ## What is next (in order)
 
@@ -37,6 +39,10 @@ _Last updated: 2026-10-18 (plan)._
 4. Phases 10–13 as in the roadmap. SBC/ECP need the official documents first (see open questions).
 
 ## How we work (agreed with the owner)
+
+- **Since 2026-10-18 (owner's choice, for speed):** agents only code and run their targeted tests; the lead merges each agent with a compile check and the tests of the touched crates, and runs the ONE full `check-baseline.sh --ui` at the end of each phase (not per batch). Up to ~6 agents at once; when a usage limit stops them, the owner logs in with another account and the agents are resumed.
+- **Agent worktrees may start from `main`, not `phase8`:** every brief must tell the agent to check `git merge-base HEAD phase8` first and `git reset --hard phase8` if its worktree is behind. Keep `main` close to `phase8` (with the owner's OK) to avoid it.
+- **Reference material:** the owner keeps API listings of two reference programs outside the repo (`~/Downloads/REA`, `~/Downloads/RFEM`). Use them only as a feature checklist in our own words (see `research/feature-gaps.md`); never copy files, identifiers or internal names into the repo.
 
 - **Owner:** Ali (GitHub `Alifatlawi`, repo `Alifatlawi/keystone`, private). Not a civil engineer; his father, a practising structural engineer who prefers RFEM 6's UI ("SAP is perfect but the UI and the design and the drawing in the Dlubal RFEM 6 much better"), is the first tester.
 - **Goal:** SAP2000-class analysis with RFEM-6-style usability, built independently: original code, wording, icons and visuals; no CSI or Dlubal text, icons or branding; never use SAP2000's name in the product.
