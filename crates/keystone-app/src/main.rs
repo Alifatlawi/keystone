@@ -1,5 +1,8 @@
 //! Keystone desktop application.
 
+// Release builds on Windows start without a console window next to the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use eframe::egui;
 
 fn main() -> eframe::Result {

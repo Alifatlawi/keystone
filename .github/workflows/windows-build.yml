@@ -1,6 +1,6 @@
 name: Windows build
 
-# Builds a ready-to-run Windows package (desktop app + command line + example models).
+# Builds a Windows installer (Keystone-Setup) and a ready-to-run zip folder (desktop app + command line + example models).
 # Run it by pushing to the `windows-build` branch, or manually from the Actions tab.
 on:
   push:
@@ -36,11 +36,16 @@ jobs:
           Keystone (preview build $commit)
 
           How to start
-            1. Unzip this folder anywhere (for example on the Desktop).
-            2. Double-click Keystone.exe.
-               Windows may show "Windows protected your PC" because this preview is not signed yet:
-               click "More info", then "Run anyway".
-            3. File > Open and choose a model from the "examples" folder, or File > New model.
+            With the installer (Keystone-Setup-....exe):
+              1. Double-click the setup file. Windows may show "Windows protected your PC" because
+                 this preview is not signed yet: click "More info", then "Run anyway".
+              2. Follow the steps (no administrator rights needed), then start Keystone from the
+                 Start menu or the desktop shortcut. Double-clicking a .ksm file also opens it.
+              3. The example models are in Documents\Keystone\Examples.
+            Without installing (zip folder):
+              1. Unzip the folder anywhere (for example on the Desktop) and double-click Keystone.exe.
+              2. File > Open and choose a model from the "examples" folder, or File > New model.
+            To remove Keystone: Settings > Apps > Keystone > Uninstall (your models are kept).
 
           Example models (examples folder)
             portal.ksm    2D portal frame
@@ -53,6 +58,23 @@ jobs:
           This is a preview for testing and feedback, not yet for design submissions.
           Please note anything that looks wrong or is hard to use.
           "@ | Out-File -Encoding utf8 "$out/README.txt"
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $commit = (git rev-parse --short HEAD)
+          & $iscc /Qp "/DAppVersion=$version" "/DCommit=$commit" "/DSourceDir=$PWD\Keystone-windows" "/DOutputDir=$PWD\installer-out" packaging\windows\keystone.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Keystone-Setup
+          path: installer-out/*.exe
+          retention-days: 30
       - uses: actions/upload-artifact@v4
         with:
           name: Keystone-windows
