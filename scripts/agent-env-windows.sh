@@ -10,6 +10,11 @@
 #   in its cache key, so a different value per agent means no cache sharing;
 # - build jobs are capped for two agents side by side on 6 cores / 16 GB.
 export PATH="$HOME/.cargo/bin:$PATH"
+# The real Python (with PIL, for check-baseline.sh) before the Microsoft Store stubs.
+for _d in "$(cygpath -u "$LOCALAPPDATA")"/Programs/Python/Python3*; do
+    [ -x "$_d/python.exe" ] && export PATH="$_d:$_d/Scripts:$PATH" && break
+done
+unset _d
 # winget installs sccache in its own package folder; shells opened before the
 # install don't have it on PATH yet.
 if ! command -v sccache >/dev/null 2>&1; then

@@ -28,6 +28,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
+# python3 on macOS; on Windows "python3" can be the Microsoft Store stub, so take
+# the first interpreter that actually runs (or $PYTHON).
+PY="${PYTHON:-}"
+if [[ -z "$PY" ]]; then
+  for c in python3 python; do "$c" -c "" >/dev/null 2>&1 && PY=$c && break; done
+fi
 B="${KEYSTONE_BASELINE:-$PWD/target/baseline}"
 T="${CARGO_TARGET_DIR:-target}"
 W=$(mktemp -d)
@@ -71,7 +77,7 @@ if [[ "${1:-}" == "--record" ]]; then
   echo "baseline recorded at $(cat "$B/commit.txt"): $(ls "$B/shots" | wc -l | tr -d ' ') screenshots"; exit 0
 fi
 mkdir -p "$W/cli" && cli "$W/cli"
-python3 scripts/compare-outputs.py "$B/cli" "$W/cli" || fail=1
+"$PY" scripts/compare-outputs.py "$B/cli" "$W/cli" || fail=1
 
 if [[ "${1:-}" == "--ui" ]]; then
   echo "== screenshots"
@@ -80,7 +86,7 @@ if [[ "${1:-}" == "--ui" ]]; then
   only=""; targets=()
   for t in "$@"; do targets+=(--test "$t"); only=1; done
   KEYSTONE_UI_SHOTS="$W/shots" cargo test -q -p keystone-app --no-fail-fast ${targets[@]+"${targets[@]}"} -- --ignored --test-threads=1 2>&1 | grep -E "FAILED|panicked" && fail=1 || true
-  python3 - "$B/shots" "$W/shots" "$only" <<'PY' || fail=1
+  "$PY" - "$B/shots" "$W/shots" "$only" <<'PY' || fail=1
 import sys, os, glob
 from PIL import Image, ImageChops
 base, now, only = sys.argv[1], sys.argv[2], sys.argv[3]
