@@ -2,11 +2,15 @@
 
 This is the hand-over note for the next working session (human or AI). Read it first, then [`roadmap.md`](roadmap.md) (the full plan with done/open items per phase) and [`architecture.md`](architecture.md) (code structure and decisions). Open questions for the engineer are in [`research/open-questions.md`](research/open-questions.md).
 
-_Last updated: 2026-10-21 (Windows installer; owner builds it on a Windows PC)._
+_Last updated: 2026-10-21 (Phase 9 started on the Windows PC)._
 
 ## Where we stopped
 
-- **Branch `phase8`** (pushed to GitHub). Phase 8 work happens here. `main` holds the last approved checkpoint: on 2026-10-17 the owner approved fast-forwarding `main` to `phase8` at `e392b34` (tester readiness T-A…T-K and the breadth batches; code at `90cb725`). Merge `phase8` into `main` again only with the owner's approval.
+- **Phase 9 started 2026-10-21 on branch `phase9`** (from `phase8` at `7405748`; not pushed yet), worked on the owner's Windows PC with 2 agents at a time (see "Windows PC" below). The owner's goal: finish Phase 9 and make the design and UI excellent.
+  - **Batch P9-1 (running):** A: project information block, `keystone-report` crate, report editor window, PDF export (+ `.docx` if time), `keystone-cli report`. B: UI design review (`docs/design/ui-review-phase9.md`) with systemic theme fixes and per-window polish, view cube, View › Set view angles.
+  - **Planned next batches (2 agents each):** P9-2 Word export, check sheets with clause references, export picture / video; tables (named table sets, Excel round-trip, full table export, text model format). P9-3 exchange: DXF export and DXF-to-objects import, IFC import/export, OBJ; `.s2k` text import. P9-4 Python API (pyo3) on the command layer, script console, batch runs; results extras (wall piers/spandrels, peak-moment averaging, generalized displacements, von Mises/Tresca, top/bottom shell stresses, parts list). P9-5 workbench rest (dock layouts, extra OS windows, shortcuts, transparent mode, Model Alive, lock after analysis), templates and the rest of the feature-gap list, a second UI pass with the tester's feedback. DWG stays out (needs a licensed reader: money, owner's decision).
+  - **End-of-phase full check:** the screenshot baseline is on the Mac; run `check-baseline.sh --ui` there (or record a Windows baseline once Python with PIL is installed here).
+- **Branch `phase8`** (pushed to GitHub). Phase 8 work happened here. `main` holds the last approved checkpoint: on 2026-10-17 the owner approved fast-forwarding `main` to `phase8` at `e392b34` (tester readiness T-A…T-K and the breadth batches; code at `90cb725`). Merge `phase8` into `main` again only with the owner's approval.
 - **Tester readiness (T-A…T-K): done.** The first tester (a practising structural engineer who prefers RFEM 6) found the floor/grid input and the materials too weak; the whole track that followed is complete:
   - T-A project standards (Eurocode / US / Saudi and Egyptian as framework only) chosen in New model, driving materials, combinations, design codes, seismic mass, spectra and units; readable units everywhere (mm, cm⁴, no e-notation).
   - T-B material library; T-C section tables flow, type-ahead names, section drawing, root-radius fillets; T-D floors and the RFEM-style grid table (labels, spacings, "3*6, 7.5" patterns, rotated and cylindrical grids); T-E combinations; T-F load input windows; T-G support and hinge types, partial fixity, cracked-stiffness presets; T-H dynamics (modes to a mass target, mass presets, EC8 spectra); T-I design inputs (cover, imperfections); T-J results display (labels with units, extremes, Σ loads = Σ reactions, results tree); T-K OK/Cancel/Apply in every editor and EN or SAP terminology per project standard.
@@ -22,9 +26,9 @@ _Last updated: 2026-10-21 (Windows installer; owner builds it on a Windows PC)._
 
 ## What is next (in order)
 
-1. **Optional now:** a Windows test build for the tester (only when the owner asks; see below).
-2. **Rest of Phase 8** — the open `[ ]` items in `roadmap.md` Phase 8 (EN multispan wind, floor-load table/disconnect, joint patterns, curved frames/rectangular areas, constraints extras, group lock / current group, floors extras, building tools extras). None blocks Phase 9.
-3. **Phase 9:** results extras, live report editor (PDF/Word), tables export, DXF/IFC exchange, SAP2000 `.s2k` import, Python API, workbench extras.
+1. **Phase 9** batches P9-1 … P9-5 (above), then the full check and the owner's OK before `main`.
+2. **Tester feedback** on the Windows installer (`Keystone-Setup-0.1.0-c5c6321.exe`, built 2026-10-21 on the Windows PC): fold it into P9-5. Smart App Control must be off on the tester's PC (the build is unsigned).
+3. Leftover Phase 8 `[ ]` items in `roadmap.md` (none blocks Phase 9).
 4. Phases 10–13 as in the roadmap. SBC/ECP need the official documents first (see open questions).
 
 ## How we work (agreed with the owner)
@@ -50,5 +54,6 @@ _Last updated: 2026-10-21 (Windows installer; owner builds it on a Windows PC)._
 - Rust via rustup: `export PATH="$HOME/.cargo/bin:$PATH"`. Dev/test builds use `[profile.dev] opt-level = 1` (tests ~10× faster).
 - Screenshot comparison needs Python with PIL: `/Library/Frameworks/Python.framework/Versions/3.12/bin/python3`.
 - After a disk clean-up (2026-10-17) all build folders and the sccache cache were deleted; the first build takes a few minutes longer. `target/baseline` was kept — if it is ever lost, record a new one with `scripts/check-baseline.sh --record` on a reviewed commit.
+- **Windows PC** (Ryzen 5 5600, 16 GB, RX 7600, set up 2026-10-21): VS 2022 C++ Build Tools, Rust stable MSVC, Inno Setup 6, sccache (winget). Smart App Control is off (it blocked cargo's build scripts). At most 2 agents, `source scripts/agent-env-windows.sh`. No Python yet (only the Store stub), so `check-baseline.sh` cannot compare screenshots here. sccache on the Mac: `agent-env.sh` sets `CARGO_TARGET_DIR` per agent, which sccache puts in its cache key, so agents there probably share no cache (not checked on the Mac).
 - **Building on a Windows PC:** install Rust (rustup, MSVC toolchain with the Visual Studio C++ build tools), Git and Inno Setup 6; `git clone -b phase8 https://github.com/Alifatlawi/keystone.git`; then from the repo root `powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1`. Output: `Keystone-windows\` (ready-to-run folder) and `installer-out\Keystone-Setup-<version>-<commit>.exe`. Both are git-ignored. `CLAUDE.md` at the repo root carries the working rules so Claude Code on any machine picks them up.
 - macOS scans new test binaries (XProtect), which slows test runs; adding Terminal to System Settings › Privacy & Security › Developer Tools avoids it (owner's decision).
