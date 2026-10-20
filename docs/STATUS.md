@@ -2,7 +2,7 @@
 
 This is the hand-over note for the next working session (human or AI). Read it first, then [`roadmap.md`](roadmap.md) (the full plan with done/open items per phase) and [`architecture.md`](architecture.md) (code structure and decisions). Open questions for the engineer are in [`research/open-questions.md`](research/open-questions.md).
 
-_Last updated: 2026-10-18 (Phase 8 closed)._
+_Last updated: 2026-10-21 (Windows installer; owner builds it on a Windows PC)._
 
 ## Where we stopped
 
@@ -16,7 +16,7 @@ _Last updated: 2026-10-18 (Phase 8 closed)._
 - **Last full check (at `ffd494b`, the end-of-phase check):** 1,659 tests pass; the verification models' analysis and design outputs are identical to the baseline; 411 screenshots reviewed (changes are new rows, columns, menu items and navigator entries) and recorded as the baseline in `target/baseline` (local only). Note: `ui_design_progress_and_cancel` failed once under full load (timing) and passes alone.
 - **What is left before Phase 9:**
   1. ~~Merge into `main`~~ done: `main` = `b7275a0` (owner OK 2026-10-18).
-  2. **Windows test build for the tester** (the owner wants it right after Phase 8): push `phase8` to `windows-build`, download the `Keystone-windows` artifact (see "Windows test builds" below).
+  2. **Windows test build for the tester:** an Inno Setup installer was added after Phase 8 (`packaging/windows/build-installer.ps1` and `keystone.iss`; one script used by CI and on a Windows PC). On 2026-10-21 the owner moved to building it on their own Windows PC from a clone of `phase8` (see "Building on a Windows PC" below). Next: the tester installs it and reports back.
   3. Clean-up done 2026-10-18 (agent worktrees, branches and build folders removed; ~260 GB freed). The GitHub branch `wip/phase8-earth-pressure` was deleted by the owner. The sccache cache (~10 GB) is kept on purpose: it makes the next builds much faster.
 - **Then Phase 9** (reports, file exchange, Python API, wall pier/spandrel forces, …). Suggested order after that: the core of Phase 12 (SBC/ECP once the documents exist, shear walls, slab design, footings), then Phase 13 (installers, selling), Phases 10–11 later.
 
@@ -50,4 +50,5 @@ _Last updated: 2026-10-18 (Phase 8 closed)._
 - Rust via rustup: `export PATH="$HOME/.cargo/bin:$PATH"`. Dev/test builds use `[profile.dev] opt-level = 1` (tests ~10× faster).
 - Screenshot comparison needs Python with PIL: `/Library/Frameworks/Python.framework/Versions/3.12/bin/python3`.
 - After a disk clean-up (2026-10-17) all build folders and the sccache cache were deleted; the first build takes a few minutes longer. `target/baseline` was kept — if it is ever lost, record a new one with `scripts/check-baseline.sh --record` on a reviewed commit.
+- **Building on a Windows PC:** install Rust (rustup, MSVC toolchain with the Visual Studio C++ build tools), Git and Inno Setup 6; `git clone -b phase8 https://github.com/Alifatlawi/keystone.git`; then from the repo root `powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1`. Output: `Keystone-windows\` (ready-to-run folder) and `installer-out\Keystone-Setup-<version>-<commit>.exe`. Both are git-ignored. `CLAUDE.md` at the repo root carries the working rules so Claude Code on any machine picks them up.
 - macOS scans new test binaries (XProtect), which slows test runs; adding Terminal to System Settings › Privacy & Security › Developer Tools avoids it (owner's decision).
