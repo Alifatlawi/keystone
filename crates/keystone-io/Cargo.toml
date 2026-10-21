@@ -13,6 +13,11 @@ keystone-solver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+# Zip archives of .xlsx files: deflate and CRC-32 (MIT / Zlib / Apache-2.0; already in the tree).
+miniz_oxide = "0.8"
+crc32fast = "1.5"
+# Reading the XML parts of .xlsx files (MIT / Apache-2.0; already in the tree).
+roxmltree = "0.21"
 
 [lints]
 workspace = true

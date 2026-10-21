@@ -30,6 +30,7 @@ pub mod result_lines;
 pub mod section_cuts;
 pub mod standards;
 pub mod storeys;
+pub mod table_sets;
 pub mod terms;
 
 pub use area::*;
@@ -45,6 +46,7 @@ pub use joint::*;
 pub use options::*;
 pub use openings::{NetArea, Opening, auto_mesh};
 pub use project::{ChapterKind, ChapterSettings, PageSize, ProjectInfo, ReportPart, ReportSettings};
+pub use table_sets::{TableFilter, TableSet};
 pub use result_lines::{LineQuantity, LineQuantityKind, ProjectionAxis, ResultLine};
 pub use section_cuts::{CutAxes, CutDefinition, CutOrigin, SectionCut};
 pub use standards::{AxisNaming, ProjectStandards, Region, SpectrumStandard, UnitTemplate};
@@ -196,6 +198,10 @@ pub struct Model {
     /// of the file when unset (the default report).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<ReportSettings>,
+    /// Named table sets (tables with a row filter) for showing, exporting
+    /// and printing tables (see [`table_sets`]). Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub table_sets: Vec<TableSet>,
 }
 
 impl Default for Model {
@@ -267,6 +273,7 @@ impl Model {
             live_patterns: Vec::new(),
             project: None,
             report: None,
+            table_sets: Vec::new(),
         }
     }
 

@@ -33,6 +33,35 @@ pub enum RowKey {
     Result(usize),
 }
 
+impl RowKey {
+    /// The stable identifier of the row's object: its id in the model, kept
+    /// for the object's life (through renames, edits, saving and loading)
+    /// and never given to another object. Loads, area edges, generated
+    /// loads and result rows have none (they are numbered by position).
+    pub fn stable_id(self) -> Option<u32> {
+        Some(match self {
+            Self::Joint(id) => id.0,
+            Self::Frame(id) => id.0,
+            Self::Area(id) => id.0,
+            Self::Opening(id) => id.0,
+            Self::MemberSet(id) => id.0,
+            Self::Group(id) => id.0,
+            Self::Material(id) => id.0,
+            Self::Section(id) => id.0,
+            Self::Shell(id) => id.0,
+            Self::Pattern(id) => id.0,
+            Self::LoadArea(id) => id.0,
+            Self::Case(id) => id.0,
+            Self::Combo(id) => id.0,
+            Self::Storey(id) => id.0,
+            Self::SectionCut(id) => id.0,
+            Self::AreaEdge(..) | Self::JointLoad(_) | Self::FrameLoad(_) | Self::AreaLoad(_) | Self::FreeLoad(_) | Self::Generated(_) | Self::Result(_) => {
+                return None;
+            }
+        })
+    }
+}
+
 /// A joint, frame, area or opening that a row is about (for selection).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ObjRef {
@@ -172,6 +201,31 @@ impl<'a> Ctx<'a> {
             TableId::SectionCuts => m.section_cuts.find(n).map(RowKey::SectionCut),
             _ => None,
         }
+    }
+
+    /// The row of table `t` whose object has the stable identifier `id`
+    /// (see [`TableId::has_ids`]).
+    pub fn by_id(&self, t: TableId, id: u32) -> Option<RowKey> {
+        let m = self.model;
+        let key = match t {
+            TableId::Joints => RowKey::Joint(JointId(id)),
+            TableId::Frames => RowKey::Frame(FrameId(id)),
+            TableId::Areas => RowKey::Area(AreaId(id)),
+            TableId::Openings => RowKey::Opening(OpeningId(id)),
+            TableId::MemberSets => RowKey::MemberSet(MemberSetId(id)),
+            TableId::Groups => RowKey::Group(GroupId(id)),
+            TableId::Materials => RowKey::Material(MaterialId(id)),
+            TableId::FrameSections => RowKey::Section(SectionId(id)),
+            TableId::ShellSections => RowKey::Shell(ShellSectionId(id)),
+            TableId::Patterns => RowKey::Pattern(PatternId(id)),
+            TableId::LoadAreas => RowKey::LoadArea(LoadAreaId(id)),
+            TableId::Cases => RowKey::Case(CaseId(id)),
+            TableId::Combos => RowKey::Combo(ComboId(id)),
+            TableId::Storeys => RowKey::Storey(StoreyId(id)),
+            TableId::SectionCuts => RowKey::SectionCut(SectionCutId(id)),
+            _ => return None,
+        };
+        get(m, key).is_some().then_some(key)
     }
 
     pub fn joint_or_err(&self, name: &str) -> Result<JointId, String> {

@@ -1,13 +1,18 @@
 //! Pasting tab-separated rows (from a spreadsheet or another table) into an
-//! input table. Rows are matched to existing objects by name (loads: by
-//! pattern and loaded object, in order); unknown names add new rows. The whole
-//! paste becomes one list of operations that the editor applies as a single
-//! undoable edit.
+//! input table. Rows are matched to existing objects by their stable ID when
+//! the rows carry an "ID" column (so a renamed row updates its object instead
+//! of adding a new one), else by name (loads: by pattern and loaded object, in
+//! order); unknown names add new rows. The whole paste becomes one list of
+//! operations that the editor applies as a single undoable edit.
 
 use super::parse::{check_name, parse_tsv, split_header};
 use super::*;
 use keystone_core::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+/// Title of the column with the stable object identifiers
+/// ([`RowKey::stable_id`]) in copied, exported and imported tables.
+pub const ID_HEADER: &str = "ID";
 
 /// One change to the model.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,10 +27,15 @@ pub struct PasteReport {
     pub updated: usize,
     pub added: usize,
     pub unchanged: usize,
+    /// Updated rows whose object was renamed (matched by its ID).
+    pub renamed: usize,
     /// One reason per skipped row ("row 4: X: 'abc' is not a number").
     pub skipped: Vec<String>,
     /// Pasted columns that were not used.
     pub ignored_columns: Vec<String>,
+    /// Rows applied in another way than their ID asked for ("row 5: there is
+    /// no ID 12 in Joints: matched by name").
+    pub notes: Vec<String>,
 }
 
 impl PasteReport {
@@ -34,6 +44,9 @@ impl PasteReport {
             "Pasted into {table}: {} updated, {} added",
             self.updated, self.added
         );
+        if self.renamed > 0 {
+            s.push_str(&format!(" ({} renamed)", self.renamed));
+        }
         if self.unchanged > 0 {
             s.push_str(&format!(", {} unchanged", self.unchanged));
         }
@@ -56,6 +69,10 @@ impl PasteReport {
                 self.skipped.len() - 30
             ));
         }
+        lines.extend(self.notes.iter().take(10).cloned());
+        if self.notes.len() > 10 {
+            lines.push(format!("… and {} more notes", self.notes.len() - 10));
+        }
         if !self.ignored_columns.is_empty() {
             lines.push(format!(
                 "Columns not used: {}",
@@ -75,23 +92,32 @@ pub struct PastePlan {
 /// Where pasted column k goes: (table column, unit from the header).
 type Mapping = Vec<Option<(usize, Option<String>)>>;
 
+/// Maps the header line to the table's columns; also returns the position
+/// of the ID column. `None` when the line is not a header.
 fn map_columns(
     first: &[String],
     cols: &[Col],
     units: &UnitSystem,
     report: &mut PasteReport,
-) -> Option<Mapping> {
+) -> Option<(Mapping, Option<usize>)> {
     let titles: Vec<String> = cols.iter().map(|c| c.title.to_ascii_lowercase()).collect();
     let mut mapping = Vec::with_capacity(first.len());
     let mut matched = 0;
     let mut nonempty = 0;
     let mut unknown = Vec::new();
-    for h in first {
+    let mut id = None;
+    for (k, h) in first.iter().enumerate() {
         if h.trim().is_empty() {
             mapping.push(None);
             continue;
         }
         nonempty += 1;
+        if id.is_none() && h.trim().eq_ignore_ascii_case(ID_HEADER) {
+            matched += 1;
+            id = Some(k);
+            mapping.push(None);
+            continue;
+        }
         let (title, unit) = split_header(h);
         // Headers copied from the screen in EN names ("Iy", "uX") map too.
         let title = [TermKind::Section, TermKind::GlobalDof].into_iter().find_map(|k| sap_name(k, title.trim())).unwrap_or(title);
@@ -114,7 +140,7 @@ fn map_columns(
         return None;
     }
     report.ignored_columns = unknown;
-    Some(mapping)
+    Some((mapping, id))
 }
 
 /// Identifies the object a pasted load row is about.
@@ -198,22 +224,30 @@ fn new_load(t: TableId, pattern: PatternId, target: u32) -> Obj {
 /// Plans pasting `text` into table `t`. Fails only when nothing can be pasted
 /// (read-only table, no rows, no key column); bad rows are skipped and reported.
 pub fn plan_paste(ctx: &Ctx, t: TableId, text: &str) -> Result<PastePlan, String> {
+    plan_rows(ctx, t, &parse_tsv(text))
+}
+
+/// [`plan_paste`] of rows already split into cells (a spreadsheet sheet or a
+/// CSV file); the first row is the header line when it names the columns,
+/// else the cells are in table column order.
+pub fn plan_rows(ctx: &Ctx, t: TableId, rows: &[Vec<String>]) -> Result<PastePlan, String> {
     if t.is_result() {
         return Err("result tables are read-only".into());
     }
     let cols = columns(t);
-    let rows = parse_tsv(text);
+    let rows: Vec<&Vec<String>> = rows.iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).collect();
     if rows.is_empty() {
         return Err("the clipboard holds no table rows".into());
     }
     let mut plan = PastePlan::default();
-    let (mapping, data, first_line) =
-        match map_columns(&rows[0], cols, &ctx.units, &mut plan.report) {
-            Some(m) => (m, &rows[1..], 2),
+    let (mapping, id_src, data, first_line) =
+        match map_columns(rows[0], cols, &ctx.units, &mut plan.report) {
+            Some((m, id)) => (m, id.filter(|_| t.has_ids()), &rows[1..], 2),
             None => (
-                (0..rows.iter().map(Vec::len).max().unwrap_or(0))
+                (0..rows.iter().map(|r| r.len()).max().unwrap_or(0))
                     .map(|k| (k < cols.len()).then_some((k, None)))
                     .collect(),
+                None,
                 &rows[..],
                 1,
             ),
@@ -225,10 +259,12 @@ pub fn plan_paste(ctx: &Ctx, t: TableId, text: &str) -> Result<PastePlan, String
     };
     let is_load = t.is_load();
     let key_cols: &[usize] = if is_load { &[0, 1] } else { &[0] };
-    let key_src: Vec<usize> = key_cols
+    // Key columns: every one for loads; the name, unless the rows carry IDs.
+    let key_src: Vec<Option<usize>> = key_cols
         .iter()
-        .map(|&c| {
-            source(c).ok_or_else(|| format!("the pasted rows need a '{}' column", cols[c].title))
+        .map(|&c| match source(c) {
+            None if is_load || id_src.is_none() => Err(format!("the pasted rows need a '{}' column", cols[c].title)),
+            s => Ok(s),
         })
         .collect::<Result<_, _>>()?;
     // Value columns in table order (key columns are matched, not set).
@@ -249,6 +285,7 @@ pub fn plan_paste(ctx: &Ctx, t: TableId, text: &str) -> Result<PastePlan, String
         HashMap::new()
     };
     let mut used: HashMap<(PatternId, u32), usize> = HashMap::new();
+    let mut seen_ids: HashSet<u32> = HashSet::new();
     let auto_named = matches!(t, TableId::Joints | TableId::Frames | TableId::Areas);
     let mut next_number = match t {
         TableId::Joints => m.joints.next_numeric_name(),
@@ -266,10 +303,11 @@ pub fn plan_paste(ctx: &Ctx, t: TableId, text: &str) -> Result<PastePlan, String
     }
     for (k, row) in data.iter().enumerate() {
         let line = k + first_line;
-        let cell = |src: usize| row.get(src).map(String::as_str).unwrap_or("");
+        let cell = |src: Option<usize>| src.and_then(|s| row.get(s)).map(String::as_str).unwrap_or("");
         let skip = |report: &mut PasteReport, why: String| {
             report.skipped.push(format!("row {line}: {why}"))
         };
+        let mut rename = None;
         let (target, mut obj) = if is_load {
             let Some(pattern) = m.patterns.find(cell(key_src[0]).trim()) else {
                 skip(
@@ -301,52 +339,94 @@ pub fn plan_paste(ctx: &Ctx, t: TableId, text: &str) -> Result<PastePlan, String
             }
         } else {
             let raw = cell(key_src[0]).trim().to_string();
-            if raw.is_empty() && !auto_named {
-                skip(&mut plan.report, "the name is empty".into());
-                continue;
+            // The object with the row's ID, when it has one in this model.
+            let mut id_key = None;
+            let id_text = cell(id_src).trim();
+            if !id_text.is_empty() {
+                let Ok(id) = id_text.parse::<u32>() else {
+                    skip(&mut plan.report, format!("the ID '{id_text}' is not a whole number"));
+                    continue;
+                };
+                let note = |report: &mut PasteReport, why: String| report.notes.push(format!("row {line}: {why}"));
+                if !seen_ids.insert(id) {
+                    // A row copied in the spreadsheet: a new object.
+                    note(&mut plan.report, format!("ID {id} is on an earlier row too: matched by name"));
+                } else {
+                    match ctx.by_id(t, id) {
+                        Some(key) => {
+                            let current = get(m, key).map(|o| obj_name(m, &o)).unwrap_or_default();
+                            match ctx.find(t, &raw).filter(|&other| !raw.is_empty() && other != key) {
+                                // The name belongs to another object: rows
+                                // from another model; the name decides.
+                                Some(_) => note(
+                                    &mut plan.report,
+                                    format!("ID {id} is '{current}' in this model, not '{raw}': matched by name"),
+                                ),
+                                None => {
+                                    id_key = Some(key);
+                                    if !raw.is_empty() && raw != current {
+                                        rename = Some(raw.clone());
+                                    }
+                                }
+                            }
+                        }
+                        None => note(&mut plan.report, format!("there is no ID {id} in {}: matched by name", t.title())),
+                    }
+                }
             }
-            let name = if raw.is_empty() {
-                loop {
-                    let n = next_number.to_string();
-                    next_number += 1;
-                    if ctx.find(t, &n).is_none() && !new_names.contains_key(&n) {
-                        break n;
-                    }
-                }
-            } else {
-                match check_name(&raw) {
-                    Ok(n) => n,
-                    Err(e) => {
-                        skip(&mut plan.report, e);
-                        continue;
-                    }
-                }
-            };
-            if let Some(key) = ctx.find(t, &name) {
+            if let Some(key) = id_key {
                 match pending.get(&key) {
                     Some(&i) => (Target::Pending(i), op_obj(&plan.ops[i]).clone()),
-                    None => (Target::Existing(key), get(m, key).expect("named row")),
+                    None => (Target::Existing(key), get(m, key).expect("row with an id")),
                 }
-            } else if let Some(&i) = new_names.get(&name) {
-                (Target::Pending(i), op_obj(&plan.ops[i]).clone())
-            } else if !t.can_add() {
-                skip(
-                    &mut plan.report,
-                    format!(
-                        "there is no '{name}' and rows cannot be added to {}",
-                        t.title()
-                    ),
-                );
-                continue;
             } else {
-                match new_default(ctx, t, Some(name.clone())) {
-                    Ok(o) => {
-                        new_names.insert(name, plan.ops.len());
-                        (Target::New, o)
+                if raw.is_empty() && !auto_named {
+                    skip(&mut plan.report, "the name is empty".into());
+                    continue;
+                }
+                let name = if raw.is_empty() {
+                    loop {
+                        let n = next_number.to_string();
+                        next_number += 1;
+                        if ctx.find(t, &n).is_none() && !new_names.contains_key(&n) {
+                            break n;
+                        }
                     }
-                    Err(e) => {
-                        skip(&mut plan.report, e);
-                        continue;
+                } else {
+                    match check_name(&raw) {
+                        Ok(n) => n,
+                        Err(e) => {
+                            skip(&mut plan.report, e);
+                            continue;
+                        }
+                    }
+                };
+                if let Some(key) = ctx.find(t, &name) {
+                    match pending.get(&key) {
+                        Some(&i) => (Target::Pending(i), op_obj(&plan.ops[i]).clone()),
+                        None => (Target::Existing(key), get(m, key).expect("named row")),
+                    }
+                } else if let Some(&i) = new_names.get(&name) {
+                    (Target::Pending(i), op_obj(&plan.ops[i]).clone())
+                } else if !t.can_add() {
+                    skip(
+                        &mut plan.report,
+                        format!(
+                            "there is no '{name}' and rows cannot be added to {}",
+                            t.title()
+                        ),
+                    );
+                    continue;
+                } else {
+                    match new_default(ctx, t, Some(name.clone())) {
+                        Ok(o) => {
+                            new_names.insert(name, plan.ops.len());
+                            (Target::New, o)
+                        }
+                        Err(e) => {
+                            skip(&mut plan.report, e);
+                            continue;
+                        }
                     }
                 }
             }
@@ -361,14 +441,24 @@ pub fn plan_paste(ctx: &Ctx, t: TableId, text: &str) -> Result<PastePlan, String
         };
         let before = obj.clone();
         let mut error = None;
+        if let Some(name) = &rename {
+            // Renaming by ID: the name must not be taken by a row this paste adds either.
+            match set_cell(ctx, t, key, &mut obj, 0, name, None) {
+                Ok(()) if new_names.contains_key(name.as_str()) => error = Some(format!("Name: the name '{name}' is already used")),
+                Ok(()) => {}
+                Err(e) => error = Some(format!("Name: {e}")),
+            }
+        }
         for &(col, src, unit) in &value_cols {
-            let text = cell(src);
+            if error.is_some() {
+                break;
+            }
+            let text = cell(Some(src));
             if text.trim().is_empty() {
                 continue;
             }
             if let Err(e) = set_cell(ctx, t, key, &mut obj, col, text, unit) {
                 error = Some(format!("{}: {e}", cols[col].title));
-                break;
             }
         }
         if let Some(e) = error.or_else(|| validate(ctx, &obj).err()) {
@@ -385,6 +475,9 @@ pub fn plan_paste(ctx: &Ctx, t: TableId, text: &str) -> Result<PastePlan, String
                     plan.report.unchanged += 1;
                 } else {
                     plan.report.updated += 1;
+                    if rename.is_some() {
+                        plan.report.renamed += 1;
+                    }
                     pending.insert(k, plan.ops.len());
                     plan.ops.push(Op::Put(k, obj));
                 }
@@ -553,5 +646,80 @@ mod tests {
             .unwrap()
             .report;
         assert!(r.skipped[0].contains("cannot be added"));
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+
+    fn paste(m: &mut Model, t: TableId, text: &str) -> PasteReport {
+        let plan = plan_paste(&Ctx::new(m), t, text).unwrap();
+        apply(m, plan.ops);
+        plan.report
+    }
+
+    /// A renamed row with its ID updates (and renames) its object instead of
+    /// adding a new one: the trap of name-keyed round trips.
+    #[test]
+    fn rows_with_ids_rename_their_objects() {
+        let mut m = templates::portal_frame_2d(1, 6.0, 1, 3.5);
+        let (id, j) = m.joints.iter().next().map(|(id, j)| (id, j.name.clone())).unwrap();
+        let n = m.joints.len();
+        let text = format!("ID\tName\tX (m)\n{}\tJ-new\t1.5\n", id.0);
+        let r = paste(&mut m, TableId::Joints, &text);
+        assert_eq!((r.updated, r.added, r.renamed), (1, 0, 1), "{r:?}");
+        assert_eq!(m.joints.len(), n);
+        assert_eq!(m.joints[id].name, "J-new");
+        assert_eq!(m.joints[id].position[0], 1.5);
+        assert!(m.joints.find(&j).is_none());
+        assert!(r.summary("Joints").contains("(1 renamed)"));
+        // Without a name column the ID alone finds the row.
+        let r = paste(&mut m, TableId::Joints, &format!("ID\tZ (m)\n{}\t2\n", id.0));
+        assert_eq!(r.updated, 1, "{r:?}");
+        assert_eq!(m.joints[id].position[2], 2.0);
+    }
+
+    #[test]
+    fn foreign_or_repeated_ids_fall_back_to_names() {
+        let mut m = templates::portal_frame_2d(1, 6.0, 1, 3.5);
+        let ids: Vec<JointId> = m.joints.ids().collect();
+        let (a, b) = (m.joints[ids[0]].name.clone(), m.joints[ids[1]].name.clone());
+        let n = m.joints.len();
+        // ID 9999 does not exist: matched by name. ids[0] with b's name: b decides.
+        // ids[1] a second time (a row copied in the spreadsheet): a new joint.
+        let text = format!(
+            "ID\tName\tX (m)\n9999\t{a}\t1\n{}\t{b}\t2\n{}\tNEW\t3\n{}\tNEW2\t4\n",
+            ids[0].0, ids[1].0, ids[1].0
+        );
+        let r = paste(&mut m, TableId::Joints, &text);
+        // Row 4 updates the joint row 3 matched (one change each).
+        assert_eq!((r.updated, r.added), (2, 1), "{r:?}");
+        assert_eq!(r.notes.len(), 3, "{r:?}");
+        assert!(r.notes[0].contains("no ID 9999"));
+        assert!(r.notes[1].contains("matched by name"));
+        assert_eq!(m.joints.len(), n + 1);
+        assert_eq!(m.joints[ids[0]].position[0], 1.0);
+        assert_eq!(m.joints[ids[1]].position[0], 3.0);
+        assert_eq!(m.joints[ids[1]].name, "NEW");
+        assert_eq!(m.joints[m.joints.find("NEW2").unwrap()].position[0], 4.0);
+        // A bad ID skips the row.
+        let r = paste(&mut m, TableId::Joints, "ID\tName\tX (m)\nabc\tX1\t1\n");
+        assert!(r.skipped[0].contains("not a whole number"), "{r:?}");
+    }
+
+    /// Renaming two objects onto one name fails for the second.
+    #[test]
+    fn renames_by_id_keep_names_unique() {
+        let mut m = templates::portal_frame_2d(1, 6.0, 1, 3.5);
+        let mat: Vec<MaterialId> = m.materials.ids().collect();
+        let first = m.materials[mat[0]].name.clone();
+        let text = format!("ID\tName\n{}\tSTEEL-A\n", mat[0].0);
+        let r = paste(&mut m, TableId::Materials, &text);
+        assert_eq!(r.renamed, 1, "{r:?}");
+        assert_eq!(m.materials[mat[0]].name, "STEEL-A");
+        assert!(m.materials.find(&first).is_none());
+        // Every frame still uses its section and material (ids, not names).
+        assert!(keystone_core::check::check(&m, &Default::default()).iter().all(|i| i.severity != keystone_core::check::Severity::Error));
     }
 }

@@ -193,6 +193,23 @@ pub fn check_name(text: &str) -> Result<String, String> {
 /// Quoted cells may contain tabs, line breaks and doubled quotes. Blank lines
 /// are dropped.
 pub fn parse_tsv(text: &str) -> Vec<Vec<String>> {
+    parse_separated(text, '\t')
+}
+
+/// Splits CSV text into rows of cells: [`parse_tsv`] with `sep` (`,` or `;`)
+/// between cells. A leading byte-order mark is dropped.
+pub fn parse_csv(text: &str, sep: char) -> Vec<Vec<String>> {
+    parse_separated(text.strip_prefix('\u{feff}').unwrap_or(text), sep)
+}
+
+/// The separator of a CSV text: `;` when its first line has more semicolons
+/// than commas (spreadsheets in locales with a decimal comma), else `,`.
+pub fn csv_separator(text: &str) -> char {
+    let first = text.lines().next().unwrap_or("");
+    if first.matches(';').count() > first.matches(',').count() { ';' } else { ',' }
+}
+
+fn parse_separated(text: &str, sep: char) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut cell = String::new();
@@ -224,7 +241,7 @@ pub fn parse_tsv(text: &str) -> Vec<Vec<String>> {
                 quoted = true;
                 at_cell_start = false;
             }
-            '\t' => {
+            c if c == sep => {
                 row.push(std::mem::take(&mut cell));
                 at_cell_start = true;
             }

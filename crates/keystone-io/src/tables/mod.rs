@@ -3,3 +3,4 @@
 pub mod design;
 pub mod input;
 pub mod results;
+pub mod xlsx;

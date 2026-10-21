@@ -22,6 +22,7 @@ pub mod export;
 pub mod format;
 pub mod import;
 pub mod tables;
+pub mod zip;
 
 pub use format::ksm::*;
 pub use format::version::{EXTENSION, FORMAT, VERSION};
