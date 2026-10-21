@@ -45,6 +45,7 @@ cargo clippy -q --workspace --all-targets -- -D warnings
 echo "== tests"
 cargo test -q --workspace --no-fail-fast 2>&1 | tee "$W/test.log" | grep -E "FAILED|panicked" && fail=1 || true
 
+if [[ -f "$B/tests.txt" ]]; then # no baseline yet (first --record on a machine): nothing to compare
 names() { sed -E 's/: test$//; s/.*:://' | sort; }
 cargo test -q --workspace -- --list 2>/dev/null | grep -E ": test$" | names > "$W/now.txt"
 names < "$B/tests.txt" > "$W/base.txt"
@@ -57,6 +58,7 @@ names < "$B/ui_tests.txt" > "$W/ui_base.txt"
 ui_missing=$(comm -23 "$W/ui_base.txt" "$W/ui_now.txt"); ui_added=$(comm -13 "$W/ui_base.txt" "$W/ui_now.txt")
 if [[ -n "$ui_missing" ]]; then echo "!! UI tests missing compared with the baseline:"; echo "$ui_missing" | head -20; fail=1; fi
 [[ -n "$ui_added" ]] && echo "   new UI tests (not in the baseline): $(echo "$ui_added" | tr '\n' ' ')" || true
+else echo "   no baseline in $B yet: test lists not compared"; fi
 
 echo "== CLI outputs"
 cargo build -q --release -p keystone-cli
