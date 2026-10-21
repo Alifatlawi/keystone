@@ -119,10 +119,26 @@ Every rule below is one Keystone already implements somewhere or that is stated 
    and clause reference: the report chapter "Check sheets".
 3. **Report pictures:** vector drawings of the model and of the deformed shape and moment
    diagram of a chosen case, made from the model and results (so they re-draw when the report is
-   rebuilt, in the CLI too); File › Export picture… writes the 3D view as a PNG.
-4. **Out-of-date badges:** the report window and the result views say when the results or the
-   design are older than the model; the report prints a note on the cover when it was built
-   from out-of-date results.
+   rebuilt, in the CLI too; SCIA's "live picture" idea without a stale picture to refresh);
+   File › Export picture… writes the model view as on screen as a PNG.
+4. **Out-of-date badges:** the status bar, the model review and the report window say when the
+   results or the design are older than the model (and when the last exported report file no
+   longer matches); the report stamps the state on its cover and first in every chapter printed
+   from results.
+
+## 7. Open questions (for the engineer)
+
+1. **Px of θ:** the record takes the dead, superimposed dead and live cases at 1.0 (12.8.7: no
+   factor above 1.0). Should live load be reduced (ψ2 for EN, the seismic mass for ASCE), or a
+   named gravity combination be used by default?
+2. **Δ of θ:** the largest drift over the storey's column lines (safe side). Should it be the
+   drift at the centre of mass (12.8.6), with the edges only for Type 1 irregular buildings?
+3. **β of θmax:** 1.0 (conservative). Is a storey shear capacity worth computing for it?
+4. **Clause text to confirm** (not read from the standards): ASCE 7-22 12.9.1.1 and EN 1998-1
+   4.3.3.3.1(3) for the 90 % modal mass rule; ASCE 7-22 Table 12.3-2 Type 2 (mass) and the
+   other irregularity types, EN 1998-1 4.2.3 and 4.4.3.2 for checks the program could add.
+5. The demonstration building's response spectrum cases are not scaled (Vt is 79 % of V): is
+   that intended (spectrum cases not used for design) or should the builder switch scaling on?
 
 ## Sources
 
