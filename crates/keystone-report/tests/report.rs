@@ -287,6 +287,25 @@ fn tables(report: &Report) -> Vec<&Table> {
         .collect()
 }
 
+/// After an edit the report says the results are out of date: on the cover
+/// and first in every chapter printed from results.
+#[test]
+fn out_of_date_results_are_stamped_on_the_cover_and_the_result_chapters() {
+    let mut s = portal_session();
+    let current = build_report(&s, &s.model.report_settings(), &opts());
+    let field = |r: &Report| r.cover.as_ref().unwrap().fields.iter().find(|(k, _)| k == "Analysis results").map(|(_, v)| v.clone()).unwrap();
+    assert_eq!(field(&current), "Results current");
+    let j = s.model.joints.ids().next().unwrap();
+    s.edit("move", |m| m.joints[j].position[0] += 0.1).unwrap();
+    let stale = build_report(&s, &s.model.report_settings(), &opts());
+    assert!(field(&stale).starts_with("Results out of date; steel design out of date"), "{}", field(&stale));
+    let reactions = stale.chapters.iter().find(|c| c.title == "Support reactions").unwrap();
+    assert!(matches!(&reactions.blocks[0], keystone_report::doc::Block::Note(n) if n.starts_with("Results out of date. The model was changed")), "{:?}", reactions.blocks[0]);
+    // Model data chapters are not results.
+    let materials = stale.chapters.iter().find(|c| c.title == "Materials").unwrap();
+    assert!(!matches!(&materials.blocks[0], keystone_report::doc::Block::Note(n) if n.starts_with("Results out of date")));
+}
+
 /// The portal's steel design prints check sheets: the governing members
 /// with the calculation record (formulas with values, clauses, results).
 #[test]

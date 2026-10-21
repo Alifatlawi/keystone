@@ -121,9 +121,13 @@ impl Session {
     /// of objects that still exist, results discarded.
     fn after_change(&mut self, description: String, keep_results: bool) -> Changed {
         self.dirty = true;
-        self.model_rev = next_revision();
+        let before = std::mem::replace(&mut self.model_rev, next_revision());
         self.selection.prune(&self.model);
         let results_cleared = !keep_results && self.results.take().is_some();
+        // Kept results that described the model before still describe it.
+        if keep_results && self.results.is_some() && self.analysed_rev == Some(before) {
+            self.analysed_rev = Some(self.model_rev);
+        }
         Changed { description, results_cleared }
     }
 

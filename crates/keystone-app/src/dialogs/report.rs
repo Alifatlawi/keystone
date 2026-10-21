@@ -37,6 +37,8 @@ pub struct ReportDialog {
     page: usize,
     preview: Option<Preview>,
     unsaved: widgets::Unsaved<()>,
+    /// The last file written: what it was built from, its name and when.
+    exported: Option<(Key, String, String)>,
 }
 
 impl Default for ReportDialog {
@@ -49,6 +51,7 @@ impl Default for ReportDialog {
             page: 0,
             preview: None,
             unsaved: widgets::Unsaved::default(),
+            exported: None,
         }
     }
 }
@@ -134,6 +137,7 @@ impl ReportDialog {
                     ui.weak(format!("{} chapters, {} pages", p.report.chapters.len(), p.layout.pages.len()));
                 }
             });
+            self.freshness_row(ui, state);
             match widgets::edit_footer(ui, dirty, None) {
                 Some(widgets::Footer::Ok) => (apply, close) = (true, true),
                 Some(widgets::Footer::Apply) => apply = true,
@@ -321,6 +325,22 @@ impl ReportDialog {
         self.page = page;
     }
 
+    /// Out-of-date badges: results or design older than the model, and the
+    /// last exported file older than the model, its results or the settings.
+    fn freshness_row(&self, ui: &mut Ui, state: &State) {
+        let warn = ui.visuals().warn_fg_color;
+        for note in state.session.out_of_date_notes() {
+            ui.label(RichText::new(format!("{note} The report prints this state.")).color(warn));
+        }
+        if let Some((key, file, at)) = &self.exported {
+            if *key == self.key(state) {
+                ui.weak(format!("Exported to {file} at {at}: it matches the model, results and settings shown."));
+            } else {
+                ui.label(RichText::new(format!("The report exported to {file} at {at} is out of date: the model, the results or the report settings changed since. Export it again.")).color(warn));
+            }
+        }
+    }
+
     fn export(&mut self, state: &mut State, word: bool) {
         self.refresh(state);
         let Some(p) = &self.preview else { return };
@@ -328,8 +348,13 @@ impl ReportDialog {
         let (filter, ext) = if word { ("Word document", "docx") } else { ("PDF document", "pdf") };
         let Some(path) = rfd::FileDialog::new().add_filter(filter, &[ext]).set_file_name(format!("{stem}.{ext}")).save_file() else { return };
         let bytes = if word { keystone_report::write_docx(&p.report) } else { keystone_report::pdf_from_layout(&p.layout, &p.report) };
+        let key = p.key.clone();
         state.status = match std::fs::write(&path, bytes) {
-            Ok(()) => format!("Saved the report to {}", path.display()),
+            Ok(()) => {
+                let file = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+                self.exported = Some((key, file, keystone_session::recovery::format_time(std::time::SystemTime::now())));
+                format!("Saved the report to {}", path.display())
+            }
             Err(e) => format!("Could not save the report: {e}"),
         };
     }
