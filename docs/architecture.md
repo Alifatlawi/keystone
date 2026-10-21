@@ -626,12 +626,18 @@ Depends on `wgpu` (the exact version eframe uses), `glam`, `bytemuck` and keysto
 
 ```
 src/
-  app.rs, lib.rs, main.rs, render_glue.rs, widgets.rs, util.rs,
+  app.rs, lib.rs, main.rs, render_glue.rs, widgets.rs (number fields, pickers, ListButton for
+                the actions under a list, two_columns: two columns with a rule as tall as the
+                taller column), util.rs,
+  theme.rs      the look in one place: spacing tokens, text sizes (small 11, body 13, titles
+                15.5), named colours of the light (default) and dark themes, widget outlines;
+                apply() at the first frame, section_heading / hint helpers (docs/design/ui-review-phase9.md)
   widgets/      footer.rs (the footer of every window: edit_footer OK / Cancel / Apply with
                 "Changes not applied yet" or the error, action_footer for windows that act on
                 the selection, close_footer; Unsaved + Pending: the Apply changes / Discard
                 changes / Keep editing prompt for a close or list switch with unapplied edits;
-                window_body: content above the footer that scrolls when the window would not fit)
+                window_body: content above the footer that scrolls when the window would not fit;
+                footer buttons at the bottom right (OK, Cancel, Apply), footer_row for others)
   terms.rs      labels in the project's naming (model.standards.axis_naming; SAP without
                 standards) from keystone_core::terms: forces, DOFs, section properties, object
                 names, load directions per member or joint/area axes, on-screen table headers
@@ -672,7 +678,10 @@ src/
                 revision; opening loads drawn along the edges),
                 value_labels.rs (which result values get a label: extremes of each object, of the
                 model, or all; placing without overlap), result_labels.rs (labels on deformed shapes
-                and contours, the extremes panel whose rows select their object, the Σ loads box)
+                and contours, the extremes panel whose rows select their object, the Σ loads box),
+                view_cube.rs (the view cube of 3D windows: faces, edges and corners turn the camera,
+                drag orbits, home and 90° turn buttons; hidden in plans and elevations; panel_rect
+                keeps legends left of it)
   panels/       mod.rs, navigator/ (mod.rs, tree.rs (incl. the "Groups and selections" and "Building" (storeys, section
                 cuts) folders and floor load areas, seismic and wind loads under Load definitions,
                 each shown when the model has any), data.rs, display.rs, objects.rs, views.rs (groups
@@ -744,7 +753,8 @@ src/
   design/       mod.rs, display.rs, props.rs, sheet.rs, summary.rs, table.rs, windows.rs,
                 service.rs, interaction.rs  (windows.rs: preferences incl. the cover fields,
                 cover sketch, rebar grade and per-code axis names, reused by props.rs)
-  views/        mod.rs, ui.rs (saved views, clipping, partial views), file.rs (saved views,
+  views/        mod.rs, ui.rs (saved views, clipping, partial views), angles.rs (View › Set view
+                angles…: plan angle, elevation, projection, presets, sketch), file.rs (saved views,
                 guide lines, work plane, background layers and dimensions as the model file's
                 workspace section)
   background/   mod.rs (background layers: DXF drawing + placement (unit, plane and level, base
