@@ -676,20 +676,24 @@ impl SeismicDialog {
             }
         };
         let sig = sz::common::trace::fmt_sig;
-        let force = |v: f64| format!("{} {}", sig(u.to_display(Quantity::Force, v)), Quantity::Force.label(u));
+        // Numbers right-aligned, units once in the header (UI review #16).
+        let force = |v: f64| sig(u.to_display(Quantity::Force, v));
+        let fu = Quantity::Force.label(u);
+        let num = crate::widgets::num_cell;
         ui.label(RichText::new(format!("{}: {} storey(s) above the base", out.code, out.storeys.storeys.len())).strong());
         egui::Grid::new("seismic_summary").num_columns(6).striped(true).show(ui, |ui| {
-            for h in ["", "T", "V / W", "W", "V", "k"] {
-                ui.strong(h);
+            ui.strong("");
+            for h in ["T (s)".to_string(), "V / W".into(), format!("W ({fu})"), format!("V ({fu})"), "k".into()] {
+                crate::widgets::num_header(ui, h);
             }
             ui.end_row();
             for r in &out.directions {
                 ui.label(r.direction.label());
-                ui.label(if r.period > 0.0 { format!("{} s", sig(r.period)) } else { "—".into() });
-                ui.label(sig(r.coefficient));
-                ui.label(force(r.weight));
-                ui.label(force(r.base_shear));
-                ui.label(r.exponent.map_or("—".to_string(), sig));
+                num(ui, if r.period > 0.0 { sig(r.period) } else { "—".into() });
+                num(ui, sig(r.coefficient));
+                num(ui, force(r.weight));
+                num(ui, force(r.base_shear));
+                num(ui, r.exponent.map_or("—".to_string(), sig));
                 ui.end_row();
             }
         });
@@ -707,31 +711,32 @@ impl SeismicDialog {
         let torsion = r.forces.iter().any(|f| f.torsion != 0.0);
         let cols = if torsion { 7 } else { 6 };
         egui::Grid::new("seismic_storeys").num_columns(cols).striped(true).show(ui, |ui| {
-            let mut heads = vec!["Storey".to_string(), format!("h ({})", Quantity::Length.label(u)), "W".into(), "Cvx".into(), "Fx".into(), "V cumulative".into()];
+            let mut heads = vec![format!("h ({})", Quantity::Length.label(u)), format!("W ({fu})"), "Cvx".into(), format!("Fx ({fu})"), format!("V cumulative ({fu})")];
             if torsion {
-                heads.push("Mt = ±F·e".into());
+                heads.push(format!("Mt = ±F·e ({})", Quantity::Moment.label(u)));
             }
+            ui.strong("Storey");
             for h in heads {
-                ui.strong(h);
+                crate::widgets::num_header(ui, h);
             }
             ui.end_row();
             for f in r.forces.iter().rev() {
                 ui.label(&f.name);
-                ui.label(sig(u.to_display(Quantity::Length, f.height)));
-                ui.label(force(f.weight));
-                ui.label(format!("{:.4}", f.factor));
-                ui.label(force(f.force));
-                ui.label(force(f.shear));
+                num(ui, sig(u.to_display(Quantity::Length, f.height)));
+                num(ui, force(f.weight));
+                num(ui, format!("{:.4}", f.factor));
+                num(ui, force(f.force));
+                num(ui, force(f.shear));
                 if torsion {
-                    ui.label(format!("{} {}", sig(u.to_display(Quantity::Moment, f.torsion)), Quantity::Moment.label(u)));
+                    num(ui, sig(u.to_display(Quantity::Moment, f.torsion)));
                 }
                 ui.end_row();
             }
             ui.strong("Σ");
             ui.label("");
-            ui.strong(force(r.weight));
-            ui.label("1");
-            ui.strong(force(r.base_shear));
+            crate::widgets::num_cell(ui, RichText::new(force(r.weight)).strong());
+            crate::widgets::num_cell(ui, "1");
+            crate::widgets::num_cell(ui, RichText::new(force(r.base_shear)).strong());
             ui.label("");
             ui.end_row();
         });

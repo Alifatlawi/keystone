@@ -634,17 +634,22 @@ impl WindDialog {
         let len = |v: f64| sig(u.to_display(Quantity::Length, v));
         let press = |v: f64| sig(u.to_display(Quantity::Pressure, v));
         ui.label(RichText::new(format!("{}: {} storey(s), h = {} {}", out.code, out.storeys.storeys.len(), len(out.storeys.height()), Quantity::Length.label(u))).strong());
+        // Numbers right-aligned, units once in the header (UI review #16).
+        let num = crate::widgets::num_cell;
+        let fnum = |v: f64| sig(u.to_display(Quantity::Force, v));
+        let (fu, lu) = (Quantity::Force.label(u), Quantity::Length.label(u));
         egui::Grid::new("wind_summary").num_columns(5).striped(true).show(ui, |ui| {
-            for h in ["Wind along", "B (across)", "L (along)", "Σ F", "Overturning"] {
-                ui.strong(h);
+            ui.strong("Wind along");
+            for h in [format!("B across ({lu})"), format!("L along ({lu})"), format!("Σ F ({fu})"), format!("Overturning ({})", Quantity::Moment.label(u))] {
+                crate::widgets::num_header(ui, h);
             }
             ui.end_row();
             for r in &out.directions {
                 ui.label(r.direction.label());
-                ui.label(len(r.crosswind));
-                ui.label(len(r.alongwind));
-                ui.label(force(r.base_shear));
-                ui.label(format!("{} {}", sig(u.to_display(Quantity::Moment, r.overturning)), Quantity::Moment.label(u)));
+                num(ui, len(r.crosswind));
+                num(ui, len(r.alongwind));
+                num(ui, fnum(r.base_shear));
+                num(ui, sig(u.to_display(Quantity::Moment, r.overturning)));
                 ui.end_row();
             }
         });
@@ -670,28 +675,32 @@ impl WindDialog {
             format!("{q_label} ({pl})"),
             format!("windward ({pl})"),
             format!("leeward ({pl})"),
-            "F".into(),
-            "V cumulative".into(),
+            format!("F ({fu})"),
+            format!("V cumulative ({fu})"),
         ];
         if minimum {
-            heads.push("F min".into());
+            heads.push(format!("F min ({fu})"));
         }
         egui::Grid::new("wind_storeys").num_columns(heads.len()).striped(true).show(ui, |ui| {
-            for h in &heads {
-                ui.strong(h);
+            for (k, h) in heads.iter().enumerate() {
+                if k == 0 {
+                    ui.strong(h);
+                } else {
+                    crate::widgets::num_header(ui, h.clone());
+                }
             }
             ui.end_row();
             for f in r.forces.iter().rev() {
                 ui.label(&f.name);
-                ui.label(len(f.height));
-                ui.label(format!("{}–{}", len(f.zone[0]), len(f.zone[1])));
-                ui.label(press(f.q_windward));
-                ui.label(press(f.p_windward));
-                ui.label(press(f.p_leeward));
-                ui.label(force(f.force));
-                ui.label(force(f.shear));
+                num(ui, len(f.height));
+                num(ui, format!("{}–{}", len(f.zone[0]), len(f.zone[1])));
+                num(ui, press(f.q_windward));
+                num(ui, press(f.p_windward));
+                num(ui, press(f.p_leeward));
+                num(ui, fnum(f.force));
+                num(ui, fnum(f.shear));
                 if minimum {
-                    ui.label(force(f.minimum));
+                    num(ui, fnum(f.minimum));
                 }
                 ui.end_row();
             }
@@ -699,10 +708,10 @@ impl WindDialog {
             for _ in 0..5 {
                 ui.label("");
             }
-            ui.strong(force(r.base_shear));
+            crate::widgets::num_cell(ui, RichText::new(fnum(r.base_shear)).strong());
             ui.label("");
             if minimum {
-                ui.strong(force(r.minimum_shear()));
+                crate::widgets::num_cell(ui, RichText::new(fnum(r.minimum_shear())).strong());
             }
             ui.end_row();
         });

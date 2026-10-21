@@ -322,7 +322,7 @@ impl InfoPopup {
             self.pattern = s.display.loads.or_else(|| s.model.patterns.first_id());
         }
         let mut open = true;
-        crate::util::dialog(ctx, "Object information")
+        crate::util::dialog_placed(ctx, "Object information")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)

@@ -171,7 +171,8 @@ pub(crate) fn measure_window(ctx: &Context, state: &mut State) {
     let units = state.units();
     let mut open = true;
     let mut closed = false;
-    crate::util::dialog(ctx, "Measure").open(&mut open).default_width(300.0).show(ctx, |ui| {
+    // Beside the model, not over it: the points are clicked in the view.
+    crate::util::dialog_placed(ctx, "Measure").open(&mut open).default_width(300.0).show(ctx, |ui| {
         ui.horizontal(|ui| {
             for k in MeasureKind::ALL {
                 let label = match k {
