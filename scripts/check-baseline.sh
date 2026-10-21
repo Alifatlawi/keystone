@@ -72,9 +72,10 @@ cli() { # cli <out dir>: analysis + design of the verification models into <out 
 if [[ "${1:-}" == "--record" ]]; then
   rm -rf "$B/cli" && mkdir -p "$B/cli" && cli "$B/cli"
   cargo test -q --workspace -- --list 2>/dev/null | grep -E ": test$" | sort > "$B/tests.txt"
-  cargo test -q -p keystone-app -- --ignored --list 2>/dev/null | grep -E ": test$" | sort > "$B/ui_tests.txt"
+  cargo test -q -p keystone-app -- --ignored --list 2>/dev/null | grep -E ": test$" | sort > "$B/ui_tests.txt" || { echo "!! no UI tests listed (did keystone-app tests compile?)"; exit 1; }
   rm -rf "$B/shots" && mkdir -p "$B/shots"
-  KEYSTONE_UI_SHOTS="$B/shots" cargo test -q -p keystone-app -- --ignored --test-threads=1 >/dev/null 2>&1
+  KEYSTONE_UI_SHOTS="$B/shots" cargo test -q -p keystone-app --no-fail-fast -- --ignored --test-threads=1 > "$B/ui_record.log" 2>&1 \
+    || echo "   some UI tests failed while recording; their screenshots are missing (see $B/ui_record.log)"
   git rev-parse --short HEAD > "$B/commit.txt"
   echo "baseline recorded at $(cat "$B/commit.txt"): $(ls "$B/shots" | wc -l | tr -d ' ') screenshots"; exit 0
 fi
