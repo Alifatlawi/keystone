@@ -214,22 +214,24 @@ impl MaterialsDialog {
             self.request(Pending::Select(Some(id)), state);
         }
         ui.separator();
-        if ui.button("Add from library…").on_hover_text("Concrete classes, reinforcing and structural steel grades by standard").clicked() {
+        if widgets::list_button(ui, "Add from library…").on_hover_text("Concrete classes, reinforcing and structural steel grades by standard").clicked() {
             self.library.open(state);
         }
         let mut add: Option<Material> = None;
-        ui.menu_button("Add custom", |ui| {
-            for k in MaterialKind::ALL {
-                if ui.button(k.label()).clicked() {
-                    add = Some(custom(k, state));
-                    ui.close();
+        let width = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+        egui::containers::menu::MenuButton::from_button(egui::Button::new("Add custom").min_size(width))
+            .ui(ui, |ui| {
+                for k in MaterialKind::ALL {
+                    if ui.button(k.label()).clicked() {
+                        add = Some(custom(k, state));
+                        ui.close();
+                    }
                 }
-            }
-        })
-        .response
-        .on_hover_text("A material with typical values that you enter yourself");
+            })
+            .0
+            .on_hover_text("A material with typical values that you enter yourself");
         if let Some(id) = self.selected {
-            if ui.button("Copy").clicked() {
+            if widgets::list_button(ui, "Copy").clicked() {
                 let mut m = state.model.materials[id].clone();
                 m.name = materials::fresh_name(&state.model, &m.name);
                 add = Some(m);
@@ -242,7 +244,7 @@ impl MaterialsDialog {
             self.request(Pending::Select(new_id), state);
         }
         if let Some(id) = self.selected {
-            if ui.button("Delete").clicked() {
+            if widgets::list_button(ui, "Delete").clicked() {
                 if state.model.material_in_use(id) {
                     state.status = "Material is used by a section and cannot be deleted".into();
                 } else {

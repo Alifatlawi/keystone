@@ -358,7 +358,7 @@ impl TimeFunctionsDialog {
                 }
             });
             ui.horizontal(|ui| {
-                if ui.button("Choose file...").clicked() {
+                if ui.button("Choose file…").clicked() {
                     if let Some(path) = rfd::FileDialog::new().add_filter("Text", &["txt", "csv", "dat", "acc", "at2", "th"]).add_filter("All files", &["*"]).pick_file() {
                         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                         match std::fs::read_to_string(&path) {

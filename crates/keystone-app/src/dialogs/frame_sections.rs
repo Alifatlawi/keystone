@@ -666,7 +666,7 @@ impl SectionsDialog {
             }
             ui.separator();
             if ui
-                .button("Add section")
+                .add(crate::widgets::ListButton("Add section"))
                 .on_hover_text("A new section; type its name (IPE 240, W18X50, RHS 200x100x8…) to fill the shape")
                 .clicked()
             {
@@ -680,27 +680,27 @@ impl SectionsDialog {
                 }
             }
             if ui
-                .button("Section Designer…")
+                .add(crate::widgets::ListButton("Section Designer…"))
                 .on_hover_text("A new section drawn from polygons and standard shapes (built-up, composite, odd shapes)")
                 .clicked()
             {
                 self.open_designer = Some(None);
             }
-            if ui.button("Add from library…").clicked() {
+            if crate::widgets::list_button(ui, "Add from library…").clicked() {
                 self.library.open(state);
             }
-            if ui.button("Import from CSV...").clicked() {
+            if crate::widgets::list_button(ui, "Import from CSV…").clicked() {
                 self.start_import(state);
             }
             if let Some(id) = self.selected {
-                if ui.button("Copy").clicked() {
+                if crate::widgets::list_button(ui, "Copy").clicked() {
                     let mut s = state.model.sections[id].clone();
                     s.name = state.model.sections.unique_name(&s.name);
                     let mut new_id = None;
                     state.edit("Copied section", |m| new_id = Some(m.sections.insert(s)));
                     self.request(widgets::Pending::Select(new_id), state);
                 }
-                if ui.button("Delete").clicked() {
+                if crate::widgets::list_button(ui, "Delete").clicked() {
                     if state.model.section_in_use(id) {
                         state.status = "Section is assigned to frames and cannot be deleted".into();
                     } else {
