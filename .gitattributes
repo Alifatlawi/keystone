@@ -4,3 +4,5 @@
 *.csv text eol=lf
 # Shell scripts run in Git Bash on Windows too, where CRLF breaks them.
 *.sh text eol=lf
+# Embedded fonts are binary.
+*.ttf binary

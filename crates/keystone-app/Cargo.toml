@@ -18,6 +18,7 @@ keystone-loads.workspace = true
 keystone-library.workspace = true
 keystone-render.workspace = true
 keystone-session.workspace = true
+keystone-report.workspace = true
 eframe.workspace = true
 egui_extras.workspace = true
 rfd.workspace = true

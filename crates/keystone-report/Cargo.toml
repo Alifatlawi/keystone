@@ -1,0 +1,26 @@
+[package]
+name = "keystone-report"
+description = "Keystone reports: the report model built from a session, page layout, PDF and Word (.docx) export"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+keystone-core.workspace = true
+keystone-solver.workspace = true
+keystone-design.workspace = true
+keystone-io.workspace = true
+keystone-session.workspace = true
+# Glyph lookup and advance widths of the embedded font (MIT / Apache-2.0; already used by egui).
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+# Flate compression of PDF streams, PNG and the .docx zip (MIT / Zlib / Apache-2.0; already in the tree).
+miniz_oxide = "0.8"
+# CRC-32 of PNG chunks and zip entries (MIT / Apache-2.0; already in the tree).
+crc32fast = "1.5"
+
+[dev-dependencies]
+# Reads the written PDFs back in tests (MIT); only the parser, no optional features.
+lopdf = { version = "=0.44.0", default-features = false }
+
+[lints]
+workspace = true

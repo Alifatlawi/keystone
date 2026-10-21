@@ -27,6 +27,8 @@ pub enum Cmd {
     ImportSections,
     ExportCsv,
     ExportPicture,
+    ProjectInfo,
+    Report,
     Quit,
     // Edit
     Undo,
@@ -607,6 +609,8 @@ pub static COMMANDS: &[Command] = &[
     }),
     c(ExportCsv, "Export results to CSV…", "Open the results tables to export them as CSV").when(has_results).run(|a, _| a.tables.open = true),
     planned(ExportPicture, "Export picture…"),
+    c(ProjectInfo, "Project information…", "Project name and number, client, engineer, checker, date and revision: printed on the report cover and page headers").run(|a, _| a.dialogs.project_info.open(&a.state)),
+    c(Report, "Report…", "The structural analysis report: chapters, options per chapter, page preview, export to PDF or Word").run(|a, _| a.dialogs.report.open(&a.state)),
     c(Quit, "Quit", "Close Keystone").run(|a, _| a.request(Pending::Quit)),
     // ---- Edit ----
     c(Undo, "Undo", "Undo the last change").short("Undo").key(Modifiers::COMMAND, Key::Z).icon(Icon::Undo).when(|s| s.can_undo()).run(|a, _| a.state.undo()),
