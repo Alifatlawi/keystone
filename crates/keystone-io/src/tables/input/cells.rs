@@ -21,7 +21,7 @@ fn releases_summary(r: &Releases) -> String {
 
 /// (depth, width, flange thickness, web thickness, outside corner radius)
 /// where the shape has them.
-pub(crate) fn dims(s: &SectionShape) -> [Option<f64>; 5] {
+pub fn dims(s: &SectionShape) -> [Option<f64>; 5] {
     match *s {
         SectionShape::Rectangle { depth, width } => [Some(depth), Some(width), None, None, None],
         SectionShape::Circle { diameter } => [Some(diameter), None, None, None, None],
@@ -120,7 +120,7 @@ pub(crate) fn dims(s: &SectionShape) -> [Option<f64>; 5] {
     }
 }
 
-pub(crate) fn set_dim(s: &mut SectionShape, k: usize, v: f64) -> Result<(), String> {
+pub fn set_dim(s: &mut SectionShape, k: usize, v: f64) -> Result<(), String> {
     let slot: Option<&mut f64> = match (s, k) {
         (SectionShape::Rectangle { depth, .. }, 0) => Some(depth),
         (SectionShape::Rectangle { width, .. }, 1) => Some(width),
@@ -200,7 +200,7 @@ pub(crate) fn set_dim(s: &mut SectionShape, k: usize, v: f64) -> Result<(), Stri
 }
 
 /// The shape `label` with dimensions taken over from `old` where possible.
-pub(crate) fn reshape(old: &SectionShape, label: &str) -> SectionShape {
+pub fn reshape(old: &SectionShape, label: &str) -> SectionShape {
     if old.kind_label() == label {
         return old.clone();
     }
@@ -262,7 +262,7 @@ pub(crate) fn reshape(old: &SectionShape, label: &str) -> SectionShape {
     }
 }
 
-pub(crate) fn frame_load_type(k: &FrameLoadKind) -> &'static str {
+pub fn frame_load_type(k: &FrameLoadKind) -> &'static str {
     match k {
         FrameLoadKind::Distributed { .. } => FRAME_LOAD_TYPES[0],
         FrameLoadKind::Point { .. } => FRAME_LOAD_TYPES[1],
@@ -275,7 +275,7 @@ pub(crate) fn frame_load_type(k: &FrameLoadKind) -> &'static str {
     }
 }
 
-pub(crate) fn frame_load_quantity(k: &FrameLoadKind) -> Quantity {
+pub fn frame_load_quantity(k: &FrameLoadKind) -> Quantity {
     match k {
         FrameLoadKind::Distributed { .. } => Q::ForcePerLength,
         FrameLoadKind::Point { .. } => Q::Force,
@@ -286,7 +286,7 @@ pub(crate) fn frame_load_quantity(k: &FrameLoadKind) -> Quantity {
 }
 
 /// The unit of an imposed strain's value: ε, Δ (length) or κ (1/length).
-pub(crate) fn strain_quantity(s: FrameStrain) -> Quantity {
+pub fn strain_quantity(s: FrameStrain) -> Quantity {
     match s {
         FrameStrain::Axial => Q::Dimensionless,
         FrameStrain::Elongation => Q::Displacement,
@@ -294,7 +294,7 @@ pub(crate) fn strain_quantity(s: FrameStrain) -> Quantity {
     }
 }
 
-pub(crate) fn area_load_quantity(k: &AreaLoadKind) -> Quantity {
+pub fn area_load_quantity(k: &AreaLoadKind) -> Quantity {
     match k {
         AreaLoadKind::Uniform { .. } | AreaLoadKind::Linear { .. } | AreaLoadKind::ZProfile { .. } => Q::Pressure,
         AreaLoadKind::Temperature { .. } | AreaLoadKind::TemperatureGradient { .. } => Q::TemperatureChange,
@@ -305,7 +305,7 @@ pub(crate) fn area_load_quantity(k: &AreaLoadKind) -> Quantity {
 }
 
 /// The unit of a free load's values: a force, moment, line load or pressure.
-pub(crate) fn free_load_quantity(l: &FreeLoad) -> Quantity {
+pub fn free_load_quantity(l: &FreeLoad) -> Quantity {
     match l.shape {
         FreeShape::Point { .. } if l.is_moment() => Q::Moment,
         FreeShape::Point { .. } => Q::Force,
@@ -315,7 +315,7 @@ pub(crate) fn free_load_quantity(l: &FreeLoad) -> Quantity {
 }
 
 /// The type cell of an area load (an index into `AREA_LOAD_TYPES`).
-pub(crate) fn area_load_type_index(k: &AreaLoadKind) -> usize {
+pub fn area_load_type_index(k: &AreaLoadKind) -> usize {
     match k {
         AreaLoadKind::Uniform { .. } => 0,
         AreaLoadKind::Temperature { .. } => 1,
@@ -352,7 +352,7 @@ pub fn load_area_load_text(l: &LoadAreaLoad, m: &Model, u: &UnitSystem) -> Strin
 }
 
 /// An options cell with the generator that owns the load (read-only rows).
-pub(crate) fn with_owner(text: String, owner: Option<LoadOwner>, m: &Model) -> String {
+pub fn with_owner(text: String, owner: Option<LoadOwner>, m: &Model) -> String {
     match owner {
         None => text,
         Some(o) if text.is_empty() => format!("generated: {}", o.label(m)),
@@ -361,7 +361,7 @@ pub(crate) fn with_owner(text: String, owner: Option<LoadOwner>, m: &Model) -> S
 }
 
 /// The "Options" cell of a frame load: absolute distances, projected length.
-pub(crate) fn frame_load_options(l: &FrameLoad, m: &Model) -> String {
+pub fn frame_load_options(l: &FrameLoad, m: &Model) -> String {
     let mut o = Vec::new();
     if l.absolute {
         o.push("absolute distances");
@@ -380,7 +380,7 @@ pub(crate) fn frame_load_options(l: &FrameLoad, m: &Model) -> String {
 }
 
 /// The "Options" cell of an area load: the hydrostatic level, projected area.
-pub(crate) fn area_load_options(l: &AreaLoad, u: &UnitSystem, m: &Model) -> String {
+pub fn area_load_options(l: &AreaLoad, u: &UnitSystem, m: &Model) -> String {
     let mut o = Vec::new();
     if let AreaLoadKind::Hydrostatic { level, .. } = l.kind {
         o.push(format!("level Z = {}", fmt_quantity(level, Q::Length, u)));
@@ -409,7 +409,7 @@ fn pattern_factors(m: &Model, loads: &[PatternFactor]) -> String {
         .map(|pf| {
             format!(
                 "{} {}",
-                crate::util::fmt_num(pf.factor),
+                super::parse::fmt_num(pf.factor),
                 m.patterns.name_of(pf.pattern)
             )
         })
@@ -421,7 +421,7 @@ const AXES: [&str; 3] = ["X", "Y", "Z"];
 
 /// One-line description of a load case.
 pub fn case_details(m: &Model, c: &LoadCase) -> String {
-    let n = crate::util::fmt_num;
+    let n = super::parse::fmt_num;
     match &c.kind {
         LoadCaseKind::LinearStatic { loads, use_pdelta } => {
             let mut s = pattern_factors(m, loads);
@@ -501,7 +501,7 @@ fn combo_items(m: &Model, c: &Combination) -> String {
         .map(|it| {
             format!(
                 "{}*{}",
-                crate::util::fmt_num(it.factor),
+                super::parse::fmt_num(it.factor),
                 m.source_name(it.source)
             )
         })
@@ -514,7 +514,7 @@ pub fn cells(ctx: &Ctx, obj: &Obj) -> Vec<String> {
     let m = ctx.model;
     let u = &ctx.units;
     let f = |si: f64, q: Quantity| fmt_quantity(si, q, u);
-    let n = crate::util::fmt_num;
+    let n = super::parse::fmt_num;
     match obj {
         Obj::AreaEdge(a, e) => vec![
             m.areas.name_of(*a).to_string(),

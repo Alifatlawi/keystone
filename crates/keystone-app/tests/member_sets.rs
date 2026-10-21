@@ -166,7 +166,7 @@ fn member_set_table_lists_and_edits_sets() {
     assert!(schema::set_cell(&ctx, TableId::MemberSets, None, &mut obj, 1, "nosuchframe", None).is_err());
     // "Add row" builds a set from the selected frames; deleting removes it.
     let sel = keystone_app::state::Selection { frames: split[1].iter().copied().collect(), ..Default::default() };
-    let new = schema::rows_to_add(&ctx, TableId::MemberSets, &sel, None, None, None).unwrap();
+    let new = schema::rows_to_add(&ctx, TableId::MemberSets, &sel.to_edit(), None, None, None).unwrap();
     assert!(matches!(&new[0], Obj::MemberSet(s) if s.frames == split[1] && s.name == "MS1"));
     schema::delete_rows(&mut m, &[RowKey::MemberSet(id)]);
     assert!(m.member_sets.is_empty());

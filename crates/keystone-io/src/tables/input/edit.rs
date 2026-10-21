@@ -25,7 +25,7 @@ fn number_or_formula(
     };
     let t = text.trim();
     let formula = t.chars().skip(1).any(|c| "+-*/^()".contains(c)) || t.starts_with('(');
-    match crate::drawing::expr::eval(t, &ctx.model.parameters) {
+    match keystone_core::expr::eval(t, &ctx.model.parameters) {
         Ok(v) => Ok(ctx.units.from_display(q, v)),
         Err(fe) if formula => Err(fe),
         Err(_) => Err(e),
@@ -605,7 +605,7 @@ fn parse_names<I: Ord>(text: &str, what: &str, find: impl Fn(&str) -> Option<I>)
 }
 
 /// A colour as "#RRGGBB" (or "RRGGBB") or "R, G, B" with 0 to 255 each.
-pub(crate) fn parse_colour(text: &str) -> Result<[u8; 3], String> {
+pub fn parse_colour(text: &str) -> Result<[u8; 3], String> {
     let t = text.trim();
     let err = || format!("'{t}' is not a colour: write #RRGGBB (e.g. #E69F00) or R, G, B (e.g. 230, 159, 0)");
     let hex = t.strip_prefix('#').unwrap_or(t);
@@ -769,7 +769,7 @@ pub fn validate(ctx: &Ctx, obj: &Obj) -> Result<(), String> {
                 return Err("an opening needs at least three different corner joints".into());
             }
             let pts: Vec<[f64; 3]> = o.joints.iter().map(|&j| m.joints[j].position).collect();
-            if let Some(p) = keystone_session::openings::polygon_problem(m, &pts) {
+            if let Some(p) = keystone_core::polygon::polygon_problem(m, &pts) {
                 return Err(format!("the corners do not make an opening: {p}"));
             }
             // Openings may not overlap (the row's own opening, under its
@@ -823,4 +823,26 @@ pub fn validate(ctx: &Ctx, obj: &Obj) -> Result<(), String> {
         _ => {}
     }
     Ok(())
+}
+
+/// Applies `f`, an edit of the rows of table `t`, with what must follow such
+/// an edit in the same step: floor load areas are distributed to the beams
+/// again, areas a changed opening cuts are meshed, and the places that name
+/// storeys follow renamed storeys. The table editor, pasting and the table
+/// import all edit through this.
+pub fn edit_model(m: &mut Model, t: TableId, f: impl FnOnce(&mut Model)) {
+    let storeys: Vec<(StoreyId, String)> = if t == TableId::Storeys { m.storeys.iter().map(|(id, s)| (id, s.name.clone())).collect() } else { Vec::new() };
+    f(m);
+    if t == TableId::LoadAreas {
+        keystone_loads::area_to_frame::update(m);
+    }
+    if t == TableId::Openings {
+        m.mesh_cut_areas();
+    }
+    // Grid storey ranges and Z labels follow a renamed storey.
+    let renames: Vec<(String, String)> =
+        storeys.into_iter().filter_map(|(id, old)| m.storeys.get(id).filter(|s| s.name != old).map(|s| (old, s.name.clone()))).collect();
+    if !renames.is_empty() {
+        m.follow_storey_renames(&renames);
+    }
 }

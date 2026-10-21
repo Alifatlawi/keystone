@@ -9,6 +9,8 @@ use keystone_session::design::{DesignError, DesignKind, RowSummary};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+mod tables_cmd;
+
 #[derive(Parser)]
 #[command(
     name = "keystone",
@@ -81,6 +83,12 @@ enum Command {
         /// Leave out the steel and concrete design.
         #[arg(long)]
         no_design: bool,
+    },
+    /// List, export and import the model's tables (Excel workbooks and CSV files) and save
+    /// named table sets.
+    Tables {
+        #[command(subcommand)]
+        command: tables_cmd::TablesCommand,
     },
     /// Create a model from a template.
     New {
@@ -190,6 +198,7 @@ fn run(cli: Cli) -> Result<(), String> {
             markdown,
         } => review(&model, json, markdown),
         Command::Report { model, out, no_analysis, no_design } => report(&model, out, no_analysis, no_design),
+        Command::Tables { command } => tables_cmd::run(command),
         Command::Run {
             model,
             out,

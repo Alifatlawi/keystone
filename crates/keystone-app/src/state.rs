@@ -777,27 +777,8 @@ impl State {
     /// An edit made in a table: tables whose rows the analysis does not use
     /// (storeys, section cuts) keep the analysis results.
     pub fn edit_table(&mut self, t: crate::tables::schema::TableId, description: &str, f: impl FnOnce(&mut Model)) {
-        // Floor load area edits distribute the areas again in the same step.
-        let regenerate = t == crate::tables::schema::TableId::LoadAreas;
-        // Areas an edited or added opening cuts must be meshed.
-        let openings = t == crate::tables::schema::TableId::Openings;
-        let storeys = t == crate::tables::schema::TableId::Storeys;
-        let f = |m: &mut Model| {
-            let names: Vec<(keystone_core::StoreyId, String)> = if storeys { m.storeys.iter().map(|(id, s)| (id, s.name.clone())).collect() } else { Vec::new() };
-            f(m);
-            if regenerate {
-                keystone_loads::area_to_frame::update(m);
-            }
-            if openings {
-                m.mesh_cut_areas();
-            }
-            // Grid storey ranges and Z labels follow a renamed storey.
-            let renames: Vec<(String, String)> =
-                names.into_iter().filter_map(|(id, old)| m.storeys.get(id).filter(|s| s.name != old).map(|s| (old, s.name.clone()))).collect();
-            if !renames.is_empty() {
-                m.follow_storey_renames(&renames);
-            }
-        };
+        // Floor load areas, openings and storeys bring their follow-ups along.
+        let f = |m: &mut Model| crate::tables::schema::edit_model(m, t, f);
         let changed = if t.keeps_results() { self.session.edit_keeping_results(description, f) } else { self.session.edit(description, f) };
         if let Some(c) = changed {
             self.after_change(c);

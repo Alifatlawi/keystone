@@ -56,8 +56,8 @@ Keystone/
 ```
 src/
   lib.rs
-  ids.rs, pvec.rs, units.rs
-  model/        mod.rs (Model), joint.rs, frame.rs, area.rs, area_edges.rs (AreaEdge, LineSupport,
+  ids.rs, pvec.rs, units.rs, expr.rs (numeric expressions of input fields and table cells)
+  model/        mod.rs (Model), table_sets.rs (TableSet, TableFilter: named table sets, P9-2), joint.rs, frame.rs, area.rs, area_edges.rs (AreaEdge, LineSupport,
                 LineHinge, EdgeAxes, presets; Model::set_area_edge / edge_targets /
                 inherit_area_edges), area_mesh.rs (AreaMesh, MeshMethod:
                 analysis-time meshing settings per area and as the model default), grid.rs (GridSystem:
@@ -95,7 +95,8 @@ src/
                 openings.rs (Opening; area_openings, opening_areas, area_net, area_size,
                 opening_overlaps, mesh_cut_areas, auto_mesh; the model check's opening problems)
   polygon.rs    plane polygons: PolygonPlane (Newell plane, 2D axes), area and centroid,
-                point in polygon, is_simple, overlap_moments (exact overlap of two polygons)
+                point in polygon, is_simple, overlap_moments (exact overlap of two polygons),
+                polygon_problem (why corners cannot be an area or opening)
                 constraints.rs (JointConstraint, ConstraintKind: body, diaphragm, plate, rod,
                 beam, equal, local, weld; ConstraintAxis with Auto, resolve / auto_axis;
                 their constraint equations `terms` and balance check
@@ -480,12 +481,26 @@ Paths: the crate root re-exports the commonly used items (`check_steel_model`, `
 src/
   lib.rs
   format/       mod.rs, ksm.rs (read/write), version.rs, migrations/ (mod.rs, v1_legacy.rs)
-  tables/       mod.rs, results.rs (Table, TableFmt and Style: export or on-screen numbers),
-                design.rs        later input.rs
+  tables/       mod.rs, results.rs (Table, TableFmt and Style: Export (CLI CSV, unchanged),
+                Display (on screen) or Exchange (screen units, six digits: spreadsheet export)),
+                design.rs,
+                input/ (the input tables, moved from the desktop in P9-2 so the CLI uses them:
+                mod.rs, table_id.rs (TableId/ResultTable with stable keys "joint-loads",
+                sheet names, INPUT, all(), has_ids), columns.rs, rows.rs, cells.rs, objects.rs
+                (RowKey::stable_id, Ctx::by_id), edit.rs (set_cell, validate, edit_model: the
+                follow-ups of a table edit: floor load areas distributed again, cut areas
+                meshed, storey renames followed), parse.rs (cells, TSV and CSV), paste.rs
+                (plan_rows / plan_rows_since: rows matched by ID, else name; cells that read as
+                before are left alone)),
+                exchange.rs (export of tables and table sets with filters to .xlsx / CSV,
+                import planning with a per-row change list, apply_import), xlsx.rs (minimal
+                SpreadsheetML writer and reader)
+  zip.rs        zip writer (shared with the .docx export) and central-directory reader
   import/       mod.rs, sections_csv.rs, dxf.rs (ASCII DXF to flat 2D geometry for background
                 layers: entities, blocks, layers, $INSUNITS, import report)   later ifc.rs, s2k.rs
-  export/       mod.rs (placeholder)                 later csv.rs, json.rs, xlsx.rs
+  export/       mod.rs (placeholder)                 later json.rs
 ```
+**Tables and spreadsheets (P9-2).** Every number column of every table names its unit in the header (a test walks every table of the mixed building; identifiers, counts and ratios are named as such, load values have a Unit column). Rows of named objects (joints, frames, areas, openings, member sets, groups, materials, sections, patterns, floor load areas, cases, combinations, storeys, section cuts) carry their **stable ID**, the arena id that an object keeps through renames, edits and saving and that is never reused: copies from the table editor, exports and imports have an `ID` column, and a pasted or imported row with an ID updates (and renames) that object instead of adding a new one. IDs that are not in the model, repeated, or whose object has another existing name fall back to the name, with a note. Loads, area edges and generated loads have no IDs (loads are matched by pattern and object, in order). Exports use the screen's units with six significant digits; a cell left as exported never changes the model (compared with the model before the import, so values with more digits and references to rows another sheet renamed survive a round trip). An import plans every sheet on a copy of the model in dependency order (`IMPORT_ORDER`), lists added, changed (before → after) and renamed rows and the rows not applied with the reason, and `apply_import` replays it inside one undoable edit; rows missing from a sheet are kept. Named **table sets** (`keystone_core::TableSet`: table keys plus a `TableFilter` of group, load cases/combinations and text) are saved in `Model::table_sets`; built-in sets are "input", "results" and "all". The CLI's `keystone tables list | export | import | set` uses the same code.
 A `Document` also carries a front end's `workspace` (an opaque JSON value, written as the file's optional `workspace` section only when present: `document_to_string_with`, `save_document_with`), so files without one are byte-identical. `load_model`, `save_model`, `load_document`, … are re-exported at the crate root; tables are `keystone_io::tables::results::…` and `keystone_io::tables::design::…`. `serde_json` is built with `float_roundtrip`, so every number reads back exactly as written and saving and opening a model never changes it (the default parser could be one bit off; tested in `tests/file_format.rs`; loading a 195 MB file takes as long as before).
 
 ### 2.6 keystone-session
@@ -776,15 +791,18 @@ src/
                 find.rs (Select › Find by label…, Ctrl+F), select_by.rs (Select ›
                 By group, property, label, box, plane), selection_rules.rs (Select › Rule-based
                 selection…)
-  tables/       mod.rs, editor.rs, editor_ui.rs, parse.rs, paste.rs, results.rs, results_window.rs,
-                schema/ (mod.rs, table_id.rs (incl. Storeys, Section cuts and Groups (name, colour
-                #RRGGBB or R, G, B, member lists), edited keeping the results, and the read-only
-                Seismic and wind loads), columns.rs, rows.rs, cells.rs,
-                objects.rs, edit.rs)
+  tables/       mod.rs, editor.rs (copy carries the ID column), editor_ui.rs (toolbar Export ›
+                This table to Excel/CSV, Table sets…; Import…), exchange_ui.rs (table sets
+                window: built-in and saved sets, tables by category, group / load case / text
+                filter, export to Excel or CSV, save and delete; import preview window with the
+                change list and the rows not applied, applied as one undo step, planned again
+                when the model changed), results.rs, results_window.rs, parse.rs and paste.rs
+                (re-exports), schema/ (mod.rs: re-exports keystone_io::tables::input plus the
+                desktop-selection helpers)
   drawing/      mod.rs (WorkPlaneMode incl. Grid { system, axis, line }: a grid system's
                 level or the vertical plane along one of its lines; Picking incl. GridOrigin),
                 snaps.rs (curved frames: ends, arc middle, segments), work_plane.rs
-                (grid_work_plane), guides.rs, expr.rs, ui.rs (work plane window, curve tool
+                (grid_work_plane), guides.rs, expr.rs (re-export of keystone_core::expr), ui.rs (work plane window, curve tool
                 options), geometry.rs, points.rs, paint.rs, curve.rs (curved frame tool: three
                 points or centre/start/end, preview; plane_at / plane_rectangle / tool_rectangle:
                 rectangles along the drawing plane for the rectangle area and opening tools)

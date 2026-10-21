@@ -2651,10 +2651,13 @@ dependencies = [
 name = "keystone-io"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "keystone-core",
  "keystone-design",
  "keystone-loads",
  "keystone-solver",
+ "miniz_oxide 0.8.9",
+ "roxmltree",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

@@ -60,6 +60,11 @@ pub enum Style {
     /// ([`UnitSystem::format`]), displacements and rotations in their own
     /// units, never in exponent notation.
     Display,
+    /// Spreadsheet exchange (table export to Excel and CSV): the units of
+    /// the screen (displacements and rotations in their own units, as in
+    /// [`Style::Display`]) with about six significant digits, so the numbers
+    /// keep their precision and the headers say what they are.
+    Exchange,
 }
 
 /// Display units and [`Style`] of a table. A `&UnitSystem` converts to the
@@ -86,7 +91,7 @@ impl TableFmt {
     pub fn translation(&self) -> Quantity {
         match self.style {
             Style::Export => Quantity::Length,
-            Style::Display => Quantity::Displacement,
+            Style::Display | Style::Exchange => Quantity::Displacement,
         }
     }
 
@@ -94,7 +99,7 @@ impl TableFmt {
     pub fn rotation(&self) -> Quantity {
         match self.style {
             Style::Export => Quantity::Dimensionless,
-            Style::Display => Quantity::Rotation,
+            Style::Display | Style::Exchange => Quantity::Rotation,
         }
     }
 
@@ -102,7 +107,7 @@ impl TableFmt {
     pub fn rotation_label(&self) -> String {
         match self.style {
             Style::Export => "rad".into(),
-            Style::Display => self.units.label(Quantity::Rotation),
+            Style::Display | Style::Exchange => self.units.label(Quantity::Rotation),
         }
     }
 
@@ -115,7 +120,7 @@ impl TableFmt {
     /// A value already in display units.
     pub fn num(&self, q: Quantity, v: f64) -> String {
         match self.style {
-            Style::Export => fmt_num(v),
+            Style::Export | Style::Exchange => fmt_num(v),
             Style::Display => self.units.format_display(q, v),
         }
     }
@@ -129,7 +134,7 @@ impl TableFmt {
     /// accelerations, times): six significant digits.
     pub fn plain(&self, v: f64) -> String {
         match self.style {
-            Style::Export => fmt_num(v),
+            Style::Export | Style::Exchange => fmt_num(v),
             Style::Display => keystone_core::units::fmt_sig(v, 6),
         }
     }
@@ -137,7 +142,7 @@ impl TableFmt {
     /// A result in display units after [`denoise`] against the peak of its quantity.
     pub fn result(&self, v: f64, peak: f64, q: Quantity) -> String {
         match self.style {
-            Style::Export => fmt_result(v, peak, q),
+            Style::Export | Style::Exchange => fmt_result(v, peak, q),
             Style::Display => fmt_display(&self.units, v, peak, q),
         }
     }

@@ -33,6 +33,35 @@ pub enum RowKey {
     Result(usize),
 }
 
+impl RowKey {
+    /// The stable identifier of the row's object: its id in the model, kept
+    /// for the object's life (through renames, edits, saving and loading)
+    /// and never given to another object. Loads, area edges, generated
+    /// loads and result rows have none (they are numbered by position).
+    pub fn stable_id(self) -> Option<u32> {
+        Some(match self {
+            Self::Joint(id) => id.0,
+            Self::Frame(id) => id.0,
+            Self::Area(id) => id.0,
+            Self::Opening(id) => id.0,
+            Self::MemberSet(id) => id.0,
+            Self::Group(id) => id.0,
+            Self::Material(id) => id.0,
+            Self::Section(id) => id.0,
+            Self::Shell(id) => id.0,
+            Self::Pattern(id) => id.0,
+            Self::LoadArea(id) => id.0,
+            Self::Case(id) => id.0,
+            Self::Combo(id) => id.0,
+            Self::Storey(id) => id.0,
+            Self::SectionCut(id) => id.0,
+            Self::AreaEdge(..) | Self::JointLoad(_) | Self::FrameLoad(_) | Self::AreaLoad(_) | Self::FreeLoad(_) | Self::Generated(_) | Self::Result(_) => {
+                return None;
+            }
+        })
+    }
+}
+
 /// A joint, frame, area or opening that a row is about (for selection).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ObjRef {
@@ -40,33 +69,6 @@ pub enum ObjRef {
     Frame(FrameId),
     Area(AreaId),
     Opening(OpeningId),
-}
-
-impl ObjRef {
-    pub fn is_selected(self, sel: &crate::state::Selection) -> bool {
-        match self {
-            Self::Joint(j) => sel.joints.contains(&j),
-            Self::Frame(f) => sel.frames.contains(&f),
-            Self::Area(a) => sel.areas.contains(&a),
-            Self::Opening(o) => sel.openings.contains(&o),
-        }
-    }
-
-    pub fn set_selected(self, sel: &mut crate::state::Selection, on: bool) {
-        fn set<T: Ord>(s: &mut BTreeSet<T>, v: T, on: bool) {
-            if on {
-                s.insert(v);
-            } else {
-                s.remove(&v);
-            }
-        }
-        match self {
-            Self::Joint(j) => set(&mut sel.joints, j, on),
-            Self::Frame(f) => set(&mut sel.frames, f, on),
-            Self::Area(a) => set(&mut sel.areas, a, on),
-            Self::Opening(o) => set(&mut sel.openings, o, on),
-        }
-    }
 }
 
 /// A copy of the object behind a row.
@@ -201,7 +203,32 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    pub(crate) fn joint_or_err(&self, name: &str) -> Result<JointId, String> {
+    /// The row of table `t` whose object has the stable identifier `id`
+    /// (see [`TableId::has_ids`]).
+    pub fn by_id(&self, t: TableId, id: u32) -> Option<RowKey> {
+        let m = self.model;
+        let key = match t {
+            TableId::Joints => RowKey::Joint(JointId(id)),
+            TableId::Frames => RowKey::Frame(FrameId(id)),
+            TableId::Areas => RowKey::Area(AreaId(id)),
+            TableId::Openings => RowKey::Opening(OpeningId(id)),
+            TableId::MemberSets => RowKey::MemberSet(MemberSetId(id)),
+            TableId::Groups => RowKey::Group(GroupId(id)),
+            TableId::Materials => RowKey::Material(MaterialId(id)),
+            TableId::FrameSections => RowKey::Section(SectionId(id)),
+            TableId::ShellSections => RowKey::Shell(ShellSectionId(id)),
+            TableId::Patterns => RowKey::Pattern(PatternId(id)),
+            TableId::LoadAreas => RowKey::LoadArea(LoadAreaId(id)),
+            TableId::Cases => RowKey::Case(CaseId(id)),
+            TableId::Combos => RowKey::Combo(ComboId(id)),
+            TableId::Storeys => RowKey::Storey(StoreyId(id)),
+            TableId::SectionCuts => RowKey::SectionCut(SectionCutId(id)),
+            _ => return None,
+        };
+        get(m, key).is_some().then_some(key)
+    }
+
+    pub fn joint_or_err(&self, name: &str) -> Result<JointId, String> {
         self.joint(name)
             .ok_or_else(|| format!("there is no joint '{}'", name.trim()))
     }
@@ -413,7 +440,7 @@ pub fn obj_name(m: &Model, obj: &Obj) -> String {
 }
 
 /// Sets the name of a named object.
-pub(crate) fn set_name(obj: &mut Obj, name: String) {
+pub fn set_name(obj: &mut Obj, name: String) {
     match obj {
         Obj::Joint(v) => v.name = name,
         Obj::Frame(v) => v.name = name,

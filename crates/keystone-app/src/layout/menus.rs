@@ -20,7 +20,7 @@ pub enum Entry {
 use Entry::{Cmd as C, Custom, Note, Sep, Sub};
 
 pub static MENUS: &[(&str, &[Entry])] = &[
-    ("File", &[C(New), C(Open), Sep, C(Save), C(SaveAs), Sep, C(ProjectInfo), C(Report), Sep, C(ImportSections), C(ExportCsv), C(ExportPicture), Sep, C(Quit)]),
+    ("File", &[C(New), C(Open), Sep, C(Save), C(SaveAs), Sep, C(ProjectInfo), C(Report), Sep, C(ImportSections), C(ImportTables), C(ExportTables), C(ExportCsv), C(ExportPicture), Sep, C(Quit)]),
     (
         "Edit",
         &[
