@@ -554,6 +554,14 @@ src/
                 remove_pattern_live_loads (each one undo step)
   project.rs    set_project_info, set_report_settings (one undo step each, results kept; empty
                 project information and the default report are not stored)
+  definitions.rs File › New from an existing model: definitions_of (standards, units, materials,
+                sections, section lists, patterns, cases, combinations and wizard settings,
+                spectra, time functions, support/release types, named property sets,
+                diaphragms, constraints, joint patterns without values, parameters, analysis
+                options; grid and storeys and the report layout on request; no geometry, no
+                object loads or groups, no generated seismic/wind/snow/earth definitions),
+                copied_items (the list with counts shown before creating), design_of (design
+                settings pruned to the new model), Session::start_from_definitions
   floor_loads.rs preview_floor_loads, floor_loads_stale, add_load_areas, change_load_areas,
                 delete_load_areas, update_floor_loads, update_floor_loads_if_stale (called by
                 analyze / start_analysis)
@@ -586,7 +594,7 @@ What the desktop app's `State` held that is not UI, so the desktop, iPad, CLI an
 
 Background jobs take a plain `notify` callback (the desktop passes "request a repaint"), so the crate has no UI dependency and builds for iOS (`cargo check -p keystone-session --target aarch64-apple-ios`).
 
-**Autosave and crash recovery (U1).** `Session::autosave` is off by default; the desktop app turns it on (`KeystoneApp::with_recovery`, 60 s or `KEYSTONE_AUTOSAVE_SECONDS`, 0 = off), the CLI and the iPad bridge leave it off. The app calls `autosave_tick` every frame: when the model has unsaved changes the recovery file lacks and the interval has passed, a background thread serialises an O(1) clone of the model and writes it atomically (temporary file, rename). The recovery file is plain `.ksm` text: `.<name>.ksm.recovery` beside a saved model, or `untitled-<pid>-<n>.ksm.recovery` in the per-user recovery folder (`KEYSTONE_RECOVERY_DIR`, else `~/Library/Application Support/Keystone/Recovery` on macOS/iPadOS, `%LOCALAPPDATA%\Keystone\Recovery` on Windows, `$XDG_DATA_HOME/keystone/recovery` elsewhere). It is deleted on save (old and new path), when the model is closed after Save or Discard, and on Discard of a recovery offer; a deletion drops a write still in flight. On opening a model whose recovery file is newer (`check_recovery`), or on start-up with an unsaved model's file from a process that no longer runs (`unsaved_recoveries`), the app asks "Restore unsaved changes from <time>?"; an unreadable recovery file is ignored with a status message.
+**Autosave and crash recovery (U1).** `Session::autosave` is off by default; the desktop app turns it on (`KeystoneApp::start`, which `main` calls with the user's settings, and `with_recovery`, used by tests; 60 s or `KEYSTONE_AUTOSAVE_SECONDS`, 0 = off), the CLI and the iPad bridge leave it off. The app calls `autosave_tick` every frame: when the model has unsaved changes the recovery file lacks and the interval has passed, a background thread serialises an O(1) clone of the model and writes it atomically (temporary file, rename). The recovery file is plain `.ksm` text: `.<name>.ksm.recovery` beside a saved model, or `untitled-<pid>-<n>.ksm.recovery` in the per-user recovery folder (`KEYSTONE_RECOVERY_DIR`, else `~/Library/Application Support/Keystone/Recovery` on macOS/iPadOS, `%LOCALAPPDATA%\Keystone\Recovery` on Windows, `$XDG_DATA_HOME/keystone/recovery` elsewhere). It is deleted on save (old and new path), when the model is closed after Save or Discard, and on Discard of a recovery offer; a deletion drops a write still in flight. On opening a model whose recovery file is newer (`check_recovery`), or on start-up with an unsaved model's file from a process that no longer runs (`unsaved_recoveries`), the app asks "Restore unsaved changes from <time>?" (on start-up with Home showing, as Home's amber banner with Restore / Discard instead of the prompt); an unreadable recovery file is ignored with a status message.
 
 **Design records.** `run_design` checks the members without calculation records (`Traces::Skip`, P3: the steel design of a 48,000-member frame no longer doubles peak memory); `DesignRun::trace(model, results, frame)` returns the record, rebuilding it by designing that one member again with the run's settings and sources (identical to the kept record, tested on the verification models). The check sheet caches it per (frame, source, revisions).
 
@@ -673,6 +681,35 @@ src/
                 changes / Keep editing prompt for a close or list switch with unapplied edits;
                 window_body: content above the footer that scrolls when the window would not fit;
                 footer buttons at the bottom right (OK, Cancel, Apply), footer_row for others)
+  settings/     per-user settings kept between runs (P9-2): mod.rs (Settings: recent models,
+                show Home at start-up, New model standards and units, theme, the command
+                search's recently used commands; unknown keys kept; SettingsStore: settings.json
+                in KEYSTONE_SETTINGS_DIR, else %APPDATA%\Keystone, ~/Library/Application
+                Support/Keystone or $XDG_CONFIG_HOME/keystone; atomic writes, a broken file kept as
+                settings.json.bad and the defaults used; `user()` for main, `from_env()` for tests
+                and with_recovery: in memory unless KEYSTONE_SETTINGS_DIR is set), recent.rs (the
+                list: newest first, pinned first and never aged out, 30 unpinned kept, same file
+                once (case-insensitive on Windows), filter, relocate, relative dates),
+                preview.rs (GPU-free line previews of frames and area edges from the default 3D
+                direction, ≤ 1500 segments, kept in previews.json by file modification time,
+                made on open/save or by a background Loader for older entries)
+  home/         Home, the start page (P9-2; ux-benchmark.md section (a)): mod.rs (HomePage, actions,
+                examples from KEYSTONE_EXAMPLES_DIR / examples beside the program /
+                Documents\Keystone\Examples / the repository's verification folder, File › Open
+                recent (recent_menu: 10 entries numbered 1…9, 0, Clear list), the drag-and-drop
+                hint, theme saved and restored (settings_frame), show in folder), ui.rs (header,
+                recovery banner, start tiles: New model with the last standards and units, Open,
+                Open an example, New from an existing model; recent models with preview, folder,
+                relative date, File not found + Locate…, hover actions Pin / Folder / Remove,
+                right-click menu, search, Up/Down/Enter; "Show Home when Keystone starts").
+                Home replaces the workbench (no toolbars or panels) while open; File › Home
+                (Ctrl+Shift+H) toggles it; Esc closes it when there is a model to go back to
+  palette/      the command search (P9-2): mod.rs (Ctrl+K or Ctrl+Shift+P, Help › Search
+                commands…: every command of the command table with its menu path and shortcut,
+                open windows (brought to the front), model windows and recent models; disabled
+                commands greyed with the reason; Up/Down/Enter/Esc; recently used commands kept
+                in the settings and listed first; window_layer), matching.rs (word, word-start
+                and letters-in-order matching over label and menu path, ranking, highlights)
   terms.rs      labels in the project's naming (model.standards.axis_naming; SAP without
                 standards) from keystone_core::terms: forces, DOFs, section properties, object
                 names, load directions per member or joint/area axes, on-screen table headers
@@ -752,7 +789,10 @@ src/
                 Property modifiers, Frame / Joint local axes; Edit › Align joints, Trim/extend,
                 Change labels),
                 edit_dialogs.rs, model_check.rs, model_review.rs (Analyze > Model review…),
-                new_model.rs (Standards beside the structure template; new_model_for_standards),
+                new_model.rs (Standards beside the structure template; new_model_for_standards;
+                starts with the last standards and units from the settings),
+                new_from_existing.rs (File › New from an existing model…: source, what is copied
+                with counts, optional grid/storeys and report layout, what is not copied),
                 project_info.rs (File › Project information…), report.rs (File › Report…: chapter
                 tree, chapter options, paper, outline, Export PDF… / Export Word…; settings applied
                 with the model) and report_preview.rs (laid-out report pages painted with egui),
