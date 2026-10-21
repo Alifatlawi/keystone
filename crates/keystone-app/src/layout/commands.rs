@@ -616,7 +616,7 @@ pub static COMMANDS: &[Command] = &[
     c(ExportCsv, "Export results to CSV…", "Open the results tables to export them as CSV").when(has_results).run(|a, _| a.tables.open = true),
     c(ExportTables, "Export tables to Excel…", "Choose input and result tables (or a saved table set) and a filter, and export them to an Excel workbook or CSV files in the units of the screen").run(|a, _| a.table_editor.exchange.open_sets(&a.state)),
     c(ImportTables, "Import tables from Excel…", "Read an edited Excel workbook or CSV file into the model: every change is listed first, then applied as one undoable step").run(|a, _| a.table_editor.exchange.pick_and_import(&mut a.state, None)),
-    planned(ExportPicture, "Export picture…"),
+    c(ExportPicture, "Export picture…", "Save the model view as it is on screen (with labels, loads, diagrams and legend) as a PNG picture").run(|a, _| a.dialogs.picture.start(&mut a.state)),
     c(ProjectInfo, "Project information…", "Project name and number, client, engineer, checker, date and revision: printed on the report cover and page headers").run(|a, _| a.dialogs.project_info.open(&a.state)),
     c(Report, "Report…", "The structural analysis report: chapters, options per chapter, page preview, export to PDF or Word").run(|a, _| a.dialogs.report.open(&a.state)),
     c(Quit, "Quit", "Close Keystone").run(|a, _| a.request(Pending::Quit)),

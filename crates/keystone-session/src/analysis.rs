@@ -50,6 +50,7 @@ impl Session {
         self.analysis_error = None;
         self.results = Some(results);
         self.results_rev = next_revision();
+        self.analysed_rev = Some(self.model_rev);
     }
 
     /// Starts the analysis of the current model on a worker thread; `notify`
@@ -87,6 +88,8 @@ impl Session {
         Some(result.map(|r| {
             let r = Arc::new(r);
             self.set_results(r.clone());
+            // The model may have changed while the analysis ran.
+            self.analysed_rev = Some(rev);
             r
         }))
     }

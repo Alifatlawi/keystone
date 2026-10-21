@@ -7,6 +7,8 @@
 mod png;
 mod zip;
 
+pub(crate) use png::encode as png_encode;
+
 use crate::doc::{Align, Block, Report, RowStyle, Table};
 use std::fmt::Write as _;
 
@@ -336,7 +338,7 @@ mod tests {
         let mut t = Table::new("Table 1", vec!["Joint".into(), "FZ (kN)".into()]);
         t.row(vec!["J1".into(), "12.50".into()]);
         ch.table(t);
-        ch.blocks.push(Block::Figure(Figure { caption: "Drawing".into(), lines: vec![FigureLine { a: [0.0, 0.0], b: [1.0, 1.0], width: 1.0, color: [0, 0, 0] }], polygons: vec![], max_height: 0.4 }));
+        ch.blocks.push(Block::Figure(Figure { caption: "Drawing".into(), lines: vec![FigureLine { a: [0.0, 0.0], b: [1.0, 1.0], width: 1.0, color: [0, 0, 0] }], polygons: vec![], labels: vec![], max_height: 0.4 }));
         let report = Report {
             title: "Structural analysis report".into(),
             header_left: "Warehouse".into(),

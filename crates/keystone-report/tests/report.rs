@@ -253,3 +253,147 @@ fn word_output_has_the_chapters() {
 fn miniz_inflate(data: &[u8]) -> Vec<u8> {
     miniz_oxide::inflate::decompress_to_vec(data).unwrap()
 }
+
+/// Settings with only `kinds` printed (no cover, no contents).
+fn only(kinds: &[ChapterKind]) -> ReportSettings {
+    let mut s = ReportSettings::defaults(true);
+    for c in &mut s.chapters {
+        c.include = kinds.contains(&c.kind);
+    }
+    s
+}
+
+fn figures(report: &Report) -> Vec<&keystone_report::doc::Figure> {
+    report
+        .chapters
+        .iter()
+        .flat_map(|c| c.blocks.iter())
+        .filter_map(|b| match b {
+            keystone_report::doc::Block::Figure(f) => Some(f),
+            _ => None,
+        })
+        .collect()
+}
+
+fn tables(report: &Report) -> Vec<&Table> {
+    report
+        .chapters
+        .iter()
+        .flat_map(|c| c.blocks.iter())
+        .filter_map(|b| match b {
+            keystone_report::doc::Block::Table(t) => Some(t),
+            _ => None,
+        })
+        .collect()
+}
+
+/// After an edit the report says the results are out of date: on the cover
+/// and first in every chapter printed from results.
+#[test]
+fn out_of_date_results_are_stamped_on_the_cover_and_the_result_chapters() {
+    let mut s = portal_session();
+    let current = build_report(&s, &s.model.report_settings(), &opts());
+    let field = |r: &Report| r.cover.as_ref().unwrap().fields.iter().find(|(k, _)| k == "Analysis results").map(|(_, v)| v.clone()).unwrap();
+    assert_eq!(field(&current), "Results current");
+    let j = s.model.joints.ids().next().unwrap();
+    s.edit("move", |m| m.joints[j].position[0] += 0.1).unwrap();
+    let stale = build_report(&s, &s.model.report_settings(), &opts());
+    assert!(field(&stale).starts_with("Results out of date; steel design out of date"), "{}", field(&stale));
+    let reactions = stale.chapters.iter().find(|c| c.title == "Support reactions").unwrap();
+    assert!(matches!(&reactions.blocks[0], keystone_report::doc::Block::Note(n) if n.starts_with("Results out of date. The model was changed")), "{:?}", reactions.blocks[0]);
+    // Model data chapters are not results.
+    let materials = stale.chapters.iter().find(|c| c.title == "Materials").unwrap();
+    assert!(!matches!(&materials.blocks[0], keystone_report::doc::Block::Note(n) if n.starts_with("Results out of date")));
+}
+
+/// The portal's steel design prints check sheets: the governing members
+/// with the calculation record (formulas with values, clauses, results).
+#[test]
+fn check_sheets_print_the_calculation_record_with_clauses() {
+    let s = portal_session();
+    let report = build_report(&s, &only(&[ChapterKind::CheckSheets]), &opts());
+    assert_eq!(report.chapters.len(), 1);
+    let ch = &report.chapters[0];
+    assert_eq!(ch.title, "Check sheets");
+    let records: Vec<&Table> = tables(&report).into_iter().filter(|t| t.caption.as_deref().is_some_and(|c| c.starts_with("Calculation record, AISC 360"))).collect();
+    let run = s.valid_run(DesignKind::Steel).expect("steel design");
+    let failing = run.rows.iter().filter(|r| r.status == keystone_design::CheckStatus::Overstressed).count();
+    assert_eq!(records.len(), (failing + 3).min(run.rows.len()), "governing members and failing ones");
+    for t in &records {
+        assert_eq!(t.headers, ["Quantity", "Clause", "Calculation", "Result"]);
+        // Clause tags, formulas with "=" and results with units.
+        assert!(t.rows.iter().any(|r| !r[1].is_empty()), "clauses");
+        assert!(t.rows.iter().any(|r| r[2].matches('=').count() >= 2), "formula and substituted values");
+        assert!(t.rows.iter().any(|r| r[3] == "OK" || r[3] == "NOT OK"), "checks");
+    }
+    // The governing member is first: its heading carries the largest ratio.
+    let max = run.rows.iter().filter_map(|r| r.ratio).fold(0.0, f64::max);
+    let first = ch.blocks.iter().find_map(|b| match b {
+        keystone_report::doc::Block::Heading(h) => Some(h.clone()),
+        _ => None,
+    });
+    assert!(first.unwrap().ends_with(&format!("ratio {}", keystone_core::units::fmt_fixed(max, 3))));
+    // Laid out and written without exponent notation.
+    assert!(all_text(&report).iter().all(|t| !has_exponent(t)));
+}
+
+/// A fixed-ended beam, 6 m, 10 kN/m: M = −wL²/12 = −30 kN·m at the ends and
+/// +wL²/24 = +15 kN·m at mid-span; the moment drawing labels both.
+#[test]
+fn result_diagrams_label_the_hand_values() {
+    use keystone_core::*;
+    let mut m = Model::new("beam");
+    let mat = m.materials.insert(Material::steel("S", 355e6, 490e6));
+    let sec = m.sections.insert(FrameSection::new("B", mat, SectionShape::Rectangle { depth: 0.4, width: 0.2 }));
+    let a = m.add_joint([0.0, 0.0, 0.0]);
+    let b = m.add_joint([6.0, 0.0, 0.0]);
+    m.joints[a].restraint = [true; 6];
+    m.joints[b].restraint = [true; 6];
+    let f = m.add_frame(a, b, sec);
+    let (p, _) = m.add_pattern_with_case("DEAD", PatternType::Dead, 0.0);
+    m.frame_loads.push(FrameLoad::new(p, f, FrameLoadKind::Distributed { direction: LoadDirection::Gravity, start: 0.0, end: 1.0, value_start: 10e3, value_end: 10e3 }));
+    let units = m.display_units;
+    let mut s = Session::new(m);
+    s.analyze().unwrap();
+    let report = build_report(&s, &only(&[ChapterKind::ResultDiagrams]), &opts());
+    let figs = figures(&report);
+    assert_eq!(figs.len(), 2, "deformed shape and moment");
+    assert!(figs[0].caption.starts_with("Deformed shape, DEAD"), "{}", figs[0].caption);
+    let moment = figs[1];
+    assert!(moment.caption.starts_with("Bending moment M3, DEAD"), "{}", moment.caption);
+    let label = |v: f64| format!("{} {}", units.format(Quantity::Moment, v), units.label(Quantity::Moment).replace("^2", "²"));
+    let texts: Vec<&str> = moment.labels.iter().map(|l| l.text.as_str()).collect();
+    assert!(texts.contains(&label(15e3).as_str()) && texts.contains(&label(-30e3).as_str()), "{texts:?} vs {} / {}", label(15e3), label(-30e3));
+    // Tension side: the mid-span (sagging) tip lies below the beam, the end (hogging) tips above.
+    let mid = moment.labels.iter().find(|l| l.text == label(15e3)).unwrap();
+    let end = moment.labels.iter().find(|l| l.text == label(-30e3)).unwrap();
+    assert!(mid.at[1] < 0.0 && end.at[1] > 0.0, "{:?} {:?}", mid.at, end.at);
+    // The labels are drawn in the PDF layout.
+    let all = all_text(&report);
+    assert!(all.iter().any(|t| *t == label(-30e3)));
+}
+
+/// The seismic demonstration building prints the compliance chapter with
+/// clauses, the code edition, inputs and pass/fail.
+#[test]
+fn compliance_chapter_prints_clauses_editions_and_status() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verification/mixed.ksm");
+    let mut s = Session::open(path).unwrap();
+    s.analyze().unwrap();
+    let report = build_report(&s, &only(&[ChapterKind::Compliance]), &opts());
+    let ch = &report.chapters[0];
+    assert_eq!(ch.title, "Code compliance");
+    let kv: Vec<(String, String)> = ch.blocks.iter().filter_map(|b| match b {
+        keystone_report::doc::Block::KeyValues(kv) => Some(kv.clone()),
+        _ => None,
+    }).flatten().collect();
+    assert!(kv.iter().any(|(k, v)| k == "Code editions of the checks" && v.contains("ASCE 7-22")), "{kv:?}");
+    let ts = tables(&report);
+    let theta = ts.iter().find(|t| t.caption.as_deref() == Some("Stability coefficient θ (P-Delta)")).expect("θ table");
+    assert_eq!(theta.headers, ["Check", "Clause", "Inputs", "Result", "Limit", "Status"]);
+    assert!(theta.rows.iter().all(|r| r[1] == "ASCE 7-22 12.8.7" && r[2].contains("Px = ") && r[2].contains("Cd = ") && r[4].starts_with("≤ ")));
+    assert!(ts.iter().any(|t| t.caption.as_deref() == Some("Structural irregularities")));
+    assert!(ts.iter().any(|t| t.caption.as_deref() == Some("Σ loads = Σ reactions")));
+    let text = all_text(&report);
+    assert!(text.iter().any(|t| t.contains("Not checked")));
+}

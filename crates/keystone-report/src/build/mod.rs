@@ -9,10 +9,13 @@
 //! tables; [`keystone_session::review::balance`] for Σ loads = Σ reactions;
 //! the design runs' member rows for the design summaries.
 
+mod compliance;
 mod design;
+mod diagrams;
 mod figure;
 mod model_data;
 mod results;
+mod sheets;
 
 use crate::doc::{Block, Chapter, Cover, PageSetup, Report};
 use keystone_core::{AxisNaming, ChapterKind, ChapterSettings, Model, Named, ReportSettings, UnitSystem};
@@ -155,6 +158,13 @@ pub fn build_report(session: &Session, settings: &ReportSettings, opts: &BuildOp
 /// results without a modal case).
 fn chapter(ctx: &Ctx, kind: ChapterKind, ch: &ChapterSettings) -> Option<Chapter> {
     let mut c = Chapter::new(kind.label());
+    // Chapters printed from results say so first when the results are out of date.
+    let state = ctx.session.results_state();
+    if matches!(kind.part(), keystone_core::ReportPart::Results | keystone_core::ReportPart::Checks | keystone_core::ReportPart::Design)
+        && matches!(state, keystone_session::freshness::ResultsState::OutOfDate { .. })
+    {
+        c.note(format!("Results out of date. {}", state.explanation()));
+    }
     match kind {
         ChapterKind::Cover | ChapterKind::Contents => return None,
         ChapterKind::ProjectInfo => project_info(ctx, &mut c),
@@ -170,6 +180,13 @@ fn chapter(ctx: &Ctx, kind: ChapterKind, ch: &ChapterSettings) -> Option<Chapter
         ChapterKind::Reactions => results::reactions(ctx, ch, &mut c),
         ChapterKind::Displacements => results::displacements(ctx, ch, &mut c),
         ChapterKind::MemberForces => results::member_forces(ctx, ch, &mut c),
+        ChapterKind::ResultDiagrams => diagrams::chapter(ctx, ch, &mut c),
+        ChapterKind::Compliance => compliance::chapter(ctx, &mut c),
+        ChapterKind::CheckSheets => {
+            if !sheets::chapter(ctx, ch, &mut c) {
+                return None;
+            }
+        }
         ChapterKind::Modal => {
             if !results::modal(ctx, &mut c) {
                 return None;
@@ -213,6 +230,15 @@ fn cover(ctx: &Ctx, title: &str, printed: &str, file: Option<&str>) -> Cover {
     if let Some(s) = &model.standards {
         fields.push(("Standards".to_string(), s.summary()));
     }
+    // Whether the results printed describe this model state.
+    let state = ctx.session.results_state();
+    let mut status = state.badge().to_string();
+    for kind in keystone_session::DesignKind::ALL {
+        if ctx.session.design_state(kind) == keystone_session::freshness::DesignState::OutOfDate {
+            status.push_str(&format!("; {} design out of date", kind.noun()));
+        }
+    }
+    fields.push(("Analysis results".to_string(), status));
     Cover {
         title: title.to_string(),
         subtitle: if p.name.is_empty() { model.title.clone() } else { p.name.clone() },

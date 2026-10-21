@@ -37,6 +37,8 @@ pub struct ReportDialog {
     page: usize,
     preview: Option<Preview>,
     unsaved: widgets::Unsaved<()>,
+    /// The last file written: what it was built from, its name and when.
+    exported: Option<(Key, String, String)>,
 }
 
 impl Default for ReportDialog {
@@ -49,6 +51,7 @@ impl Default for ReportDialog {
             page: 0,
             preview: None,
             unsaved: widgets::Unsaved::default(),
+            exported: None,
         }
     }
 }
@@ -134,6 +137,7 @@ impl ReportDialog {
                     ui.weak(format!("{} chapters, {} pages", p.report.chapters.len(), p.layout.pages.len()));
                 }
             });
+            self.freshness_row(ui, state);
             match widgets::edit_footer(ui, dirty, None) {
                 Some(widgets::Footer::Ok) => (apply, close) = (true, true),
                 Some(widgets::Footer::Apply) => apply = true,
@@ -321,6 +325,22 @@ impl ReportDialog {
         self.page = page;
     }
 
+    /// Out-of-date badges: results or design older than the model, and the
+    /// last exported file older than the model, its results or the settings.
+    fn freshness_row(&self, ui: &mut Ui, state: &State) {
+        let warn = ui.visuals().warn_fg_color;
+        for note in state.session.out_of_date_notes() {
+            ui.label(RichText::new(format!("{note} The report prints this state.")).color(warn));
+        }
+        if let Some((key, file, at)) = &self.exported {
+            if *key == self.key(state) {
+                ui.weak(format!("Exported to {file} at {at}: it matches the model, results and settings shown."));
+            } else {
+                ui.label(RichText::new(format!("The report exported to {file} at {at} is out of date: the model, the results or the report settings changed since. Export it again.")).color(warn));
+            }
+        }
+    }
+
     fn export(&mut self, state: &mut State, word: bool) {
         self.refresh(state);
         let Some(p) = &self.preview else { return };
@@ -328,8 +348,13 @@ impl ReportDialog {
         let (filter, ext) = if word { ("Word document", "docx") } else { ("PDF document", "pdf") };
         let Some(path) = rfd::FileDialog::new().add_filter(filter, &[ext]).set_file_name(format!("{stem}.{ext}")).save_file() else { return };
         let bytes = if word { keystone_report::write_docx(&p.report) } else { keystone_report::pdf_from_layout(&p.layout, &p.report) };
+        let key = p.key.clone();
         state.status = match std::fs::write(&path, bytes) {
-            Ok(()) => format!("Saved the report to {}", path.display()),
+            Ok(()) => {
+                let file = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+                self.exported = Some((key, file, keystone_session::recovery::format_time(std::time::SystemTime::now())));
+                format!("Saved the report to {}", path.display())
+            }
             Err(e) => format!("Could not save the report: {e}"),
         };
     }
@@ -340,7 +365,14 @@ fn availability(state: &State, kind: ChapterKind) -> Option<String> {
     let model = &state.model;
     let results = state.session.results.as_deref();
     match kind {
-        ChapterKind::AnalysisSummary | ChapterKind::Reactions | ChapterKind::Displacements | ChapterKind::MemberForces if results.is_none() => {
+        ChapterKind::AnalysisSummary
+        | ChapterKind::Reactions
+        | ChapterKind::Displacements
+        | ChapterKind::MemberForces
+        | ChapterKind::ResultDiagrams
+        | ChapterKind::Compliance
+            if results.is_none() =>
+        {
             Some("No analysis results: run the analysis to fill this chapter.".into())
         }
         ChapterKind::Modal if results.is_none_or(|r| !model.cases.ids().any(|c| r.modal(c).is_some())) => {
@@ -352,6 +384,16 @@ fn availability(state: &State, kind: ChapterKind) -> Option<String> {
                 Some(format!("Left out: the model has no {} members.", k.noun()))
             } else if state.session.valid_run(k).is_none() {
                 Some(format!("No {} design results for the current analysis.", k.noun()))
+            } else {
+                None
+            }
+        }
+        ChapterKind::CheckSheets => {
+            let kinds: Vec<DesignKind> = DesignKind::ALL.into_iter().filter(|&k| keystone_session::design::member_count(model, k) > 0).collect();
+            if kinds.is_empty() {
+                Some("Left out: the model has no steel or concrete members.".into())
+            } else if kinds.iter().all(|&k| state.session.valid_run(k).is_none()) {
+                Some("No design results for the current analysis: run the design to print check sheets.".into())
             } else {
                 None
             }
@@ -381,5 +423,14 @@ fn description(kind: ChapterKind) -> &'static str {
         ChapterKind::Modal => "Periods, frequencies and mass participation of the modal cases; spectrum modal responses.",
         ChapterKind::SteelDesign => "Standard, status counts, governing members and the ratio, governing check and combination of every steel member.",
         ChapterKind::ConcreteDesign => "Standard, status counts and the ratio or required reinforcement of every concrete member.",
+        ChapterKind::ResultDiagrams => {
+            "Drawings of the deformed shape and the bending moment M3 (tension side, extremes labelled) of the chosen cases and combinations; by default the first dead, earthquake and wind cases."
+        }
+        ChapterKind::Compliance => {
+            "The seismic and equilibrium checks with clause and code edition, inputs, result, limit and status: irregularities, stability coefficient θ, storey drift with Cd/Ie, spectrum scaling, modal mass, Σ loads = Σ reactions; and what is not checked."
+        }
+        ChapterKind::CheckSheets => {
+            "The calculation record of members: formulas with substituted values, clauses and results. Without a group the failing members and the three with the largest ratios of each design; with a group all its members."
+        }
     }
 }

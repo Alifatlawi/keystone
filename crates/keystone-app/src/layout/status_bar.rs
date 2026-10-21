@@ -65,6 +65,17 @@ pub fn show(ui: &mut Ui, app: &mut KeystoneApp) {
                 };
                 ui.label(RichText::new(short).weak()).on_hover_text(format!("Project standards: {}\nDefine › Project standards…", st.summary()));
             }
+            // Out-of-date badge: the model changed after the last analysis or design.
+            let notes = app.state.session.out_of_date_notes();
+            if !notes.is_empty() {
+                ui.separator();
+                let what = if matches!(app.state.session.results_state(), keystone_session::freshness::ResultsState::OutOfDate { .. }) {
+                    "Results out of date"
+                } else {
+                    "Design out of date"
+                };
+                ui.label(RichText::new(what).color(ui.visuals().warn_fg_color)).on_hover_text(notes.join("\n"));
+            }
             ui.separator();
             crate::drawing::ui::command_bar(ui, &mut app.state);
             let names = app.state.model.grid.csys_names();

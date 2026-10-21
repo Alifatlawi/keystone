@@ -400,6 +400,14 @@ impl<'a> Flow<'a> {
         for (poly, fill) in &fig.polygons {
             self.push(Item::Polygon { points: poly.iter().map(|&p| map(p)).collect(), fill: *fill });
         }
+        // Value labels: small text centred on their point, kept inside the column.
+        let size = NOTE - 1.0;
+        for l in &fig.labels {
+            let [px, py] = map(l.at);
+            let lw = text_width(&l.text, size, Style::Regular);
+            let x = (px - lw / 2.0).clamp(self.left(), self.left() + self.width() - lw);
+            self.text(x, py + size / 3.0, size, Style::Regular, l.color, l.text.clone());
+        }
         self.y = y0 + h + 6.0;
         if !fig.caption.is_empty() {
             let cw = text_width(&fig.caption, NOTE, Style::Regular).min(self.width());

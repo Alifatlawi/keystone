@@ -51,6 +51,7 @@ pub mod demo;
 pub mod design;
 mod earth;
 mod floor_loads;
+pub mod freshness;
 mod groups;
 mod history;
 pub mod modelling;
@@ -137,6 +138,10 @@ pub struct Session {
     pub model_rev: u64,
     /// Changes whenever new analysis results arrive.
     pub results_rev: u64,
+    /// The model revision the last analysis results describe (kept when an
+    /// edit discards them, so front ends can say the results are out of
+    /// date; see [`freshness`]).
+    analysed_rev: Option<u64>,
     /// Changes whenever the whole model is replaced (new / open).
     pub generation: u64,
     /// Design settings (saved with the model), runs, job and serviceability results.
@@ -173,6 +178,7 @@ impl Session {
             analysis_error: None,
             model_rev: next_revision(),
             results_rev: next_revision(),
+            analysed_rev: None,
             generation: next_revision(),
             design: DesignSession::default(),
             autosave: Autosave::default(),

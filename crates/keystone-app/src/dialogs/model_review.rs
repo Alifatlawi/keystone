@@ -118,6 +118,10 @@ pub fn show(ctx: &Context, state: &mut State) {
         if !review.analysed && !analysing {
             ui.label(RichText::new("No analysis results: the checks that need them are notes.").color(ui.visuals().warn_fg_color));
         }
+        // Out-of-date badges: results or design runs older than the model.
+        for note in state.session.out_of_date_notes() {
+            ui.label(RichText::new(note).color(ui.visuals().warn_fg_color));
+        }
         ui.label(RichText::new(RANGES_NOTE).small().color(ui.visuals().weak_text_color()));
         ui.separator();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {

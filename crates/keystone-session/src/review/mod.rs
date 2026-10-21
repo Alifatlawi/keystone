@@ -30,7 +30,11 @@
 //!   plausibility, pinned joints, very short or long members, supports
 //!   ([`hygiene`]);
 //! * [`Category::Serviceability`]: the deflection and storey drift checks when
-//!   they have been run ([`service`]).
+//!   they have been run ([`service`]);
+//! * [`Category::Compliance`]: the seismic code checks of the compliance
+//!   record (irregularities, θ, drift with Cd/Ie, spectrum scaling), one item
+//!   per topic with its governing line ([`compliance`]; the full record is the
+//!   report's "Code compliance" chapter).
 //!
 //! Thresholds live in [`ReviewOptions`]. Ranges that are not code values
 //! (load intensities, material constants, mass ratios, the 90 % modal mass
@@ -40,6 +44,7 @@
 
 pub mod balance;
 pub mod basis;
+pub mod compliance;
 mod equilibrium;
 mod format;
 mod hand_check;
@@ -111,11 +116,12 @@ pub enum Category {
     HandCheck,
     Hygiene,
     Serviceability,
+    Compliance,
 }
 
 impl Category {
-    pub const ALL: [Category; 7] =
-        [Self::Equilibrium, Self::Loads, Self::MassModal, Self::Stability, Self::HandCheck, Self::Hygiene, Self::Serviceability];
+    pub const ALL: [Category; 8] =
+        [Self::Equilibrium, Self::Loads, Self::MassModal, Self::Stability, Self::HandCheck, Self::Hygiene, Self::Serviceability, Self::Compliance];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -126,6 +132,7 @@ impl Category {
             Self::HandCheck => "Hand-check estimates",
             Self::Hygiene => "Model hygiene",
             Self::Serviceability => "Drift and deflection",
+            Self::Compliance => "Seismic code checks",
         }
     }
 
@@ -138,6 +145,7 @@ impl Category {
             Self::HandCheck => "hand_check",
             Self::Hygiene => "hygiene",
             Self::Serviceability => "serviceability",
+            Self::Compliance => "compliance",
         }
     }
 }
@@ -243,6 +251,8 @@ pub struct ReviewOptions {
     pub seismic_tolerance: f64,
     /// At most this many items of one kind are listed one by one.
     pub max_items: usize,
+    /// Choices of the compliance checks (gravity cases of θ, β).
+    pub compliance: compliance::ComplianceOptions,
 }
 
 impl Default for ReviewOptions {
@@ -271,6 +281,7 @@ impl Default for ReviewOptions {
             column_ratio_warn: 4.0,
             seismic_tolerance: 5.0e-3,
             max_items: 50,
+            compliance: compliance::ComplianceOptions::default(),
         }
     }
 }
@@ -357,6 +368,8 @@ pub fn review(model: &Model, inputs: ReviewInputs<'_>, opts: &ReviewOptions) -> 
     hand_check::check(model, &ctx, inputs.results, opts, &mut items);
     hygiene::check(model, opts, &mut items);
     service::check(model, inputs.deflections, inputs.drift, &mut items);
+    let record = compliance::compliance(model, compliance::ComplianceInputs { results: inputs.results, drift: inputs.drift, seismic_only: true }, &opts.compliance);
+    compliance::review_items(&record, &model.display_units, &mut items);
     // Stable: category order, then worst first, then the order of the checks.
     items.sort_by_key(|i| (i.category, i.status));
     ModelReview { title: model.title.clone(), units: model.display_units, analysed: inputs.results.is_some(), items }
@@ -411,6 +424,17 @@ impl Session {
             let _ = self.analyze();
         }
         self.model_review()
+    }
+
+    /// The code compliance record of the open model (the report's "Code
+    /// compliance" chapter) with the current results and drift check.
+    pub fn compliance(&self) -> compliance::Compliance {
+        self.compliance_with(&compliance::ComplianceOptions::default())
+    }
+
+    /// [`Session::compliance`] with other choices.
+    pub fn compliance_with(&self, opts: &compliance::ComplianceOptions) -> compliance::Compliance {
+        compliance::compliance(&self.model, compliance::ComplianceInputs { results: self.results.as_deref(), drift: self.drift_check(), seismic_only: false }, opts)
     }
 
     /// The "Design criteria and assumptions" record of the open model.
