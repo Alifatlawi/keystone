@@ -67,6 +67,21 @@ enum Command {
         #[arg(long)]
         markdown: Option<PathBuf>,
     },
+    /// Write the structural analysis report as PDF (or Word when the output ends in .docx) with the
+    /// report settings and project information saved in the model. The model is analysed first and
+    /// the steel and concrete design run when it has members of that material.
+    Report {
+        model: PathBuf,
+        /// Output file, .pdf or .docx (default: <model>.pdf).
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Leave out the analysis results and the design.
+        #[arg(long)]
+        no_analysis: bool,
+        /// Leave out the steel and concrete design.
+        #[arg(long)]
+        no_design: bool,
+    },
     /// Create a model from a template.
     New {
         #[arg(value_enum)]
@@ -174,6 +189,7 @@ fn run(cli: Cli) -> Result<(), String> {
             json,
             markdown,
         } => review(&model, json, markdown),
+        Command::Report { model, out, no_analysis, no_design } => report(&model, out, no_analysis, no_design),
         Command::Run {
             model,
             out,
@@ -254,6 +270,37 @@ fn review(path: &PathBuf, json: bool, markdown: Option<PathBuf>) -> Result<(), S
     if fails > 0 {
         return Err(format!("the review found {fails} failing item(s)"));
     }
+    Ok(())
+}
+
+/// `keystone report`: analysis, design (when the model has the members),
+/// then the report with the model's report settings.
+fn report(path: &PathBuf, out: Option<PathBuf>, no_analysis: bool, no_design: bool) -> Result<(), String> {
+    let mut session = open(path)?;
+    if !no_analysis {
+        session.analyze().map_err(|e| analysis_failed(&session.model, &e))?;
+        if !no_design {
+            for kind in [DesignKind::Steel, DesignKind::Concrete] {
+                if keystone_session::design::member_count(&session.model, kind) > 0 {
+                    if let Err(e) = session.run_design(kind) {
+                        println!("{} not included: {e}", kind.title());
+                    }
+                }
+            }
+        }
+    }
+    let out = out.unwrap_or_else(|| path.with_extension("pdf"));
+    let settings = session.model.report_settings();
+    let report = keystone_report::build_report(&session, &settings, &keystone_report::BuildOptions::default());
+    let word = out.extension().is_some_and(|e| e.eq_ignore_ascii_case("docx"));
+    let (bytes, pages) = if word {
+        (keystone_report::write_docx(&report), String::new())
+    } else {
+        let l = keystone_report::layout(&report);
+        (keystone_report::pdf_from_layout(&l, &report), format!(", {} pages", l.pages.len()))
+    };
+    std::fs::write(&out, bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    println!("wrote {} ({} chapters{pages})", out.display(), report.chapters.len());
     Ok(())
 }
 

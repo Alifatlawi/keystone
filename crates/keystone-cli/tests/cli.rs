@@ -192,3 +192,22 @@ fn new_mixed_writes_the_template_and_complete_is_mixed_only() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("mixed template only"));
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn report_writes_a_pdf_and_a_word_file_of_the_portal() {
+    let dir = temp_dir("report");
+    let pdf = dir.join("portal.pdf");
+    let o = keystone(&["report", portal().to_str().unwrap(), "-o", pdf.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = text(&o);
+    assert!(out.contains("wrote") && out.contains("pages"), "{out}");
+    let bytes = std::fs::read(&pdf).unwrap();
+    assert!(bytes.starts_with(b"%PDF-1.7") && bytes.ends_with(b"%%EOF\n"));
+    let pages = String::from_utf8_lossy(&bytes).matches("/Type /Page ").count();
+    assert!(out.contains(&format!("{pages} pages")), "{out}: {pages} page objects");
+    let docx = dir.join("portal.docx");
+    let o = keystone(&["report", portal().to_str().unwrap(), "--out", docx.to_str().unwrap(), "--no-design"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(std::fs::read(&docx).unwrap().starts_with(b"PK\x03\x04"));
+    std::fs::remove_dir_all(dir).ok();
+}
