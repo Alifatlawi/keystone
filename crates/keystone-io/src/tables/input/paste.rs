@@ -231,6 +231,14 @@ pub fn plan_paste(ctx: &Ctx, t: TableId, text: &str) -> Result<PastePlan, String
 /// CSV file); the first row is the header line when it names the columns,
 /// else the cells are in table column order.
 pub fn plan_rows(ctx: &Ctx, t: TableId, rows: &[Vec<String>]) -> Result<PastePlan, String> {
+    plan_rows_since(ctx, t, rows, ctx.model)
+}
+
+/// [`plan_rows`] into `ctx`'s model, a copy of `base` already changed by
+/// other tables of the same import: cells that read as `base` showed them
+/// (as they were exported) are left alone, so a frame row naming a joint
+/// that another sheet renamed keeps its joint.
+pub fn plan_rows_since<'a>(ctx: &Ctx<'a>, t: TableId, rows: &[Vec<String>], base: &'a Model) -> Result<PastePlan, String> {
     if t.is_result() {
         return Err("result tables are read-only".into());
     }
@@ -277,6 +285,8 @@ pub fn plan_rows(ctx: &Ctx, t: TableId, rows: &[Vec<String>]) -> Result<PastePla
     value_cols.sort_by_key(|v| v.0);
 
     let m = ctx.model;
+    let base_ctx = (!std::ptr::eq(base, m)).then(|| Ctx::new(base));
+    let base_ctx = base_ctx.as_ref().unwrap_or(ctx);
     let mut pending: HashMap<RowKey, usize> = HashMap::new();
     let mut new_names: HashMap<String, usize> = HashMap::new();
     let loads = if is_load {
@@ -449,12 +459,21 @@ pub fn plan_rows(ctx: &Ctx, t: TableId, rows: &[Vec<String>]) -> Result<PastePla
                 Err(e) => error = Some(format!("Name: {e}")),
             }
         }
+        // Cells that read as the row showed them before are left alone, so
+        // values the table rounds to six digits do not change when pasted back.
+        let shown = match target {
+            Target::New => None,
+            _ => Some(key.and_then(|k| get(base, k)).map_or_else(|| cells(ctx, &obj), |o| cells(base_ctx, &o))),
+        };
         for &(col, src, unit) in &value_cols {
             if error.is_some() {
                 break;
             }
             let text = cell(Some(src));
             if text.trim().is_empty() {
+                continue;
+            }
+            if unit.is_none() && shown.as_ref().and_then(|s| s.get(col)).is_some_and(|s| same_cell(s, text)) {
                 continue;
             }
             if let Err(e) = set_cell(ctx, t, key, &mut obj, col, text, unit) {
@@ -492,6 +511,13 @@ pub fn plan_rows(ctx: &Ctx, t: TableId, rows: &[Vec<String>]) -> Result<PastePla
         }
     }
     Ok(plan)
+}
+
+/// Two cell texts say the same: equal text, or equal numbers ("1.50" and
+/// "1.5", as a spreadsheet writes a number back).
+fn same_cell(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    a == b || matches!((a.parse::<f64>(), b.parse::<f64>()), (Ok(x), Ok(y)) if x == y)
 }
 
 fn op_obj(op: &Op) -> &Obj {
@@ -652,6 +678,26 @@ mod tests {
 #[cfg(test)]
 mod id_tests {
     use super::*;
+
+    /// A value with more digits than the table shows is not changed by
+    /// pasting its row back; an edited cell of the same row is.
+    #[test]
+    fn unchanged_cells_keep_their_full_precision() {
+        let mut m = templates::portal_frame_2d(1, 6.0, 1, 3.5);
+        let id = m.joints.first_id().unwrap();
+        m.joints.get_mut(id).unwrap().position[0] = std::f64::consts::PI;
+        let ctx = Ctx::new(&m);
+        let row = cells(&ctx, &get(&m, RowKey::Joint(id)).unwrap());
+        assert_eq!(row[1], "3.14159");
+        let text = format!("Name	X (m)	Z (m)
+{}	3.14159	7.25
+", row[0]);
+        let r = paste(&mut m, TableId::Joints, &text);
+        assert_eq!(r.updated, 1, "{r:?}");
+        assert_eq!(m.joints[id].position[0], std::f64::consts::PI);
+        assert_eq!(m.joints[id].position[2], 7.25);
+        assert!(same_cell("1.50", "1.5") && !same_cell("1.5", "1.6") && same_cell(" a ", "a"));
+    }
 
     fn paste(m: &mut Model, t: TableId, text: &str) -> PasteReport {
         let plan = plan_paste(&Ctx::new(m), t, text).unwrap();

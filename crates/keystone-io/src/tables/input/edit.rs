@@ -824,3 +824,25 @@ pub fn validate(ctx: &Ctx, obj: &Obj) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Applies `f`, an edit of the rows of table `t`, with what must follow such
+/// an edit in the same step: floor load areas are distributed to the beams
+/// again, areas a changed opening cuts are meshed, and the places that name
+/// storeys follow renamed storeys. The table editor, pasting and the table
+/// import all edit through this.
+pub fn edit_model(m: &mut Model, t: TableId, f: impl FnOnce(&mut Model)) {
+    let storeys: Vec<(StoreyId, String)> = if t == TableId::Storeys { m.storeys.iter().map(|(id, s)| (id, s.name.clone())).collect() } else { Vec::new() };
+    f(m);
+    if t == TableId::LoadAreas {
+        keystone_loads::area_to_frame::update(m);
+    }
+    if t == TableId::Openings {
+        m.mesh_cut_areas();
+    }
+    // Grid storey ranges and Z labels follow a renamed storey.
+    let renames: Vec<(String, String)> =
+        storeys.into_iter().filter_map(|(id, old)| m.storeys.get(id).filter(|s| s.name != old).map(|s| (old, s.name.clone()))).collect();
+    if !renames.is_empty() {
+        m.follow_storey_renames(&renames);
+    }
+}
