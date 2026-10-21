@@ -43,6 +43,7 @@ pub(crate) mod model_check;
 pub(crate) mod modelling;
 pub(crate) mod model_review;
 mod new_model;
+pub(crate) mod new_from_existing;
 pub(crate) mod named_sets;
 mod notional_loads;
 pub(crate) mod openings;

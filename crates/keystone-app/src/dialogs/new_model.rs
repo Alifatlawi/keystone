@@ -117,6 +117,20 @@ impl Default for NewModelDialog {
 }
 
 impl NewModelDialog {
+    /// The display units the window creates the model in.
+    pub fn units(&self) -> UnitSystem {
+        self.units
+    }
+
+    /// Starts the window with these standards and units (the last ones
+    /// used, from the per-user settings); the material grades follow them.
+    pub fn set_defaults(&mut self, standards: ProjectStandards, units: UnitSystem) {
+        self.standards = standards;
+        self.units = units;
+        self.materials_chosen = false;
+        self.materials = StarterSet::for_standards(&self.standards, &self.units);
+    }
+
     pub(crate) fn show(&mut self, ctx: &Context, state: &State) -> Option<Model> {
         if !self.open {
             return None;

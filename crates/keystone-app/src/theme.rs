@@ -125,6 +125,11 @@ pub fn colors(ui: &Ui) -> &'static Colors {
     if ui.visuals().dark_mode { &DARK } else { &LIGHT }
 }
 
+/// The colours of the theme `ctx` is drawn in (for areas outside a `Ui`).
+pub fn colors_of(ctx: &egui::Context) -> &'static Colors {
+    if ctx.global_style().visuals.dark_mode { &DARK } else { &LIGHT }
+}
+
 /// Puts the Keystone style into both themes of `ctx`.
 pub fn apply(ctx: &egui::Context) {
     for theme in [Theme::Light, Theme::Dark] {

@@ -66,7 +66,7 @@ fn new_grid_after_edits_asks_and_replaces_on_discard() {
 }
 
 #[test]
-fn starting_without_a_file_is_empty_and_opens_the_new_model_window() {
+fn starting_without_a_file_is_empty_and_shows_home() {
     // No recovery files from other runs may interfere.
     let dir = std::env::temp_dir().join(format!("keystone-new-model-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -81,12 +81,21 @@ fn starting_without_a_file_is_empty_and_opens_the_new_model_window() {
         assert_eq!(s.model.frames.len(), 0);
         assert!(!s.dirty);
     }
+    // Home is shown (the settings are the defaults: no KEYSTONE_SETTINGS_DIR here).
+    assert!(h.state().home().open, "Home at start-up");
+    assert!(!h.state_mut().new_model_window().open);
+    h.get_by_label("New model…").click();
+    h.run_steps(3);
     // The New model window is open with "Grid only" chosen; creating gives an empty grid.
     h.get_by_label("Create").click();
     h.run_steps(4);
     let s = h.state().state();
     assert_eq!(s.model.frames.len(), 0);
     assert!(!s.model.grid.x.is_empty(), "the grid-only template has grid lines");
+    assert!(!h.state().home().open, "a new model closes Home");
+    // The standards and units used are kept for the next New model window.
+    let kept = h.state().settings().settings.new_model.clone().expect("New model defaults kept");
+    assert_eq!(kept.units, h.state().state().model.display_units);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
