@@ -20,7 +20,7 @@ pub enum Entry {
 use Entry::{Cmd as C, Custom, Note, Sep, Sub};
 
 pub static MENUS: &[(&str, &[Entry])] = &[
-    ("File", &[C(New), C(Open), Sep, C(Save), C(SaveAs), Sep, C(ProjectInfo), C(Report), Sep, C(ImportSections), C(ImportTables), C(ExportTables), C(ExportCsv), C(ExportPicture), Sep, C(Quit)]),
+    ("File", &[C(Home), Sep, C(New), C(NewFromExisting), C(Open), Sub("Open recent", &[Custom(crate::home::recent_menu)]), Sep, C(Save), C(SaveAs), Sep, C(ProjectInfo), C(Report), Sep, C(ImportSections), C(ImportTables), C(ExportTables), C(ExportCsv), C(ExportPicture), Sep, C(Quit)]),
     (
         "Edit",
         &[
@@ -271,7 +271,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
     ),
     ("Options", &[C(Colours), C(UnitsDecimals), Sub("Units", &[Custom(units)])]),
     ("Tools", &[C(CheckModel), C(ModelStatistics), C(PerformanceReport), C(MergeJoints), C(RemoveUnusedJoints), Sep, Sub("Measure", &[C(MeasureDistance), C(MeasureAngle), C(MeasureArea)]), Sep, C(ScriptConsole)]),
-    ("Help", &[C(Shortcuts), C(Documentation), Sep, C(About)]),
+    ("Help", &[C(CommandPalette), C(Shortcuts), C(Documentation), Sep, C(About)]),
 ];
 
 /// The drawing section pickers.

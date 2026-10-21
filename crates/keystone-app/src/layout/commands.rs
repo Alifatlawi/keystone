@@ -281,6 +281,10 @@ pub enum Cmd {
     Shortcuts,
     Documentation,
     About,
+    // Home, recent models and the command search (P9-2)
+    Home,
+    NewFromExisting,
+    CommandPalette,
 }
 
 pub type Exec = fn(&mut KeystoneApp, &Context);
@@ -1051,6 +1055,10 @@ pub static COMMANDS: &[Command] = &[
     c(Shortcuts, "Keyboard shortcuts", "List of keyboard shortcuts and mouse controls").run(|a, _| a.edit.shortcuts = true),
     planned(Documentation, "User guide"),
     c(About, "About Keystone", "Version and licence").icon(Icon::Help).run(|a, _| a.dialogs.about = true),
+    // ---- Home, recent models and the command search (P9-2) ----
+    c(Home, "Home", "The start page: recent models, new model, examples, recovered work").key(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::H).check(|a| a.home.open).run(|a, _| a.home.open = !a.home.open || !a.home_can_close()),
+    c(NewFromExisting, "New from an existing model…", "A new model with the standards, units, materials, sections, load patterns, cases and combinations of a model you choose, without its geometry").run(|a, _| a.new_from_existing.open(None)),
+    c(CommandPalette, "Search commands…", "Find any command, open window or recent model by typing part of its name, and run it").key(Modifiers::COMMAND, Key::K).run(|a, _| a.palette.show_palette()),
 ];
 
 /// The command with id `id`.

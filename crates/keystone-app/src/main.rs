@@ -15,8 +15,9 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("Keystone", options, Box::new(move |cc| {
-        // The light theme by default (Options › Colours offers dark and the system setting).
+        // The light theme by default (Options › Colours offers dark and the
+        // system setting; the choice is kept in the user's settings).
         cc.egui_ctx.set_theme(egui::ThemePreference::Light);
-        Ok(Box::new(keystone_app::KeystoneApp::with_recovery(path)))
+        Ok(Box::new(keystone_app::KeystoneApp::start(path, keystone_app::settings::SettingsStore::user())))
     }))
 }

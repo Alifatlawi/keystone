@@ -23,6 +23,11 @@ pub(crate) enum Pending {
     Replace(Box<Model>, Option<PathBuf>),
     Open,
     Quit,
+    /// Open this model file (recent models, Home, a dropped file).
+    OpenPath(PathBuf),
+    /// A new model with the definitions of another and its design settings
+    /// (File › New from an existing model…).
+    FromDefinitions(Box<Model>, Box<keystone_design::DesignSettings>),
 }
 
 pub struct KeystoneApp {
@@ -53,9 +58,19 @@ pub struct KeystoneApp {
     /// Selection seen at the end of the last frame (for "Previous selection").
     last_selection: Selection,
     /// A recovery file found on opening or start-up, waiting for Restore / Discard.
-    recovery_offer: Option<Box<Recovery>>,
+    pub(crate) recovery_offer: Option<Box<Recovery>>,
     /// The Keystone style was put into the context (first frame).
     styled: bool,
+    /// Per-user settings: recent models, theme, New model defaults.
+    pub(crate) settings: crate::settings::SettingsStore,
+    /// The start page (File › Home).
+    pub(crate) home: crate::home::HomePage,
+    /// The command search (Ctrl+K).
+    pub(crate) palette: crate::palette::CommandPalette,
+    /// File › New from an existing model… window.
+    pub(crate) new_from_existing: crate::NewFromExistingDialog,
+    /// The theme preference seen last frame (a change is saved).
+    pub(crate) theme_seen: Option<egui::ThemePreference>,
 }
 
 impl KeystoneApp {
@@ -86,6 +101,11 @@ impl KeystoneApp {
             last_selection: Selection::default(),
             recovery_offer: None,
             styled: false,
+            settings: crate::settings::SettingsStore::in_memory(Default::default()),
+            home: Default::default(),
+            palette: Default::default(),
+            new_from_existing: Default::default(),
+            theme_seen: None,
         };
         if let Some(p) = path {
             app.open_path(p);
@@ -93,12 +113,37 @@ impl KeystoneApp {
         app
     }
 
-    /// The application as `main` starts it: autosave to recovery files on
-    /// (every 60 s, or `KEYSTONE_AUTOSAVE_SECONDS`; 0 turns it off), and,
-    /// without a model to open, an offer to restore an unsaved model left by
-    /// a crash.
+    /// [`KeystoneApp::start`] with the settings of `KEYSTONE_SETTINGS_DIR`
+    /// when it is set, otherwise the default settings in memory: what tests
+    /// start, so they never read or change the user's settings.
     pub fn with_recovery(path: Option<PathBuf>) -> Self {
+        Self::start(path, crate::settings::SettingsStore::from_env())
+    }
+
+    /// The application as `main` starts it (with
+    /// [`crate::settings::SettingsStore::user`]): autosave to recovery files
+    /// on (every 60 s, or `KEYSTONE_AUTOSAVE_SECONDS`; 0 turns it off), and,
+    /// without a model to open, Home (or the New model window when Home is
+    /// turned off) with a banner to restore an unsaved model left by a crash.
+    pub fn start(path: Option<PathBuf>, settings: crate::settings::SettingsStore) -> Self {
+        Self::start_in(path, settings, None)
+    }
+
+    /// [`KeystoneApp::start`] with the recovery files of models never saved
+    /// in `recovery_dir` (tests; `None`: `KEYSTONE_RECOVERY_DIR` or the
+    /// per-user folder).
+    pub fn start_in(path: Option<PathBuf>, settings: crate::settings::SettingsStore, recovery_dir: Option<PathBuf>) -> Self {
         let mut app = Self::new(None);
+        if recovery_dir.is_some() {
+            app.state.session.autosave.dir = recovery_dir;
+        }
+        app.settings = settings;
+        if let Some(m) = app.settings.take_message() {
+            app.state.status = m;
+        }
+        if let Some(d) = app.settings.settings.new_model.clone() {
+            app.dialogs.new_model.set_defaults(d.standards, d.units);
+        }
         let seconds = std::env::var("KEYSTONE_AUTOSAVE_SECONDS").ok().and_then(|s| s.trim().parse::<u64>().ok());
         let autosave = &mut app.state.session.autosave;
         autosave.enabled = seconds != Some(0);
@@ -120,7 +165,9 @@ impl KeystoneApp {
                         break;
                     }
                 }
-                app.dialogs.new_model.open = !offered;
+                // Home shows the recovery offer as a banner; without Home the prompt asks.
+                app.home.open = app.settings.settings.show_home_at_startup;
+                app.dialogs.new_model.open = !offered && !app.home.open;
             }
         }
         app
@@ -282,12 +329,14 @@ impl KeystoneApp {
     fn open_path(&mut self, path: PathBuf) {
         match keystone_io::load_document(&path) {
             Ok(doc) => {
+                self.settings.opened(&path, Some(&doc.model));
                 self.state.replace_model(doc.model, Some(path.clone()));
                 self.state.design.settings = doc.design;
                 self.state.session.workspace = doc.workspace;
                 self.state.load_workspace();
                 self.state.status = format!("Opened {}", path.display());
                 self.offer_recovery(recovery::check_recovery(&path));
+                self.home.open = false;
             }
             Err(e) => self.state.status = format!("Could not open {}: {e}", path.display()),
         }
@@ -314,6 +363,15 @@ impl KeystoneApp {
                         self.state.status = notes.join("; ");
                     }
                 }
+                self.home.open = false;
+            }
+            Pending::OpenPath(path) => self.open_path(path),
+            Pending::FromDefinitions(m, design) => {
+                let n = m.materials.len() + m.sections.len() + m.patterns.len() + m.cases.len() + m.combos.len();
+                self.state.replace_model(*m, None);
+                self.state.design.settings = *design;
+                self.state.status = format!("New model with {n} definitions copied (materials, sections, load patterns, cases, combinations and more)");
+                self.home.open = false;
             }
             Pending::Open => {
                 if let Some(path) = rfd::FileDialog::new().add_filter("Keystone model", &[keystone_io::EXTENSION]).pick_file() {
@@ -340,6 +398,7 @@ impl KeystoneApp {
         match self.state.session.save_as(&path) {
             Ok(()) => {
                 self.state.status = format!("Saved {}", path.display());
+                self.settings.opened(&path, Some(&self.state.session.model));
                 true
             }
             Err(e) => {
@@ -432,15 +491,19 @@ impl KeystoneApp {
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let typing = ctx.egui_wants_keyboard_input();
-        if !typing {
+        if !typing && !self.home.open {
             crate::drawing::keys(ctx, &mut self.state);
         }
         self.fly_keys(ctx);
+        // The command search's second shortcut (Ctrl+K is in the command table).
+        if ctx.input_mut(|i| i.consume_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::P))) {
+            self.palette.show_palette();
+        }
         let flying = self.state.flying;
         for c in shortcut_commands() {
             let sc = c.shortcut.expect("shortcut");
             // Bare keys are for the model view, not for text fields.
-            if (typing && !sc.modifiers.command) || (flying && c.tool_key) || !c.is_enabled(&self.state) {
+            if (typing && !sc.modifiers.command) || ((flying || self.home.open) && c.tool_key) || !c.is_enabled(&self.state) {
                 continue;
             }
             if ctx.input_mut(|i| i.consume_shortcut(&sc)) {
@@ -466,8 +529,12 @@ impl KeystoneApp {
             self.state.polygon.close = true;
         }
         // Escape closes open menus and popups first (egui handles those).
-        if !egui::Popup::is_any_open(ctx) && pressed(Modifiers::NONE, Key::Escape) {
-            if self.info.menu.is_some() {
+        if !egui::Popup::is_any_open(ctx) && !self.palette.open && pressed(Modifiers::NONE, Key::Escape) {
+            if self.home.open {
+                if self.home_can_close() {
+                    self.home.open = false;
+                }
+            } else if self.info.menu.is_some() {
                 self.info.menu = None;
             } else if self.state.draw_from.is_some() {
                 self.state.draw_from = None;
@@ -530,12 +597,23 @@ impl KeystoneApp {
 
     /// The Restore / Discard prompt for a recovery file found on opening.
     fn recovery_window(&mut self, ctx: &egui::Context) {
+        // Home shows the offer as a banner instead.
+        if self.home.open {
+            return;
+        }
         let Some(offer) = &self.recovery_offer else { return };
         let Some(choice) = crate::dialogs::recovery::prompt(ctx, offer) else { return };
-        let offer = *self.recovery_offer.take().expect("an offer");
+        self.resolve_recovery(choice);
+    }
+
+    /// Restores or discards the recovery file on offer.
+    pub(crate) fn resolve_recovery(&mut self, choice: crate::dialogs::recovery::RecoveryChoice) {
+        let Some(offer) = self.recovery_offer.take() else { return };
+        let offer = *offer;
         let time = recovery::format_time(offer.modified);
         match choice {
             crate::dialogs::recovery::RecoveryChoice::Restore => {
+                self.home.open = false;
                 self.state.status = match self.state.restore_recovery(offer) {
                     Ok(()) => format!("Restored the unsaved changes from {time}"),
                     Err(e) => format!("Restored the unsaved changes from {time} (the recovery file could not be moved: {e})"),
@@ -601,6 +679,7 @@ impl eframe::App for KeystoneApp {
             // Lay this first frame out again in the new style.
             ctx.request_discard("Keystone style");
         }
+        self.settings_frame(&ctx);
         self.follow_theme(&ctx);
         self.state.poll_analysis();
         self.state.sync_workspace();
@@ -609,11 +688,19 @@ impl eframe::App for KeystoneApp {
         self.table_editor.take_escape(&ctx);
         self.shortcuts(&ctx);
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        let mut opened = false;
         for path in dropped {
             if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dxf") || e.eq_ignore_ascii_case("dwg")) {
                 self.import_background(&path);
+            } else if !opened && path.extension().is_some_and(|e| e.eq_ignore_ascii_case(keystone_io::EXTENSION)) {
+                // A model dropped on the window opens (asking about unsaved changes first).
+                opened = true;
+                self.request(Pending::OpenPath(path));
+            } else if !opened {
+                self.state.status = format!("{} was not opened: drop a Keystone model (.{}) or a DXF drawing", path.display(), keystone_io::EXTENSION);
             }
         }
+        crate::home::drop_hint(&ctx);
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             if self.state.dirty {
@@ -628,9 +715,25 @@ impl eframe::App for KeystoneApp {
         }
 
         egui::Panel::top("menu").show(ui, |ui| menus::menu_bar(ui, self));
+        if self.home.open {
+            // Home takes the whole workspace: no toolbars, panels or model windows.
+            egui::Panel::bottom("status").show(ui, |ui| status_bar::show(ui, self));
+            crate::util::set_workspace(&ctx, ui.available_rect_before_wrap());
+            let fill = crate::theme::colors(ui).panel;
+            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(fill)).show(ui, |ui| self.home_page(ui));
+        } else {
+            self.workbench(ui, &ctx);
+        }
+        self.windows_and_dialogs(&ctx);
+    }
+}
+
+impl KeystoneApp {
+    /// The toolbars, side panels, table editor and model windows.
+    fn workbench(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         egui::Panel::top("toolbar").show(ui, |ui| toolbars::top(ui, self));
         egui::Panel::bottom("status").show(ui, |ui| status_bar::show(ui, self));
-        crate::util::set_workspace(&ctx, ui.available_rect_before_wrap());
+        crate::util::set_workspace(ctx, ui.available_rect_before_wrap());
         egui::Panel::left("tool_strip").resizable(false).exact_size(36.0).show(ui, |ui| toolbars::strip(ui, self));
         if self.show_explorer {
             egui::Panel::left("navigator").default_size(240.0).min_size(200.0).show(ui, |ui| crate::panels::navigator::show(ui, self));
@@ -650,9 +753,21 @@ impl eframe::App for KeystoneApp {
         if let Some(r) = request {
             self.info.open(r.pos, r.picked, ctx.cumulative_frame_nr());
         }
+    }
 
+    /// The floating windows over the workbench or Home, the prompts, the
+    /// command search, autosave and the window title.
+    fn windows_and_dialogs(&mut self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
         if let Some(m) = self.dialogs.show(&ctx, &mut self.state) {
+            // The next New model window starts with these standards and units.
+            let d = &self.dialogs.new_model;
+            let defaults = crate::settings::NewModelDefaults { standards: d.standards.clone(), units: d.units() };
+            self.settings.update(|s| s.new_model = Some(defaults));
             self.request(Pending::Replace(Box::new(m), None));
+        }
+        if let Some((m, design)) = self.new_from_existing.show(&ctx) {
+            self.request(Pending::FromDefinitions(Box::new(m), Box::new(design)));
         }
         // A command asked for by a window (a message's "Open …" button).
         if let Some(id) = self.state.run_command.take() {
@@ -673,6 +788,7 @@ impl eframe::App for KeystoneApp {
         info_popup::context_menu(&ctx, self);
         crate::dialogs::model_check::show(&ctx, &mut self.state);
         crate::dialogs::model_review::show(&ctx, &mut self.state);
+        crate::palette::show(&ctx, self);
         self.confirm_window(&ctx);
         self.recovery_window(&ctx);
         self.autosave(&ctx);
