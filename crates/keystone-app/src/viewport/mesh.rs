@@ -165,6 +165,7 @@ pub(crate) fn draw_contours(
     shown: &dyn Fn(AreaId) -> bool,
     project: &dyn Fn([f64; 3]) -> Option<Pos2>,
     range: (f64, f64),
+    palette: crate::colours::ContourPalette,
 ) {
     let mut geoms = Vec::new();
     let mut vals = Vec::new();
@@ -178,7 +179,7 @@ pub(crate) fn draw_contours(
             vals.push(Some(v[e][..n].to_vec()));
         }
     }
-    super::results::draw_contours(painter, &geoms, &vals, range);
+    super::results::draw_contours(painter, &geoms, &vals, range, palette);
 }
 
 /// Mesh element outlines displaced by `scale` × the mesh node displacements.

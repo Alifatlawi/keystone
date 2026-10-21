@@ -3,6 +3,7 @@
 pub mod app;
 pub mod background;
 pub mod building;
+pub mod colours;
 pub mod design;
 mod dialogs;
 pub mod dimensions;

@@ -21,8 +21,8 @@ fn legend_num(v: f64, span: f64) -> String {
     if s.parse::<f64>() == Ok(0.0) { format!("{:.decimals$}", 0.0) } else { s }
 }
 
-fn ramp(t: f64) -> Color32 {
-    let [r, g, b] = render::colormap::ramp_rgb(t);
+fn ramp(palette: crate::colours::ContourPalette, t: f64) -> Color32 {
+    let [r, g, b] = palette.rgb(t);
     Color32::from_rgb(r, g, b)
 }
 
@@ -100,7 +100,7 @@ pub(crate) fn contour_values(state: &State, areas: &[AreaGeom], r: &StaticResult
 }
 
 /// Draws smooth contours of a shell resultant over the range `(lo, hi)`.
-pub(crate) fn draw_contours(painter: &egui::Painter, areas: &[AreaGeom], values: &[Option<Vec<f64>>], (lo, hi): (f64, f64)) {
+pub(crate) fn draw_contours(painter: &egui::Painter, areas: &[AreaGeom], values: &[Option<Vec<f64>>], (lo, hi): (f64, f64), palette: crate::colours::ContourPalette) {
     let t = |v: f64| if hi - lo > 1e-9 * hi.abs().max(lo.abs()).max(1e-30) { (v - lo) / (hi - lo) } else { 0.5 };
     let n = match areas.len() {
         0..=300 => 6,
@@ -123,7 +123,7 @@ pub(crate) fn draw_contours(painter: &egui::Painter, areas: &[AreaGeom], values:
                 let wts = [(1.0 - u) * (1.0 - w), u * (1.0 - w), u * w, (1.0 - u) * w];
                 let pos = (0..4).fold(Vec2::ZERO, |acc, k| acc + p[k].to_vec2() * wts[k]).to_pos2();
                 let val = (0..4).map(|k| v[k] * wts[k] as f64).sum::<f64>();
-                mesh.colored_vertex(pos, ramp(t(val)));
+                mesh.colored_vertex(pos, ramp(palette, t(val)));
             }
         }
         let k = |i: usize, j: usize| base + (i * (n + 1) + j) as u32;
@@ -162,8 +162,8 @@ pub(crate) fn draw_legend(painter: &egui::Painter, state: &State, rect: Rect, co
     for k in 0..=steps {
         let f = k as f64 / steps as f64;
         let y = bar.bottom() - bar.height() * f as f32;
-        mesh.colored_vertex(pos2(bar.left(), y), ramp(f));
-        mesh.colored_vertex(pos2(bar.right(), y), ramp(f));
+        mesh.colored_vertex(pos2(bar.left(), y), ramp(state.colours.contour, f));
+        mesh.colored_vertex(pos2(bar.right(), y), ramp(state.colours.contour, f));
         if k > 0 {
             let i = 2 * k as u32;
             mesh.add_triangle(i - 2, i - 1, i + 1);

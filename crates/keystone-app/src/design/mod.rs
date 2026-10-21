@@ -15,6 +15,7 @@
 
 pub mod display;
 pub mod interaction;
+pub mod overview;
 pub mod props;
 pub mod service;
 pub mod sheet;
@@ -39,11 +40,14 @@ pub struct DesignDisplay {
     pub concrete: bool,
     /// Ratio / required steel labels on the members.
     pub labels: bool,
+    /// Members coloured by status (fail, near the limit, pass, not
+    /// designed) instead of by ratio band.
+    pub by_status: bool,
 }
 
 impl Default for DesignDisplay {
     fn default() -> Self {
-        Self { steel: false, concrete: false, labels: true }
+        Self { steel: false, concrete: false, labels: true, by_status: false }
     }
 }
 
@@ -79,6 +83,8 @@ pub struct DesignUi {
     pub interaction: interaction::InteractionWindow,
     /// Deflection and storey drift windows.
     pub service: service::ServiceState,
+    /// Design › Design overview… is open.
+    pub overview: bool,
 }
 
 impl DesignUi {
@@ -190,6 +196,7 @@ pub fn show_windows(ctx: &egui::Context, state: &mut State) {
     sheet::show(ctx, state);
     interaction::show(ctx, state);
     service::show(ctx, state);
+    overview::show(ctx, state);
 }
 
 /// The "Design" tab of the object information window.
@@ -265,6 +272,10 @@ pub fn navigator_section(ui: &mut egui::Ui, state: &mut State) -> bool {
         ui.label(RichText::new(detail).weak().size(11.0));
     }
     ui.checkbox(&mut state.design_ui.display.labels, "Ratio and steel labels");
+    ui.checkbox(&mut state.design_ui.display.by_status, "Colour by status").on_hover_text("Fail, near the limit, pass, not designed (off: by ratio band)");
+    if ui.button("Design overview…").on_hover_text("Members by status, ratio bands and the highest ratios").clicked() {
+        state.design_ui.overview = true;
+    }
     let mut open_table = false;
     ui.horizontal(|ui| {
         open_table = ui.button("Design table").on_hover_text("The design results in the table editor").clicked();

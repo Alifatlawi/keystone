@@ -156,6 +156,11 @@ impl Gfx {
         self.textures.get(&key).copied()
     }
 
+    /// The colour scale of contours (Options › Colours…).
+    pub fn set_contour_palette(&mut self, palette: keystone_render::colormap::ContourPalette) {
+        self.views.set_contour_palette(palette);
+    }
+
     /// Releases the offscreen targets of a closed model window.
     pub fn free_window(&mut self, key: u32) {
         self.views.free_window(key);

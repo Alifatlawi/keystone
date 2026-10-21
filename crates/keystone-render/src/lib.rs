@@ -105,7 +105,10 @@ pub struct ViewRenderer {
     queue: wgpu::Queue,
     pub caps: GfxCaps,
     pipelines: Pipelines,
+    ramp_tex: wgpu::Texture,
     ramp: wgpu::TextureView,
+    /// The colour scale in `ramp_tex`.
+    palette: colormap::ContourPalette,
     sampler: wgpu::Sampler,
     scene: Option<GpuScene>,
     windows: HashMap<u32, WindowGfx>,
@@ -206,7 +209,8 @@ impl ViewRenderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                // Rewritten when the contour palette changes.
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             },
             wgpu::util::TextureDataOrder::LayerMajor,
@@ -228,7 +232,9 @@ impl ViewRenderer {
             queue,
             caps,
             pipelines,
+            ramp_tex,
             ramp,
+            palette: colormap::ContourPalette::Classic,
             sampler,
             scene: None,
             windows: HashMap::new(),
@@ -396,6 +402,24 @@ impl ViewRenderer {
     /// Number of model windows holding GPU resources.
     pub fn window_count(&self) -> usize {
         self.windows.len()
+    }
+
+    /// Colours contours with `palette` from the next rendered frame on (the
+    /// ramp texture is rewritten in place and every window draws again).
+    pub fn set_contour_palette(&mut self, palette: colormap::ContourPalette) {
+        if palette == self.palette {
+            return;
+        }
+        self.palette = palette;
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &self.ramp_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &palette.texels(256),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256 * 4), rows_per_image: Some(1) },
+            wgpu::Extent3d { width: 256, height: 1, depth_or_array_layers: 1 },
+        );
+        for win in self.windows.values_mut() {
+            win.last = None;
+        }
     }
 
     /// Submits the views encoded this frame (one `queue.submit`).

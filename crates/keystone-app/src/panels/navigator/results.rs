@@ -208,6 +208,10 @@ pub(crate) fn results_tab(ui: &mut Ui, app: &mut KeystoneApp) {
         }
     }
 
+    if matches!(view, ResultView::Deformed(_) | ResultView::Forces(..) | ResultView::Reactions(_) | ResultView::AreaForces(..)) {
+        probes_section(ui, s);
+    }
+
     if !matches!(view, ResultView::None | ResultView::AreaForces(..)) {
         heading(ui, "Scale");
         ui.add(egui::Slider::new(&mut s.display.scale, 0.05..=20.0).logarithmic(true));
@@ -225,6 +229,45 @@ pub(crate) fn results_tab(ui: &mut Ui, app: &mut KeystoneApp) {
         app.table_editor.open = true;
         app.table_editor.set_table(crate::tables::schema::TableId::Result(crate::tables::schema::ResultTable::Design));
     }
+}
+
+/// Probes: the value under the pointer, pinned values, member diagrams.
+fn probes_section(ui: &mut Ui, s: &mut crate::state::State) {
+    use crate::viewport::probes::{DiagramWindow, ProbeTarget};
+    heading(ui, "Probes");
+    ui.checkbox(&mut s.probes.hover, "Value under the pointer").on_hover_text("Write the result value at the pointer beside it: the member force at that point, the contour value, the joint displacement or reaction");
+    ui.checkbox(&mut s.probes.pin_on_click, "Pin values on click").on_hover_text("A click on the result pins a numbered probe instead of selecting (P pins the value under the pointer at any time)");
+    let mut remove = None;
+    for p in &s.probes.pinned {
+        let place = match p.target {
+            ProbeTarget::Frame { frame, x } => crate::viewport::probes::frame_place(s, frame, x),
+            ProbeTarget::Joint(j) => format!("joint {}", s.model.joints.name_of(j)),
+            ProbeTarget::Area { area, .. } => format!("area {}", s.model.areas.name_of(area)),
+        };
+        ui.horizontal(|ui| {
+            if named(ui.small_button("x"), &format!("Remove probe {}", p.number), false).on_hover_text("Remove this probe").clicked() {
+                remove = Some(p.number);
+            }
+            ui.label(RichText::new(format!("{}  {place}", p.number)).size(11.0));
+        });
+    }
+    if let Some(n) = remove {
+        s.probes.remove(n);
+    }
+    ui.horizontal(|ui| {
+        if ui.add_enabled(!s.probes.pinned.is_empty(), egui::Button::new("Clear probes")).clicked() {
+            s.probes.clear();
+        }
+        let one = (s.selection.frames.len() == 1).then(|| *s.selection.frames.iter().next().expect("one frame"));
+        if ui
+            .add_enabled(one.is_some(), egui::Button::new("Member diagrams…"))
+            .on_hover_text("Force and deflection diagrams of the selected frame, with values at any position (also: double-click a frame)")
+            .on_disabled_hover_text("Select one frame (or double-click a frame in the result view)")
+            .clicked()
+        {
+            s.probes.diagram = one.map(|frame| DiagramWindow { frame, x: None, source: None });
+        }
+    });
 }
 
 /// What a row of the results tree shows.

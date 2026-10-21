@@ -38,6 +38,8 @@ mod load_patterns;
 pub(crate) mod loads;
 pub(crate) mod material_library;
 mod materials;
+pub(crate) mod member_diagram;
+pub(crate) mod run_panel;
 mod messages;
 pub(crate) mod model_check;
 pub(crate) mod modelling;

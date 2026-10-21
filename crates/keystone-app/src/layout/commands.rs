@@ -218,6 +218,7 @@ pub enum Cmd {
     // Analyze
     AnalysisOptions,
     Run,
+    RunPanel,
     CheckModel,
     ModelReview,
     Messages,
@@ -229,6 +230,7 @@ pub enum Cmd {
     ShowReactions,
     ShowModes,
     ShowShellForces,
+    MemberDiagrams,
     Tables,
     TimeHistoryPlot,
     StoreyPlot,
@@ -257,6 +259,8 @@ pub enum Cmd {
     ConcreteDisplay,
     ConcreteClear,
     DesignTable,
+    DesignOverview,
+    DesignByStatus,
     LiveLoadReduction,
     DesignLabels,
     CheckSheet,
@@ -971,6 +975,9 @@ pub static COMMANDS: &[Command] = &[
             crate::dialogs::model_check::status_summary(&mut a.state);
         }
     }),
+    c(RunPanel, "Run panel…", "Check the model before the analysis (errors and warnings with Show), run it and see the summary of the last run: equations, time, applied loads against reactions, largest displacement, first periods, messages")
+        .key(Modifiers::CTRL, Key::F5)
+        .run(|_, ctx| crate::dialogs::run_panel::open(ctx)),
     c(CheckModel, "Check model…", "List problems in the model (duplicates, unconnected objects, supports, mesh quality) and select them").run(|_, ctx| crate::dialogs::model_check::open(ctx)),
     c(ModelReview, "Model review…", "Review the model as a checking engineer would: applied loads against reactions, load intensities, mass and modes, stability, hand checks, hygiene; with the design criteria and assumptions").run(|_, ctx| crate::dialogs::model_review::open(ctx)),
     c(Messages, "Show messages", "Show the messages of the last analysis or check").when(|s| !s.messages.is_empty()).run(|a, _| a.state.show_messages = true),
@@ -986,6 +993,13 @@ pub static COMMANDS: &[Command] = &[
         }
     }),
     c(ShowShellForces, "Shell force contours", "Contours of shell forces and moments").when(has_shell_results).check(|a| matches!(a.state.result_view, ResultView::AreaForces(..))).run(|a, _| show_result(a, |s| ResultView::AreaForces(s, 3))),
+    c(MemberDiagrams, "Member diagrams…", "Force and deflection diagrams of the selected frame with the values at any position (also: double-click a frame in a result view)")
+        .when(|s| has_static_results(s) && s.selection.frames.len() == 1)
+        .run(|a, _| {
+            if let Some(&frame) = a.state.selection.frames.iter().next() {
+                a.state.probes.diagram = Some(crate::viewport::probes::DiagramWindow { frame, x: None, source: None });
+            }
+        }),
     c(Tables, "Results tables…", "Results tables with filtering and CSV export").short("Tables").icon(Icon::Tables).when(has_results).run(|a, _| a.tables.open = true),
     c(TimeHistoryPlot, "Time history plot…", "Plot responses of a time history case").when(has_time_history).run(|a, _| a.dialogs.time_history_plot.open = true),
     c(StoreyPlot, "Storey response plot…", "Storey shear and drift ratio against height for a load case or combination").when(has_storey_results).run(|a, _| a.dialogs.storey_plot.open = true),
@@ -1027,6 +1041,11 @@ pub static COMMANDS: &[Command] = &[
         a.table_editor.open = true;
         a.table_editor.set_table(crate::tables::schema::TableId::Result(crate::tables::schema::ResultTable::Design));
     }),
+    c(DesignOverview, "Design overview…", "Is the structure OK? Members by status (fail, near the limit, pass, not designed, not supported), ratio bands and the members with the highest ratios; a click selects a member")
+        .run(|a, _| a.state.design_ui.overview = true),
+    c(DesignByStatus, "Colour members by design status", "Colour the designed members by status (fail, near the limit, pass, not designed) instead of by ratio band")
+        .check(|a| a.state.design_ui.display.by_status)
+        .run(|a, _| a.state.design_ui.display.by_status = !a.state.design_ui.display.by_status),
     c(LiveLoadReduction, "Live load reduction…", "Reduce the live load design forces per member by the tributary area or the floors supported (ASCE 7-22 4.7/4.8, EN 1991-1-1 6.3.1.2)").run(|a, _| a.dialogs.live_reduction.open(&a.state)),
     c(DesignLabels, "Design labels", "Show ratios and required steel on the members while design results are displayed").check(|a| a.state.design_ui.display.labels).run(|a, _| a.state.design_ui.display.labels = !a.state.design_ui.display.labels),
     c(CheckSheet, "Check sheet…", "Calculation record of the selected member's design check").when(one_designed_frame).run(|a, _| {
@@ -1042,7 +1061,7 @@ pub static COMMANDS: &[Command] = &[
     c(DeflectionCheck, "Deflection check…", "Member deflections against L/n limits for live and total load, with a results table and ratio colours").run(|a, _| design::service::open_deflection(&mut a.state)),
     c(DriftCheck, "Storey drift check…", "Storey drifts against wind (H/n) or seismic (amplified drift Cd x d / Ie) limits, with a results table").run(|a, _| design::service::open_drift(&mut a.state)),
     // ---- Options ----
-    c(Colours, "Colours…", "Interface theme (light or dark), model window background and the view cube").short("Colour options").icon(Icon::Options).run(|a, _| a.edit.colours = true),
+    c(Colours, "Colours…", "Interface theme (light or dark), model window background, the view cube and the result colours (classic or colour-blind safe)").short("Colour options").icon(Icon::Options).run(|a, _| a.edit.colours = true),
     c(UnitsDecimals, "Units and decimals…", "Display unit and decimal places of each group of values: lengths, section dimensions and properties, displacements, rotations, forces, moments, stresses").run(|a, _| a.dialogs.units.open(&a.state)),
     // ---- Tools ----
     c(ModelStatistics, "Model statistics", "Counts of objects, loads and cases").run(|a, _| a.model_statistics()),

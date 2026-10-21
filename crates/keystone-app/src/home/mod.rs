@@ -266,6 +266,19 @@ impl KeystoneApp {
             }
             _ => {}
         }
+        // The result colours: the saved ones on the first frame, a change saved.
+        match self.colours_seen {
+            None => {
+                self.state.colours = self.settings.settings.result_colours();
+                self.colours_seen = Some(self.state.colours);
+            }
+            Some(seen) if seen != self.state.colours => {
+                let c = self.state.colours;
+                self.settings.update(|s| s.set_result_colours(c));
+                self.colours_seen = Some(c);
+            }
+            _ => {}
+        }
         if let Some(m) = self.settings.take_message() {
             self.state.status = m;
         }
