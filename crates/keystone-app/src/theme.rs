@@ -150,7 +150,6 @@ fn style_for(style: &mut egui::Style, theme: Theme) {
     s.button_padding = vec2(8.0, 2.0);
     s.menu_margin = Margin::same(6);
     s.interact_size = vec2(40.0, 20.0);
-    s.combo_width = 110.0;
 
     let v = &mut style.visuals;
     v.weak_text_alpha = 0.68;

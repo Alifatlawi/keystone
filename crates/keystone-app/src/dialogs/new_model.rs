@@ -145,28 +145,30 @@ impl NewModelDialog {
             ui.separator();
             ui.label(RichText::new(self.note()).small().weak());
             let floors = self.floors();
-            ui.horizontal(|ui| {
-                match self.step {
-                    Step::Standards => {
-                        if ui.button("Next ›").on_hover_text("Dimensions and floors of the template").clicked() {
-                            self.step = Step::Dimensions;
-                        }
-                    }
-                    Step::Dimensions => {
-                        if ui.button("‹ Back").on_hover_text("The project standards").clicked() {
-                            self.step = Step::Standards;
-                        }
-                    }
-                }
+            // The footer at the bottom right, as in every window: [‹ Back | Next ›] [Create].
+            let w = crate::theme::tokens().footer_button_width;
+            crate::widgets::footer_row(ui, 2, |ui| {
                 let error = match &floors {
                     Some((Err(e), _)) => Some(e.clone()),
                     _ => None,
                 };
-                let r = ui.add_enabled(error.is_none(), egui::Button::new("Create"));
+                let r = ui.add_enabled(error.is_none(), egui::Button::new("Create").min_size(egui::vec2(w, 0.0)));
                 if let Some(e) = error {
                     r.on_disabled_hover_text(e);
                 } else if r.clicked() {
                     created = self.build(&floors);
+                }
+                match self.step {
+                    Step::Standards => {
+                        if ui.add(egui::Button::new("Next ›").min_size(egui::vec2(w, 0.0))).on_hover_text("Dimensions and floors of the template").clicked() {
+                            self.step = Step::Dimensions;
+                        }
+                    }
+                    Step::Dimensions => {
+                        if ui.add(egui::Button::new("‹ Back").min_size(egui::vec2(w, 0.0))).on_hover_text("The project standards").clicked() {
+                            self.step = Step::Standards;
+                        }
+                    }
                 }
             });
         });
