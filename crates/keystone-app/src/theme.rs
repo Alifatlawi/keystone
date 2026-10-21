@@ -42,7 +42,7 @@ pub const fn tokens() -> Tokens {
         space_lg: 12.0,
         space_xl: 16.0,
         grid_spacing: vec2(12.0, 5.0),
-        window_margin: 6,
+        window_margin: 10,
         footer_button_width: 72.0,
     }
 }
