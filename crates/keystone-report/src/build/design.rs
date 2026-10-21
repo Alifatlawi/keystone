@@ -67,7 +67,7 @@ pub(crate) fn summary(ctx: &Ctx, kind: DesignKind, ch: &ChapterSettings, c: &mut
         add_row(ctx, &mut t, r, kind);
     }
     c.table(t);
-    c.note("Ratio: demand over design capacity of the governing check (for concrete beams designed for reinforcement: required over the largest allowed steel area). The governing check names the clause or equation of the standard; the full calculation of a member is in its check sheet in the app.");
+    c.note("Ratio: demand over design capacity of the governing check (for concrete beams designed for reinforcement: required over the largest allowed steel area). The governing check names the clause or equation of the standard; the full calculation of a member is in its check sheet (the chapter Check sheets prints those of the governing members, or of a chosen group).");
     true
 }
 

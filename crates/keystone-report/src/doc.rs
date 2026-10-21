@@ -225,8 +225,19 @@ pub struct Figure {
     pub lines: Vec<FigureLine>,
     /// Filled polygons (support symbols).
     pub polygons: Vec<(Vec<[f64; 2]>, Rgb)>,
+    /// Text placed at drawing coordinates (value labels of diagrams), centred
+    /// on the point. The Word export rasterises drawings without them.
+    pub labels: Vec<FigureLabel>,
     /// Largest height as a share of the text column's height.
     pub max_height: f64,
+}
+
+/// A text label of a drawing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FigureLabel {
+    pub at: [f64; 2],
+    pub text: String,
+    pub color: Rgb,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

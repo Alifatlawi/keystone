@@ -31,7 +31,7 @@ impl View {
         }
     }
 
-    fn project(self, p: [f64; 3]) -> [f64; 2] {
+    pub(crate) fn project(self, p: [f64; 3]) -> [f64; 2] {
         match self {
             Self::ElevationXz => [p[0], p[2]],
             Self::ElevationYz => [p[1], p[2]],

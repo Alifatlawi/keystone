@@ -340,7 +340,14 @@ fn availability(state: &State, kind: ChapterKind) -> Option<String> {
     let model = &state.model;
     let results = state.session.results.as_deref();
     match kind {
-        ChapterKind::AnalysisSummary | ChapterKind::Reactions | ChapterKind::Displacements | ChapterKind::MemberForces if results.is_none() => {
+        ChapterKind::AnalysisSummary
+        | ChapterKind::Reactions
+        | ChapterKind::Displacements
+        | ChapterKind::MemberForces
+        | ChapterKind::ResultDiagrams
+        | ChapterKind::Compliance
+            if results.is_none() =>
+        {
             Some("No analysis results: run the analysis to fill this chapter.".into())
         }
         ChapterKind::Modal if results.is_none_or(|r| !model.cases.ids().any(|c| r.modal(c).is_some())) => {
@@ -352,6 +359,16 @@ fn availability(state: &State, kind: ChapterKind) -> Option<String> {
                 Some(format!("Left out: the model has no {} members.", k.noun()))
             } else if state.session.valid_run(k).is_none() {
                 Some(format!("No {} design results for the current analysis.", k.noun()))
+            } else {
+                None
+            }
+        }
+        ChapterKind::CheckSheets => {
+            let kinds: Vec<DesignKind> = DesignKind::ALL.into_iter().filter(|&k| keystone_session::design::member_count(model, k) > 0).collect();
+            if kinds.is_empty() {
+                Some("Left out: the model has no steel or concrete members.".into())
+            } else if kinds.iter().all(|&k| state.session.valid_run(k).is_none()) {
+                Some("No design results for the current analysis: run the design to print check sheets.".into())
             } else {
                 None
             }
@@ -381,5 +398,14 @@ fn description(kind: ChapterKind) -> &'static str {
         ChapterKind::Modal => "Periods, frequencies and mass participation of the modal cases; spectrum modal responses.",
         ChapterKind::SteelDesign => "Standard, status counts, governing members and the ratio, governing check and combination of every steel member.",
         ChapterKind::ConcreteDesign => "Standard, status counts and the ratio or required reinforcement of every concrete member.",
+        ChapterKind::ResultDiagrams => {
+            "Drawings of the deformed shape and the bending moment M3 (tension side, extremes labelled) of the chosen cases and combinations; by default the first dead, earthquake and wind cases."
+        }
+        ChapterKind::Compliance => {
+            "The seismic and equilibrium checks with clause and code edition, inputs, result, limit and status: irregularities, stability coefficient θ, storey drift with Cd/Ie, spectrum scaling, modal mass, Σ loads = Σ reactions; and what is not checked."
+        }
+        ChapterKind::CheckSheets => {
+            "The calculation record of members: formulas with substituted values, clauses and results. Without a group the failing members and the three with the largest ratios of each design; with a group all its members."
+        }
     }
 }

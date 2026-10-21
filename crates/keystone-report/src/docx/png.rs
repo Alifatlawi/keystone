@@ -128,6 +128,7 @@ mod tests {
             caption: "x".into(),
             lines: vec![FigureLine { a: [0.0, 0.0], b: [10.0, 0.0], width: 1.0, color: [0, 0, 0] }, FigureLine { a: [0.0, 0.0], b: [0.0, 5.0], width: 1.0, color: [0, 0, 0] }],
             polygons: vec![(vec![[5.0, 2.0], [6.0, 2.0], [5.5, 3.0]], [255, 0, 0])],
+            labels: vec![],
             max_height: 0.4,
         };
         let img = rasterise(&fig, 400).unwrap();

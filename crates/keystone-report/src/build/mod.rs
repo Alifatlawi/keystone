@@ -9,10 +9,13 @@
 //! tables; [`keystone_session::review::balance`] for Σ loads = Σ reactions;
 //! the design runs' member rows for the design summaries.
 
+mod compliance;
 mod design;
+mod diagrams;
 mod figure;
 mod model_data;
 mod results;
+mod sheets;
 
 use crate::doc::{Block, Chapter, Cover, PageSetup, Report};
 use keystone_core::{AxisNaming, ChapterKind, ChapterSettings, Model, Named, ReportSettings, UnitSystem};
@@ -170,6 +173,13 @@ fn chapter(ctx: &Ctx, kind: ChapterKind, ch: &ChapterSettings) -> Option<Chapter
         ChapterKind::Reactions => results::reactions(ctx, ch, &mut c),
         ChapterKind::Displacements => results::displacements(ctx, ch, &mut c),
         ChapterKind::MemberForces => results::member_forces(ctx, ch, &mut c),
+        ChapterKind::ResultDiagrams => diagrams::chapter(ctx, ch, &mut c),
+        ChapterKind::Compliance => compliance::chapter(ctx, &mut c),
+        ChapterKind::CheckSheets => {
+            if !sheets::chapter(ctx, ch, &mut c) {
+                return None;
+            }
+        }
         ChapterKind::Modal => {
             if !results::modal(ctx, &mut c) {
                 return None;

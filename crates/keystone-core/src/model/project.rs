@@ -126,13 +126,20 @@ pub enum ChapterKind {
     Reactions,
     Displacements,
     MemberForces,
+    /// Deformed shapes and moment diagrams of chosen cases (drawings).
+    ResultDiagrams,
     Modal,
+    /// The code compliance record (irregularities, θ, drift, spectrum
+    /// scaling, Σ checks).
+    Compliance,
     SteelDesign,
     ConcreteDesign,
+    /// Calculation records of members: inputs, formulas with clauses, results.
+    CheckSheets,
 }
 
 impl ChapterKind {
-    pub const ALL: [ChapterKind; 18] = [
+    pub const ALL: [ChapterKind; 21] = [
         Self::Cover,
         Self::Contents,
         Self::ProjectInfo,
@@ -148,9 +155,12 @@ impl ChapterKind {
         Self::Reactions,
         Self::Displacements,
         Self::MemberForces,
+        Self::ResultDiagrams,
         Self::Modal,
+        Self::Compliance,
         Self::SteelDesign,
         Self::ConcreteDesign,
+        Self::CheckSheets,
     ];
 
     /// The chapter title printed in the report.
@@ -171,9 +181,12 @@ impl ChapterKind {
             Self::Reactions => "Support reactions",
             Self::Displacements => "Joint displacements",
             Self::MemberForces => "Member forces",
+            Self::ResultDiagrams => "Result diagrams",
             Self::Modal => "Modal results",
+            Self::Compliance => "Code compliance",
             Self::SteelDesign => "Steel design",
             Self::ConcreteDesign => "Concrete design",
+            Self::CheckSheets => "Check sheets",
         }
     }
 
@@ -183,22 +196,31 @@ impl ChapterKind {
             Self::Cover | Self::Contents | Self::ProjectInfo | Self::DesignBasis => ReportPart::Front,
             Self::ModelSummary | Self::Materials | Self::Sections | Self::Supports => ReportPart::Model,
             Self::LoadPatterns | Self::LoadCases | Self::Combinations => ReportPart::Loads,
-            Self::AnalysisSummary | Self::Reactions | Self::Displacements | Self::MemberForces | Self::Modal => ReportPart::Results,
-            Self::SteelDesign | Self::ConcreteDesign => ReportPart::Design,
+            Self::AnalysisSummary | Self::Reactions | Self::Displacements | Self::MemberForces | Self::ResultDiagrams | Self::Modal => {
+                ReportPart::Results
+            }
+            Self::Compliance => ReportPart::Checks,
+            Self::SteelDesign | Self::ConcreteDesign | Self::CheckSheets => ReportPart::Design,
         }
     }
 
     /// The chapter prints analysis results, which can be limited to some
     /// load cases and combinations.
     pub fn uses_sources(self) -> bool {
-        matches!(self, Self::AnalysisSummary | Self::Reactions | Self::Displacements | Self::MemberForces)
+        matches!(self, Self::AnalysisSummary | Self::Reactions | Self::Displacements | Self::MemberForces | Self::ResultDiagrams)
     }
 
     /// The chapter lists objects, which can be limited to a group.
     pub fn uses_group(self) -> bool {
         matches!(
             self,
-            Self::Supports | Self::Reactions | Self::Displacements | Self::MemberForces | Self::SteelDesign | Self::ConcreteDesign
+            Self::Supports
+                | Self::Reactions
+                | Self::Displacements
+                | Self::MemberForces
+                | Self::SteelDesign
+                | Self::ConcreteDesign
+                | Self::CheckSheets
         )
     }
 
@@ -223,11 +245,12 @@ pub enum ReportPart {
     Model,
     Loads,
     Results,
+    Checks,
     Design,
 }
 
 impl ReportPart {
-    pub const ALL: [ReportPart; 5] = [Self::Front, Self::Model, Self::Loads, Self::Results, Self::Design];
+    pub const ALL: [ReportPart; 6] = [Self::Front, Self::Model, Self::Loads, Self::Results, Self::Checks, Self::Design];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -235,6 +258,7 @@ impl ReportPart {
             Self::Model => "Model data",
             Self::Loads => "Loads",
             Self::Results => "Analysis results",
+            Self::Checks => "Code checks",
             Self::Design => "Design",
         }
     }
@@ -413,6 +437,23 @@ mod tests {
         let kinds: Vec<_> = s.chapters.iter().map(|c| c.kind).collect();
         assert_eq!(kinds, [ChapterKind::Cover, ChapterKind::Reactions]);
         assert!(s.chapters[1].full_tables);
+    }
+
+    #[test]
+    fn a_report_of_an_earlier_version_gets_the_new_chapters_in_place() {
+        // Written before the compliance, check sheet and diagram chapters existed.
+        let s: ReportSettings = serde_json::from_str(
+            r#"{"page":"a4","chapters":[{"kind":"cover"},{"kind":"member_forces"},{"kind":"modal","include":false},{"kind":"steel_design"},{"kind":"concrete_design"}]}"#,
+        )
+        .unwrap();
+        let n = s.normalized();
+        let kinds: Vec<ChapterKind> = n.chapters.iter().map(|c| c.kind).collect();
+        let at = |k| kinds.iter().position(|x| *x == k).unwrap();
+        assert_eq!(at(ChapterKind::ResultDiagrams), at(ChapterKind::MemberForces) + 1);
+        assert_eq!(at(ChapterKind::Compliance), at(ChapterKind::Modal) + 1);
+        assert_eq!(at(ChapterKind::CheckSheets), at(ChapterKind::ConcreteDesign) + 1);
+        assert!(!n.includes(ChapterKind::Modal) && n.includes(ChapterKind::Compliance));
+        assert_eq!(serde_json::to_string(&ChapterSettings::new(ChapterKind::CheckSheets)).unwrap(), r#"{"kind":"check_sheets"}"#);
     }
 
     #[test]
