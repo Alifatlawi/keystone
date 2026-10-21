@@ -638,9 +638,13 @@ impl SnowDialog {
         let coef = if def.code.label() == "EN 1991-1-3" { "μ" } else { "p/pg" };
         ui.label(RichText::new("Results").strong());
         egui::Grid::new("snow_results").num_columns(6).striped(true).show(ui, |ui| {
-            for h in ["Pattern", "Roof", "Range", coef, &format!("load ({pl})"), "Clause"] {
+            // Numbers right-aligned under right-aligned headers (UI review #16).
+            for h in ["Pattern", "Roof", "Range"] {
                 ui.strong(h);
             }
+            crate::widgets::num_header(ui, coef);
+            crate::widgets::num_header(ui, format!("load ({pl})"));
+            ui.strong("Clause");
             ui.end_row();
             for (k, p) in out.patterns.iter().enumerate() {
                 for (r, profile) in out.roofs.iter().zip(&p.profiles) {
@@ -656,8 +660,8 @@ impl SnowDialog {
                             Some(u0) => ui.label(format!("r = {} … {}", len(piece.u[0] - u0), len(piece.u[1] - u0))),
                             None => ui.label(range_label(&r.geometry, piece.u, &len)),
                         };
-                        ui.label(pair(piece.coef, &|v| sig(v))).on_hover_text(&piece.what);
-                        ui.label(pair(piece.q, &press));
+                        crate::widgets::num_cell(ui, pair(piece.coef, &|v| sig(v))).on_hover_text(&piece.what);
+                        crate::widgets::num_cell(ui, pair(piece.q, &press));
                         ui.label(&piece.clause);
                         ui.end_row();
                     }
@@ -668,8 +672,8 @@ impl SnowDialog {
                         ui.label(format!("{}{}", def.prefix, p.suffix)).on_hover_text(&p.title);
                         ui.label(&r.name);
                         ui.label(format!("line {} = {}, {} {} … {}", at.0, len(at.1), run, len(a.min(b)), len(a.max(b))));
-                        ui.label("-");
-                        ui.label(format!("{} {}", sig(u.to_display(Quantity::ForcePerLength, line.value)), Quantity::ForcePerLength.label(u))).on_hover_text(&line.what);
+                        crate::widgets::num_cell(ui, "-");
+                        crate::widgets::num_cell(ui, format!("{} {}", sig(u.to_display(Quantity::ForcePerLength, line.value)), Quantity::ForcePerLength.label(u))).on_hover_text(&line.what);
                         ui.label(&line.clause);
                         ui.end_row();
                     }
@@ -679,8 +683,8 @@ impl SnowDialog {
                         let (lo, hi) = patch.poly.iter().fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(l, h), q| ([l[0].min(q[0]), l[1].min(q[1])], [h[0].max(q[0]), h[1].max(q[1])]));
                         let g = &r.geometry;
                         ui.label(format!("{} {}…{}, {} {}…{}", g.axis.u_name(), len(lo[0]), len(hi[0]), g.axis.v_name(), len(lo[1]), len(hi[1])));
-                        ui.label(pair(patch.coef, &|v| sig(v))).on_hover_text(&patch.what);
-                        ui.label(pair(patch.q, &press));
+                        crate::widgets::num_cell(ui, pair(patch.coef, &|v| sig(v))).on_hover_text(&patch.what);
+                        crate::widgets::num_cell(ui, pair(patch.q, &press));
                         ui.label(&patch.clause);
                         ui.end_row();
                     }

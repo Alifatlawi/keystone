@@ -69,10 +69,16 @@ pub(super) fn check(model: &Model, ctx: &LoadContext, results: Option<&AnalysisR
         let em = norm([am_c[0] + rm_c[0], am_c[1] + rm_c[1], am_c[2] + rm_c[2]]);
         let reaction_gross: f64 = r.reactions.values().map(|v| norm([v[0], v[1], v[2]])).sum();
         let scale = norm(applied.force).max(applied.gross).max(reaction_gross);
+        // Round-off of the solver (1e-13 of the loads) is shown as 0, not as
+        // 0.0000000000004657: what is printed are forces against `scale` and
+        // moments against `scale` times the model size.
+        let force = |v: f64| round_off(v, scale);
+        let moment = |v: f64| round_off(v, scale * ctx.size);
+        let (applied_f, reaction_f, ef, em) = (applied.force.map(force), reaction_f.map(force), force(ef), moment(em));
         let mut item = ReviewItem::new(cat, id, Status::Pass, title, String::new())
-            .value("Applied Fx", applied.force[0], Quantity::Force)
-            .value("Applied Fy", applied.force[1], Quantity::Force)
-            .value("Applied Fz", applied.force[2], Quantity::Force)
+            .value("Applied Fx", applied_f[0], Quantity::Force)
+            .value("Applied Fy", applied_f[1], Quantity::Force)
+            .value("Applied Fz", applied_f[2], Quantity::Force)
             .value("Reaction Fx", reaction_f[0], Quantity::Force)
             .value("Reaction Fy", reaction_f[1], Quantity::Force)
             .value("Reaction Fz", reaction_f[2], Quantity::Force)
@@ -104,7 +110,7 @@ pub(super) fn check(model: &Model, ctx: &LoadContext, results: Option<&AnalysisR
         };
         item.message = format!(
             "Applied {} against reactions {}; relative error {} (forces {}, moments about ({}, {}, {}) {}){pdelta}.",
-            fv(applied.force),
+            fv(applied_f),
             fv(reaction_f),
             percent(rel),
             f(ef),
@@ -143,6 +149,11 @@ pub(super) fn check(model: &Model, ctx: &LoadContext, results: Option<&AnalysisR
             format!("{others} case(s) are not static: equilibrium is checked on the static cases only (combinations follow from them)."),
         ));
     }
+}
+
+/// `v` as 0 when it is round-off against `scale` (|v| ≤ 1e-9 · scale).
+pub(super) fn round_off(v: f64, scale: f64) -> f64 {
+    if v.abs() <= 1e-9 * scale.abs() { 0.0 } else { v }
 }
 
 /// The joint constraint forces of each static case balance per constraint

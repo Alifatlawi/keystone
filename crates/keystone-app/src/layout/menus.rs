@@ -224,7 +224,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             Note("Single joint springs and masses: properties panel, Assign tools."),
         ],
     ),
-    ("Analyze", &[C(AnalysisOptions), C(Run), Sep, C(CheckModel), C(ModelReview), C(Messages), Sep, C(Buckling)]),
+    ("Analyze", &[C(AnalysisOptions), C(Run), C(RunPanel), Sep, C(CheckModel), C(ModelReview), C(Messages), Sep, C(Buckling)]),
     (
         "Display",
         &[
@@ -234,6 +234,7 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             C(ShowReactions),
             C(ShowModes),
             C(ShowShellForces),
+            C(MemberDiagrams),
             Sep,
             C(Tables),
             C(TimeHistoryPlot),
@@ -260,9 +261,11 @@ pub static MENUS: &[(&str, &[Entry])] = &[
             Sub("Member sets", &[C(MemberSetFromSelection), C(DissolveMemberSets), C(GenerateMemberSets), Sep, C(MemberSets)]),
             C(LiveLoadReduction),
             Sep,
+            C(DesignOverview),
             C(DesignTable),
             C(CheckSheet),
             C(DesignLabels),
+            C(DesignByStatus),
             Sep,
             Sub("Serviceability", &[C(DeflectionCheck), C(DriftCheck)]),
             Sep,

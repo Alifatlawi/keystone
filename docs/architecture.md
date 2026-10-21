@@ -690,7 +690,8 @@ src/
                   clockwise on screen = window, counter-clockwise = crossing); ClickShape:
                   rhomboid, ellipse and ring from three clicks (first side or radius to the
                   right = window)
-  colormap.rs     result colour maps
+  colormap.rs     result colour maps (ContourPalette: classic, viridis, blue–white–red;
+                  ViewRenderer::set_contour_palette rewrites the ramp texture in place)
 ```
 Depends on `wgpu` (the exact version eframe uses), `glam`, `bytemuck` and keystone-core/solver only; no egui. With `SceneInput::mesh` (the analysis mesh and a key) the scene draws meshed areas as one instance per mesh element; generated joints follow the model joints in the deflection buffer, and `SceneResults::mesh_contour` gives contour values per element corner, so deformed shapes and contours follow the mesh. A front end describes each view with a plain `SceneInput` (model, results, selection, visibility mask, clip planes, camera matrices, colours) and gets a texture back. The desktop registers it with egui and draws labels, joints, loads and diagrams as painter overlays (`keystone-app/src/render_glue.rs` builds the `SceneInput`); the iPad can draw it into a `CAMetalLayer`.
 
@@ -703,7 +704,16 @@ src/
                 taller column), util.rs,
   theme.rs      the look in one place: spacing tokens, text sizes (small 11, body 13, titles
                 15.5), named colours of the light (default) and dark themes, widget outlines;
-                apply() at the first frame, section_heading / hint helpers (docs/design/ui-review-phase9.md)
+                apply() at the first frame (also adds DejaVu Sans Condensed from data/fonts as the
+                last fallback font: cm⁴, cm⁶, ✕, ≤), section_heading / hint helpers (docs/design/ui-review-phase9.md);
+                util::dialog opens windows centred over the workspace; widgets::num_cell / num_header
+                right-align numbers in tables (units in the headers)
+  colours.rs    result colours of Options › Colours… (P9-3): ContourPalette (from keystone-render
+                colormap: classic, viridis, blue–white–red centred on zero) and RatioScheme (classic,
+                colour-blind safe) with ratio_rgb / ratio_bands, DesignStatus (fail, near limit, pass,
+                not supported, not designed) and status_rgb; State::colours, saved per user in the
+                settings (contour_palette, ratio_colours); unit tests check lightness order,
+                deuteranope separation and contrast (docs/research/results-run-ux.md)
   widgets/      footer.rs (the footer of every window: edit_footer OK / Cancel / Apply with
                 "Changes not applied yet" or the error, action_footer for windows that act on
                 the selection, close_footer; Unsaved + Pending: the Apply changes / Discard
@@ -782,7 +792,11 @@ src/
                 and contours, the extremes panel whose rows select their object, the Σ loads box),
                 view_cube.rs (the view cube of 3D windows: faces, edges and corners turn the camera,
                 drag orbits, home and 90° turn buttons; hidden in plans and elevations; panel_rect
-                keeps legends left of it)
+                keeps legends left of it), probes.rs (P9-3: the value under the pointer in static
+                result views (member force at x, contour value at the point as drawn incl. mesh
+                elements, joint displacement, reaction), pinned numbered probes (State::probes;
+                pin on click or P) that follow the result shown, corner_weights / value_at
+                interpolation, DiagramWindow for the member diagrams)
   panels/       mod.rs, navigator/ (mod.rs, tree.rs (incl. the "Groups and selections" and "Building" (storeys, section
                 cuts) folders and floor load areas, seismic and wind loads under Load definitions,
                 each shown when the model has any), data.rs, display.rs, objects.rs, views.rs (groups
@@ -833,6 +847,12 @@ src/
                 (analysis messages: cause, what to do,
                 Select and Open buttons),
                 performance.rs (Tools > Performance report…), recovery.rs (restore prompt),
+                run_panel.rs (Analyze › Run panel…, Ctrl+F5: model check before the run with Show,
+                "Run anyway" on errors, cases by kind, progress, summary of the last run with Σ loads
+                against Σ reactions, largest displacement, first periods, messages; F5 unchanged),
+                member_diagram.rs (Display › Member diagrams… or a double-click on a frame: the six
+                forces and the deflection of one frame on one x axis, pointer or locked x, values
+                table with extremes; not modal),
                 storeys.rs (Define › Storeys (floors)…: floor table, insert / delete with
                 confirmation, copy storey, generators), floor_stack.rs (floor stack input and
                 elevation preview shared by New model and Storeys), result_lines.rs (Define ›
@@ -865,7 +885,10 @@ src/
                 rectangles along the drawing plane for the rectangle area and opening tools)
   design/       mod.rs, display.rs, props.rs, sheet.rs, summary.rs, table.rs, windows.rs,
                 service.rs, interaction.rs  (windows.rs: preferences incl. the cover fields,
-                cover sketch, rebar grade and per-code axis names, reused by props.rs)
+                cover sketch, rebar grade and per-code axis names, reused by props.rs),
+                overview.rs (P9-3: Design › Design overview…: members by status with Select, ratio
+                bands, the 20 highest ratios); display.rs colours rows by ratio or by status
+                (DesignDisplay::by_status) in the chosen RatioScheme
   views/        mod.rs, ui.rs (saved views, clipping, partial views), angles.rs (View › Set view
                 angles…: plan angle, elevation, projection, presets, sketch), file.rs (saved views,
                 guide lines, work plane, background layers and dimensions as the model file's

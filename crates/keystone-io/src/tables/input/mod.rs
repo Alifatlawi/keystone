@@ -46,8 +46,10 @@ mod tests {
             }
             for c in columns(*t) {
                 let h = c.header(&ctx.units);
+                // Latin-1 plus the superscripts of cm⁴ / cm⁶ (the desktop
+                // app's fallback font has them; files are UTF-8 as for ²).
                 assert!(
-                    h.chars().all(|ch| (ch as u32) < 256 || ch == '…'),
+                    h.chars().all(|ch| (ch as u32) < 256 || matches!(ch, '…' | '⁴' | '⁶')),
                     "{h:?} is not Latin-1"
                 );
             }

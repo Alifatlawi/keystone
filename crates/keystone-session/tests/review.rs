@@ -55,6 +55,11 @@ fn verification_models_pass_with_known_notes() {
             assert_eq!(i.status, Status::Pass, "{name}: {}", i.message);
             let rel = i.values.iter().find(|v| v.label == "Relative error").unwrap().value;
             assert!(rel < 1e-10, "{name}: {rel}");
+            // Round-off reads as 0, not as 0.0000000000004657 (UI review #13).
+            assert!(!i.message.contains("0.000000"), "{name}: {}", i.message);
+            for label in ["Force error", "Moment error"] {
+                assert_eq!(i.values.iter().find(|v| v.label == label).unwrap().value, 0.0, "{name}: {label}");
+            }
         }
         assert_eq!(item(&r, "stability.conditioning").status, Status::Pass);
         assert_eq!(item(&r, "hygiene.model_check").status, Status::Pass);

@@ -442,6 +442,35 @@ impl EditDialogs {
                 }
             });
             crate::theme::hint(ui, "Grid, text and selection colours adapt to the background for contrast.");
+            ui.add_space(crate::theme::tokens().space_md);
+            crate::theme::section_heading(ui, "Results");
+            egui::Grid::new("result_colours").num_columns(2).spacing(crate::theme::tokens().grid_spacing).show(ui, |ui| {
+                ui.label("Contours");
+                egui::ComboBox::from_id_salt("contour_palette").width(280.0).selected_text(s.colours.contour.label()).show_ui(ui, |ui| {
+                    for p in crate::colours::ContourPalette::ALL {
+                        ui.selectable_value(&mut s.colours.contour, p, p.label());
+                    }
+                });
+                ui.end_row();
+                ui.label("");
+                crate::widgets::colour_scale(ui, 280.0, |t| s.colours.contour.rgb(t));
+                ui.end_row();
+                ui.label("Design ratios");
+                egui::ComboBox::from_id_salt("ratio_colours").width(280.0).selected_text(s.colours.ratio.label()).show_ui(ui, |ui| {
+                    for p in crate::colours::RatioScheme::ALL {
+                        ui.selectable_value(&mut s.colours.ratio, p, p.label());
+                    }
+                });
+                ui.end_row();
+                ui.label("");
+                crate::widgets::colour_scale(ui, 280.0, |t| crate::colours::ratio_rgb(s.colours.ratio, 1.1 * t));
+                ui.end_row();
+            });
+            crate::theme::hint(
+                ui,
+                "The colour-blind safe scales stay readable with red-green colour blindness (about 1 in 12 men) and in grey print. \
+                 The signed scale puts zero at white, negative values blue and positive values red.",
+            );
         });
         self.colours = open;
     }

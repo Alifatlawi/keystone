@@ -82,6 +82,11 @@ pub struct Settings {
     /// Commands run from the command search, most recent first (their
     /// names in the command table).
     pub palette_recent: Vec<String>,
+    /// Contour colour scale chosen in Options › Colours… (its key;
+    /// `None`: the classic scale).
+    pub contour_palette: Option<String>,
+    /// Design ratio colours chosen in Options › Colours… (its key).
+    pub ratio_colours: Option<String>,
     /// Keys this version does not know, kept as they are.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
@@ -89,7 +94,33 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { version: VERSION, recent: Vec::new(), show_home_at_startup: true, new_model: None, theme: None, palette_recent: Vec::new(), other: Default::default() }
+        Self {
+            version: VERSION,
+            recent: Vec::new(),
+            show_home_at_startup: true,
+            new_model: None,
+            theme: None,
+            palette_recent: Vec::new(),
+            contour_palette: None,
+            ratio_colours: None,
+            other: Default::default(),
+        }
+    }
+}
+
+impl Settings {
+    /// The result colours saved here (unknown keys: the defaults).
+    pub fn result_colours(&self) -> crate::colours::ResultColours {
+        use crate::colours::{ContourPalette, RatioScheme};
+        crate::colours::ResultColours {
+            contour: self.contour_palette.as_deref().and_then(ContourPalette::from_key).unwrap_or_default(),
+            ratio: self.ratio_colours.as_deref().and_then(RatioScheme::from_key).unwrap_or_default(),
+        }
+    }
+
+    pub fn set_result_colours(&mut self, c: crate::colours::ResultColours) {
+        self.contour_palette = Some(c.contour.key().to_string());
+        self.ratio_colours = Some(c.ratio.key().to_string());
     }
 }
 
@@ -278,6 +309,7 @@ mod tests {
             x.theme = Some(ThemeChoice::Dark);
             x.new_model = Some(NewModelDefaults { standards: ProjectStandards::for_region(keystone_core::Region::Us), units: UnitSystem::KIP_FT_F });
             x.used_command("Run");
+            x.set_result_colours(crate::colours::ResultColours { contour: crate::colours::ContourPalette::Viridis, ratio: crate::colours::RatioScheme::ColourBlindSafe });
         });
         let model = keystone_core::templates::portal_frame_2d(1, 6.0, 1, 3.0);
         let file = d.join("a.ksm");
@@ -286,6 +318,9 @@ mod tests {
         let again = SettingsStore::at(&d);
         assert_eq!(again.settings, s.settings);
         assert_eq!(again.settings.recent.len(), 1);
+        assert_eq!(again.settings.result_colours().contour, crate::colours::ContourPalette::Viridis);
+        assert_eq!(again.settings.result_colours().ratio, crate::colours::RatioScheme::ColourBlindSafe);
+        assert_eq!(Settings::default().result_colours(), Default::default());
         assert!(again.preview(&file, preview::modified(&file)).is_some(), "the preview is kept with the file's time");
         assert!(again.preview(&file, Some(1)).is_none(), "a changed file needs a new preview");
         std::fs::remove_dir_all(d).ok();

@@ -159,7 +159,7 @@ mod tests {
         assert_eq!(header(AxisNaming::Eurocode, k, "Station (m)"), "Station (m)");
         assert_eq!(header(AxisNaming::Sap, k, "M3 (kN·m)"), "M3 (kN·m)");
         let s = table_terms(TableId::FrameSections);
-        assert_eq!(header(AxisNaming::Eurocode, s, "I33 (cm^4)"), "Iy (cm^4)");
+        assert_eq!(header(AxisNaming::Eurocode, s, "I33 (cm⁴)"), "Iy (cm⁴)");
         assert_eq!(header(AxisNaming::Eurocode, table_terms(TableId::Joints), "UX"), "uX");
         // Reactions are joint forces, not member forces.
         let r = table_terms(TableId::Result(ResultTable::JointReactions));

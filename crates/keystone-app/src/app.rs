@@ -71,6 +71,8 @@ pub struct KeystoneApp {
     pub(crate) new_from_existing: crate::NewFromExistingDialog,
     /// The theme preference seen last frame (a change is saved).
     pub(crate) theme_seen: Option<egui::ThemePreference>,
+    /// The result colours seen last frame (a change is saved).
+    pub(crate) colours_seen: Option<crate::colours::ResultColours>,
 }
 
 impl KeystoneApp {
@@ -106,6 +108,7 @@ impl KeystoneApp {
             palette: Default::default(),
             new_from_existing: Default::default(),
             theme_seen: None,
+            colours_seen: None,
         };
         if let Some(p) = path {
             app.open_path(p);
@@ -788,6 +791,8 @@ impl KeystoneApp {
         info_popup::context_menu(&ctx, self);
         crate::dialogs::model_check::show(&ctx, &mut self.state);
         crate::dialogs::model_review::show(&ctx, &mut self.state);
+        crate::dialogs::run_panel::show(&ctx, &mut self.state);
+        crate::dialogs::member_diagram::show(&ctx, &mut self.state);
         crate::palette::show(&ctx, self);
         self.confirm_window(&ctx);
         self.recovery_window(&ctx);

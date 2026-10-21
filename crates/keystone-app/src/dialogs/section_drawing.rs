@@ -1,6 +1,6 @@
 //! Cross-section drawing in true proportions with its dimensions, and the
 //! readable units section windows use (the display units of section
-//! dimensions and properties: mm, cm², cm^4 or in, in², in^4).
+//! dimensions and properties: mm, cm², cm⁴ or in, in², in⁴).
 
 use eframe::egui::{self, Color32, Pos2, Stroke, Ui, Vec2};
 use keystone_core::units::LengthUnit;
@@ -20,8 +20,8 @@ pub(crate) fn dim(v: f64, u: &UnitSystem) -> String {
 
 /// Units for section properties, from the display units: section
 /// dimensions for lengths (radii of gyration), the section property unit
-/// for areas, moduli and second moments (cm², cm³, cm^4 or in², in³,
-/// in^4), and the mass per length.
+/// for areas, moduli and second moments (cm², cm³, cm⁴ or in², in³,
+/// in⁴), and the mass per length.
 pub(crate) struct PropertyUnits {
     pub units: UnitSystem,
     pub us: bool,

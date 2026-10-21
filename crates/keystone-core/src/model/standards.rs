@@ -139,7 +139,7 @@ impl AxisNaming {
 /// Display units a standard starts with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UnitTemplate {
-    /// kN, m, °C; section dimensions in mm, properties in cm², cm^4…,
+    /// kN, m, °C; section dimensions in mm, properties in cm², cm⁴…,
     /// displacements in mm, rotations in mrad, stresses in MPa.
     Metric,
     /// kip, ft, °F; section dimensions, properties and displacements in
@@ -152,8 +152,8 @@ impl UnitTemplate {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Metric => "Metric: kN, m; sections mm, cm^4; displacements mm; MPa",
-            Self::UsCustomary => "US customary: kip, ft; sections in, in^4; displacements in; ksi",
+            Self::Metric => "Metric: kN, m; sections mm, cm⁴; displacements mm; MPa",
+            Self::UsCustomary => "US customary: kip, ft; sections in, in⁴; displacements in; ksi",
         }
     }
 

@@ -4,6 +4,7 @@
 
 use super::{DesignKind, MemberRow, RowKind, display_active, valid_run};
 use keystone_render::mesh_builder::{ColorOverride, pack_rgba};
+use crate::colours::{DesignStatus, RatioScheme, ratio_rgb as ratio_rgb_in, status_rgb};
 use crate::state::State;
 use eframe::egui::{self, Color32, FontId, Mesh, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
 use keystone_core::units::LengthUnit;
@@ -60,6 +61,31 @@ pub fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
+/// Design status of a row (fail, near the limit, pass, not supported, not designed).
+pub fn row_status(row: &MemberRow) -> DesignStatus {
+    match row.status {
+        CheckStatus::Overstressed => DesignStatus::Fail,
+        CheckStatus::Pass => DesignStatus::of_ratio(Some(row.color_ratio.unwrap_or(0.0))),
+        CheckStatus::NotSupported(_) => DesignStatus::NotSupported,
+        CheckStatus::NoResults => DesignStatus::NotDesigned,
+    }
+}
+
+/// Colour of a design row as the model windows show it: the colour of its
+/// ratio, or of its status in the status view, in the chosen colours.
+pub fn row_colour(state: &State, row: &MemberRow) -> [u8; 3] {
+    let scheme = state.colours.ratio;
+    if state.design_ui.display.by_status {
+        return status_rgb(scheme, row_status(row));
+    }
+    match (&row.status, row.color_ratio) {
+        (CheckStatus::Overstressed, r) => ratio_rgb_in(scheme, r.unwrap_or(f64::INFINITY).max(1.0 + 1e-9)),
+        (CheckStatus::Pass, r) => ratio_rgb_in(scheme, r.unwrap_or(0.0)),
+        (CheckStatus::NotSupported(_), _) => NOT_SUPPORTED,
+        (CheckStatus::NoResults, _) => NOT_DESIGNED,
+    }
+}
+
 fn colors_key(state: &State) -> (u64, u64, bool, bool, bool) {
     let d = &state.design_ui;
     let defl = &d.service.deflection;
@@ -68,14 +94,16 @@ fn colors_key(state: &State) -> (u64, u64, bool, bool, bool) {
         ^ defl.rev.rotate_left(17)
         ^ (super::service::deflection_shown(state) as u64).rotate_left(63)
         ^ drift.rev.rotate_left(29)
-        ^ (super::service::drift_shown(state) as u64).rotate_left(62);
+        ^ (super::service::drift_shown(state) as u64).rotate_left(62)
+        ^ (state.colours.ratio as u64 + 1).rotate_left(41)
+        ^ (d.display.by_status as u64).rotate_left(44);
     (rev, state.results_rev, d.display.steel, d.display.concrete, display_active(state))
 }
 
 /// Colour of a deflection check.
-fn deflection_rgb(c: &MemberDeflection) -> [u8; 3] {
+fn deflection_rgb(scheme: RatioScheme, c: &MemberDeflection) -> [u8; 3] {
     match c.status {
-        CheckStatus::Pass | CheckStatus::Overstressed => ratio_rgb(c.ratio),
+        CheckStatus::Pass | CheckStatus::Overstressed => ratio_rgb_in(scheme, c.ratio),
         CheckStatus::NotSupported(_) => NOT_SUPPORTED,
         CheckStatus::NoResults => NOT_DESIGNED,
     }
@@ -111,15 +139,16 @@ pub fn drift_frame_ratios(model: &keystone_core::Model, check: &DriftCheck) -> H
 
 fn build_colors(state: &State) -> ColorOverride {
     let mut frames = HashMap::new();
+    let scheme = state.colours.ratio;
     if let Some(check) = super::service::drift_check(state).filter(|_| super::service::drift_shown(state)) {
         for (f, r) in drift_frame_ratios(&state.model, check) {
-            let [r, g, b] = ratio_rgb(r);
+            let [r, g, b] = ratio_rgb_in(scheme, r);
             frames.insert(f, pack_rgba(r, g, b, 255));
         }
     }
     if let Some(checks) = super::service::deflections(state).filter(|_| super::service::deflection_shown(state)) {
         for c in checks {
-            let [r, g, b] = deflection_rgb(c);
+            let [r, g, b] = deflection_rgb(scheme, c);
             frames.insert(c.frame, pack_rgba(r, g, b, 255));
         }
     }
@@ -129,7 +158,7 @@ fn build_colors(state: &State) -> ColorOverride {
         }
         if let Some(run) = valid_run(state, kind) {
             for row in &run.rows {
-                let [r, g, b] = row_rgb(row);
+                let [r, g, b] = row_colour(state, row);
                 frames.insert(row.frame, pack_rgba(r, g, b, 255));
             }
         }
@@ -264,7 +293,7 @@ pub fn draw_overlay(painter: &egui::Painter, state: &State, frames: &[(FrameId, 
         let three_d = state.view == crate::state::ViewPlane::ThreeD;
         for (k, r) in place_labels(&candidates, rect, &placed, three_d) {
             let (row, galley) = &galleys[k];
-            let [cr, cg, cb] = row_rgb(row);
+            let [cr, cg, cb] = row_colour(state, row);
             painter.rect_filled(r, 2.0, colors.background.gamma_multiply(0.78));
             painter.rect_stroke(r, 2.0, Stroke::new(1.0, Color32::from_rgb(cr, cg, cb)), StrokeKind::Inside);
             painter.galley(r.min + vec2(LABEL_PAD, LABEL_PAD), galley.clone(), colors.text);
@@ -334,7 +363,7 @@ fn deflection_labels(painter: &egui::Painter, state: &State, frames: &[(FrameId,
     for (k, r) in place_labels(&candidates, rect, placed, three_d) {
         placed.push(r);
         painter.rect_filled(r, 2.0, colors.background.gamma_multiply(0.78));
-        painter.rect_stroke(r, 2.0, Stroke::new(1.0, rgb(deflection_rgb(shown[k].0))), StrokeKind::Inside);
+        painter.rect_stroke(r, 2.0, Stroke::new(1.0, rgb(deflection_rgb(state.colours.ratio, shown[k].0))), StrokeKind::Inside);
         painter.galley(r.min + vec2(LABEL_PAD, LABEL_PAD), galleys[k].clone(), colors.text);
     }
 }
@@ -346,7 +375,7 @@ enum Swatch {
     Ramp(f64, f64),
 }
 
-fn swatch(painter: &egui::Painter, r: Rect, s: &Swatch) {
+fn swatch(painter: &egui::Painter, r: Rect, s: &Swatch, scheme: RatioScheme) {
     match s {
         Swatch::Solid(c) => {
             painter.rect_filled(r, 1.0, rgb(*c));
@@ -357,7 +386,7 @@ fn swatch(painter: &egui::Painter, r: Rect, s: &Swatch) {
             for k in 0..=steps {
                 let f = k as f64 / steps as f64;
                 let x = r.left() + r.width() * f as f32;
-                let c = rgb(ratio_rgb(lo + (hi - lo) * f));
+                let c = rgb(ratio_rgb_in(scheme, lo + (hi - lo) * f));
                 mesh.colored_vertex(pos2(x, r.top()), c);
                 mesh.colored_vertex(pos2(x, r.bottom()), c);
                 if k > 0 {
@@ -387,31 +416,33 @@ pub fn draw_legend(painter: &egui::Painter, state: &State, rect: Rect, colors: &
     if runs.is_empty() && deflection.is_none() && drift.is_none() {
         return None;
     }
+    let scheme = state.colours.ratio;
+    let fail = ratio_rgb_in(scheme, f64::INFINITY);
+    let bands = |lines: &mut Vec<(Option<Swatch>, String, bool)>, over: &str| {
+        lines.push((Some(Swatch::Solid(fail)), format!("> 1.00  {over}"), false));
+        for &(lo, hi, label) in crate::colours::ratio_bands(scheme) {
+            lines.push((Some(Swatch::Ramp(lo, hi)), label.into(), false));
+        }
+    };
     let mut lines: Vec<(Option<Swatch>, String, bool)> = Vec::new();
     if let Some(check) = drift {
         lines.push((None, "Storey drift / limit".into(), true));
         lines.push((None, drift_criterion_text(check), false));
-        lines.push((Some(Swatch::Solid(RED)), "> 1.00  over the limit".into(), false));
-        lines.push((Some(Swatch::Ramp(0.9, 1.0)), "0.90 - 1.00".into(), false));
-        lines.push((Some(Swatch::Ramp(0.5, 0.9 - 1e-9)), "0.50 - 0.90".into(), false));
-        lines.push((Some(Swatch::Ramp(0.0, 0.5 - 1e-9)), "0.00 - 0.50".into(), false));
+        bands(&mut lines, "over the limit");
         lines.push((Some(Swatch::Solid(NOT_DESIGNED)), "Not a column / no storey".into(), false));
         let over = check.storeys.iter().filter(|s| s.ratio > 1.0).count();
         lines.push((None, format!("{} storey result(s), {over} over", check.storeys.len()), false));
-        return Some(legend_panel(painter, rect, colors, lines));
+        return Some(legend_panel(painter, rect, colors, lines, scheme));
     }
     if let Some(checks) = deflection {
         let p = &state.design_ui.service.deflection.params;
         lines.push((None, "Deflection / limit".into(), true));
         lines.push((None, format!("Live L/{}, total L/{}", p.live_divisor, p.total_divisor), false));
-        lines.push((Some(Swatch::Solid(RED)), "> 1.00  over the limit".into(), false));
-        lines.push((Some(Swatch::Ramp(0.9, 1.0)), "0.90 - 1.00".into(), false));
-        lines.push((Some(Swatch::Ramp(0.5, 0.9 - 1e-9)), "0.50 - 0.90".into(), false));
-        lines.push((Some(Swatch::Ramp(0.0, 0.5 - 1e-9)), "0.00 - 0.50".into(), false));
+        bands(&mut lines, "over the limit");
         lines.push((Some(Swatch::Solid(NOT_DESIGNED)), "Not checked".into(), false));
         let over = checks.iter().filter(|c| c.status == CheckStatus::Overstressed).count();
         lines.push((None, format!("{} checked, {over} over", checks.iter().filter(|c| c.source.is_some()).count()), false));
-        return Some(legend_panel(painter, rect, colors, lines));
+        return Some(legend_panel(painter, rect, colors, lines, scheme));
     }
     for run in &runs {
         let what = match run.kind {
@@ -420,11 +451,22 @@ pub fn draw_legend(painter: &egui::Painter, state: &State, rect: Rect, colors: &
         };
         lines.push((None, format!("{what}: {}", run.code), true));
     }
+    if state.design_ui.display.by_status {
+        // Status view: one colour per status, with the member counts.
+        lines.push((None, "Design status".into(), false));
+        let mut counts = [0usize; 5];
+        for row in runs.iter().flat_map(|r| &r.rows) {
+            counts[DesignStatus::ALL.iter().position(|s| *s == row_status(row)).unwrap_or(4)] += 1;
+        }
+        for (k, s) in DesignStatus::ALL.into_iter().enumerate() {
+            if counts[k] > 0 || matches!(s, DesignStatus::Fail | DesignStatus::Pass | DesignStatus::NotDesigned) {
+                lines.push((Some(Swatch::Solid(status_rgb(scheme, s))), format!("{}  ({})", s.label(), counts[k]), false));
+            }
+        }
+        return Some(legend_panel(painter, rect, colors, lines, scheme));
+    }
     lines.push((None, "Demand / capacity".into(), false));
-    lines.push((Some(Swatch::Solid(RED)), "> 1.00  overstressed".into(), false));
-    lines.push((Some(Swatch::Ramp(0.9, 1.0)), "0.90 - 1.00".into(), false));
-    lines.push((Some(Swatch::Ramp(0.5, 0.9 - 1e-9)), "0.50 - 0.90".into(), false));
-    lines.push((Some(Swatch::Ramp(0.0, 0.5 - 1e-9)), "0.00 - 0.50".into(), false));
+    bands(&mut lines, "overstressed");
     let any = |f: &dyn Fn(&MemberRow) -> bool| runs.iter().any(|r| r.rows.iter().any(f));
     if any(&|r| matches!(r.status, CheckStatus::NotSupported(_))) {
         lines.push((Some(Swatch::Solid(NOT_SUPPORTED)), "Not supported".into(), false));
@@ -449,10 +491,10 @@ pub fn draw_legend(painter: &egui::Painter, state: &State, rect: Rect, colors: &
         }
         lines.push((None, text, false));
     }
-    Some(legend_panel(painter, rect, colors, lines))
+    Some(legend_panel(painter, rect, colors, lines, scheme))
 }
 
-fn legend_panel(painter: &egui::Painter, rect: Rect, colors: &OverlayColors, lines: Vec<(Option<Swatch>, String, bool)>) -> Rect {
+fn legend_panel(painter: &egui::Painter, rect: Rect, colors: &OverlayColors, lines: Vec<(Option<Swatch>, String, bool)>, scheme: RatioScheme) -> Rect {
     let font = FontId::proportional(11.0);
     let bold = FontId::proportional(12.0);
     let galleys: Vec<_> = lines
@@ -470,7 +512,7 @@ fn legend_panel(painter: &egui::Painter, rect: Rect, colors: &OverlayColors, lin
         let mut x = panel.left() + 10.0;
         if let Some(s) = s {
             let r = Rect::from_min_size(pos2(x, y + 3.0), vec2(sw, 10.0));
-            swatch(painter, r, s);
+            swatch(painter, r, s, scheme);
             x += sw + 6.0;
         }
         painter.galley(pos2(x, y), galley, colors.text);

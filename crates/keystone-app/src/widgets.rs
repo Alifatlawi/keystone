@@ -12,6 +12,40 @@ fn parameters_id() -> egui::Id {
     egui::Id::unique("keystone_parameters")
 }
 
+/// A number in a table cell: right-aligned, so digits line up down the
+/// column (the unit belongs in the column header).
+pub fn num_cell(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(text)).inner
+}
+
+/// A column header over numbers: strong and right-aligned like its cells.
+pub fn num_header(ui: &mut Ui, text: impl Into<String>) -> Response {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.strong(text.into())).inner
+}
+
+/// A preview strip of a colour scale (`colour(t)` for t from 0 to 1), `width` wide.
+pub fn colour_scale(ui: &mut Ui, width: f32, colour: impl Fn(f64) -> [u8; 3]) -> Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 12.0), egui::Sense::hover());
+    let steps = 64;
+    let mut mesh = egui::Mesh::default();
+    for k in 0..=steps {
+        let t = k as f64 / steps as f64;
+        let [r, g, b] = colour(t);
+        let c = egui::Color32::from_rgb(r, g, b);
+        let x = rect.left() + rect.width() * t as f32;
+        mesh.colored_vertex(egui::pos2(x, rect.top()), c);
+        mesh.colored_vertex(egui::pos2(x, rect.bottom()), c);
+        if k > 0 {
+            let i = 2 * k as u32;
+            mesh.add_triangle(i - 2, i - 1, i + 1);
+            mesh.add_triangle(i - 2, i + 1, i);
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
+    ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0, crate::theme::colors(ui).control_line), egui::StrokeKind::Outside);
+    response
+}
+
 /// Publishes the model's named parameters to the numeric fields (once per frame).
 pub fn set_parameters(ctx: &egui::Context, params: &BTreeMap<String, f64>) {
     let current: Option<Arc<BTreeMap<String, f64>>> = ctx.data(|d| d.get_temp(parameters_id()));

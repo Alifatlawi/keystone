@@ -26,6 +26,7 @@ mod load_areas;
 pub(crate) mod mesh;
 pub(crate) mod openings;
 mod overlays;
+pub mod probes;
 pub(crate) mod quick_draw;
 pub(crate) mod region_select;
 mod result_labels;
@@ -463,8 +464,14 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             contour_data = None;
         }
     }
+    // A diverging scale is centred on zero (−m … m).
+    let palette = state.colours.contour;
+    if let Some((_, range)) = contour_data.as_mut() {
+        *range = palette.range(*range);
+    }
     let solid_image = match gfx {
         Some(gfx) if want_solid => {
+            gfx.set_contour_palette(palette);
             let origin = render::scene_origin(model);
             let frame = cam.frame(rect, origin);
             let solid = match &results {
@@ -486,7 +493,7 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
             let results_key = {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
-                (state.results_rev, format!("{result_view:?} {view:?}")).hash(&mut h);
+                (state.results_rev, format!("{result_view:?} {view:?}"), palette).hash(&mut h);
                 h.finish()
             };
             let tol = model.merge_tolerance();
@@ -548,9 +555,9 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
     let mut legend = None;
     if let (ResultView::AreaForces(_, comp), Some((values, range))) = (result_view, &contour_data) {
         if !solid {
-            draw_contours(&painter, &areas, values, *range);
+            draw_contours(&painter, &areas, values, *range, palette);
             if let (Some(mv), Some(m)) = (&mesh_contours, result_mesh) {
-                mesh::draw_contours(&painter, m, mv, &is_shown, &|p| in_front(p).then(|| project(p)), *range);
+                mesh::draw_contours(&painter, m, mv, &is_shown, &|p| in_front(p).then(|| project(p)), *range, palette);
             }
         }
         legend = Some((comp, *range));
@@ -826,6 +833,20 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
+    // ---- result probes: pinned values and the value under the pointer ------------------
+    let probe_shown = probes::Shown { areas: &areas, contour: contour_data.as_ref().map(|(v, _)| v.as_slice()), mesh: result_mesh.zip(mesh_contours.as_ref()) };
+    let probe_target = match hover {
+        Some(h) if showing_results && state.tool == Tool::Select && !flying && vp.box_start.is_none() => {
+            probes::target_at(state, &frames, &areas, &cam.ray(rect, h), &project, h, (hovered_joint, hovered_frame, hovered_area))
+        }
+        _ => None,
+    };
+    let probe_reading = probe_target.and_then(|t| probes::read(state, &frames, &probe_shown, t));
+    if showing_results {
+        let project_checked = |p: [f64; 3]| in_front(p).then(|| project(p));
+        probes::draw_pinned(&painter, state, &frames, &probe_shown, rect, &project_checked, &pal);
+    }
+
     // ---- interaction --------------------------------------------------------------------
     let drawing = is_drawing(state) && !flying;
     let snap = locate_aid(state, vp, &response, rect, hover, drawing);
@@ -958,6 +979,9 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         let picked = hovered_joint.map(Picked::Joint).or(hovered_frame.map(Picked::Frame)).or(hovered_area.map(Picked::Area));
         events.context = response.interact_pointer_pos().or(hover).map(|p| (p, picked));
     }
+    // The frame the first click of a double-click selected (the view may
+    // shift under the pointer between the clicks when the properties open).
+    let selected_frame = (state.selection.frames.len() == 1 && hovered_joint.is_none()).then(|| state.selection.frames.iter().next().copied()).flatten();
     let tool = if flying {
         None
     } else if picking {
@@ -1114,6 +1138,9 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                 }
             } else if let (true, Some(g)) = (response.clicked_by(PointerButton::Primary), legend_hit) {
                 region_select::legend_click(state, g, modifiers);
+            } else if let (true, true, Some(t)) = (response.clicked_by(PointerButton::Primary), state.probes.pin_on_click, probe_target.filter(|_| probe_reading.is_some())) {
+                let n = state.probes.pin(t);
+                state.status = format!("Probe {n} pinned (Results tab of the navigator: list, remove, clear)");
             } else if response.clicked_by(PointerButton::Primary) {
                 let toggle = modifiers.shift || modifiers.command;
                 let picked = region_select::hovered_set(hovered_joint, hovered_frame, hovered_area, hovered_load_area);
@@ -1222,8 +1249,31 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         }
     }
 
+    // ---- result probes: pin with P, member diagrams on a double-click ------------------
+    if let (true, Some(t)) = (response.hovered(), probe_target.filter(|_| probe_reading.is_some())) {
+        let typing = ui.ctx().memory(|m| m.focused().is_some());
+        if !typing && ui.input(|i| i.key_pressed(egui::Key::P) && i.modifiers.is_none()) {
+            let n = state.probes.pin(t);
+            state.status = format!("Probe {n} pinned (Results tab of the navigator: list, remove, clear)");
+        }
+    }
+    if let (true, true, Some(f)) = (response.double_clicked(), showing_results, hovered_frame.or(selected_frame)) {
+        state.probes.diagram = Some(probes::DiagramWindow { frame: f, x: None, source: None });
+    }
+    let readout = probe_reading.as_ref().filter(|_| state.probes.hover && response.hovered() && !over_panel && state.aids.picking.is_none());
+    if let (Some(r), Some(h)) = (readout, hover) {
+        let colour = probes::marker_colour(&pal);
+        if let Some(at) = in_front(r.point).then(|| project(r.point)) {
+            painter.circle_stroke(at, 5.0, Stroke::new(1.5, colour));
+        }
+        let mut lines = r.lines.clone();
+        lines.push(r.place.clone());
+        probes::draw_label(&painter, rect, h + vec2(16.0, -40.0), &lines, &pal, colour);
+    }
+
     // ---- hover tooltip ------------------------------------------------------------------
-    if state.tool == Tool::Select && vp.box_start.is_none() && !flying && state.aids.picking.is_none() && !over_panel {
+    // (Not while the value under the pointer is written beside it.)
+    if state.tool == Tool::Select && vp.box_start.is_none() && !flying && state.aids.picking.is_none() && !over_panel && readout.is_none() {
         let tip = tooltip_text(state, hovered_joint, hovered_frame, hovered_area, None);
         if let Some(text) = tip {
             response.on_hover_ui_at_pointer(|ui| {
