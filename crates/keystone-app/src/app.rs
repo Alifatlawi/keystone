@@ -220,6 +220,11 @@ impl KeystoneApp {
         (&mut self.dialogs.named_sets, &mut self.state)
     }
 
+    /// The View › Set view angles window, with the state.
+    pub fn view_angles_window(&mut self) -> (&mut crate::views::angles::ViewAnglesWindow, &mut State) {
+        (&mut self.view_tools.angles, &mut self.state)
+    }
+
     /// The File › New model window.
     pub fn new_model_window(&mut self) -> &mut crate::NewModelDialog {
         &mut self.dialogs.new_model
