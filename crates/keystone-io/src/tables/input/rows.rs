@@ -208,7 +208,7 @@ pub fn order_corners(m: &Model, joints: &mut [JointId]) {
 pub fn rows_to_add(
     ctx: &Ctx,
     t: TableId,
-    sel: &crate::state::Selection,
+    sel: &keystone_core::edit::Selection,
     pattern: Option<PatternId>,
     section: Option<SectionId>,
     shell: Option<ShellSectionId>,

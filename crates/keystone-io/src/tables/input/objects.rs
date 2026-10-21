@@ -42,33 +42,6 @@ pub enum ObjRef {
     Opening(OpeningId),
 }
 
-impl ObjRef {
-    pub fn is_selected(self, sel: &crate::state::Selection) -> bool {
-        match self {
-            Self::Joint(j) => sel.joints.contains(&j),
-            Self::Frame(f) => sel.frames.contains(&f),
-            Self::Area(a) => sel.areas.contains(&a),
-            Self::Opening(o) => sel.openings.contains(&o),
-        }
-    }
-
-    pub fn set_selected(self, sel: &mut crate::state::Selection, on: bool) {
-        fn set<T: Ord>(s: &mut BTreeSet<T>, v: T, on: bool) {
-            if on {
-                s.insert(v);
-            } else {
-                s.remove(&v);
-            }
-        }
-        match self {
-            Self::Joint(j) => set(&mut sel.joints, j, on),
-            Self::Frame(f) => set(&mut sel.frames, f, on),
-            Self::Area(a) => set(&mut sel.areas, a, on),
-            Self::Opening(o) => set(&mut sel.openings, o, on),
-        }
-    }
-}
-
 /// A copy of the object behind a row.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Obj {
@@ -201,7 +174,7 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    pub(crate) fn joint_or_err(&self, name: &str) -> Result<JointId, String> {
+    pub fn joint_or_err(&self, name: &str) -> Result<JointId, String> {
         self.joint(name)
             .ok_or_else(|| format!("there is no joint '{}'", name.trim()))
     }
@@ -413,7 +386,7 @@ pub fn obj_name(m: &Model, obj: &Obj) -> String {
 }
 
 /// Sets the name of a named object.
-pub(crate) fn set_name(obj: &mut Obj, name: String) {
+pub fn set_name(obj: &mut Obj, name: String) {
     match obj {
         Obj::Joint(v) => v.name = name,
         Obj::Frame(v) => v.name = name,

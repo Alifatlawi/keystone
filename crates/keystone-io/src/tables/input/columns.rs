@@ -320,12 +320,12 @@ fn names<I: EntityId, T: Named>(a: &Arena<I, T>) -> Vec<String> {
     a.values().map(|v| v.name().to_string()).collect()
 }
 
-pub(crate) fn pick<I: EntityId, T: Named>(a: &Arena<I, T>, text: &str) -> Result<I, String> {
+pub fn pick<I: EntityId, T: Named>(a: &Arena<I, T>, text: &str) -> Result<I, String> {
     let ids: Vec<I> = a.ids().collect();
     parse_choice(text, &names(a)).map(|k| ids[k])
 }
 
-pub(crate) const SHAPES: [&str; 10] = [
+pub const SHAPES: [&str; 10] = [
     "Rectangle",
     "Circle",
     "Pipe",
@@ -337,9 +337,9 @@ pub(crate) const SHAPES: [&str; 10] = [
     "Double angle",
     "General",
 ];
-pub(crate) const FRAME_LOAD_TYPES: [&str; 8] =
+pub const FRAME_LOAD_TYPES: [&str; 8] =
     ["Distributed", "Point", "Temperature", "Point moment", "Temperature gradient", "Axial strain", "Axial displacement", "Curvature strain"];
-pub(crate) const AREA_LOAD_TYPES: [&str; 12] = [
+pub const AREA_LOAD_TYPES: [&str; 12] = [
     "Uniform",
     "Temperature",
     "Linear",
@@ -353,20 +353,20 @@ pub(crate) const AREA_LOAD_TYPES: [&str; 12] = [
     "Twist k12",
     "Profile in Z",
 ];
-pub(crate) const CUT_TYPES: [&str; 2] = ["Group", "Plane"];
-pub(crate) const LOAD_AREA_DISTRIBUTIONS: [&str; 3] = ["Two-way", "One-way", "Tributary"];
+pub const CUT_TYPES: [&str; 2] = ["Group", "Plane"];
+pub const LOAD_AREA_DISTRIBUTIONS: [&str; 3] = ["Two-way", "One-way", "Tributary"];
 
 /// The axes of the insertion point's joint offsets (frames table).
-pub(crate) const OFFSET_AXES: [&str; 2] = ["Global", "Local"];
+pub const OFFSET_AXES: [&str; 2] = ["Global", "Local"];
 
 /// A cardinal point as the frames table shows it: "10 Centroid".
-pub(crate) fn cardinal_label(c: CardinalPoint) -> String {
+pub fn cardinal_label(c: CardinalPoint) -> String {
     format!("{} {}", c.number(), c.label())
 }
 
 /// A cardinal point from its number (1–11), its label or both ("8", "Top
 /// centre", "8 Top centre").
-pub(crate) fn parse_cardinal(text: &str) -> Result<CardinalPoint, String> {
+pub fn parse_cardinal(text: &str) -> Result<CardinalPoint, String> {
     let t = text.trim();
     let first = t.split_whitespace().next().unwrap_or("");
     if let Some(c) = first.parse::<u8>().ok().and_then(CardinalPoint::from_number) {

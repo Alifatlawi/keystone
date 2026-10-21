@@ -23,6 +23,7 @@
 
 pub mod check;
 pub mod edit;
+pub mod expr;
 pub mod polygon;
 pub mod groups;
 pub mod ids;

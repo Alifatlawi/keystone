@@ -789,7 +789,7 @@ impl TableEditor {
         let objs = rows_to_add(
             &Ctx::new(&state.model),
             t,
-            &state.selection,
+            &state.selection.to_edit(),
             state.display.loads,
             state.active_section,
             state.active_shell_section,

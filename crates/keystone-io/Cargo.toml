@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 keystone-core.workspace = true
 keystone-design.workspace = true
+keystone-loads.workspace = true
 keystone-solver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -17,4 +18,3 @@ thiserror.workspace = true
 workspace = true
 
 [dev-dependencies]
-keystone-loads.workspace = true
