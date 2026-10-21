@@ -32,6 +32,12 @@ pub use docx::write_docx;
 pub use layout::{Layout, layout};
 pub use pdf::{pdf_from_layout, write_pdf};
 
+/// An 8-bit RGB picture (`width × height × 3` bytes, rows top down) as a PNG
+/// file (the encoder of the Word export; used by File › Export picture…).
+pub fn png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
+    docx::png_encode(width, height, rgb)
+}
+
 /// Today's date as YYYY-MM-DD (UTC), for the printed date of a report.
 pub fn today() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());

@@ -580,6 +580,8 @@ src/
   floor_loads.rs preview_floor_loads, floor_loads_stale, add_load_areas, change_load_areas,
                 delete_load_areas, update_floor_loads, update_floor_loads_if_stale (called by
                 analyze / start_analysis)
+  freshness.rs  ResultsState (NotAnalysed, Current, OutOfDate { kept }), DesignState,
+                Session::results_state / design_state / out_of_date_notes (out-of-date badges)
   recovery.rs   Autosave (enabled, interval, dir), autosave_tick / autosave_due_in / wait_autosave,
                 write_recovery_now, delete_recovery, recovery_path, check_recovery,
                 unsaved_recoveries, restore_recovery, discard_recovery, format_time
@@ -591,6 +593,8 @@ src/
                 floor areas, load sanity), balance.rs (public: load_balance, the Σ loads = Σ reactions
                 row of every static case and linear combination, BALANCE_LIMIT 0.1 %), equilibrium.rs, modal.rs, stability.rs, hand_check.rs
                 (seismic V = Cs·W, wind patterns, gravity per column), hygiene.rs, service.rs,
+                compliance.rs (public: the code compliance record, Compliance / ComplianceCheck /
+                Topic / ComplianceOptions; review items of category Compliance),
                 basis.rs (design criteria and assumptions, W2 start), format.rs (text, Markdown,
                 JSON), tests.rs
 tests/          session.rs, recovery.rs, profile.rs, verification.rs (runs verification/*.ksm),
@@ -615,6 +619,10 @@ Background jobs take a plain `notify` callback (the desktop passes "request a re
 
 **Model review (W1).** `Session::model_review()` returns a checklist of `ReviewItem`s (id, category, status pass/note/warning/fail, title, message in display units, values in SI, object references) in seven categories: equilibrium per static case, load sanity, mass and modal, stability and conditioning, hand-check estimates, model hygiene, drift and deflection. Equilibrium compares the solver's base reactions with applied loads summed *independently* from the load definitions (`review::loads::pattern_resultant`: joint, frame trapezoid and point, area, self weight with the weight modifiers the analysis applies (section × frame for frames, the area's own for areas), notional; generated floor, seismic and wind loads are ordinary loads), forces and moments about the plan centre at the base; joint loads without a load path (unconnected joints, inactive directions) are named. The other checks reuse the solver's `joint_masses`, the model check, the seismic and wind generators (`compute`, the W5 `indicators`) and the session's deflection and drift results. A failed analysis is kept per model revision (`Session::analysis_error`) so a mechanism appears as a failing item with its joint. With joint constraints, the reactions include the net force and moment of constraints whose forces do not balance (Equal, Rod or Local between offset joints), and an item per static case checks that each constraint's forces balance (`ConstraintKind::imbalance_work`). Thresholds are `ReviewOptions`; every range that is not a code value is labelled a plausibility range or practice target. `Session::design_basis()` builds the design criteria and assumptions record (codes and editions, units, materials, sections, supports, patterns, cases, combinations, mass source, analysis options and solver, design settings, assumptions) as Markdown or text. Front ends: Analyze > Model review… (`dialogs/model_review.rs`) and `keystone review <model> [--json] [--markdown file]`.
 
+**Code compliance (P9-3).** `review::compliance::compliance(model, ComplianceInputs { results, drift, seismic_only }, &ComplianceOptions)` (also `Session::compliance()`) collects the checks a plan checker redoes, each a `ComplianceCheck` (topic, code edition such as `ASCE_7_22` / `EN_1998_1` or `NOT_A_CODE`, clause, title, inputs and result as `ReviewValue`s in SI, limit with its comparison, status, message, objects), from what the program computes elsewhere and with no rule of its own beyond the code's limits: `keystone_loads::seismic::indicators` (Type 1 TIR, soft storey 1a/1b) and `asce7::elf::strength_shares` (75 % criterion), θ per storey and direction from `keystone_solver::post::storey_results` of the generated static seismic cases (else the spectrum cases): Px is the storey cut's vertical force of the gravity sources (`gravity_sources`: the dead, superimposed dead and live linear cases at 1.0, each pattern once, or `ComplianceOptions::gravity`), Δ the largest column-line drift, Vx the storey shear of the case; ASCE 12.8.7 θ = Px·Δe/(Vx·h) against 0.10 and θmax = 0.5/(β·Cd) ≤ 0.25, EN 4.4.2.2 θ = Ptot·q·de/(Vtot·h) against 0.1/0.2/0.3; the seismic drift check (`DriftCheck`, one line per storey); spectrum scaling from `SpectrumRulesResult` (or, for unscaled cases, the combined base reaction against V of the seismic loads); modal mass; `balance::load_balance`. The model review calls it with `seismic_only` and shows one item per seismic topic (`Category::Compliance`); the report prints the whole record. Code values come from `docs/research/verified-facts.md` and `research/calculation-package.md`; what is not evaluated is listed in `Compliance::notes`.
+
+**Out-of-date state (P9-3).** The session keeps `analysed_rev`, the model revision its last results describe: `set_results` sets it, `poll_analysis` sets the revision the background job analysed, an edit that keeps the results moves it along. `results_state()` is `NotAnalysed`, `Current` or `OutOfDate { kept }` (kept: results of a background analysis that finished after an edit); `design_state(kind)` compares the run with the current results. Front ends show `out_of_date_notes()`; the report stamps the state on the cover and first in result, check and design chapters.
+
 **Performance report (U6).** `profile::profile_summary(model, timings)` gives counts (objects, loads, cases by type), analysis size, time per stage, peak memory and the platform, never names, coordinates, sections or load values. `Session::performance_report` fills it from the last analysis (`analysis` stage, equations, profile, equation solver and factor size, modes, P-Delta iterations, warnings) and the valid design runs; the app shows it under Tools > Performance report… with Copy JSON and Save…. `keystone-bench` uses the same `Timings` and `profile_summary`, so benchmark records and user reports have the same fields.
 
 The desktop keeps camera, tools, windows, views, snaps, display options, the status line and the design windows (pure UI state). Its `State` holds `session: Session` plus those fields and dereferences to the session, so `state.model` and `state.selection` read the session; the `State` wrappers (`edit`, `undo`, `apply`, `run_analysis`, …) call the session and then update the status line and result view. The CLI (`run`, `design`, `check`, `review`) and the iPad bridge (`KeystoneModel` wraps a `Mutex<Session>`) use the same session for loading, analysis and design.
@@ -623,11 +631,13 @@ The desktop keeps camera, tools, windows, views, snaps, display options, the sta
 
 ```
 src/
-  lib.rs        build_report, write_pdf, pdf_from_layout, write_docx, layout, today
+  lib.rs        build_report, write_pdf, pdf_from_layout, write_docx, layout, today, png (PNG
+                encoder, used by File › Export picture…)
   doc.rs        the report model: Report (title, header and footer texts, author, PageSetup,
                 Cover, contents flag, chapters), Chapter, Block (Heading = numbered sub-chapter,
                 Paragraph, Note, KeyValues, Table, Figure, Image), Table (caption, headers with
-                units, formatted cells, Align, RowStyle), Figure (vector lines and polygons)
+                units, formatted cells, Align, RowStyle), Figure (vector lines, polygons and text
+                labels; the Word export rasterises drawings without the labels)
   build/        the report of a Session with ReportSettings: mod.rs (Ctx, BuildOptions, cover,
                 project information, chapter order, group filters), model_data.rs (design basis,
                 model summary, materials, sections, supports, loads, cases, combinations from the
@@ -635,7 +645,11 @@ src/
                 drawing: elevation, plan or isometric with support symbols), results.rs (summary per
                 case, Σ loads = Σ reactions from review::balance, extremes with object and case, full
                 tables from keystone_io::tables::results in the display style, modal), design.rs
-                (valid steel/concrete runs: standard, counts, governing members, every member)
+                (valid steel/concrete runs: standard, counts, governing members, every member),
+                compliance.rs (Code compliance: the session's compliance record per topic),
+                sheets.rs (Check sheets: calculation records as Quantity / Clause / Calculation /
+                Result tables, the trace rendered in display units as the app's check sheet),
+                diagrams.rs (Result diagrams: deformed shape and M3 on the tension side, labelled)
   layout/       pages of positioned items (Item: Text, Line, Rect, Polygon, Image; Page, PageKind,
                 OutlineEntry, Layout): mod.rs, flow.rs (paginator: cover, contents with page numbers,
                 chapters, keep-with-next, header and footer "Page x of y"), table.rs (column widths,
@@ -810,7 +824,10 @@ src/
                 with counts, optional grid/storeys and report layout, what is not copied),
                 project_info.rs (File › Project information…), report.rs (File › Report…: chapter
                 tree, chapter options, paper, outline, Export PDF… / Export Word…; settings applied
-                with the model) and report_preview.rs (laid-out report pages painted with egui),
+                with the model; out-of-date notes and whether the last exported file still
+                matches) and report_preview.rs (laid-out report pages painted with egui),
+                picture.rs (File › Export picture…: the window's screenshot two frames after the
+                file is chosen, cropped to the model view, written as PNG),
                 project_standards.rs (the standards table shared with New model; Define › Project
                 standards…), units.rs (Options › Units and decimals…), history.rs, messages.rs
                 (analysis messages: cause, what to do,

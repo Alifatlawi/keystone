@@ -7,6 +7,8 @@
 mod png;
 mod zip;
 
+pub(crate) use png::encode as png_encode;
+
 use crate::doc::{Align, Block, Report, RowStyle, Table};
 use std::fmt::Write as _;
 
