@@ -7,7 +7,7 @@
 //! heights) and create the storeys with the model, Z grid lines on every
 //! level.
 
-use super::floor_stack::FloorStackInput;
+use super::floor_stack::{FloorStackInput, StackMode};
 use super::project_standards::standards_form;
 use super::units::units_detail;
 use super::*;
@@ -49,6 +49,9 @@ pub struct NewModelDialog {
     /// Project standards of the new model (the "Standards" part).
     pub standards: ProjectStandards,
     units: UnitSystem,
+    /// The units the dimension fields below are written in; they are
+    /// converted when `units` changes (see [`Self::sync_dimension_units`]).
+    dims_units: UnitSystem,
     /// Concrete, steel and rebar grades the template starts with (`None`:
     /// the template's generic materials).
     materials: Option<StarterSet>,
@@ -99,6 +102,7 @@ impl Default for NewModelDialog {
             kind: TemplateKind::Blank,
             standards: ProjectStandards::for_region(Region::Eurocode),
             units: UnitSystem::KN_M_C,
+            dims_units: UnitSystem::KN_M_C,
             materials: Some(StarterSet::Eurocode),
             materials_chosen: false,
             spans: "6, 8, 6".into(),
@@ -127,8 +131,34 @@ impl NewModelDialog {
     pub fn set_defaults(&mut self, standards: ProjectStandards, units: UnitSystem) {
         self.standards = standards;
         self.units = units;
+        self.sync_dimension_units();
         self.materials_chosen = false;
         self.materials = StarterSet::for_standards(&self.standards, &self.units);
+    }
+
+    /// Rewrites the typed dimensions (spans, bays, heights) in the chosen
+    /// units when those changed, so "3*6" metres becomes "3*19.69" feet
+    /// instead of being read as 6 feet.
+    fn sync_dimension_units(&mut self) {
+        if self.units == self.dims_units {
+            return;
+        }
+        let (old, new) = (self.dims_units, self.units);
+        let conv = |v: f64| {
+            let d = new.to_display(Quantity::Length, old.from_display(Quantity::Length, v));
+            (d * 100.0).round() / 100.0
+        };
+        self.spans = convert_lengths(&self.spans, conv);
+        self.x_bays = convert_lengths(&self.x_bays, conv);
+        self.y_bays = convert_lengths(&self.y_bays, conv);
+        self.bay_width = conv(self.bay_width);
+        self.story_height = conv(self.story_height);
+        self.mixed.bay_x = conv(self.mixed.bay_x);
+        self.mixed.bay_y = conv(self.mixed.bay_y);
+        if self.floors.mode == StackMode::List {
+            self.floors.list = convert_lengths(&self.floors.list, conv);
+        }
+        self.dims_units = new;
     }
 
     pub(crate) fn show(&mut self, ctx: &Context, state: &State) -> Option<Model> {
@@ -212,6 +242,7 @@ impl NewModelDialog {
             ui.label(RichText::new(units_detail(&self.units)).small().weak());
         });
         self.standards.units = super::project_standards::template_of(&self.units);
+        self.sync_dimension_units();
         if !self.materials_chosen {
             self.materials = StarterSet::for_standards(&self.standards, &self.units);
         }
@@ -219,6 +250,7 @@ impl NewModelDialog {
 
     /// (2) The dimensions of the template and its floors.
     fn structure_column(&mut self, ui: &mut Ui) {
+        self.sync_dimension_units();
         let u = self.units;
         let len = u.length.label();
         // Values below are entered in display units and converted on creation.
@@ -307,6 +339,7 @@ impl NewModelDialog {
 
     /// The floors of the grid-only and 3D frame templates, as entered.
     fn floors(&mut self) -> Floors {
+        self.sync_dimension_units();
         if matches!(self.kind, TemplateKind::Building | TemplateKind::Blank) {
             for (name, text) in [("X", &self.x_bays), ("Y", &self.y_bays)] {
                 if let Err(e) = keystone_core::parse_bays(text) {
@@ -361,5 +394,52 @@ impl NewModelDialog {
             TemplateKind::Blank => Some(with_floors(templates::blank_on(&xs, &ys, &levels))),
         };
         model.map(|m| new_model_for_standards(m, &self.standards, u, self.materials))
+    }
+}
+
+/// `text` (a comma list of lengths such as "3*6, 7.5" or "4.5, 6x3.2") with
+/// every length mapped through `f`; the repeat counts and anything that is
+/// not a number stay as typed.
+fn convert_lengths(text: &str, f: impl Fn(f64) -> f64) -> String {
+    text.split(',')
+        .map(|item| {
+            let item = item.trim();
+            let (count, value) = match item.find(['*', 'x', 'X']) {
+                Some(i) => (Some(&item[..=i]), item[i + 1..].trim()),
+                None => (None, item),
+            };
+            match value.parse::<f64>() {
+                Ok(v) => format!("{}{}", count.unwrap_or(""), fmt_num(f(v))),
+                Err(_) => item.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lengths_in_lists_are_converted_and_counts_kept() {
+        assert_eq!(convert_lengths("3*6, 7.5", |v| v * 2.0), "3*12, 15");
+        assert_eq!(convert_lengths("4.5, 6x3.2, 3", |v| v * 10.0), "45, 6x32, 30");
+        assert_eq!(convert_lengths("abc, 2", |v| v + 1.0), "abc, 3");
+    }
+
+    #[test]
+    fn changing_units_converts_the_typed_dimensions() {
+        let mut d = NewModelDialog::default();
+        d.set_defaults(ProjectStandards::for_region(Region::Eurocode), UnitSystem::KIP_FT_F);
+        // 6 m is 19.69 ft, not 6 ft; 3.5 m is 11.48 ft.
+        assert_eq!(d.x_bays, "3*19.69");
+        assert_eq!(d.y_bays, "2*16.4");
+        assert_eq!(d.bay_width, 19.69);
+        assert_eq!(d.story_height, 11.48);
+        // Back to metres restores the numbers (to the rounding of the display).
+        d.set_defaults(ProjectStandards::for_region(Region::Eurocode), UnitSystem::KN_M_C);
+        assert_eq!(d.bay_width, 6.0);
+        assert_eq!(d.x_bays, "3*6");
     }
 }
