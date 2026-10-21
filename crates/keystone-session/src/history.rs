@@ -182,7 +182,8 @@ impl Session {
 }
 
 /// True when `a` and `b` differ at most in what the analysis does not use:
-/// the storeys, the section cuts, the groups and the saved selections.
+/// the storeys, the section cuts, the groups, the saved selections, the
+/// project information and the report settings.
 pub(crate) fn analysis_unchanged(a: &Model, b: &Model) -> bool {
     let mut a = a.clone();
     a.storeys = b.storeys.clone();
@@ -191,5 +192,7 @@ pub(crate) fn analysis_unchanged(a: &Model, b: &Model) -> bool {
     a.result_lines = b.result_lines.clone();
     a.groups = b.groups.clone();
     a.selection_rules = b.selection_rules.clone();
+    a.project = b.project.clone();
+    a.report = b.report.clone();
     a == *b
 }

@@ -25,6 +25,7 @@ mod joint;
 mod joint_patterns;
 mod options;
 mod openings;
+pub mod project;
 pub mod result_lines;
 pub mod section_cuts;
 pub mod standards;
@@ -43,6 +44,7 @@ pub use grid::*;
 pub use joint::*;
 pub use options::*;
 pub use openings::{NetArea, Opening, auto_mesh};
+pub use project::{ChapterKind, ChapterSettings, PageSize, ProjectInfo, ReportPart, ReportSettings};
 pub use result_lines::{LineQuantity, LineQuantityKind, ProjectionAxis, ResultLine};
 pub use section_cuts::{CutAxes, CutDefinition, CutOrigin, SectionCut};
 pub use standards::{AxisNaming, ProjectStandards, Region, SpectrumStandard, UnitTemplate};
@@ -186,6 +188,14 @@ pub struct Model {
     /// [`crate::loads::pattern_live`]). Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub live_patterns: Vec<crate::loads::LivePatternSet>,
+    /// Project information for reports (see [`project`]). Left out of the
+    /// file when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectInfo>,
+    /// The report's chapters and page settings (see [`project`]). Left out
+    /// of the file when unset (the default report).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<ReportSettings>,
 }
 
 impl Default for Model {
@@ -255,6 +265,17 @@ impl Model {
             area_modifier_sets: Arena::new(),
             joint_patterns: Arena::new(),
             live_patterns: Vec::new(),
+            project: None,
+            report: None,
+        }
+    }
+
+    /// The report settings saved with the model, or the default report
+    /// (A4 for metric display units, Letter otherwise), with every chapter.
+    pub fn report_settings(&self) -> ReportSettings {
+        match &self.report {
+            Some(r) => r.normalized(),
+            None => ReportSettings::defaults(self.display_units.is_metric()),
         }
     }
 
