@@ -117,6 +117,39 @@ pub fn pick<I: EntityId, T: Named>(
     changed
 }
 
+/// A button as wide as its column, for the actions under a list (Add,
+/// Copy, Delete …), so the buttons line up as one block.
+pub struct ListButton<'a>(pub &'a str);
+
+impl egui::Widget for ListButton<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+        ui.add_sized(size, egui::Button::new(self.0))
+    }
+}
+
+/// [`ListButton`] added to `ui`.
+pub fn list_button(ui: &mut Ui, text: &str) -> Response {
+    ui.add(ListButton(text))
+}
+
+/// Two columns side by side with a vertical rule between them, as tall as
+/// the taller column. (A plain `ui.separator()` in a row takes all the
+/// height the window offers, which makes windows with more content under
+/// the row grow on every frame.)
+/// `column` is called for the left (0) and then the right (1) column.
+pub fn two_columns(ui: &mut Ui, mut column: impl FnMut(&mut Ui, usize)) {
+    let gap = ui.spacing().item_spacing.x;
+    let row = ui.horizontal_top(|ui| {
+        let l = ui.vertical(|ui| column(ui, 0)).response.rect;
+        ui.add_space(gap);
+        let r = ui.vertical(|ui| column(ui, 1)).response.rect;
+        (l.right() + r.left()) / 2.0
+    });
+    let y = row.response.rect.y_range();
+    ui.painter().vline(row.inner, y, ui.visuals().widgets.noninteractive.bg_stroke);
+}
+
 /// A comma/space separated list of numbers (display units) ↔ SI vector.
 pub fn parse_list(text: &str, q: Quantity, units: &UnitSystem) -> Result<Vec<f64>, String> {
     let mut out = Vec::new();

@@ -14,5 +14,9 @@ fn main() -> eframe::Result {
             .with_min_inner_size([900.0, 600.0]),
         ..Default::default()
     };
-    eframe::run_native("Keystone", options, Box::new(move |_cc| Ok(Box::new(keystone_app::KeystoneApp::with_recovery(path)))))
+    eframe::run_native("Keystone", options, Box::new(move |cc| {
+        // The light theme by default (Options › Colours offers dark and the system setting).
+        cc.egui_ctx.set_theme(egui::ThemePreference::Light);
+        Ok(Box::new(keystone_app::KeystoneApp::with_recovery(path)))
+    }))
 }
