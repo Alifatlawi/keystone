@@ -129,6 +129,8 @@ pub struct TableEditor {
     /// The user last pressed inside the editor (copy and paste go to the table).
     pub(crate) active: bool,
     pub(crate) rect: Rect,
+    /// Table sets, export to Excel/CSV and the import preview.
+    pub(crate) exchange: super::exchange_ui::TableExchange,
 }
 
 impl Default for TableEditor {
@@ -158,6 +160,7 @@ impl Default for TableEditor {
             message: None,
             active: false,
             rect: Rect::NOTHING,
+            exchange: Default::default(),
         }
     }
 }
@@ -255,7 +258,7 @@ impl TableEditor {
         }
     }
 
-    fn set_message(&mut self, text: impl Into<String>, detail: impl Into<String>, error: bool) {
+    pub(crate) fn set_message(&mut self, text: impl Into<String>, detail: impl Into<String>, error: bool) {
         self.message = Some(Message {
             text: text.into(),
             detail: detail.into(),
@@ -727,6 +730,16 @@ impl TableEditor {
         } else {
             selected
         };
+        // Named objects carry their ID, so rows renamed in a spreadsheet
+        // and pasted back update their objects.
+        if self.table.has_ids() {
+            let headers: Vec<String> = std::iter::once(paste::ID_HEADER.to_string()).chain(c.headers.iter().cloned()).collect();
+            let rows: Vec<Vec<String>> = rows
+                .iter()
+                .map(|r| std::iter::once(r.key.stable_id().map_or(String::new(), |id| id.to_string())).chain(r.cells.iter().cloned()).collect())
+                .collect();
+            return (parse::to_tsv(&headers, rows.iter().map(Vec::as_slice)), rows.len());
+        }
         (
             parse::to_tsv(&c.headers, rows.iter().map(|r| r.cells.as_slice())),
             rows.len(),

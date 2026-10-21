@@ -5,6 +5,8 @@ use super::*;
 impl TableEditor {
     /// Draws the docked panel (when open). Call before the central panel.
     pub fn show(&mut self, ui: &mut Ui, state: &mut State) {
+        // The table sets and import windows (also opened from the File menu).
+        self.exchange.show(&ui.ctx().clone(), state);
         if !self.open {
             return;
         }
@@ -160,6 +162,9 @@ impl TableEditor {
         let mut add = false;
         let mut delete = false;
         let mut copy = false;
+        let mut export = None;
+        let mut open_sets = false;
+        let mut import = false;
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter rows").desired_width(150.0))
                 .on_hover_text("Show only rows containing this text in any column");
@@ -228,11 +233,36 @@ impl TableEditor {
                 .add_enabled(has_rows, egui::Button::new("Copy rows"))
                 .on_hover_text(format!("Copy the selected rows (all shown rows if none is selected) as tab-separated text with a header ({k}+C)"))
                 .clicked();
+            ui.menu_button("Export", |ui| {
+                if ui.add_enabled(has_rows, egui::Button::new("This table to Excel…")).on_hover_text("The rows shown (filtered and sorted), units in the headers, objects with their ID").clicked() {
+                    export = Some("xlsx");
+                    ui.close();
+                }
+                if ui.add_enabled(has_rows, egui::Button::new("This table to CSV…")).clicked() {
+                    export = Some("csv");
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Table sets…").on_hover_text("Choose tables and a filter, save them as a set, export them to Excel or CSV").clicked() {
+                    open_sets = true;
+                    ui.close();
+                }
+            })
+            .response
+            .on_hover_text("Export this table or a table set to Excel or CSV");
+            if ui
+                .button("Import…")
+                .on_hover_text("Read an edited Excel workbook or CSV file into the model: every change is listed first, then applied as one undoable step")
+                .clicked()
+            {
+                import = true;
+            }
             if !t.is_result() {
                 ui.weak(format!("{k}+V pastes")).on_hover_text(
                     "Paste tab-separated rows (e.g. from a spreadsheet) while the table is active. A header line maps columns by name \
-                     (units in the header are converted); without one, columns are taken in table order. Rows whose name exists \
-                     update that object; other names add rows; empty cells keep their value. The paste is one undoable step.",
+                     (units in the header are converted); without one, columns are taken in table order. Rows with an ID update \
+                     that object (also when renamed); rows whose name exists update that object; other names add rows; empty \
+                     cells keep their value. The paste is one undoable step.",
                 );
             }
             ui.separator();
@@ -248,6 +278,34 @@ impl TableEditor {
         }
         if copy {
             self.copy(ui.ctx(), state);
+        }
+        if open_sets {
+            self.exchange.open_sets(state);
+        }
+        if import {
+            self.exchange.pick_and_import(state, Some(self.table));
+        }
+        if let Some(kind) = export {
+            self.export_shown(state, kind);
+        }
+    }
+
+    /// Asks for a file and exports the table shown (as shown).
+    fn export_shown(&mut self, state: &mut State, kind: &str) {
+        let stem = state.path.as_ref().and_then(|p| p.file_stem()).and_then(|s| s.to_str()).unwrap_or("model").to_string();
+        let name = format!("{stem}_{}", self.table.key().replace('-', "_"));
+        let path = if kind == "xlsx" {
+            rfd::FileDialog::new().add_filter("Excel workbook", &["xlsx"]).set_file_name(format!("{name}.xlsx")).save_file()
+        } else {
+            rfd::FileDialog::new().set_title("Choose a folder for the CSV table").pick_folder()
+        };
+        let Some(path) = path else { return };
+        match exchange_ui::export_shown(self, state, &path) {
+            Ok(s) => {
+                state.status = s.clone();
+                self.set_message(s, "", false);
+            }
+            Err(e) => self.set_message(format!("Not exported: {e}"), "", true),
         }
     }
 
