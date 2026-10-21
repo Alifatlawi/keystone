@@ -512,7 +512,8 @@ fn joint_group(
         });
         ui.label(
             RichText::new(format!(
-                "Spring: {} / {}   Mass: {} / {}",
+                // Two lines: one long line would set the panel's width.
+                "Spring: {} / {}\nMass: {} / {}",
                 Quantity::TranslationalStiffness.label(units),
                 Quantity::RotationalStiffness.label(units),
                 Quantity::Mass.label(units),

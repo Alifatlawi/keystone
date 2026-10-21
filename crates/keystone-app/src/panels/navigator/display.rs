@@ -3,8 +3,7 @@
 use super::*;
 
 pub(crate) fn heading(ui: &mut Ui, text: &str) {
-    ui.add_space(6.0);
-    ui.label(RichText::new(text).strong());
+    crate::theme::section_heading(ui, text);
 }
 
 fn swatch(ui: &mut Ui, color: Color32, text: &str) {
@@ -132,4 +131,5 @@ fn display_rest(ui: &mut Ui, s: &mut State) {
 
     heading(ui, "Projection");
     ui.checkbox(&mut s.camera.perspective, "Perspective (active window)");
+    ui.checkbox(&mut s.view_cube, "View cube (3D windows)").on_hover_text("The cube in the top-right corner of 3D windows: click a side, edge or corner to look from there, drag it to rotate");
 }

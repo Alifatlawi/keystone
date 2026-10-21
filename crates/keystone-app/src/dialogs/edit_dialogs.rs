@@ -3,7 +3,7 @@
 //! through one undoable `state.edit`.
 
 use crate::layout::commands::COMMANDS;
-use crate::state::{DEFAULT_BACKGROUND, State};
+use crate::state::{DEFAULT_BACKGROUND, LIGHT_BACKGROUND, State};
 use crate::widgets;
 use eframe::egui::{self, Color32, Context, RichText, Ui};
 use keystone_core::edit::{self, Axis, MirrorPlane, ReplicateOptions};
@@ -411,18 +411,37 @@ impl EditDialogs {
         }
         let mut open = self.colours;
         crate::util::dialog(ctx, "Colours").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            crate::theme::section_heading(ui, "Interface");
             ui.horizontal(|ui| {
-                ui.label("Window background");
-                ui.color_edit_button_srgba(&mut s.background);
+                let mut pref = ctx.options(|o| o.theme_preference);
+                ui.label("Theme");
+                for (p, name) in [(egui::ThemePreference::Light, "Light"), (egui::ThemePreference::Dark, "Dark"), (egui::ThemePreference::System, "As the system")] {
+                    ui.selectable_value(&mut pref, p, name);
+                }
+                if pref != ctx.options(|o| o.theme_preference) {
+                    ctx.set_theme(pref);
+                }
             });
+            ui.checkbox(&mut s.view_cube, "View cube in 3D windows").on_hover_text("The cube in the top-right corner of 3D model windows: click a side, edge or corner to look from there");
+            ui.add_space(crate::theme::tokens().space_md);
+            crate::theme::section_heading(ui, "Model windows");
+            let mut follow = s.background_auto.is_some();
+            if ui.checkbox(&mut follow, "Background matches the theme").on_hover_text("Black in the dark theme, near-white in the light theme").changed() {
+                s.background_auto = follow.then_some(s.background);
+            }
             ui.horizontal(|ui| {
-                for (name, c) in [("Black", DEFAULT_BACKGROUND), ("Graphite", Color32::from_rgb(30, 33, 38)), ("Navy", Color32::from_rgb(14, 24, 44)), ("White", Color32::WHITE)] {
-                    if ui.selectable_label(s.background == c, name).clicked() {
+                ui.label("Background");
+                if ui.color_edit_button_srgba(&mut s.background).changed() {
+                    s.background_auto = None;
+                }
+                for (name, c) in [("Black", DEFAULT_BACKGROUND), ("Graphite", Color32::from_rgb(30, 33, 38)), ("Navy", Color32::from_rgb(14, 24, 44)), ("Light", LIGHT_BACKGROUND), ("White", Color32::WHITE)] {
+                    if ui.selectable_label(s.background_auto.is_none() && s.background == c, name).clicked() {
                         s.background = c;
+                        s.background_auto = None;
                     }
                 }
             });
-            ui.label(RichText::new("Grid, text and selection colours adapt to the background for contrast.").small().weak());
+            crate::theme::hint(ui, "Grid, text and selection colours adapt to the background for contrast.");
         });
         self.colours = open;
     }
@@ -442,7 +461,8 @@ impl EditDialogs {
                 for (what, how) in [
                     ("Zoom", "Mouse wheel / pinch"),
                     ("Pan", "Middle-drag (right-drag in plan and elevation)"),
-                    ("Rotate the 3D view", "Right-drag"),
+                    ("Rotate the 3D view", "Right-drag, or drag the view cube"),
+                    ("Look from a side, edge or corner", "Click it on the view cube (top right of 3D windows)"),
                     ("Object information", "Right-click an object"),
                     ("End a frame chain", "Right-click or Esc"),
                     ("Hold 0/45/90 degrees while drawing", "Shift"),

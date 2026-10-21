@@ -58,6 +58,8 @@ impl Default for SnapOptions {
 
 /// Default background of the model windows.
 pub const DEFAULT_BACKGROUND: egui::Color32 = egui::Color32::BLACK;
+/// Background of the model windows in the light interface theme.
+pub const LIGHT_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(250, 251, 253);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
@@ -544,6 +546,12 @@ pub struct State {
     pub snap: SnapOptions,
     /// Background colour of the model windows (Options > Colours).
     pub background: egui::Color32,
+    /// The background set to match the interface theme (black in the dark
+    /// theme, near-white in the light one), while `background` still has
+    /// it; `None` once a colour is chosen in Options › Colours.
+    pub background_auto: Option<egui::Color32>,
+    /// 3D model windows show the view cube (Options › Colours).
+    pub view_cube: bool,
     /// World position under the pointer in the hovered model window.
     pub cursor: Option<[f64; 3]>,
     /// Fly-through navigation in the active window.
@@ -703,6 +711,8 @@ impl State {
             gpu: false,
             snap: SnapOptions::default(),
             background: DEFAULT_BACKGROUND,
+            background_auto: Some(DEFAULT_BACKGROUND),
+            view_cube: true,
             cursor: None,
             flying: false,
             fly_speed: 0.0,
@@ -737,22 +747,22 @@ impl State {
     /// Replaces the whole model (new / open), resetting history, results and
     /// the view; display mode, snaps, background and history limit are kept.
     pub fn replace_model(&mut self, model: Model, path: Option<PathBuf>) {
-        let keep = (self.display_mode, self.gpu, self.snap, self.background);
+        let keep = (self.display_mode, self.gpu, self.snap, self.background, self.background_auto, self.view_cube);
         let mut session = std::mem::replace(&mut self.session, Session::new(Model::default()));
         session.replace_model(model, path);
         *self = Self::with_session(session);
-        (self.display_mode, self.gpu, self.snap, self.background) = keep;
+        (self.display_mode, self.gpu, self.snap, self.background, self.background_auto, self.view_cube) = keep;
     }
 
     /// Replaces the model by a recovered one (see
     /// [`Session::restore_recovery`]), resetting the view as
     /// [`State::replace_model`] does.
     pub fn restore_recovery(&mut self, recovery: keystone_session::Recovery) -> Result<(), keystone_io::IoError> {
-        let keep = (self.display_mode, self.gpu, self.snap, self.background);
+        let keep = (self.display_mode, self.gpu, self.snap, self.background, self.background_auto, self.view_cube);
         let mut session = std::mem::replace(&mut self.session, Session::new(Model::default()));
         let result = session.restore_recovery(recovery);
         *self = Self::with_session(session);
-        (self.display_mode, self.gpu, self.snap, self.background) = keep;
+        (self.display_mode, self.gpu, self.snap, self.background, self.background_auto, self.view_cube) = keep;
         result
     }
 

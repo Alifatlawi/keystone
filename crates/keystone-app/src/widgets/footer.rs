@@ -47,7 +47,8 @@ pub fn window_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     } else {
         // Leave the footer's room: content that fills the available height
         // (a vertical separator in a row) would otherwise grow the window
-        // by the footer's height on every frame.
+        // by the footer's height on every frame. (Rows with a rule between
+        // columns use `two_columns`, which does not fill the height.)
         let room = egui::vec2(ui.available_width(), (ui.available_height() - FOOTER_HEIGHT).max(0.0));
         let r = ui.allocate_ui(room, add);
         let h = r.response.rect.height();
@@ -90,25 +91,45 @@ pub fn action_footer(ui: &mut Ui, blocked: Option<&str>) -> Option<Footer> {
 /// Footer of a window that only shows something: Close. True when clicked.
 pub fn close_footer(ui: &mut Ui) -> bool {
     ui.separator();
-    ui.button("Close").clicked()
+    let w = crate::theme::tokens().footer_button_width;
+    footer_row(ui, 1, |ui| ui.add(egui::Button::new("Close").min_size(egui::vec2(w, 0.0))).clicked())
 }
 
 fn footer(ui: &mut Ui, ok: bool, apply: bool, status: impl FnOnce(&mut Ui)) -> Option<Footer> {
     ui.separator();
     let mut clicked = None;
-    ui.horizontal(|ui| {
-        if ui.add_enabled(ok, egui::Button::new("OK").min_size(egui::vec2(64.0, 0.0))).clicked() {
-            clicked = Some(Footer::Ok);
-        }
-        if ui.add(egui::Button::new("Cancel").min_size(egui::vec2(64.0, 0.0))).clicked() {
-            clicked = Some(Footer::Cancel);
-        }
-        if ui.add_enabled(apply, egui::Button::new("Apply").min_size(egui::vec2(64.0, 0.0))).clicked() {
+    let w = crate::theme::tokens().footer_button_width;
+    // The buttons at the right in the usual desktop order OK, Cancel, Apply;
+    // the status at the left.
+    footer_row(ui, 3, |ui| {
+        if ui.add_enabled(apply, egui::Button::new("Apply").min_size(egui::vec2(w, 0.0))).clicked() {
             clicked = Some(Footer::Apply);
         }
-        status(ui);
+        if ui.add(egui::Button::new("Cancel").min_size(egui::vec2(w, 0.0))).clicked() {
+            clicked = Some(Footer::Cancel);
+        }
+        if ui.add_enabled(ok, egui::Button::new("OK").min_size(egui::vec2(w, 0.0))).clicked() {
+            clicked = Some(Footer::Ok);
+        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            status(ui)
+        });
     });
     clicked
+}
+
+/// A footer row as wide as the window's content: `add` places the buttons
+/// from the right (last button first), then whatever fills the rest.
+/// `buttons` is the number of footer buttons, for the smallest width.
+pub fn footer_row<R>(ui: &mut Ui, buttons: usize, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let t = crate::theme::tokens();
+    // As wide as the content above (a right-to-left layout would otherwise
+    // take all the width it is offered and widen auto-sized windows).
+    let least = buttons as f32 * (t.footer_button_width + ui.spacing().item_spacing.x);
+    let width = ui.min_rect().width().max(least);
+    let height = ui.spacing().interact_size.y;
+    ui.allocate_ui_with_layout(egui::vec2(width, height), egui::Layout::right_to_left(egui::Align::Center), add).inner
 }
 
 /// What waits for an answer about unapplied edits.

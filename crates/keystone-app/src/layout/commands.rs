@@ -680,7 +680,7 @@ pub static COMMANDS: &[Command] = &[
     c(ZoomIn, "Zoom in", "Zoom in one step").short("Zoom in").icon(Icon::ZoomIn).run(|a, _| zoom(a, 1.25)),
     c(ZoomOut, "Zoom out", "Zoom out one step").short("Zoom out").icon(Icon::ZoomOut).run(|a, _| zoom(a, 0.8)),
     c(Perspective, "Perspective", "Perspective projection in the active window").short("Perspective view").icon(Icon::Perspective).check(|a| a.state.camera.perspective).run(|a, _| a.state.camera.perspective = !a.state.camera.perspective),
-    planned(SetViewAngles, "Set view angles…"),
+    c(SetViewAngles, "Set view angles…", "Plan angle, elevation and projection of the active window, with presets for the sides and three-quarter views").icon(Icon::SetViewAngles).run(|a, _| a.view_tools.angles.open(&a.state)),
     c(Solid, "Solid members", "Solid members and slabs (hardware 3D view)").short("Solid").icon(Icon::Solid).when(|s| s.gpu).check(|a| a.state.gpu && a.state.display_mode == DisplayMode::Extruded).run(|a, _| a.state.display_mode = DisplayMode::Extruded),
     c(Wire, "Wireframe", "Centre-line wireframe").short("Wire").icon(Icon::Wireframe).check(|a| !(a.state.gpu && a.state.display_mode == DisplayMode::Extruded)).run(|a, _| a.state.display_mode = DisplayMode::Wireframe),
     c(FlyThrough, "Fly-through", "Walk through the model: W/A/S/D/Q/E move, right-drag looks, Esc leaves").short("Fly through").icon(Icon::FlyThrough).check(|a| a.state.flying).run(|a, _| a.toggle_fly()),
@@ -1034,7 +1034,7 @@ pub static COMMANDS: &[Command] = &[
     c(DeflectionCheck, "Deflection check…", "Member deflections against L/n limits for live and total load, with a results table and ratio colours").run(|a, _| design::service::open_deflection(&mut a.state)),
     c(DriftCheck, "Storey drift check…", "Storey drifts against wind (H/n) or seismic (amplified drift Cd x d / Ie) limits, with a results table").run(|a, _| design::service::open_drift(&mut a.state)),
     // ---- Options ----
-    c(Colours, "Colours…", "Background colour of the model windows").short("Colour options").icon(Icon::Options).run(|a, _| a.edit.colours = true),
+    c(Colours, "Colours…", "Interface theme (light or dark), model window background and the view cube").short("Colour options").icon(Icon::Options).run(|a, _| a.edit.colours = true),
     c(UnitsDecimals, "Units and decimals…", "Display unit and decimal places of each group of values: lengths, section dimensions and properties, displacements, rotations, forces, moments, stresses").run(|a, _| a.dialogs.units.open(&a.state)),
     // ---- Tools ----
     c(ModelStatistics, "Model statistics", "Counts of objects, loads and cases").run(|a, _| a.model_statistics()),

@@ -44,11 +44,14 @@ pub fn show(ui: &mut Ui, app: &mut KeystoneApp) {
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let mut units = app.state.units();
-            egui::ComboBox::from_label("Units").selected_text(units.to_string()).show_ui(ui, |ui| {
+            // Right to left: the box, then its label in front of it.
+            let r = egui::ComboBox::from_id_salt("status_units").selected_text(units.to_string()).show_ui(ui, |ui| {
                 for u in UnitSystem::PRESETS {
                     ui.selectable_value(&mut units, u, u.to_string());
                 }
             });
+            r.response.on_hover_text("Units of the values on screen (Options › Units and decimals… sets each quantity)");
+            ui.label(RichText::new("Units").weak());
             app.state.set_units(units);
             if let Some(st) = &app.state.model.standards {
                 ui.separator();

@@ -234,7 +234,7 @@ pub fn draw_overlay(painter: &egui::Painter, state: &State, frames: &[(FrameId, 
     }
     let units = state.units();
     let mut placed: Vec<Rect> = Vec::new();
-    let legend = draw_legend(painter, state, rect, colors);
+    let legend = draw_legend(painter, state, crate::viewport::view_cube::panel_rect(state, rect), colors);
     if let Some(l) = legend {
         placed.push(l);
     }

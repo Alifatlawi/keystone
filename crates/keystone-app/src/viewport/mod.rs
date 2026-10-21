@@ -33,6 +33,7 @@ mod results;
 pub(crate) mod result_lines;
 pub(crate) mod section_cuts;
 pub(crate) mod value_labels;
+pub mod view_cube;
 pub(crate) use colors::*;
 pub(crate) use diagrams::*;
 pub(crate) use grid::*;
@@ -81,6 +82,8 @@ pub struct Viewport {
     mesh: mesh::MeshCache,
     /// Fill triangles of polygon areas and areas with openings.
     openings: openings::OpeningCache,
+    /// The view cube (turn in progress).
+    cube: view_cube::CubeState,
 }
 
 /// Picking hit-test tolerance for centre lines, in pixels.
@@ -783,12 +786,12 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
                         let project_checked = |p: [f64; 3]| in_front(p).then(|| project(p));
                         extremes = contour_labels(&painter, state, &objects, comp, &project_checked, &pal, &mut placed_labels);
                     }
-                    draw_legend(&painter, state, rect, comp, lo, hi, &pal);
+                    draw_legend(&painter, state, view_cube::panel_rect(state, rect), comp, lo, hi, &pal);
                     panel_top = rect.top() + 34.0 + 262.0 + 8.0;
                 }
             }
         }
-        extreme_rows = draw_extremes(&painter, rect, panel_top, title.as_deref(), &extremes, &pal);
+        extreme_rows = draw_extremes(&painter, view_cube::panel_rect(state, rect), panel_top, title.as_deref(), &extremes, &pal);
     }
 
     if state.display.show_mesh && result_view == ResultView::None {
@@ -1244,5 +1247,8 @@ pub fn show(ui: &mut Ui, state: &mut State, vp: &mut Viewport, gfx: Option<&mut 
         painter.galley(at, galley, pal.text);
     }
     draw_axes_triad(&painter, rect, &cam);
+    if view_cube::show(ui, &painter, state, &mut vp.cube, key, rect, &pal) {
+        events.pressed = true;
+    }
     events
 }
