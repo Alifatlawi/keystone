@@ -429,7 +429,12 @@ fn draw(painter: &egui::Painter, b: &Basis, center: Pos2, buttons: &[(Button, Re
                 });
                 let alpha = ((facing - 0.22) / 0.2).clamp(0.0, 1.0) as f32;
                 // As large as fits across the face (narrow faces seen at an angle get smaller text).
-                let across = (point(1.0, 0.0) - point(-1.0, 0.0)).length().min((point(0.0, 1.0) - point(0.0, -1.0)).length());
+                // The horizontal chord through the face's centre: the face is the
+                // parallelogram centre ± a ± b on screen.
+                let mid = point(0.0, 0.0);
+                let (a, b) = (point(1.0, 0.0) - mid, point(0.0, 1.0) - mid);
+                let det = (a.x * b.y - a.y * b.x).abs();
+                let across = 2.0 * det / a.y.abs().max(b.y.abs()).max(1e-3);
                 let mut size = 11.5;
                 let width = painter.layout_no_wrap(region.face_label().into(), FontId::proportional(size), colors.text).size().x;
                 if width > 0.84 * across {
