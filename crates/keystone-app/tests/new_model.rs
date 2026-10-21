@@ -153,9 +153,9 @@ fn a_eurocode_model_gets_eurocode_defaults_everywhere() {
     let ms = &m.options.mass_source;
     assert!(matches!(ms.preset, Some(MassPreset::En1998 { .. })), "the EN 1998-1 mass source preset");
     assert!(ms.pattern_factors(m).iter().any(|p| p.pattern == live && (p.factor - 0.24).abs() < 1e-12), "G + 0.8·0.3 Q");
-    // Section dimensions in mm and properties in cm^4 in this unit system.
+    // Section dimensions in mm and properties in cm⁴ in this unit system.
     assert_eq!(m.display_units.label(Quantity::SectionDimension), "mm");
-    assert_eq!(m.display_units.label(Quantity::Inertia), "cm^4");
+    assert_eq!(m.display_units.label(Quantity::Inertia), "cm⁴");
 }
 
 #[test]

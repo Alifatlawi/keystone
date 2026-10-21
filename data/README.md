@@ -8,7 +8,7 @@ grades, and design- and load-code coefficients (architecture rule 5: code data a
 | [`sections/`](sections/README.md) | section tables in the Keystone table format: built in only when the licence allows (today Keystone's own solid bars); producer tables (AISC, European, regional) are imported by users into their own library folder | `keystone-library` |
 | [`materials/`](materials/README.md) | material grades: concrete classes, reinforcing steel and structural steel, with the standard, edition and clause of every row | `keystone-library` (`materials`) |
 | [`codes/`](codes/README.md) | coefficient tables of design and load codes (seismic zones, wind speeds, factors) and the NDP sets of the Eurocodes per edition and annex | `keystone-loads`, `keystone-design` (`common::ndp`) |
-| [`fonts/`](fonts/LICENSE-DejaVu.txt) | the report font (DejaVu Sans Condensed, regular and bold) with its licence | `keystone-report` (`fonts`) |
+| [`fonts/`](fonts/LICENSE-DejaVu.txt) | the report font (DejaVu Sans Condensed, regular and bold) with its licence; the regular face is also the desktop app's fallback font (superscripts such as cm⁴) | `keystone-report` (`fonts`), `keystone-app` (`theme`) |
 
 `sections/` holds the built-in section tables (see its README for the format, the import of user tables and the accuracy of the computed properties); `codes/` holds the recommended NDP sets of EN 1993-1-1:2005 and EN 1992-1-1:2004; `materials/` holds the material library (EN, ACI/ASTM, SBC, ECP, BS grades; see its README).
 

@@ -344,7 +344,7 @@ mod tests {
         assert!(close(parse_number("0.75 in", Quantity::SectionDimension, &u, None).unwrap(), 0.75 * 0.0254));
         assert!(close(parse_number("2.5 mrad", Quantity::Rotation, &u, None).unwrap(), 0.0025));
         assert_eq!(fmt_quantity(8356.0e-8, Quantity::Inertia, &u), "8356");
-        assert_eq!(Quantity::Inertia.label(&u), "cm^4");
+        assert_eq!(Quantity::Inertia.label(&u), "cm⁴");
     }
 
     #[test]

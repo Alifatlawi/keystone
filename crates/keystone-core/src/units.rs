@@ -261,7 +261,7 @@ impl<'de> Deserialize<'de> for Decimals {
 /// units of section dimensions, section properties, displacements and
 /// rotations and the decimal places of each [`UnitCategory`]. The optional
 /// parts follow the base system when unset ([`UnitSystem::section_unit`] …):
-/// metric systems show sections in mm, section properties in cm², cm³, cm^4,
+/// metric systems show sections in mm, section properties in cm², cm³, cm⁴,
 /// displacements in mm and rotations in mrad; US systems use in and rad.
 /// Only the parts that were set are written to the model file, so files
 /// that never set them stay as they were.
@@ -273,7 +273,7 @@ pub struct UnitSystem {
     /// Unit of section dimensions; `None` follows the base system.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<LengthUnit>,
-    /// Length unit of section properties (cm gives cm², cm³, cm^4, cm^6);
+    /// Length unit of section properties (cm gives cm², cm³, cm⁴, cm⁶);
     /// `None` follows the base system.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section_property: Option<LengthUnit>,
@@ -420,7 +420,7 @@ impl UnitSystem {
 
     /// Default decimal places of a category for its display unit, chosen
     /// so that everyday values show three to five significant digits
-    /// (12.35 kN, 355.0 MPa, 8356.11 cm^4, 12.35 mm, 0.250 in).
+    /// (12.35 kN, 355.0 MPa, 8356.11 cm⁴, 12.35 mm, 0.250 in).
     pub fn auto_decimals(&self, c: UnitCategory) -> u8 {
         use ForceUnit as F;
         use LengthUnit as L;
@@ -655,13 +655,13 @@ impl Quantity {
             Self::SectionDimension => u.section_unit().label().to_string(),
             Self::SectionArea => format!("{sp}²"),
             Self::SectionModulus => format!("{sp}³"),
-            Self::Inertia => format!("{sp}^4"),
-            Self::WarpingConstant => format!("{sp}^6"),
+            Self::Inertia => format!("{sp}⁴"),
+            Self::WarpingConstant => format!("{sp}⁶"),
             Self::Displacement => u.displacement_unit().label().to_string(),
             Self::Rotation => u.rotation_unit().label().to_string(),
             Self::UnitWeight => format!("{f}/{l}³"),
             Self::Mass => format!("{f}-s²/{l}"),
-            Self::MassDensity => format!("{f}-s²/{l}^4"),
+            Self::MassDensity => format!("{f}-s²/{l}⁴"),
             Self::MassMomentOfInertia => format!("{f}-{l}-s²"),
             Self::TemperatureChange => t.to_string(),
             Self::ThermalCoefficient => format!("1/{t}"),
@@ -748,9 +748,9 @@ mod tests {
         assert!((u.to_display(Quantity::SectionArea, 53.8e-4) - 53.8).abs() < 1e-9);
         assert_eq!(u.label(Quantity::SectionModulus), "cm³");
         assert!((u.to_display(Quantity::SectionModulus, 904e-6) - 904.0).abs() < 1e-9);
-        assert_eq!(u.label(Quantity::Inertia), "cm^4");
+        assert_eq!(u.label(Quantity::Inertia), "cm⁴");
         assert!((u.to_display(Quantity::Inertia, 2.41868e-4) - 24_186.8).abs() < 1e-6);
-        assert_eq!(u.label(Quantity::WarpingConstant), "cm^6");
+        assert_eq!(u.label(Quantity::WarpingConstant), "cm⁶");
         assert!((u.to_display(Quantity::WarpingConstant, 1.26e-6) - 1.26e6).abs() < 1e-3);
         assert_eq!(u.label(Quantity::Displacement), "mm");
         assert!((u.to_display(Quantity::Displacement, -1.94533e-5) + 0.019_453_3).abs() < 1e-12);
@@ -762,7 +762,7 @@ mod tests {
         let us = UnitSystem::KIP_FT_F;
         assert_eq!(us.label(Quantity::SectionDimension), "in");
         assert!((us.to_display(Quantity::SectionDimension, 0.0254) - 1.0).abs() < 1e-12);
-        assert_eq!(us.label(Quantity::Inertia), "in^4");
+        assert_eq!(us.label(Quantity::Inertia), "in⁴");
         assert!((us.to_display(Quantity::Inertia, 0.0254f64.powi(4) * 1830.0) - 1830.0).abs() < 1e-6);
         assert_eq!(us.label(Quantity::Displacement), "in");
         assert_eq!(us.label(Quantity::Rotation), "rad");
@@ -772,7 +772,7 @@ mod tests {
         let mut c = UnitSystem::KN_M_C;
         c.section_property = Some(LengthUnit::Mm);
         c.rotation = Some(RotationUnit::Deg);
-        assert_eq!(c.label(Quantity::Inertia), "mm^4");
+        assert_eq!(c.label(Quantity::Inertia), "mm⁴");
         assert!((c.to_display(Quantity::Inertia, 1.0e-6) - 1.0e6).abs() < 1e-3);
         assert!((c.from_display(Quantity::Rotation, 180.0) - std::f64::consts::PI).abs() < 1e-12);
     }

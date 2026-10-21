@@ -603,7 +603,7 @@ mod tests {
         let u = UnitSystem::KN_M_C;
         assert_eq!(fmt_quantity(424_400.0, TraceUnit::Moment, &u), "424.4 kN-m");
         assert_eq!(fmt_quantity(0.83214, TraceUnit::Dimensionless, &u), "0.8321");
-        assert_eq!(fmt_quantity(1.0e-6, TraceUnit::Warping, &u), "1000000 cm^6");
+        assert_eq!(fmt_quantity(1.0e-6, TraceUnit::Warping, &u), "1000000 cm⁶");
         assert_eq!(fmt_quantity(5.0e-4, TraceUnit::AreaPerLength, &u), "5.000 cm²/m");
         assert_eq!(fmt_quantity(5.38e-3, TraceUnit::Area, &u), "53.80 cm²");
         assert_eq!(fmt_value(1.5e-7), "0.00000015");

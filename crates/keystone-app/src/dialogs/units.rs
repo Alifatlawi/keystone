@@ -7,7 +7,7 @@ use super::*;
 use keystone_core::UnitTemplate;
 use keystone_core::units::{ForceUnit, LengthUnit, RotationUnit, TemperatureUnit, UnitCategory};
 
-/// "sections mm · properties cm^4 · displacements mm · rotations mrad · stresses MPa".
+/// "sections mm · properties cm⁴ · displacements mm · rotations mrad · stresses MPa".
 pub(crate) fn units_detail(u: &UnitSystem) -> String {
     format!(
         "sections {} · properties {} · displacements {} · rotations {} · stresses {}",
@@ -36,7 +36,7 @@ fn sample(c: UnitCategory) -> (Quantity, f64) {
     }
 }
 
-/// Unit text of a category ("cm², cm³, cm^4, cm^6" for section properties).
+/// Unit text of a category ("cm², cm³, cm⁴, cm⁶" for section properties).
 fn unit_text(u: &UnitSystem, c: UnitCategory) -> String {
     match c {
         UnitCategory::SectionProperty => {
@@ -206,10 +206,10 @@ mod tests {
     fn details_name_the_units_of_each_group() {
         assert_eq!(
             units_detail(&UnitSystem::KN_M_C),
-            "sections mm · properties cm^4 · displacements mm · rotations mrad · stresses MPa"
+            "sections mm · properties cm⁴ · displacements mm · rotations mrad · stresses MPa"
         );
-        assert_eq!(units_detail(&UnitSystem::KIP_FT_F), "sections in · properties in^4 · displacements in · rotations rad · stresses ksi");
-        assert_eq!(unit_text(&UnitSystem::KN_M_C, UnitCategory::SectionProperty), "cm², cm³, cm^4, cm^6");
+        assert_eq!(units_detail(&UnitSystem::KIP_FT_F), "sections in · properties in⁴ · displacements in · rotations rad · stresses ksi");
+        assert_eq!(unit_text(&UnitSystem::KN_M_C, UnitCategory::SectionProperty), "cm², cm³, cm⁴, cm⁶");
         for c in UnitCategory::ALL {
             let (q, v) = sample(c);
             assert_eq!(q.category(), Some(c));

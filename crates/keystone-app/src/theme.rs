@@ -135,6 +135,22 @@ pub fn apply(ctx: &egui::Context) {
     for theme in [Theme::Light, Theme::Dark] {
         ctx.style_mut_of(theme, |style| style_for(style, theme));
     }
+    add_fallback_font(ctx);
+}
+
+/// Name of the bundled fallback font in egui's font list.
+pub const FALLBACK_FONT: &str = "DejaVu Sans Condensed";
+
+/// DejaVu Sans Condensed (the report's font, `data/fonts`, licence in
+/// `data/fonts/LICENSE-DejaVu.txt`) as the last fallback of both families:
+/// it is used only for characters the built-in fonts lack, such as the
+/// superscripts of cm⁴ and cm⁶, ✕ and arrows, so every other glyph looks as
+/// before.
+fn add_fallback_font(ctx: &egui::Context) {
+    use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
+    static DATA: &[u8] = include_bytes!("../../../data/fonts/DejaVuSansCondensed.ttf");
+    let families = [FontFamily::Proportional, FontFamily::Monospace].into_iter().map(|family| InsertFontFamily { family, priority: FontPriority::Lowest }).collect();
+    ctx.add_font(FontInsert::new(FALLBACK_FONT, egui::FontData::from_static(DATA), families));
 }
 
 fn style_for(style: &mut egui::Style, theme: Theme) {
@@ -235,6 +251,19 @@ mod tests {
             // Controls stand out from the panel by their outline.
             assert!(contrast(c.control_line, c.panel) >= 1.5);
             assert!(contrast(c.accent, c.field) >= 3.0);
+        }
+    }
+
+    #[test]
+    fn superscripts_have_glyphs() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            let font = FontId::new(text::BODY, family);
+            // Section property units and the remove button's cross.
+            assert!(ctx.fonts_mut(|f| f.has_glyphs(&font, "cm² cm³ cm⁴ cm⁶ in⁴ ✕ ≤ ≥ φ")), "{font:?}");
         }
     }
 
