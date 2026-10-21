@@ -14,6 +14,7 @@ pub mod selection;
 pub mod state;
 pub mod tables;
 pub mod terms;
+pub mod theme;
 mod util;
 pub mod viewport;
 pub mod views;

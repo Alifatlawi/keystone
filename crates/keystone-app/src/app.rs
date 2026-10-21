@@ -54,6 +54,8 @@ pub struct KeystoneApp {
     last_selection: Selection,
     /// A recovery file found on opening or start-up, waiting for Restore / Discard.
     recovery_offer: Option<Box<Recovery>>,
+    /// The Keystone style was put into the context (first frame).
+    styled: bool,
 }
 
 impl KeystoneApp {
@@ -83,6 +85,7 @@ impl KeystoneApp {
             gfx_probed: false,
             last_selection: Selection::default(),
             recovery_offer: None,
+            styled: false,
         };
         if let Some(p) = path {
             app.open_path(p);
@@ -215,6 +218,11 @@ impl KeystoneApp {
     /// The Define › Named property sets window, with the state.
     pub fn named_sets_window(&mut self) -> (&mut crate::NamedSetsDialog, &mut State) {
         (&mut self.dialogs.named_sets, &mut self.state)
+    }
+
+    /// The View › Set view angles window, with the state.
+    pub fn view_angles_window(&mut self) -> (&mut crate::views::angles::ViewAnglesWindow, &mut State) {
+        (&mut self.view_tools.angles, &mut self.state)
     }
 
     /// The File › New model window.
@@ -554,6 +562,20 @@ impl KeystoneApp {
         }
     }
 
+    /// Keeps the model window background matched to the interface theme
+    /// until a colour is chosen (Options › Colours).
+    fn follow_theme(&mut self, ctx: &egui::Context) {
+        let s = &mut self.state;
+        if s.background_auto.is_some_and(|c| c != s.background) {
+            s.background_auto = None;
+        }
+        if s.background_auto.is_some() {
+            let themed = if ctx.theme() == egui::Theme::Dark { DEFAULT_BACKGROUND } else { LIGHT_BACKGROUND };
+            s.background = themed;
+            s.background_auto = Some(themed);
+        }
+    }
+
     /// Remembers the selection before each change (Select > Previous selection).
     fn track_selection(&mut self) {
         if self.state.selection != self.last_selection {
@@ -573,6 +595,13 @@ impl eframe::App for KeystoneApp {
             self.gfx = frame.wgpu_render_state().and_then(Gfx::try_new);
         }
         self.state.gpu = self.gfx.is_some();
+        if !self.styled {
+            self.styled = true;
+            crate::theme::apply(&ctx);
+            // Lay this first frame out again in the new style.
+            ctx.request_discard("Keystone style");
+        }
+        self.follow_theme(&ctx);
         self.state.poll_analysis();
         self.state.sync_workspace();
         crate::design::update(&mut self.state, &ctx);

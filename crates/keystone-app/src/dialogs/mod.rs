@@ -50,7 +50,10 @@ pub(crate) mod curved_areas;
 pub(crate) mod pattern_live;
 pub(crate) mod performance;
 mod plots;
+pub(crate) mod project_info;
 pub(crate) mod project_standards;
+pub(crate) mod report;
+mod report_preview;
 pub(crate) mod recovery;
 pub(crate) mod result_lines;
 pub(crate) mod section_cuts;
@@ -169,6 +172,10 @@ pub struct Dialogs {
     pub storey_plot: storey_plot::StoreyPlot,
     /// Define › Project standards… window.
     pub project_standards: project_standards::ProjectStandardsDialog,
+    /// File › Project information… window.
+    pub project_info: project_info::ProjectInfoDialog,
+    /// File › Report… window.
+    pub report: report::ReportDialog,
     /// Options › Units and decimals… window.
     pub units: units::UnitsDialog,
     /// Assign › Joint / Frame / Area loads… windows.
@@ -252,6 +259,8 @@ impl Dialogs {
         self.result_lines.show(ctx, state);
         self.storey_plot.show(ctx, state);
         self.project_standards.show(ctx, state);
+        self.project_info.show(ctx, state);
+        self.report.show(ctx, state);
         self.units.show(ctx, state);
         self.background.show(ctx, state);
         self.dimensions.show(ctx, state);

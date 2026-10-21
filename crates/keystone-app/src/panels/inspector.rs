@@ -46,7 +46,7 @@ pub fn explorer(ui: &mut Ui, state: &mut State) {
         let m = &state.session.model;
         egui::CollapsingHeader::new(format!("Shell sections ({})", m.shell_sections.len())).default_open(true).show(ui, |ui| {
             if m.shell_sections.is_empty() {
-                ui.label(RichText::new("None. Define > Shell sections...").weak());
+                ui.label(RichText::new("None. Define › Shell sections…").weak());
             }
             let mut select: Option<ShellSectionId> = None;
             for (id, s) in m.shell_sections.iter() {

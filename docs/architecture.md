@@ -31,7 +31,7 @@ Keystone/
     keystone-io/             .ksm format + migrations, tables, import/export
     keystone-session/        (new) model + undo history + results + design state + commands
     keystone-render/         (new) wgpu scene, meshes, picking, colours (shared by desktop and iPad)
-    keystone-report/         (Phase 9) report model and PDF/Word export
+    keystone-report/         report model, page layout, PDF and Word (.docx) export (Phase 9)
     keystone-app/            desktop UI (egui) only
     keystone-cli/            command line
     keystone-ffi/            Swift bindings (UniFFI) for the iPad app
@@ -552,6 +552,8 @@ src/
   snow.rs       preview_snow_loads, generate_snow_loads, remove_snow_loads
   pattern_live.rs preview_pattern_live_loads, generate_pattern_live_loads,
                 remove_pattern_live_loads (each one undo step)
+  project.rs    set_project_info, set_report_settings (one undo step each, results kept; empty
+                project information and the default report are not stored)
   floor_loads.rs preview_floor_loads, floor_loads_stale, add_load_areas, change_load_areas,
                 delete_load_areas, update_floor_loads, update_floor_loads_if_stale (called by
                 analyze / start_analysis)
@@ -594,6 +596,39 @@ Background jobs take a plain `notify` callback (the desktop passes "request a re
 
 The desktop keeps camera, tools, windows, views, snaps, display options, the status line and the design windows (pure UI state). Its `State` holds `session: Session` plus those fields and dereferences to the session, so `state.model` and `state.selection` read the session; the `State` wrappers (`edit`, `undo`, `apply`, `run_analysis`, …) call the session and then update the status line and result view. The CLI (`run`, `design`, `check`, `review`) and the iPad bridge (`KeystoneModel` wraps a `Mutex<Session>`) use the same session for loading, analysis and design.
 
+### 2.6a keystone-report
+
+```
+src/
+  lib.rs        build_report, write_pdf, pdf_from_layout, write_docx, layout, today
+  doc.rs        the report model: Report (title, header and footer texts, author, PageSetup,
+                Cover, contents flag, chapters), Chapter, Block (Heading = numbered sub-chapter,
+                Paragraph, Note, KeyValues, Table, Figure, Image), Table (caption, headers with
+                units, formatted cells, Align, RowStyle), Figure (vector lines and polygons)
+  build/        the report of a Session with ReportSettings: mod.rs (Ctx, BuildOptions, cover,
+                project information, chapter order, group filters), model_data.rs (design basis,
+                model summary, materials, sections, supports, loads, cases, combinations from the
+                session's design criteria record, units moved into the headers), figure.rs (model
+                drawing: elevation, plan or isometric with support symbols), results.rs (summary per
+                case, Σ loads = Σ reactions from review::balance, extremes with object and case, full
+                tables from keystone_io::tables::results in the display style, modal), design.rs
+                (valid steel/concrete runs: standard, counts, governing members, every member)
+  layout/       pages of positioned items (Item: Text, Line, Rect, Polygon, Image; Page, PageKind,
+                OutlineEntry, Layout): mod.rs, flow.rs (paginator: cover, contents with page numbers,
+                chapters, keep-with-next, header and footer "Page x of y"), table.rs (column widths,
+                smaller font, column groups with the first column repeated), text.rs (wrap)
+  fonts.rs      DejaVu Sans Condensed regular/bold embedded from data/fonts (metrics with ttf-parser,
+                glyph-emptying subsets that keep glyph ids)
+  pdf/          mod.rs (pages, Type0/CIDFontType2 Identity-H fonts with ToUnicode, images,
+                bookmarks, document info), objects.rs (object writer, xref, Flate streams)
+  docx/         mod.rs (WordprocessingML: heading styles, TOC field updated on open, repeated table
+                headers, header/footer with PAGE/NUMPAGES, cover without header), zip.rs, png.rs
+                (PNG writer, rasterised drawing)
+tests/          report.rs (portal report parsed back with lopdf: pages, fonts, text; contents pages;
+                no exponent notation; filters; table splitting; Word chapters)
+```
+Project information (`Model::project`, `keystone_core::ProjectInfo`) and the report settings (`Model::report`, `ReportSettings`: page size, orientation, every chapter once with include, load cases and combinations, group, full tables) are optional model fields in `keystone_core::model::project`, left out of the file when unset; the session sets them with `set_project_info` / `set_report_settings` (one undo step, results kept: `history::analysis_unchanged` ignores both). The builder reads only through the session, so the desktop (File › Report…), the CLI (`keystone report <model> -o out.pdf|.docx`) and later Python print the same report. The PDF and Word writers are Keystone's own (`docs/research/reports.md`: the PDF crates leave layout, tables and page breaks to the caller anyway); numbers come formatted from the model's display units and decimals (never exponent notation).
+
 ### 2.7 keystone-render
 
 ```
@@ -626,12 +661,18 @@ Depends on `wgpu` (the exact version eframe uses), `glam`, `bytemuck` and keysto
 
 ```
 src/
-  app.rs, lib.rs, main.rs, render_glue.rs, widgets.rs, util.rs,
+  app.rs, lib.rs, main.rs, render_glue.rs, widgets.rs (number fields, pickers, ListButton for
+                the actions under a list, two_columns: two columns with a rule as tall as the
+                taller column), util.rs,
+  theme.rs      the look in one place: spacing tokens, text sizes (small 11, body 13, titles
+                15.5), named colours of the light (default) and dark themes, widget outlines;
+                apply() at the first frame, section_heading / hint helpers (docs/design/ui-review-phase9.md)
   widgets/      footer.rs (the footer of every window: edit_footer OK / Cancel / Apply with
                 "Changes not applied yet" or the error, action_footer for windows that act on
                 the selection, close_footer; Unsaved + Pending: the Apply changes / Discard
                 changes / Keep editing prompt for a close or list switch with unapplied edits;
-                window_body: content above the footer that scrolls when the window would not fit)
+                window_body: content above the footer that scrolls when the window would not fit;
+                footer buttons at the bottom right (OK, Cancel, Apply), footer_row for others)
   terms.rs      labels in the project's naming (model.standards.axis_naming; SAP without
                 standards) from keystone_core::terms: forces, DOFs, section properties, object
                 names, load directions per member or joint/area axes, on-screen table headers
@@ -672,7 +713,10 @@ src/
                 revision; opening loads drawn along the edges),
                 value_labels.rs (which result values get a label: extremes of each object, of the
                 model, or all; placing without overlap), result_labels.rs (labels on deformed shapes
-                and contours, the extremes panel whose rows select their object, the Σ loads box)
+                and contours, the extremes panel whose rows select their object, the Σ loads box),
+                view_cube.rs (the view cube of 3D windows: faces, edges and corners turn the camera,
+                drag orbits, home and 90° turn buttons; hidden in plans and elevations; panel_rect
+                keeps legends left of it)
   panels/       mod.rs, navigator/ (mod.rs, tree.rs (incl. the "Groups and selections" and "Building" (storeys, section
                 cuts) folders and floor load areas, seismic and wind loads under Load definitions,
                 each shown when the model has any), data.rs, display.rs, objects.rs, views.rs (groups
@@ -709,6 +753,9 @@ src/
                 Change labels),
                 edit_dialogs.rs, model_check.rs, model_review.rs (Analyze > Model review…),
                 new_model.rs (Standards beside the structure template; new_model_for_standards),
+                project_info.rs (File › Project information…), report.rs (File › Report…: chapter
+                tree, chapter options, paper, outline, Export PDF… / Export Word…; settings applied
+                with the model) and report_preview.rs (laid-out report pages painted with egui),
                 project_standards.rs (the standards table shared with New model; Define › Project
                 standards…), units.rs (Options › Units and decimals…), history.rs, messages.rs
                 (analysis messages: cause, what to do,
@@ -744,7 +791,8 @@ src/
   design/       mod.rs, display.rs, props.rs, sheet.rs, summary.rs, table.rs, windows.rs,
                 service.rs, interaction.rs  (windows.rs: preferences incl. the cover fields,
                 cover sketch, rebar grade and per-code axis names, reused by props.rs)
-  views/        mod.rs, ui.rs (saved views, clipping, partial views), file.rs (saved views,
+  views/        mod.rs, ui.rs (saved views, clipping, partial views), angles.rs (View › Set view
+                angles…: plan angle, elevation, projection, presets, sketch), file.rs (saved views,
                 guide lines, work plane, background layers and dimensions as the model file's
                 workspace section)
   background/   mod.rs (background layers: DXF drawing + placement (unit, plane and level, base
@@ -766,15 +814,15 @@ Each crate may depend only on the crates listed for it.
 | keystone-loads | core, library, solver (e.g. periods for seismic loads) | no |
 | keystone-design | core, library, solver, loads (+ toml for the embedded code data, rayon) | no |
 | keystone-io | core, library, solver, loads, design | no |
-| keystone-report | core, solver, design, io | no |
-| keystone-session | core, library, solver, loads, design, io, report (today: core, solver, loads, design, io; + serde_json, libc on Unix for peak memory and local time) | no |
+| keystone-session | core, library, solver, loads, design, io (+ serde_json, libc on Unix for peak memory and local time) | no |
+| keystone-report | core, solver, design, io, session (+ ttf-parser, miniz_oxide, crc32fast; lopdf in tests only). Above the session, not below it as first planned: the design runs, the design criteria record and the Σ loads check it prints live there | no |
 | keystone-render | core, solver, design (+ wgpu, glam) | wgpu only, no egui or SwiftUI |
-| keystone-app | session, render and everything below (+ eframe/egui) | yes |
-| keystone-cli | session and everything below | no |
+| keystone-app | session, report, render and everything below (+ eframe/egui) | yes |
+| keystone-cli | session, report and everything below | no |
 | keystone-ffi | session and everything below (+ uniffi) | no |
 | keystone-python | session and everything below (+ pyo3) | no |
 
-Everything up to keystone-session is "the engine": it builds for Mac, Windows, Linux, iPad and later WebAssembly without changes.
+Everything up to keystone-session (and keystone-report, which has no UI types either) is "the engine": it builds for Mac, Windows, Linux, iPad and later WebAssembly without changes.
 
 ## 4. How the restructure is done
 

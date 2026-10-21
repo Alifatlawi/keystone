@@ -186,10 +186,9 @@ impl SupportsDialog {
                     .weak(),
                 );
                 ui.separator();
-                ui.horizontal_top(|ui| {
-                    self.type_list(ui, state);
-                    ui.separator();
-                    ui.vertical(|ui| self.editor(ui, state, &units, &joints));
+                widgets::two_columns(ui, |ui, col| match col {
+                    0 => self.type_list(ui, state),
+                    _ => self.editor(ui, state, &units, &joints),
                 });
                 ui.separator();
                 ui.label(

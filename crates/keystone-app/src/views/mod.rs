@@ -19,6 +19,7 @@ use glam::DVec3;
 use keystone_core::{AreaId, FrameId, JointId, Model, ResultSource};
 use std::collections::BTreeSet;
 
+pub mod angles;
 pub(crate) mod file;
 pub(crate) mod ui;
 

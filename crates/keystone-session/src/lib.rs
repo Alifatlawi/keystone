@@ -56,6 +56,7 @@ pub mod modelling;
 mod named_sets;
 pub mod openings;
 mod pattern_live;
+mod project;
 pub mod profile;
 pub mod recovery;
 pub mod review;

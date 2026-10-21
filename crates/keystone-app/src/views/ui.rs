@@ -18,6 +18,8 @@ pub struct ViewTools {
     pub manager_open: bool,
     /// Clipping window.
     pub clipping_open: bool,
+    /// View › Set view angles….
+    pub angles: crate::views::angles::ViewAnglesWindow,
 }
 
 impl ViewTools {
@@ -32,6 +34,7 @@ impl ViewTools {
         self.save_window(ctx, state, window);
         self.manager_window(ctx, state, window);
         self.clipping_window(ctx, state, window);
+        self.angles.show(ctx, state, window);
     }
 
     fn save_window(&mut self, ctx: &Context, state: &mut State, window: &str) {

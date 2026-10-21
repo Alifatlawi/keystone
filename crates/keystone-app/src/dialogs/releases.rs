@@ -195,10 +195,9 @@ impl ReleasesDialog {
                     .weak(),
                 );
                 ui.separator();
-                ui.horizontal_top(|ui| {
-                    self.type_list(ui, state);
-                    ui.separator();
-                    ui.vertical(|ui| self.editor(ui, state, &units, &frames));
+                widgets::two_columns(ui, |ui, col| match col {
+                    0 => self.type_list(ui, state),
+                    _ => self.editor(ui, state, &units, &frames),
                 });
                 ui.separator();
                 ui.label(
