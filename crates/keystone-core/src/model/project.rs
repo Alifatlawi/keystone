@@ -288,8 +288,27 @@ pub struct ReportSettings {
     #[serde(default, skip_serializing_if = "is_false")]
     pub landscape: bool,
     /// Every chapter once, in report order.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known_chapters")]
     pub chapters: Vec<ChapterSettings>,
+}
+
+/// Reads the chapter list, skipping chapters this version does not know
+/// (written by a newer version), so such a file still opens.
+fn known_chapters<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ChapterSettings>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Entry {
+        Known(ChapterSettings),
+        Unknown(serde::de::IgnoredAny),
+    }
+    let entries = Vec::<Entry>::deserialize(d)?;
+    Ok(entries
+        .into_iter()
+        .filter_map(|e| match e {
+            Entry::Known(c) => Some(c),
+            Entry::Unknown(_) => None,
+        })
+        .collect())
 }
 
 impl Default for ReportSettings {
@@ -383,6 +402,17 @@ mod tests {
         assert_eq!(serde_json::to_string(&c).unwrap(), r#"{"kind":"reactions"}"#);
         let back: ChapterSettings = serde_json::from_str(r#"{"kind":"reactions"}"#).unwrap();
         assert_eq!(back, c);
+    }
+
+    #[test]
+    fn chapters_from_a_newer_version_are_skipped() {
+        let s: ReportSettings = serde_json::from_str(
+            r#"{"page":"a4","chapters":[{"kind":"cover"},{"kind":"punching_shear","include":false},{"kind":"reactions","full_tables":true}]}"#,
+        )
+        .unwrap();
+        let kinds: Vec<_> = s.chapters.iter().map(|c| c.kind).collect();
+        assert_eq!(kinds, [ChapterKind::Cover, ChapterKind::Reactions]);
+        assert!(s.chapters[1].full_tables);
     }
 
     #[test]
