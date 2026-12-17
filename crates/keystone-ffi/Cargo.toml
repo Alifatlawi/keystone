@@ -3,6 +3,7 @@ name = "keystone-ffi"
 description = "Keystone engine bindings for Swift (iPad / iOS) via UniFFI"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [lib]

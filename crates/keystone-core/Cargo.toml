@@ -3,6 +3,7 @@ name = "keystone-core"
 description = "Keystone structural model: joints, frames, materials, sections, loads, cases"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [dependencies]

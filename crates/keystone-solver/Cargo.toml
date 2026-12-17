@@ -3,6 +3,7 @@ name = "keystone-solver"
 description = "Keystone finite element analysis engine"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [dependencies]

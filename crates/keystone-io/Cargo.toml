@@ -3,6 +3,7 @@ name = "keystone-io"
 description = "Keystone model files (.ksm) and result table export"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [dependencies]

@@ -3,6 +3,7 @@ name = "keystone-render"
 description = "Keystone 3D view: wgpu scene, meshes, picking and colours (shared by desktop and iPad)"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [dependencies]

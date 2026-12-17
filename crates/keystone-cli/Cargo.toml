@@ -3,6 +3,7 @@ name = "keystone-cli"
 description = "Keystone command-line analysis"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [[bin]]

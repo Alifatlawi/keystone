@@ -3,6 +3,7 @@ name = "keystone-report"
 description = "Keystone reports: the report model built from a session, page layout, PDF and Word (.docx) export"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [dependencies]

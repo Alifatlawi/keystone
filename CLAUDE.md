@@ -2,11 +2,11 @@
 
 Read [`docs/STATUS.md`](docs/STATUS.md) first: where we stopped, what is next and how we work. Then [`docs/roadmap.md`](docs/roadmap.md) (the plan per phase) and [`docs/architecture.md`](docs/architecture.md). Open questions for the engineer are in [`docs/research/open-questions.md`](docs/research/open-questions.md).
 
-Work branch: **`phase8`** (the default branch on GitHub is `main`, which may be behind; clone with `git clone -b phase8 ...` or `git checkout phase8`).
+Work branch: **`phase9`** (the default branch on GitHub is `main`, which may be behind; clone with `git clone -b phase9 ...` or `git checkout phase9`).
 
 ## The project and the people
 
-- Keystone is the owner's Rust reimplementation of a SAP2000-class structural analysis program with RFEM-6-style usability. GitHub `Alifatlawi/keystone` (private).
+- Keystone is the owner's Rust reimplementation of a SAP2000-class structural analysis program with RFEM-6-style usability. GitHub `Alifatlawi/keystone` (public, licensed AGPL-3.0-only: see `LICENSE`). Everything pushed is public, so never commit secrets, personal data or third-party material.
 - Everything is independent: our own code, wording, icons and name. No CSI or Dlubal text, icons or branding; never SAP2000's name in the product. Workflow ideas only.
 - The owner (Ali) is **not a civil engineer**. His father, a practising structural engineer, is the first tester and prefers RFEM 6's UI: "SAP is perfect but the UI and the design and the drawing in the Dlubal RFEM 6 much better so can we combine them".
 
@@ -21,8 +21,8 @@ Work branch: **`phase8`** (the default branch on GitHub is `main`, which may be 
 
 ## How we work
 
-- Parallel agents in their own git worktrees, about 3–6 at a time (usage limits: 7 Opus agents used a whole session limit in about an hour; keep lead replies to background notices short). When agents hit a usage limit, the owner logs in with another account and the agents are resumed.
-- Agent worktrees may start from `main`, not `phase8`: every brief tells the agent to check `git merge-base HEAD phase8` first and rebase/reset onto `phase8` if behind.
+- Parallel agents in their own git worktrees, about 3–6 at a time (usage limits: 7 Opus agents used a whole session limit in about an hour; keep lead replies to background notices short).
+- Agent worktrees may start from `main`, not the work branch: every brief tells the agent to check `git merge-base HEAD phase9` first and rebase/reset onto `phase9` if behind.
 - Agents run only clippy and the tests of the crates they change plus their new tests (`source scripts/agent-env.sh <name>` on the Mac, `source scripts/agent-env-windows.sh` on the Windows PC). The lead merges in a separate integration worktree with a compile check and targeted tests, and runs ONE full `scripts/check-baseline.sh --ui` at the end of each phase. GitHub CI is a background second check; pushing cancels a running CI run on the same branch.
 
 ## Machine notes

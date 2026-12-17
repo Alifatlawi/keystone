@@ -3,6 +3,7 @@ name = "keystone-bench"
 description = "Keystone benchmark suite: generated models, time per stage and peak memory"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish = false
 
