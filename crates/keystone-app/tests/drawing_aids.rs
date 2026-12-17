@@ -85,6 +85,29 @@ fn click(h: &mut Harness<'_, KeystoneApp>, pos: egui::Pos2) {
     h.step();
 }
 
+/// Drags with the primary button held, in small steps.
+fn drag(h: &mut Harness<'_, KeystoneApp>, from: egui::Pos2, to: egui::Pos2) {
+    h.hover_at(from);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.step();
+    for k in 1..=6 {
+        h.hover_at(from + (to - from) * (k as f32 / 6.0));
+        h.step();
+    }
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.step();
+    h.remove_cursor();
+    h.run_steps(2);
+}
+
+/// The rectangle of the one open dialog window.
+fn window_rect(h: &Harness<'_, KeystoneApp>) -> egui::Rect {
+    h.ctx
+        .memory(|m| m.layer_ids().filter(|l| l.order == egui::Order::Middle).find_map(|l| m.area_rect(l.id)))
+        .expect("an open window")
+}
+
 fn last_hit(h: &Harness<'_, KeystoneApp>) -> keystone_app::drawing::SnapHit {
     h.state().state().aids.last_hit.expect("no drawing point under the pointer")
 }
@@ -253,7 +276,15 @@ fn ui_drawing_work_plane_3d() {
     h.run_steps(2);
     h.state_mut().state_mut().aids.increment = 0.5;
     assert_eq!(h.state().state().aids.work_plane, WorkPlaneMode::XY(0.0));
+    // The window opens centred over the model (P9-3); move it to the right edge by its title
+    // bar, as a user would, so the pointer reaches the work plane. It stays open for "Pick 3
+    // points…" below.
+    let r = window_rect(&h);
+    let vp = h.state().state().viewport_rect;
+    let title = egui::pos2(r.center().x, r.top() + 15.0);
+    drag(&mut h, title, title + egui::vec2(vp.right() - 40.0 - r.left(), vp.bottom() - r.height() - r.top()));
     let target = screen(&h, [9.1, 6.2, 0.0]);
+    assert!(!window_rect(&h).contains(target), "the work plane window still covers the target");
     hover(&mut h, target);
     let hit = last_hit(&h);
     assert_eq!(hit.kind, SnapKind::WorkPlane);

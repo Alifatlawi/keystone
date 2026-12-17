@@ -316,7 +316,8 @@ fn ui_table_editor_selection_and_editing() {
         .expect("nothing copied");
     let lines: Vec<&str> = copied.lines().collect();
     assert!(
-        lines[0].starts_with("Name\tX (m)\tY (m)\tZ (m)\tUX"),
+        // Rows of named objects carry their stable ID first (P9-2).
+        lines[0].starts_with("ID\tName\tX (m)\tY (m)\tZ (m)\tUX"),
         "{}",
         lines[0]
     );
